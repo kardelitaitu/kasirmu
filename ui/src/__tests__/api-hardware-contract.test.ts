@@ -37,7 +37,7 @@ import {
   listDisplaysScoped,
   displayShowScoped,
   displayClearScoped,
-  readScaleWeight,
+  readScaleWeightScoped,
   discoverHardwareScoped,
 } from '@/api/hardware';
 
@@ -143,10 +143,10 @@ describe('hardware.ts IPC contract', () => {
 
   // ── Weight Scale ──────────────────────────────────────────
 
-  it('readScaleWeight → read_scale_weight (no args)', async () => {
+  it('readScaleWeightScoped → read_scale_weight_scoped with sessionToken', async () => {
     mockInvoke.mockResolvedValue({ weight_grams: 500, stable: true });
-    await readScaleWeight();
-    expect(mockInvoke).toHaveBeenCalledWith('read_scale_weight', undefined);
+    await readScaleWeightScoped('tok');
+    expect(mockInvoke).toHaveBeenCalledWith('read_scale_weight_scoped', { sessionToken: 'tok' });
   });
 
   // ── Device Discovery (scoped — ADR #7) ─────────────────────

@@ -1519,14 +1519,25 @@ fn decision_pin_run_get_setting_refuses_the_key_the_status_bar_hook_asks_for() {
 /// pinned here: which function the body names.
 #[test]
 fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
-    for (label, src) in [
-        ("tablet settings.rs", TABLET_SETTINGS_RS),
-        ("kasirmu-bridge settings.rs", BRIDGE_SETTINGS_RS),
+    // Wave5 census: the tablet's unscoped `get_setting` door was deleted
+    // (the desktop census removed its last UI wrapper); only the scoped
+    // tablet door and both bridge doors remain to pin.
+    for (label, src, signatures) in [
+        (
+            "tablet settings.rs",
+            TABLET_SETTINGS_RS,
+            &["pub async fn get_setting_scoped("][..],
+        ),
+        (
+            "kasirmu-bridge settings.rs",
+            BRIDGE_SETTINGS_RS,
+            &[
+                "pub async fn get_setting(",
+                "pub async fn get_setting_scoped(",
+            ][..],
+        ),
     ] {
-        for signature in [
-            "pub async fn get_setting(",
-            "pub async fn get_setting_scoped(",
-        ] {
+        for signature in signatures {
             let body = read_door_body(src, signature);
             // ADR #49 moved the tablet's body into the bridge, so a shell door
             // may now name the SHARED door instead of the local

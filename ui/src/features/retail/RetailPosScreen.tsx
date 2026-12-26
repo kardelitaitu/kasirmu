@@ -951,7 +951,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     // site: a branch one module down is invisible to it, and a tablet-only
     // command reached unguarded from a shared screen is the C40 shape.
     if (isTabletShell()) {
-      openProductImagesOnTablet(p.sku).catch(() => {});
+      openProductImagesOnTablet(sessionToken, p.sku).catch(() => {});
     } else {
       openProductImagesScoped(sessionToken, p.sku).catch(() => {});
     }

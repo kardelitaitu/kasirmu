@@ -19,6 +19,9 @@
 
 use tauri::{State, command};
 
+use kasirmu_core::permissions;
+
+use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -30,7 +33,15 @@ pub use kasirmu_bridge::browser::{build_image_query, urlencoding};
 /// has one), percent-encoded server-side. The URL is https-only.
 #[command]
 #[specta::specta]
-pub async fn open_product_images(sku: String, state: State<'_, AppState>) -> Result<(), AppError> {
+pub async fn open_product_images(
+    session_token: String,
+    sku: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    // Wave5 census: this door read the catalog and opened a browser with no
+    // session at all; the desktop twin gates on PRODUCTS_READ (BR-S4).
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::PRODUCTS_READ).await?;
     let query = {
         let db = state.db.lock().await;
         let store = kasirmu_core::db::Store::new(&db);

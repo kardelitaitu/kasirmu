@@ -148,7 +148,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::subscription::explain_feature_availability_scoped,
             commands::subscription::get_over_quota_report,
             commands::subscription::get_over_quota_report_scoped,
-            commands::categories::list_categories,
             commands::categories::create_category_scoped,
             commands::categories::update_category_scoped,
             commands::categories::delete_category_scoped,
@@ -245,7 +244,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::settings::get_hardware_settings,
             commands::settings::get_user_preferences_scoped,
             commands::settings::set_user_preferences_scoped,
-            commands::settings::get_setting,
             commands::settings::gateway_status,
             commands::settings::get_deployment_info,
             commands::setup::get_enabled_features,
@@ -319,7 +317,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::reports::build_custom_report_scoped,
             commands::analytics::get_staff_analytics_scoped,
             commands::analytics::get_staff_analytics_daily_scoped,
-            commands::scale::read_scale_weight,
             // ── H-1: Auto-generated scoped variants ────────────────────────
             commands::branding::get_brand_settings_scoped,
             commands::branding::set_brand_logo_path_scoped,

@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import './ScaleIndicator.css';
 import { requiredLocalized } from '@/components';
 import { useLocalization } from '@fluent/react';
-import { readScaleWeight, readScaleWeightScoped, type WeightReading } from '@/api/hardware';
+import { readScaleWeightScoped, type WeightReading } from '@/api/hardware';
 import type { Sku } from '@/types/domain';
 
 interface ScaleIndicatorProps {
@@ -28,8 +28,8 @@ export default function ScaleIndicator({ sessionToken, weighTarget, onWeighAdd, 
     const poll = async () => {
       if (cancelled) return;
       try {
-        const readWeight = sessionToken ? () => readScaleWeightScoped(sessionToken) : readScaleWeight;
-        const r = await readWeight();
+        if (!sessionToken) return;
+        const r = await readScaleWeightScoped(sessionToken);
         if (!cancelled) {
           setReading(r);
           setError(null);

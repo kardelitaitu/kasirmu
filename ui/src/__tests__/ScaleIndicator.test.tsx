@@ -11,7 +11,6 @@ import ScaleIndicator from '@/features/retail/ScaleIndicator';
 import type { WeightReading } from '@/api/hardware';
 // ── Mocks ──────────────────────────────────────────────────────────
 
-const mockReadScaleWeight = vi.fn();
 const mockReadScaleWeightScoped = vi.fn();
 
 // readScaleWeightScoped was missing here. ScaleIndicator.tsx:30 picks its API by token
@@ -22,7 +21,6 @@ const mockReadScaleWeightScoped = vi.fn();
 // than merely uncovered, and all ten render sites below pass no token. Third instance of
 // this after WeightScaleWidget (65971d0f) and useBarcodeScanner (0b7f9e18).
 vi.mock('@/api/hardware', () => ({
-  readScaleWeight: () => mockReadScaleWeight(),
   readScaleWeightScoped: (token: string) => mockReadScaleWeightScoped(token),
 }));
 
@@ -49,16 +47,17 @@ const unstableReading: WeightReading = { weight_grams: 320, stable: false };
 
 describe('ScaleIndicator', () => {
   beforeEach(() => {
-    mockReadScaleWeight.mockResolvedValue(null);
+    mockReadScaleWeightScoped.mockResolvedValue(null);
   });
 
   // ── Idle state ─────────────────────────────────────────────────
 
   it('shows idle state when no scale is connected', async () => {
-    mockReadScaleWeight.mockResolvedValue(null);
+    mockReadScaleWeightScoped.mockResolvedValue(null);
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={null}
         onWeighAdd={vi.fn()}
         onClearWeighTarget={vi.fn()}
@@ -76,10 +75,11 @@ describe('ScaleIndicator', () => {
   // ── Error state ────────────────────────────────────────────────
 
   it('shows error state when scale read fails', async () => {
-    mockReadScaleWeight.mockRejectedValue(new Error('Hardware error'));
+    mockReadScaleWeightScoped.mockRejectedValue(new Error('Hardware error'));
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={null}
         onWeighAdd={vi.fn()}
         onClearWeighTarget={vi.fn()}
@@ -97,10 +97,11 @@ describe('ScaleIndicator', () => {
   // ── Stable reading ─────────────────────────────────────────────
 
   it('shows stable weight and "Stable" label', async () => {
-    mockReadScaleWeight.mockResolvedValue(stableReading);
+    mockReadScaleWeightScoped.mockResolvedValue(stableReading);
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={null}
         onWeighAdd={vi.fn()}
         onClearWeighTarget={vi.fn()}
@@ -120,10 +121,11 @@ describe('ScaleIndicator', () => {
   // ── Unstable reading ───────────────────────────────────────────
 
   it('shows unstable weight and "…" label', async () => {
-    mockReadScaleWeight.mockResolvedValue(unstableReading);
+    mockReadScaleWeightScoped.mockResolvedValue(unstableReading);
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={null}
         onWeighAdd={vi.fn()}
         onClearWeighTarget={vi.fn()}
@@ -143,13 +145,14 @@ describe('ScaleIndicator', () => {
   // ── Weight formatting ──────────────────────────────────────────
 
   it('formats weights >= 1000g as kg', async () => {
-    mockReadScaleWeight.mockResolvedValue({
+    mockReadScaleWeightScoped.mockResolvedValue({
       weight_grams: 1500,
       stable: true,
     });
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={null}
         onWeighAdd={vi.fn()}
         onClearWeighTarget={vi.fn()}
@@ -164,12 +167,13 @@ describe('ScaleIndicator', () => {
   // ── Weigh target actions ───────────────────────────────────────
 
   it('shows weigh-target actions when reading is stable and positive', async () => {
-    mockReadScaleWeight.mockResolvedValue(stableReading);
+    mockReadScaleWeightScoped.mockResolvedValue(stableReading);
     const onWeighAdd = vi.fn();
     const onClearWeighTarget = vi.fn();
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={{ sku: testSku, name: 'Test Product' }}
         onWeighAdd={onWeighAdd}
         onClearWeighTarget={onClearWeighTarget}
@@ -184,11 +188,12 @@ describe('ScaleIndicator', () => {
   });
 
   it('calls onWeighAdd when weigh button is clicked', async () => {
-    mockReadScaleWeight.mockResolvedValue(stableReading);
+    mockReadScaleWeightScoped.mockResolvedValue(stableReading);
     const onWeighAdd = vi.fn();
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={{ sku: testSku, name: 'Test Product' }}
         onWeighAdd={onWeighAdd}
         onClearWeighTarget={vi.fn()}
@@ -205,10 +210,11 @@ describe('ScaleIndicator', () => {
   });
 
   it('does not show weigh-target actions when reading is unstable', async () => {
-    mockReadScaleWeight.mockResolvedValue(unstableReading);
+    mockReadScaleWeightScoped.mockResolvedValue(unstableReading);
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={{ sku: testSku, name: 'Test Product' }}
         onWeighAdd={vi.fn()}
         onClearWeighTarget={vi.fn()}
@@ -224,11 +230,12 @@ describe('ScaleIndicator', () => {
   });
 
   it('calls onClearWeighTarget when clear button is clicked', async () => {
-    mockReadScaleWeight.mockResolvedValue(stableReading);
+    mockReadScaleWeightScoped.mockResolvedValue(stableReading);
     const onClearWeighTarget = vi.fn();
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={{ sku: testSku, name: 'Test Product' }}
         onWeighAdd={vi.fn()}
         onClearWeighTarget={onClearWeighTarget}
@@ -249,10 +256,11 @@ describe('ScaleIndicator', () => {
   // ── ARIA ───────────────────────────────────────────────────────
 
   it('has status role and ARIA label', async () => {
-    mockReadScaleWeight.mockResolvedValue(null);
+    mockReadScaleWeightScoped.mockResolvedValue(null);
 
     render(
       <ScaleIndicator
+        sessionToken="tok"
         weighTarget={null}
         onWeighAdd={vi.fn()}
         onClearWeighTarget={vi.fn()}
@@ -288,11 +296,10 @@ describe('ScaleIndicator', () => {
     });
     // The unscoped read uses the ambient store -- exactly what the scoped migration exists
     // to prevent -- so "not called" is the security assertion, not tidiness.
-    expect(mockReadScaleWeight).not.toHaveBeenCalled();
   });
 
-  it('falls back to the unscoped read when no token is given', async () => {
-    mockReadScaleWeight.mockResolvedValue(stableReading);
+  it('does not poll when no token is given', async () => {
+    mockReadScaleWeightScoped.mockResolvedValue(stableReading);
 
     render(
       <ScaleIndicator
@@ -303,7 +310,7 @@ describe('ScaleIndicator', () => {
     );
 
     await waitFor(() => {
-      expect(mockReadScaleWeight).toHaveBeenCalled();
+      expect(screen.getByText('scale-idle')).toBeInTheDocument();
     });
     expect(mockReadScaleWeightScoped).not.toHaveBeenCalled();
   });

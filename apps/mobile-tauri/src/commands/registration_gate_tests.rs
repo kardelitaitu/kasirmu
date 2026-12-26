@@ -305,7 +305,14 @@ mod debt;
 /// The 433 -> 432 step, 2026-12-26: the ambient tablet-only
 /// `pos::get_cart_deduction_location` was deregistered and deleted; both
 /// shells register only the session-scoped twin.
-const REGISTERED_FLOOR: usize = 432;
+/// The 432 -> 429 step, 2026-12-26 (Wave5 IPC census, tablet lane): the
+/// unscoped twins `categories::list_categories`, `scale::read_scale_weight`
+/// and `settings::get_setting`
+/// were deregistered and deleted — both had session-scoped twins the UI
+/// already uses (the desktop census removed the last `getSetting` UI
+/// wrapper), and the scale door's last no-session UI fallback arm went
+/// with it. Their three ledger rows shed with them.
+const REGISTERED_FLOOR: usize = 429;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
@@ -1087,31 +1094,137 @@ fn classifier_follows_directory_modules_aliases_and_helper_gates() {
     ));
 }
 
+/// Every production fn in this shell's commands tree, keyed by (file, name).
+///
+/// Wave5 census: `refunds::process_refund_scoped` sat on the debt ledger as a
+/// predicate FALSE POSITIVE — its body resolves the session and calls the
+/// same-file helper `run_process_refund`, which gates on
+/// `permissions::SALES_REFUND`, but the sweep only followed helpers across
+/// the bridge boundary, never within the shell. The file is part of the key
+/// on purpose: a helper name that gates in some OTHER module must not vouch
+/// for a wrapper that never calls that copy.
+type LocalIndex = BTreeMap<(PathBuf, String), Vec<String>>;
+
+fn local_fn_index() -> LocalIndex {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands");
+    let mut index: LocalIndex = BTreeMap::new();
+    for file in rust_files(&dir) {
+        if is_test_file(&file) {
+            continue;
+        }
+        for (name, text) in all_fn_sources(&read(&file)) {
+            index.entry((file.clone(), name)).or_default().push(text);
+        }
+    }
+    assert!(
+        index.len() >= 200,
+        "the local fn index read only {} fns: the parse broke, so every          helper-gated door in this shell would read as ungated",
+        index.len()
+    );
+    index
+}
+
+/// Does a same-file helper this body calls check a permission, transitively
+/// (bounded, cycle-safe)? Plain calls only — the same call shape
+/// `bridge_helper_calls` extracts, with the module half discarded because
+/// the file key above is the scope that matters here.
+fn local_helper_names_permission(
+    index: &LocalIndex,
+    file: &Path,
+    text: &str,
+    depth: usize,
+    visited: &mut BTreeSet<(PathBuf, String)>,
+) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    for (_module, helper) in bridge_helper_calls(text, &["local".to_string()]) {
+        let key = (file.to_path_buf(), helper);
+        if !visited.insert(key.clone()) {
+            continue;
+        }
+        if let Some(bodies) = index.get(&key) {
+            for body in bodies {
+                if names_permission(body)
+                    || local_helper_names_permission(index, file, body, depth + 1, visited)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn classifier_follows_a_same_file_local_helper_gate_and_only_that_file() {
+    // The refunds shape: wrapper resolves a session, same-file helper gates.
+    let refunds = PathBuf::from("commands/refunds.rs");
+    let other = PathBuf::from("commands/other.rs");
+    let index: LocalIndex = BTreeMap::from([
+        (
+            (refunds.clone(), "run_process_refund".to_string()),
+            vec![
+                "require_permission_for_user(&store, user_id, permissions::SALES_REFUND)?;"
+                    .to_string(),
+            ],
+        ),
+        (
+            (other.clone(), "run_thing".to_string()),
+            vec![
+                "require_permission_for_user(&store, user_id, permissions::SALES_REFUND)?;"
+                    .to_string(),
+            ],
+        ),
+    ]);
+    let wrapper = "let session = state.resolve_session(&session_token)?;         run_process_refund(&db, &session.user_id, &args.sale_id)";
+    assert!(
+        local_helper_names_permission(&index, &refunds, wrapper, 0, &mut BTreeSet::new()),
+        "a same-file helper that gates must read as a gate"
+    );
+    assert!(
+        !local_helper_names_permission(&index, &other, wrapper, 0, &mut BTreeSet::new()),
+        "the same helper name in another file must not vouch for this wrapper"
+    );
+    let hole = "let session = state.resolve_session(&session_token)?; run_other(&db)";
+    assert!(
+        !local_helper_names_permission(&index, &refunds, hole, 0, &mut BTreeSet::new()),
+        "an ungated helper call stays debt"
+    );
+}
+
 fn run_sweep() -> Sweep {
     let pairs = registered_names(&handler_list_src());
-    let want: BTreeSet<String> = pairs.iter().map(|(_, f)| f.clone()).collect();
-    let sources = fn_sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands"),
-        &want,
-    );
+    let local = local_fn_index();
     let bridge = bridge_fn_index();
     let mut states = Vec::with_capacity(pairs.len());
     let mut ungated = Vec::new();
     for (module, function) in pairs {
-        let hits = sources.get(&function).cloned().unwrap_or_default();
+        let hits: Vec<(PathBuf, String)> = local
+            .iter()
+            .filter(|((_, name), _)| name == &function)
+            .flat_map(|((file, _), bodies)| {
+                bodies
+                    .iter()
+                    .map(|b| (file.clone(), b.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         assert!(
             !hits.is_empty(),
             "registered command {module}::{function} has no fn {function} anywhere under \
              src/commands: the sweep lost its own source, which is the failure mode the \
              floor assertion exists to catch"
         );
-        let gated = hits.iter().any(|text| {
+        let gated = hits.iter().any(|(file, text)| {
             resolves_session(text)
-                && (names_permission(text) || delegates_to_gated_bridge_fn(text, &bridge))
+                && (names_permission(text)
+                    || delegates_to_gated_bridge_fn(text, &bridge)
+                    || local_helper_names_permission(&local, file, text, 0, &mut BTreeSet::new()))
         });
         let state = if gated {
             State::Gated
-        } else if !hits.iter().any(|text| resolves_session(text)) {
+        } else if !hits.iter().any(|(_, text)| resolves_session(text)) {
             State::NoSessionResolution
         } else {
             State::ResolvesSessionNamesNoPermission
@@ -1391,6 +1504,169 @@ pub struct ByDesignEntry {
 /// judgement that no name deserves an exemption, it is a record that nobody has measured
 /// one yet.
 pub const BY_DESIGN_UNGATED: &[ByDesignEntry] = &[];
+
+/// Wave5 IPC census (2026-12-26) — classification of every debt-ledger row
+/// that remains after that pass gated the unjustified doors it owned
+/// (branding scoped read/writes, categories/products reads, offline
+/// enqueue/list-pending, browser product images), deleted the unscoped
+/// twins with no live caller (`categories::list_categories`,
+/// `scale::read_scale_weight`), and fixed the predicate false positive
+/// (`refunds::process_refund_scoped`, gated via its same-file helper).
+///
+/// `BY_DESIGN_UNGATED` stays EMPTY under its own semantics: an entry there
+/// needs args of only `none`/`session_token`, a gated twin, and a caller
+/// census, and most justified rows below fail at least one leg (pre-session
+/// doors take credentials; public-metadata doors have no gated twin).
+/// Moving them sideways into by-design to shrink the ceiling is exactly
+/// what the disjointness leg exists to catch. This table is the census
+/// record instead: it must cover the ledger EXACTLY (the leg below), so a
+/// new debt row fails until somebody classifies it, and a paid row fails
+/// until its classification is deleted. It grants no exemption — every
+/// name here stays on the ledger and under the ceilings.
+///
+/// (class, justification, names)
+pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
+    (
+        "pre_session_structural",
+        "runs before any staff session can exist (login, bootstrap, setup wizard, device link, licence boot gate, picker ticket); the door authenticates by credential, ticket, device key or revoked-state proof instead of a session permission",
+        &[
+            "auth::staff_login",
+            "auth::has_users",
+            "auth::staff_check_username",
+            "auth::create_session",
+            "auth::list_organizations",
+            "staff::bootstrap_owner",
+            "setup::get_enabled_features",
+            "setup::get_preset_features",
+            "setup::get_first_run_state",
+            "desktop_link::link_device_google",
+            "desktop_link::link_device_email_request",
+            "desktop_link::link_device_email_consume",
+            "desktop_link::request_email_login_code",
+            "desktop_link::verify_email_login_code",
+            "desktop_link::login_with_email_password",
+            "desktop_link::start_device_pairing",
+            "desktop_link::poll_device_pairing",
+            "workspaces::list_workspaces",
+            "workspaces::list_workspace_screens",
+            "workspaces::resolve_boot_store",
+            "license::get_license_status",
+            "license::check_license_status",
+            "subscription::get_subscription_capabilities",
+            "data::export_data_without_session",
+            "sync::test_sync_connection",
+        ],
+    ),
+    (
+        "public_metadata",
+        "no-session read of public/device metadata (brand identity shown pre-login, currency reference, feature registry, health/version/storage, gateway presence booleans with secrets reduced server-side); projects no tenant records and no credential values",
+        &[
+            "branding::get_brand_settings",
+            "currencies::currency_info",
+            "currencies::get_default_currency",
+            "features::list_all_features",
+            "health::ping",
+            "health::version",
+            "health::get_device_id",
+            "health::get_local_ip",
+            "health::get_storage_health",
+            "health::record_crash_report",
+            "health::notify_memory_pressure",
+            "health::get_build_fingerprint",
+            "settings::gateway_status",
+        ],
+    ),
+    (
+        "own_session",
+        "session identity is the authorization: the door acts only on the caller's own session, avatar, preferences, terminal memos, cart or shift, or re-authenticates the caller (PIN / assignment-checked org switch)",
+        &[
+            "auth::destroy_session",
+            "auth::refresh_picker_ticket",
+            "auth::session_keepalive",
+            "auth::switch_organization",
+            "auth::verify_pin",
+            "avatars::get_own_avatar_scoped",
+            "memo::list_active_memos_scoped",
+            "memo::acknowledge_memo_scoped",
+            "pos::get_cart_deduction_location_scoped",
+            "settings::get_user_preferences_scoped",
+            "settings::set_user_preferences_scoped",
+            "shifts::get_active_shift_scoped",
+        ],
+    ),
+    (
+        "session_only_read",
+        "deliberate session-only read/write-signal: register hardware, floor plan, promotion rules the POS must apply, queue status counts, currency/feature/version reference, sync settings with the key reduced to presence, EDC status; writes in this class are device-local signals, and the bridge twins carry the ungated-ok ruling where one exists",
+        &[
+            "currencies::list_currencies_scoped",
+            "features::list_all_features_scoped",
+            "health::version_scoped",
+            "hardware::print_edc_settlement_slip_scoped",
+            "hardware::stop_scanner_scoped",
+            "hardware::list_displays_scoped",
+            "hardware::display_show_scoped",
+            "hardware::display_clear_scoped",
+            "hardware::discover_hardware_scoped",
+            "offline::pending_offline_count_scoped",
+            "offline::offline_queue_status_summary_scoped",
+            "products::record_product_search_scoped",
+            "promotions::get_promotion_scoped",
+            "promotions::get_sale_promotions_scoped",
+            "promotions::list_promotions_scoped",
+            "scale::list_scale_devices_scoped",
+            "scale::read_scale_weight_scoped",
+            "sync::get_sync_settings_scoped",
+            "tables::get_table_scoped",
+            "tables::list_sections_scoped",
+            "tables::list_tables_scoped",
+            "edc::edc_terminal_status_scoped",
+        ],
+    ),
+    (
+        "unjustified_residual",
+        "UNJUSTIFIED, not fixed in the Wave5 tablet lane: bridge settings is another lane's ownership (dirty at census time) and get_hardware_settings still has a live no-session UI fallback arm (C17b: retire the arm, then delete the door)",
+        &["settings::get_hardware_settings"],
+    ),
+];
+
+/// The census table covers the ledger exactly — no unclassified debt, no
+/// classification outliving its row, no name in two classes.
+#[test]
+fn debt_classification_covers_the_ledger_exactly() {
+    let ledger: BTreeSet<&str> = debt::DEBT_LEDGER.iter().map(|(n, _)| *n).collect();
+    let mut classified: BTreeSet<&str> = BTreeSet::new();
+    for (class, reason, names) in DEBT_CLASSIFICATION {
+        assert!(
+            matches!(
+                *class,
+                "pre_session_structural"
+                    | "public_metadata"
+                    | "own_session"
+                    | "session_only_read"
+                    | "unjustified_residual"
+            ),
+            "unknown debt class {class}: a new class is a census decision, not a label"
+        );
+        assert!(
+            reason.len() > 40,
+            "class {class} carries no real justification"
+        );
+        assert!(!names.is_empty(), "class {class} is empty");
+        for name in *names {
+            assert!(
+                classified.insert(name),
+                "{name} is classified twice: one door, one verdict"
+            );
+        }
+    }
+    assert_eq!(
+        classified,
+        ledger,
+        "the Wave5 classification and the debt ledger disagree: unclassified          debt {:?}, classified-but-not-debt {:?}. Classify the new row from          its body, or delete the stale classification with the row it paid.",
+        ledger.difference(&classified).collect::<Vec<_>>(),
+        classified.difference(&ledger).collect::<Vec<_>>(),
+    );
+}
 
 /// Leg 1 — the floor. A glob that stopped matching must not pass by finding nothing.
 ///

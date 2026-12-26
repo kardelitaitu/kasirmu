@@ -744,3 +744,66 @@ async fn offline_queue_status_summary_scoped_rejects_an_unknown_session() {
             .is_err()
     );
 }
+
+// Wave5 IPC census: a session alone must not open this door.
+fn wave5_lite_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+    let conn = kasirmu_core::migrations::fresh_db();
+    {
+        let store = kasirmu_core::db::Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-lite', 'lite', 'hash', 'Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        ).unwrap();
+    }
+    let dir = kasirmu_test_support::tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = platform_core::StoreDatabaseManager::new(
+        dir.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    state.session_store.write().unwrap().insert(
+        "lite-token".into(),
+        kasirmu_core::session::SessionContext::new(
+            "user-lite".into(),
+            "role-lite".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    (app, dir)
+}
+
+#[tokio::test]
+async fn wave5_offline_enqueue_and_list_deny_session_without_sync_manage() {
+    use tauri::Manager as _;
+    let (app, _dir) = wave5_lite_app();
+    assert!(matches!(
+        enqueue_offline_scoped(
+            "lite-token".into(),
+            EnqueueOfflineArgs {
+                action: "complete_sale".into(),
+                payload: "{}".into(),
+                tenant_id: Some("other-store".into()),
+                priority: None,
+            },
+            app.state()
+        )
+        .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_pending_offline_scoped("lite-token".into(), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+}

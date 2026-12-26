@@ -51,7 +51,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "subscription::get_subscription_capabilities",
         "no_session_resolution",
     ),
-    ("categories::list_categories", "no_session_resolution"),
     ("currencies::currency_info", "no_session_resolution"),
     (
         "currencies::list_currencies_scoped",
@@ -89,7 +88,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "settings::set_user_preferences_scoped",
         "resolves_session_names_no_permission",
     ),
-    ("settings::get_setting", "no_session_resolution"),
     ("settings::gateway_status", "no_session_resolution"),
     ("setup::get_enabled_features", "no_session_resolution"),
     ("setup::get_preset_features", "no_session_resolution"),
@@ -120,7 +118,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "no_session_resolution",
     ),
     ("desktop_link::poll_device_pairing", "no_session_resolution"),
-    ("browser::open_product_images", "no_session_resolution"),
     ("workspaces::list_workspaces", "no_session_resolution"),
     (
         "workspaces::list_workspace_screens",
@@ -128,31 +125,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ),
     ("workspaces::resolve_boot_store", "no_session_resolution"),
     ("sync::test_sync_connection", "no_session_resolution"),
-    (
-        "refunds::process_refund_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    ("scale::read_scale_weight", "no_session_resolution"),
-    (
-        "branding::get_brand_settings_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "branding::set_brand_logo_path_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "branding::set_brand_primary_colour_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "branding::set_brand_store_name_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "categories::list_categories_scoped",
-        "resolves_session_names_no_permission",
-    ),
     (
         "hardware::print_edc_settlement_slip_scoped",
         "resolves_session_names_no_permission",
@@ -180,43 +152,11 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("license::get_license_status", "no_session_resolution"),
     ("license::check_license_status", "no_session_resolution"),
     (
-        "offline::enqueue_offline_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "offline::list_pending_offline_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "offline::pending_offline_count_scoped",
         "resolves_session_names_no_permission",
     ),
     (
         "offline::offline_queue_status_summary_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "products::get_product_track_serial_batch_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "products::get_product_track_serial_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "products::list_products_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "products::list_warehouse_products_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "products::lookup_by_barcode_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "products::lookup_product_by_sku_scoped",
         "resolves_session_names_no_permission",
     ),
     (
@@ -287,7 +227,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 23-09-26: 342, with the floor raised to it in the same pass that absorbed the
 /// three `desktop_link` email sign-in commands — 92 debt rows, up from 89. The floor, this
 /// total and `DEBT_CEILING` all move together; the generator writes only this number.
-pub const REGISTERED_TOTAL: usize = 432;
+pub const REGISTERED_TOTAL: usize = 429;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
 ///
@@ -402,7 +342,21 @@ pub const REGISTERED_TOTAL: usize = 432;
 /// kept their rows, which is the point of the fix. No permission was
 /// removed; the rise in class 2 below records existing doors, it does
 /// not approve new ones.
-pub const DEBT_CEILING: usize = 91;
+/// Lowered 91 -> 73 by the Wave5 IPC census (2026-12-26, tablet lane):
+/// fourteen unjustified doors gated in the mobile wrappers (branding scoped
+/// read/writes on SETTINGS_READ/EDIT, categories/products reads on
+/// PRODUCTS_READ with warehouse on INVENTORY_ADJUST, offline enqueue and
+/// list-pending on SYNC_MANAGE, browser product images on PRODUCTS_READ
+/// with a session token added to the wire), three unscoped twins deleted
+/// (`categories::list_categories`, `scale::read_scale_weight`,
+/// `settings::get_setting`), and one
+/// predicate false positive paid by teaching the sweep to follow same-file
+/// helpers (`refunds::process_refund_scoped` always gated on SALES_REFUND).
+/// The remaining 73 are classified in `DEBT_CLASSIFICATION`
+/// (registration_gate_tests.rs): 25 pre-session structural, 13 public
+/// metadata, 12 own-session, 22 session-only reads, 1 unjustified
+/// residual in bridge-settings ownership (`settings::get_hardware_settings`).
+pub const DEBT_CEILING: usize = 73;
 
 /// Lowered from 89 by T11: `settings::set_hardware_settings` shed its row by deletion,
 /// not by gating. Its only argument beyond the DTO was a renderer-supplied `user_id` --
@@ -441,7 +395,10 @@ pub const DEBT_CEILING: usize = 91;
 /// does not recompute, so it moves by hand in the same pass as the ceiling: `48 + 44 = 92`.
 /// 48 -> 50 with `health::get_storage_health` and `health::record_crash_report` (50 + 44 = 94).
 /// 50 -> 51 with `health::notify_memory_pressure` (51 + 44 = 95).
-pub const NO_SESSION_RESOLUTION: usize = 43;
+/// 43 -> 39 with Wave5: `categories::list_categories`,
+/// `scale::read_scale_weight` and `settings::get_setting` deleted,
+/// `browser::open_product_images` gated.
+pub const NO_SESSION_RESOLUTION: usize = 39;
 
 /// Authenticate-then-assume: a session is resolved and no permission asked.
 /// 45 + 44 = 89 = `DEBT_CEILING`, as the class counts must sum to the ledger.
@@ -469,7 +426,10 @@ pub const NO_SESSION_RESOLUTION: usize = 43;
 /// resolved, no permission named -- the bridge door is ungated-ok, a
 /// read of the caller's own cart). Class 1 measured 43 and the pins
 /// ratchet to the measured counts: 43 + 48 = 91 = DEBT_CEILING.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 48;
+/// 48 -> 34 with Wave5: thirteen session-only doors gated (branding x4,
+/// categories x1, products x6, offline x2) and the refund false positive
+/// reclassified as gated. Partition: 39 + 34 = 73 = DEBT_CEILING.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 34;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

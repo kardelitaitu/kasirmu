@@ -21,20 +21,6 @@ use crate::state::AppState;
 
 pub use kasirmu_bridge::scale::ScaleDeviceInfo;
 
-/// Read the current weight from the registered weight scale.
-///
-/// Uses the default scale registered under the "default" key.
-/// Returns `None` if no scale is registered.
-#[command]
-#[specta::specta]
-pub async fn read_scale_weight(
-    state: State<'_, AppState>,
-) -> Result<Option<WeightReading>, AppError> {
-    kasirmu_bridge::scale::read_scale_weight(&state.bridge_ctx())
-        .await
-        .map_err(Into::into)
-}
-
 /// Session-scoped variant of `read_scale_weight`.
 #[command]
 #[specta::specta]

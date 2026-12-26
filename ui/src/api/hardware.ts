@@ -159,8 +159,6 @@ export type DisplayShowArgs = GeneratedDisplayShowArgs;
 /** A weight reading from a connected scale (generated). */
 export type WeightReading = GeneratedWeightReading;
 
-/** Read the current weight from the registered scale, or null if none is registered. Tablet-only door. */
-export const readScaleWeight = (): Promise<WeightReading | null> => commands.readScaleWeight();
 
 // ── Device Discovery ──────────────────────────────────────────────────
 

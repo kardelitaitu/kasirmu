@@ -190,6 +190,8 @@ pub async fn enqueue_offline_scoped(
         .map(SyncPriority::from_str_lenient)
         .unwrap_or(SyncPriority::Normal);
 
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()
@@ -223,6 +225,8 @@ pub async fn list_pending_offline_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<OfflineQueueItemDto>, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()

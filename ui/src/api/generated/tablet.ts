@@ -667,11 +667,6 @@ export const commands = {
 	 *  Uses `session.user_id` for the preference write.
 	 */
 	setUserPreferencesScoped: (sessionToken: string, prefs: UserPrefEntry[]) => __TAURI_INVOKE<null>("set_user_preferences_scoped", { sessionToken, prefs }),
-	/**
-	 *  Read a single setting value by key. Returns `None` when the key
-	 *  does not exist; secret keys are refused by the shared deny list.
-	 */
-	getSetting: (key: string) => __TAURI_INVOKE<string | null>("get_setting", { key }),
 	/**  Scoped variant of `get_setting` (ADR #7). */
 	getSettingScoped: (sessionToken: string, key: string) => __TAURI_INVOKE<string | null>("get_setting_scoped", { sessionToken, key }),
 	/**
@@ -1065,14 +1060,7 @@ export const commands = {
 	 *  ADR #38 D2/D3: the query is `name` plus `brand` (when the product
 	 *  has one), percent-encoded server-side. The URL is https-only.
 	 */
-	openProductImages: (sku: string) => __TAURI_INVOKE<null>("open_product_images", { sku }),
-	/**
-	 *  Read the current weight from the registered weight scale.
-	 * 
-	 *  Uses the default scale registered under the "default" key.
-	 *  Returns `None` if no scale is registered.
-	 */
-	readScaleWeight: () => __TAURI_INVOKE<WeightReading | null>("read_scale_weight"),
+	openProductImages: (sessionToken: string, sku: string) => __TAURI_INVOKE<null>("open_product_images", { sessionToken, sku }),
 	/**  Session-scoped variant of `read_scale_weight`. */
 	readScaleWeightScoped: (sessionToken: string) => __TAURI_INVOKE<WeightReading | null>("read_scale_weight_scoped", { sessionToken }),
 	/**  List all registered weight scales resolved from a session token. ADR #7. */
