@@ -42,7 +42,9 @@ kafe, dan restoran.*
 - **Bilingual.** English and Bahasa Indonesia throughout the app and docs.
 - **Your data, protected.** Encrypted export packages (Argon2id +
   AES-256-GCM), full database backup, platform keychain storage for tokens,
-  and card numbers masked at the edge — never stored in plaintext.
+  and payment card numbers are never stored or displayed — card
+  payments run through the terminal/gateway, so no PAN reaches the
+  database (the `mask_pan` helper exists but has no production caller).
 
 
 ## Platforms

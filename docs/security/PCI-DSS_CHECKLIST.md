@@ -121,7 +121,7 @@ kasir.mu processes, transmits, and stores cardholder data when processing credit
 |-------------|--------|-------|
 | 12.1.1 Information security policy | ✅ Implemented | See `AGENTS.md` (security rules), `docs/records/sqlite-pg-roles.md` (data-handling rules), this checklist and `docs/security/INCIDENT_RESPONSE.md`. `docs/guides/product/WHITEPAPER.md` states no security policy (verified 2026-10-19). |
 | 12.3.1 Usage policies for critical technologies | ✅ Implemented | `AGENTS.md` coding standards |
-| 12.5.1 Incident response plan | ✅ Implemented | P12-2: Full incident response plan at `docs/security/INCIDENT_RESPONSE.md` — P1-P4 severity matrix, containment procedures, evidence preservation, escalation matrix, post-mortem template. |
+| 12.5.1 Incident response plan | ⚠️ Documented, partially unimplemented | Plan at `docs/security/INCIDENT_RESPONSE.md` — P1-P4 severity matrix, containment, evidence preservation, escalation, post-mortem template. Missing before it can be relied on: `EMERGENCY_CONTACTS.md`, `COMMS_TEMPLATES.md`, `INCIDENT_RESPONSE_QUICKREF.md`, and the `docs/incidents/` archive directory (all flagged ⚠️ Pending in the plan itself). |
 | 12.8.1 Manage service providers with access to CDE | N/A | No third-party service providers |
 
 ---

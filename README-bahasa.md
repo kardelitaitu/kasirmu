@@ -39,8 +39,9 @@ Aplikasi kasir (point-of-sale) offline-first untuk toko retail, kafe, dan restor
   dokumentasi.
 - **Data Anda terlindungi.** Paket ekspor terenkripsi (Argon2id +
   AES-256-GCM), cadangan database penuh, token tersimpan di keychain
-  sistem operasi, dan nomor kartu disamarkan sejak awal — tidak pernah
-  disimpan sebagai teks biasa.
+  sistem operasi, dan nomor kartu pembayaran tidak pernah disimpan
+  atau ditampilkan — pembayaran kartu berjalan lewat terminal/gateway,
+  jadi tidak ada PAN yang masuk ke database.
 
 
 ## Platform

@@ -18,7 +18,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 | Phase | Milestone Name | Target Date | Status | Strategic Focus |
 |:---:|---|---|:---:|---|
 | **1** | Foundation & MVP | Month 1–2 (2025-05) | **Completed on 15-05-2025** | Working POS terminal: scan, sell, receipt, Setup Wizard |
-| **2** | Hardening & Security | Month 3–4 (2025-08) | **Completed on 12-08-2025** | Encrypted snapshots, PCI-DSS PAN masking, keychains, packaging |
+| **2** | Hardening & Security | Month 3–4 (2025-08) | **Phase completed 12-08-2025; hardening ongoing** | Keychains, packaging; PAN never stored (masking helper uncalled). Dependency/container/secret scanning became blocking 2026-12-26 (`d58d1d0ac`) with a dated allowlist; MFA and centralised log retention remain planned, so security work is not "done" |
 | **3** | Transactions & Staff | Month 5–6 (2025-11) | **Completed on 15-11-2025** | Full transaction lifecycle, refunds, shifts, RBAC, tax engine |
 | **4** | Scaling & Multi-Store | Month 7–8 (2026-02) | **Completed on 10-02-2026** | Multi-store topology, cloud outbox sync, Stripe & QRIS payments |
 | **5** | Intelligence & Reports | Month 9–10 (2026-05) | **Completed on 15-05-2026** | Sales reporting, COGS/profit, bilingual en/id, email delivery |

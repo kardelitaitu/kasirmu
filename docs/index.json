@@ -2254,7 +2254,7 @@
    "path": "docs/decisions/2026-10-22-adr66-centralized-topology-authoring-authority-model.md",
    "class": "claims",
    "title": "ADR-66: Centralized Topology Authoring",
-   "lines": 198,
+   "lines": 199,
    "headings": [
     "ADR-66: Centralized Topology Authoring",
     "1. Context",
@@ -2269,7 +2269,7 @@
     "4. Implementation Phasing",
     "5. Implementation reality at 2026-12-08 — and the one place the code does not do what D4 says"
    ],
-   "keywords": "against amplop api audit base bridge cabang cloud crates current dashboard document envelope every hmac holds how kasirmu local lokasi names outlet payload phase physical plan private profile public revision secret server signature src tenant toko v1 v2 verify web",
+   "keywords": "against amplop api audit base bridge cabang carries cloud crates current dashboard document envelope every hmac holds how kasirmu local lokasi names non outlet phase pin plan private public revision secret server signature src tenant toko v1 v2 verify web",
    "audited": "2026-12-08"
   },
   {
@@ -3410,7 +3410,7 @@
    "path": "docs/guides/product/WHITEPAPER.md",
    "class": "claims",
    "title": "Whitepaper: kasir.mu Software Framework",
-   "lines": 144,
+   "lines": 149,
    "headings": [
     "Whitepaper: kasir.mu Software Framework",
     "Introduction",
