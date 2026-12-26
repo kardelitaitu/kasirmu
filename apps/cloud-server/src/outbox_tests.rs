@@ -574,3 +574,225 @@ async fn a_dead_letter_is_observable_in_logs_and_metrics() {
         "the standing backlog gauge must report the dead letter"
     );
 }
+
+// ── State-machine pins: ordering, batch, terminal rows, errors ─────
+
+/// Higher priority drains first; equal priority is FIFO by due time.
+/// Ordering is the only fairness guarantee a shared outbox has: a
+/// priority inversion would let bulk mail starve payment webhooks.
+#[tokio::test]
+async fn drain_orders_by_priority_then_due_time() {
+    let conn = shared_conn();
+    {
+        let db = conn.lock().await;
+        enqueue_sqlite(&db, "low", "{}", 5, 0).unwrap();
+        enqueue_sqlite(&db, "high", "{}", 5, 10).unwrap();
+        enqueue_sqlite(&db, "mid", "{}", 5, 5).unwrap();
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap = seen.clone();
+    let deliver = move |_c: SharedSqliteConn, topic: &str, _p: &str| {
+        let topic = topic.to_string();
+        let cap = cap.clone();
+        Box::pin(async move {
+            cap.lock().unwrap().push(topic);
+            Ok(())
+        }) as DeliverFuture
+    };
+    assert_eq!(drain_sqlite(&conn, &deliver).await.unwrap(), 3);
+    assert_eq!(*seen.lock().unwrap(), vec!["high", "mid", "low"]);
+}
+
+/// One cycle claims at most DRAIN_BATCH_SIZE rows; the rest stay
+/// pending for the next cycle instead of being claimed-and-held.
+#[tokio::test]
+async fn drain_claims_at_most_one_batch() {
+    let conn = shared_conn();
+    {
+        let db = conn.lock().await;
+        for _ in 0..(DRAIN_BATCH_SIZE + 3) {
+            enqueue_sqlite(&db, "t", "{}", 5, 0).unwrap();
+        }
+    }
+    let deliver =
+        |_c: SharedSqliteConn, _t: &str, _p: &str| Box::pin(async move { Ok(()) }) as DeliverFuture;
+    assert_eq!(
+        drain_sqlite(&conn, &deliver).await.unwrap(),
+        DRAIN_BATCH_SIZE as usize
+    );
+    let db = conn.lock().await;
+    let pending: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM outbox WHERE status = 'pending'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 3, "overflow rows must remain pending, unclaimed");
+}
+
+/// Terminal rows are never re-delivered: a delivered row and a
+/// dead-letter row are both invisible to later cycles even when due.
+#[tokio::test]
+async fn terminal_rows_are_never_redelivered() {
+    let conn = shared_conn();
+    let (done, dead) = {
+        let db = conn.lock().await;
+        let done = enqueue_sqlite(&db, "t", "{}", 5, 0).unwrap();
+        let dead = enqueue_sqlite(&db, "t", "{}", 1, 0).unwrap();
+        db.execute(
+            "UPDATE outbox SET status = 'delivered', attempts = 1 WHERE id = ?1",
+            params![done],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE outbox SET status = 'dead_letter', attempts = 1 WHERE id = ?1",
+            params![dead],
+        )
+        .unwrap();
+        (done, dead)
+    };
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let deliver = move |_c: SharedSqliteConn, _t: &str, _p: &str| {
+        let seen = seen.clone();
+        Box::pin(async move {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }) as DeliverFuture
+    };
+    assert_eq!(drain_sqlite(&conn, &deliver).await.unwrap(), 0);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let db = conn.lock().await;
+    assert_eq!(get_entry(&db, &done).status, "delivered");
+    assert_eq!(get_entry(&db, &dead).status, "dead_letter");
+}
+
+/// A success after earlier failures clears last_error and counts the
+/// successful attempt; a stale error on a delivered row would read
+/// as a live problem to anyone inspecting the table.
+#[tokio::test]
+async fn success_after_failure_clears_last_error() {
+    let conn = shared_conn();
+    let id = {
+        let db = conn.lock().await;
+        let id = enqueue_sqlite(&db, "t", "{}", 5, 0).unwrap();
+        db.execute(
+            "UPDATE outbox SET attempts = 2, last_error = 'smtp down' WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+        id
+    };
+    let deliver =
+        |_c: SharedSqliteConn, _t: &str, _p: &str| Box::pin(async move { Ok(()) }) as DeliverFuture;
+    assert_eq!(drain_sqlite(&conn, &deliver).await.unwrap(), 1);
+    let db = conn.lock().await;
+    let entry = get_entry(&db, &id);
+    assert_eq!(entry.status, "delivered");
+    assert_eq!(entry.attempts, 3);
+    assert!(entry.last_error.is_none(), "stale error must be cleared");
+}
+
+/// max_attempts already spent (attempts >= max before the cycle):
+/// one more failure dead-letters immediately rather than scheduling
+/// a retry the budget does not allow.
+#[tokio::test]
+async fn failure_with_budget_already_spent_dead_letters() {
+    let conn = shared_conn();
+    let id = {
+        let db = conn.lock().await;
+        let id = enqueue_sqlite(&db, "t", "{}", 2, 0).unwrap();
+        db.execute("UPDATE outbox SET attempts = 7 WHERE id = ?1", params![id])
+            .unwrap();
+        id
+    };
+    let deliver = |_c: SharedSqliteConn, _t: &str, _p: &str| {
+        Box::pin(async move { Err("boom".into()) }) as DeliverFuture
+    };
+    assert_eq!(drain_sqlite(&conn, &deliver).await.unwrap(), 1);
+    let db = conn.lock().await;
+    let entry = get_entry(&db, &id);
+    assert_eq!(entry.status, "dead_letter");
+    assert_eq!(entry.attempts, 8);
+}
+
+/// Enqueue against a broken schema is an attributed error, never a
+/// silent Ok: the caller writes in the source transaction and must
+/// learn the delivery task was not recorded.
+#[test]
+fn enqueue_on_broken_schema_errors() {
+    let db = fresh_db();
+    db.execute("DROP TABLE outbox", []).unwrap();
+    let err = enqueue_sqlite(&db, "t", "{}", 5, 0).unwrap_err();
+    assert!(
+        err.starts_with("outbox enqueue failed:"),
+        "error must be attributed: {err}"
+    );
+}
+
+/// Drain against a broken schema errors instead of reporting an
+/// empty, healthy cycle.
+#[tokio::test]
+async fn drain_on_broken_schema_errors() {
+    let conn = shared_conn();
+    {
+        let db = conn.lock().await;
+        db.execute("DROP TABLE outbox", []).unwrap();
+    }
+    let deliver =
+        |_c: SharedSqliteConn, _t: &str, _p: &str| Box::pin(async move { Ok(()) }) as DeliverFuture;
+    let err = drain_sqlite(&conn, &deliver).await.unwrap_err();
+    assert!(
+        err.starts_with("outbox drain"),
+        "error must be attributed to the drain: {err}"
+    );
+}
+
+/// Two drains racing the same due row deliver it exactly once: the
+/// claim is a compare-and-set, so the loser sees no pending row.
+#[tokio::test]
+async fn concurrent_drains_deliver_a_row_once() {
+    let conn = shared_conn();
+    {
+        let db = conn.lock().await;
+        enqueue_sqlite(&db, "t", "{}", 5, 0).unwrap();
+    }
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mk = |calls: std::sync::Arc<std::sync::atomic::AtomicUsize>| {
+        move |_c: SharedSqliteConn, _t: &str, _p: &str| {
+            let calls = calls.clone();
+            Box::pin(async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok(())
+            }) as DeliverFuture
+        }
+    };
+    let d1 = mk(calls.clone());
+    let d2 = mk(calls.clone());
+    let (r1, r2) = tokio::join!(drain_sqlite(&conn, &d1), drain_sqlite(&conn, &d2));
+    assert_eq!(r1.unwrap() + r2.unwrap(), 1, "exactly one drain claims it");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A corrupt/huge attempt count must saturate at the backoff cap,
+/// not overflow-panic the drainer. attempts is a plain INTEGER a
+/// bad writer (or a future migration) can inflate; the deadline
+/// arithmetic must be total over its input domain.
+#[test]
+fn backoff_deadline_saturates_for_huge_attempts() {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+    let now = chrono::Utc::now();
+    for attempt in [31u64, 63, 64, 100, u64::MAX] {
+        let deadline = parse(&backoff_deadline(attempt));
+        assert!(
+            deadline <= now + chrono::Duration::hours(1),
+            "attempt {attempt} must cap at 1h, got {deadline}"
+        );
+        assert!(
+            deadline >= now + chrono::Duration::minutes(59),
+            "attempt {attempt} must still delay, got {deadline}"
+        );
+    }
+}

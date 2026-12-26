@@ -310,3 +310,167 @@ fn the_terminal_status_set_is_defined_once_in_effect() {
         );
     }
 }
+
+// ── State pins: replay matrix, terminal transitions, error doors ──
+
+/// Each replay field is load-bearing on its own: a collision in
+/// ANY ONE of tenant/sale/amount/currency refuses, not only when
+/// several differ at once. A field dropped from the comparison
+/// would silently re-point a settlement.
+#[tokio::test]
+async fn single_field_collisions_each_refuse() {
+    for (tenant, sale, amount, currency) in [
+        ("tenant-B", "sale-1", 1000, "IDR"),
+        ("tenant-A", "sale-2", 1000, "IDR"),
+        ("tenant-A", "sale-1", 1001, "IDR"),
+        ("tenant-A", "sale-1", 1000, "USD"),
+    ] {
+        let l = ledger();
+        l.record_issue("QRIS-one", "tenant-A", "sale-1", 1000, "IDR")
+            .await
+            .unwrap();
+        let err = l
+            .record_issue("QRIS-one", tenant, sale, amount, currency)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("collision"),
+            "({tenant},{sale},{amount},{currency}) must collide: {err}"
+        );
+        let e = l.lookup("QRIS-one").await.unwrap().unwrap();
+        assert_eq!(e.tenant_id, "tenant-A");
+        assert_eq!(e.amount_minor, 1000);
+        assert_eq!(e.currency, "IDR");
+    }
+}
+
+/// A replay arriving AFTER settlement (the retry that timed out
+/// twice) must not reset the row to `issued`: the money already
+/// arrived and the status is the already-processed gate.
+#[tokio::test]
+async fn replay_after_settlement_keeps_terminal_status() {
+    let l = ledger();
+    l.record_issue("QRIS-late", "tenant-A", "sale-1", 1000, "IDR")
+        .await
+        .unwrap();
+    l.mark_status("QRIS-late", "tenant-A", "settlement")
+        .await
+        .unwrap();
+    l.record_issue("QRIS-late", "tenant-A", "sale-1", 1000, "IDR")
+        .await
+        .expect("identical replay still succeeds");
+    assert_eq!(
+        l.lookup("QRIS-late").await.unwrap().unwrap().status,
+        "settlement",
+        "a replay must never resurrect a settled row to issued"
+    );
+}
+
+/// `capture` is terminal too, and terminal-vs-terminal does not
+/// move: the first terminal verdict stands.
+#[tokio::test]
+async fn capture_is_terminal_against_later_settlement() {
+    let l = ledger();
+    l.record_issue("QRIS-cap", "tenant-A", "sale-1", 1000, "IDR")
+        .await
+        .unwrap();
+    l.mark_status("QRIS-cap", "tenant-A", "capture")
+        .await
+        .unwrap();
+    l.mark_status("QRIS-cap", "tenant-A", "settlement")
+        .await
+        .unwrap();
+    l.mark_status("QRIS-cap", "tenant-A", "pending")
+        .await
+        .unwrap();
+    assert_eq!(
+        l.lookup("QRIS-cap").await.unwrap().unwrap().status,
+        "capture"
+    );
+}
+
+/// Non-terminal transitions are free in both directions (pending
+/// after expire is a redelivery order Midtrans really sends), and
+/// the last one wins until a terminal status lands.
+#[tokio::test]
+async fn non_terminal_statuses_move_freely_until_terminal() {
+    let l = ledger();
+    l.record_issue("QRIS-move", "tenant-A", "sale-1", 1000, "IDR")
+        .await
+        .unwrap();
+    for status in ["pending", "expire", "pending", "deny"] {
+        l.mark_status("QRIS-move", "tenant-A", status)
+            .await
+            .unwrap();
+        assert_eq!(l.lookup("QRIS-move").await.unwrap().unwrap().status, status);
+    }
+}
+
+/// mark_status on an order this server never issued is a no-op
+/// success that creates nothing: the webhook gates on lookup
+/// first, and a stray mark must not fabricate a ledger row.
+#[tokio::test]
+async fn mark_status_unknown_order_creates_nothing() {
+    let l = ledger();
+    l.mark_status("QRIS-ghost", "tenant-A", "settlement")
+        .await
+        .unwrap();
+    assert!(l.lookup("QRIS-ghost").await.unwrap().is_none());
+}
+
+/// Write doors on a broken schema error with attribution, like
+/// the lookup door: record_issue and mark_status must not report
+/// success for writes that never landed.
+#[tokio::test]
+async fn write_doors_on_broken_schema_error() {
+    let l = ledger();
+    {
+        let conn = l.db.lock().await;
+        conn.execute("DROP TABLE midtrans_transactions", [])
+            .unwrap();
+    }
+    let err = l
+        .record_issue("QRIS-x", "tenant-A", "sale-1", 1000, "IDR")
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("ledger insert:"), "attributed: {err}");
+    let err = l
+        .mark_status("QRIS-x", "tenant-A", "pending")
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("ledger mark:"), "attributed: {err}");
+}
+
+/// check_replay's vanished-row arm: a row that disappears between
+/// the insert conflict and the replay read is a collision, never
+/// a success for a write that is not there.
+#[test]
+fn check_replay_vanished_row_is_a_collision() {
+    let err = check_replay(None, "QRIS-gone", "tenant-A", "sale-1", 1000, "IDR").unwrap_err();
+    assert!(err.contains("disappeared"), "named: {err}");
+    assert!(
+        check_replay(
+            Some(("tenant-A".into(), "sale-1".into(), 1000, "IDR".into())),
+            "QRIS-ok",
+            "tenant-A",
+            "sale-1",
+            1000,
+            "IDR",
+        )
+        .is_ok()
+    );
+}
+
+/// Lookup returns every recorded field verbatim, including the
+/// order_id and currency the roundtrip test does not assert.
+#[tokio::test]
+async fn lookup_returns_all_fields_verbatim() {
+    let l = ledger();
+    l.record_issue("QRIS-full", "tenant-A", "sale-9", 42, "IDR")
+        .await
+        .unwrap();
+    let e = l.lookup("QRIS-full").await.unwrap().unwrap();
+    assert_eq!(e.order_id, "QRIS-full");
+    assert_eq!(e.currency, "IDR");
+    assert_eq!(e.amount_minor, 42);
+}

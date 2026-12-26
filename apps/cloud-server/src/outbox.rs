@@ -562,7 +562,13 @@ fn now_rfc3339() -> String {
 /// condition is logged, so the entry is delayed rather than hammered and an
 /// operator can see why — the fail-closed direction for a retry deadline.
 pub fn backoff_deadline(attempt: u64) -> String {
-    let secs = (BACKOFF_BASE_SECS * 2u64.pow(attempt as u32)).min(BACKOFF_CAP_SECS);
+    // Saturating: attempts is a plain INTEGER a bad writer can inflate, and
+    // the wrapping form turned attempt >= 63 into a deadline in the PAST
+    // (overflow checks are off in the dev profile), re-arming the tight
+    // retry loop the pre-epoch guard below exists to prevent.
+    let secs = BACKOFF_BASE_SECS
+        .saturating_mul(2u64.saturating_pow(attempt.min(u32::MAX as u64) as u32))
+        .min(BACKOFF_CAP_SECS);
     match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
         Ok(now) => format_deadline(now, secs),
         Err(e) => {
