@@ -1852,3 +1852,736 @@ fn a_replay_after_the_sale_closed_returns_the_original_redemption() {
     );
     assert_eq!(redeem_rows(&conn, "sale-rep-1"), 1);
 }
+
+// ── Wave-2 money-cluster refusals: state, currency, overflow, rollback ──
+
+fn issue_card(conn: &Connection, card_number: &str, amount_minor: i64, issued_to: Option<&str>) {
+    let staff: i64 = conn
+        .query_row("SELECT COUNT(*) FROM users WHERE id = 'staff-1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    if staff == 0 {
+        seed_user(conn, "staff-1");
+    }
+    store(conn)
+        .issue_gift_card(IssueGiftCardInput {
+            card_number: card_number.into(),
+            initial_amount_minor: amount_minor,
+            currency: "IDR".into(),
+            issued_to: issued_to.map(str::to_owned),
+            created_by: "staff-1".into(),
+            expiry_date: None,
+        })
+        .unwrap();
+}
+
+#[test]
+fn list_gift_cards_issued_to_filter_escapes_like_wildcards() {
+    let conn = fresh();
+    issue_card(&conn, "GC-LIKE-1", 5_000, Some("A_%"));
+    issue_card(&conn, "GC-LIKE-2", 5_000, Some("AXYZ"));
+    let cards = store(&conn)
+        .list_gift_cards(GiftCardFilter {
+            search: None,
+            status: None,
+            issued_to: Some("A_%".into()),
+            min_balance: None,
+        })
+        .unwrap();
+    assert_eq!(
+        cards.len(),
+        1,
+        "wildcards in the filter must match literally"
+    );
+    assert_eq!(cards[0].card.card_number, "GC-LIKE-1");
+}
+
+#[test]
+fn get_gift_card_detail_returns_none_for_unknown_card() {
+    let conn = fresh();
+    assert!(
+        store(&conn)
+            .get_gift_card_detail("GC-NOPE")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn redeem_with_explicit_store_id_matching_the_sale_stamp_succeeds() {
+    let conn = fresh();
+    seed_card(&conn, "GC-EXP-1");
+    seed_open_sale(&conn, "sale-exp-1", 10_000, "IDR");
+    conn.execute_batch(
+        "INSERT INTO locations (id, name, currency, is_primary)
+         VALUES ('store-other', 'Other', 'IDR', 0);
+         UPDATE sales SET store_id = 'store-other' WHERE id = 'sale-exp-1';",
+    )
+    .unwrap();
+    // The explicit store wins over the database's primary location.
+    let tx = conn.unchecked_transaction().unwrap();
+    let result = Store::redeem_gift_card_in_tx(
+        &tx,
+        "GC-EXP-1",
+        1_000,
+        "sale-exp-1",
+        None,
+        Some("store-other"),
+        "staff-1",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(result.card.current_balance_minor, 49_000);
+    assert_eq!(balance_of(&conn, "GC-EXP-1"), 49_000);
+}
+
+#[test]
+fn redeem_of_a_store_stamped_sale_without_a_primary_store_is_refused() {
+    let conn = fresh();
+    seed_card(&conn, "GC-NOPRIM-1");
+    seed_open_sale(&conn, "sale-noprim-1", 10_000, "IDR");
+    conn.execute_batch(
+        "INSERT INTO locations (id, name, currency, is_primary)
+         VALUES ('store-other', 'Other', 'IDR', 0);
+         UPDATE sales SET store_id = 'store-other' WHERE id = 'sale-noprim-1';
+         UPDATE locations SET is_primary = 0 WHERE is_primary = 1;",
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-NOPRIM-1", 1_000, "sale-noprim-1").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "store_id",
+                ..
+            }
+        ),
+        "expected Validation[store_id], got {err:?}"
+    );
+    assert_eq!(balance_of(&conn, "GC-NOPRIM-1"), 50_000);
+    assert_eq!(redeem_rows(&conn, "sale-noprim-1"), 0);
+}
+
+#[test]
+fn redeem_refuses_when_the_sale_currency_differs_from_the_card() {
+    let conn = fresh();
+    seed_card(&conn, "GC-CUR-1"); // IDR card
+    seed_open_sale(&conn, "sale-cur-1", 10_000, "USD");
+    let err = redeem_in_tx(&conn, "GC-CUR-1", 1_000, "sale-cur-1").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::CurrencyMismatch(ref card, ref sale) if card == "IDR" && sale == "USD"
+        ),
+        "expected CurrencyMismatch(IDR, USD), got {err:?}"
+    );
+    assert_eq!(balance_of(&conn, "GC-CUR-1"), 50_000);
+    assert_eq!(redeem_rows(&conn, "sale-cur-1"), 0);
+}
+
+#[test]
+fn redeem_refuses_when_the_sale_line_parts_overflow() {
+    let conn = fresh();
+    seed_card(&conn, "GC-OVF-1");
+    seed_open_sale(&conn, "sale-ovf-1", 10_000, "IDR");
+    conn.execute(
+        "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, tax_minor, currency, line_position)
+         VALUES ('sl-ovf', 'sale-ovf-1', 'X', 1, ?1, ?1, 1, 'IDR', 1)",
+        params![i64::MAX],
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-OVF-1", 1_000, "sale-ovf-1").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::MoneyOverflow {
+                left,
+                right: 1,
+                ref currency
+            } if left == i64::MAX && currency == "IDR"
+        ),
+        "expected MoneyOverflow, got {err:?}"
+    );
+    assert_eq!(balance_of(&conn, "GC-OVF-1"), 50_000);
+}
+
+#[test]
+fn redeem_refuses_when_nothing_is_due_on_the_sale() {
+    let conn = fresh();
+    seed_card(&conn, "GC-DUE-1");
+    seed_open_sale(&conn, "sale-due-1", 10_000, "IDR");
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-due', 'sale-due-1', 'cash', 10000, 'IDR', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-DUE-1", 1_000, "sale-due-1").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "sale_id",
+                ..
+            }
+        ),
+        "expected Validation[sale_id], got {err:?}"
+    );
+    assert_eq!(balance_of(&conn, "GC-DUE-1"), 50_000);
+    assert_eq!(redeem_rows(&conn, "sale-due-1"), 0);
+}
+
+#[test]
+fn top_up_refuses_non_positive_amounts() {
+    let conn = fresh();
+    seed_card(&conn, "GC-TOP0-1");
+    for amount in [0, -500] {
+        let err = store(&conn)
+            .top_up_gift_card("GC-TOP0-1", amount, None)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "amount_minor",
+                    ..
+                }
+            ),
+            "amount {amount}: expected Validation[amount_minor], got {err:?}"
+        );
+    }
+    assert_eq!(balance_of(&conn, "GC-TOP0-1"), 50_000);
+}
+
+#[test]
+fn top_up_refuses_a_redeemed_card() {
+    let conn = fresh();
+    seed_card(&conn, "GC-TOPR-1");
+    conn.execute(
+        "UPDATE gift_cards SET status = 'redeemed', current_balance_minor = 0
+         WHERE card_number = 'GC-TOPR-1'",
+        [],
+    )
+    .unwrap();
+    let err = store(&conn)
+        .top_up_gift_card("GC-TOPR-1", 1_000, None)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "status",
+                ..
+            }
+        ),
+        "expected Validation[status], got {err:?}"
+    );
+    assert_eq!(balance_of(&conn, "GC-TOPR-1"), 0);
+}
+
+#[test]
+fn top_up_refuses_when_the_balance_would_overflow() {
+    let conn = fresh();
+    issue_card(&conn, "GC-TOPMAX-1", i64::MAX, None);
+    let err = store(&conn)
+        .top_up_gift_card("GC-TOPMAX-1", 1, None)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "current_balance_minor",
+                ..
+            }
+        ),
+        "expected Validation[current_balance_minor], got {err:?}"
+    );
+    assert_eq!(balance_of(&conn, "GC-TOPMAX-1"), i64::MAX);
+}
+
+#[test]
+fn unfreeze_unknown_card_is_not_found() {
+    let conn = fresh();
+    let err = store(&conn).unfreeze_gift_card("GC-NOPE").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::NotFound {
+                entity: "gift_card",
+                ..
+            }
+        ),
+        "expected NotFound gift_card, got {err:?}"
+    );
+}
+
+#[test]
+fn issue_duplicate_card_number_rolls_back() {
+    let conn = fresh();
+    issue_card(&conn, "GC-DUP-1", 5_000, None);
+    seed_user(&conn, "staff-2");
+    let err = store(&conn)
+        .issue_gift_card(IssueGiftCardInput {
+            card_number: "GC-DUP-1".into(),
+            initial_amount_minor: 7_000,
+            currency: "IDR".into(),
+            issued_to: None,
+            created_by: "staff-2".into(),
+            expiry_date: None,
+        })
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-DUP-1"), 5_000);
+    let txns: i64 = conn
+        .query_row("SELECT COUNT(*) FROM gift_card_transactions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(txns, 1, "only the original issue transaction may exist");
+}
+
+#[test]
+fn issue_ledger_write_failure_rolls_the_card_back() {
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_issue_txn BEFORE INSERT ON gift_card_transactions
+         WHEN NEW.txn_type = 'issue'
+         BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END;",
+    )
+    .unwrap();
+    let err = store(&conn)
+        .issue_gift_card(IssueGiftCardInput {
+            card_number: "GC-FAIL-1".into(),
+            initial_amount_minor: 5_000,
+            currency: "IDR".into(),
+            issued_to: None,
+            created_by: "staff-1".into(),
+            expiry_date: None,
+        })
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert!(
+        store(&conn).get_gift_card("GC-FAIL-1").unwrap().is_none(),
+        "the card row must roll back with its ledger row"
+    );
+}
+
+#[test]
+fn issue_card_vanishing_before_readback_is_not_found() {
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    // Simulate a concurrent deletion between commit and the read-back.
+    conn.execute_batch(
+        "CREATE TRIGGER vanish_issued_card AFTER INSERT ON gift_card_transactions
+         WHEN NEW.txn_type = 'issue'
+         BEGIN
+           DELETE FROM gift_card_transactions WHERE id = NEW.id;
+           DELETE FROM gift_cards WHERE id = NEW.gift_card_id;
+         END;",
+    )
+    .unwrap();
+    let err = store(&conn)
+        .issue_gift_card(IssueGiftCardInput {
+            card_number: "GC-VAN-1".into(),
+            initial_amount_minor: 5_000,
+            currency: "IDR".into(),
+            issued_to: None,
+            created_by: "staff-1".into(),
+            expiry_date: None,
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::NotFound {
+                entity: "gift_card",
+                ..
+            }
+        ),
+        "expected NotFound gift_card, got {err:?}"
+    );
+}
+
+#[test]
+fn get_gift_card_surfaces_a_corrupt_balance_as_db_error() {
+    let conn = fresh();
+    seed_card(&conn, "GC-COR-1");
+    conn.execute(
+        "UPDATE gift_cards SET current_balance_minor = x'deadbeef'
+         WHERE card_number = 'GC-COR-1'",
+        [],
+    )
+    .unwrap();
+    let err = store(&conn).get_gift_card("GC-COR-1").unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "a corrupt row is a Db error, not None, got {err:?}"
+    );
+}
+
+#[test]
+fn get_gift_card_surfaces_a_missing_table_as_db_error() {
+    let conn = fresh();
+    conn.execute_batch("DROP TABLE gift_cards").unwrap();
+    let err = store(&conn).get_gift_card("GC-X").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+}
+
+#[test]
+fn redeem_surfaces_a_corrupt_card_row_as_db_error() {
+    let conn = fresh();
+    seed_card(&conn, "GC-COR-2");
+    seed_open_sale(&conn, "sale-cor-2", 10_000, "IDR");
+    conn.execute(
+        "UPDATE gift_cards SET current_balance_minor = x'deadbeef'
+         WHERE card_number = 'GC-COR-2'",
+        [],
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-COR-2", 1_000, "sale-cor-2").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(redeem_rows(&conn, "sale-cor-2"), 0);
+}
+
+#[test]
+fn redeem_surfaces_a_corrupt_primary_store_as_db_error() {
+    let conn = fresh();
+    seed_card(&conn, "GC-COR-3");
+    seed_open_sale(&conn, "sale-cor-3", 10_000, "IDR");
+    conn.execute_batch(
+        "INSERT INTO locations (id, name, currency, is_primary)
+         VALUES ('store-other', 'Other', 'IDR', 0);
+         UPDATE sales SET store_id = 'store-other' WHERE id = 'sale-cor-3';
+         UPDATE locations SET is_primary = 0 WHERE is_primary = 1;
+         INSERT INTO locations (id, name, currency, is_primary)
+         VALUES (x'deadbeef', 'Corrupt', 'IDR', 1);",
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-COR-3", 1_000, "sale-cor-3").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-COR-3"), 50_000);
+}
+
+#[test]
+fn list_gift_cards_surfaces_a_missing_ledger_table_as_db_error() {
+    let conn = fresh();
+    seed_card(&conn, "GC-LIST-1");
+    conn.execute_batch("DROP TABLE gift_card_transactions")
+        .unwrap();
+    let err = store(&conn)
+        .list_gift_cards(GiftCardFilter {
+            search: None,
+            status: None,
+            issued_to: None,
+            min_balance: None,
+        })
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+}
+
+#[test]
+fn redeem_sale_touch_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-TCH-1");
+    seed_open_sale(&conn, "sale-tch-1", 10_000, "IDR");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_sale_touch BEFORE UPDATE ON sales
+         BEGIN SELECT RAISE(ABORT, 'sales unavailable'); END;",
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-TCH-1", 1_000, "sale-tch-1").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-TCH-1"), 50_000);
+    assert_eq!(redeem_rows(&conn, "sale-tch-1"), 0);
+}
+
+#[test]
+fn redeem_surfaces_a_corrupt_sale_total_as_db_error() {
+    let conn = fresh();
+    seed_card(&conn, "GC-COR-4");
+    seed_open_sale(&conn, "sale-cor-4", 10_000, "IDR");
+    conn.execute(
+        "UPDATE sales SET total_minor = x'deadbeef' WHERE id = 'sale-cor-4'",
+        [],
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-COR-4", 1_000, "sale-cor-4").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-COR-4"), 50_000);
+}
+
+#[test]
+fn redeem_surfaces_a_corrupt_sale_line_sum_as_db_error() {
+    let conn = fresh();
+    seed_card(&conn, "GC-COR-5");
+    seed_open_sale(&conn, "sale-cor-5", 10_000, "IDR");
+    conn.execute(
+        "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+         VALUES ('sl-cor', 'sale-cor-5', 'X', 1, 100, x'deadbeef', 'IDR', 1)",
+        [],
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-COR-5", 1_000, "sale-cor-5").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-COR-5"), 50_000);
+}
+
+#[test]
+fn redeem_surfaces_a_corrupt_tendered_sum_as_db_error() {
+    let conn = fresh();
+    seed_card(&conn, "GC-COR-6");
+    seed_open_sale(&conn, "sale-cor-6", 10_000, "IDR");
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-cor', 'sale-cor-6', 'cash', x'deadbeef', 'IDR', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-COR-6", 1_000, "sale-cor-6").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-COR-6"), 50_000);
+}
+
+#[test]
+fn redeem_debit_write_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-DEB-1");
+    seed_open_sale(&conn, "sale-deb-1", 10_000, "IDR");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_debit BEFORE UPDATE ON gift_cards
+         WHEN NEW.current_balance_minor < OLD.current_balance_minor
+         BEGIN SELECT RAISE(ABORT, 'cards unavailable'); END;",
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-DEB-1", 1_000, "sale-deb-1").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-DEB-1"), 50_000);
+    assert_eq!(redeem_rows(&conn, "sale-deb-1"), 0);
+}
+
+#[test]
+fn redeem_balance_readback_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-RB2-1");
+    seed_open_sale(&conn, "sale-rb2-1", 10_000, "IDR");
+    conn.execute_batch(
+        "CREATE TRIGGER corrupt_after_debit AFTER UPDATE ON gift_cards
+         WHEN NEW.current_balance_minor < OLD.current_balance_minor
+         BEGIN
+           UPDATE gift_cards SET current_balance_minor = x'deadbeef' WHERE id = NEW.id;
+         END;",
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-RB2-1", 1_000, "sale-rb2-1").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(
+        balance_of(&conn, "GC-RB2-1"),
+        50_000,
+        "the debit must roll back with the failed read-back"
+    );
+    assert_eq!(redeem_rows(&conn, "sale-rb2-1"), 0);
+}
+
+#[test]
+fn redeem_ledger_write_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-LED-1");
+    seed_open_sale(&conn, "sale-led-1", 10_000, "IDR");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_redeem_txn BEFORE INSERT ON gift_card_transactions
+         WHEN NEW.txn_type = 'redeem'
+         BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END;",
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-LED-1", 1_000, "sale-led-1").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-LED-1"), 50_000);
+}
+
+#[test]
+fn redeem_status_write_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-STW-1"); // 50_000
+    seed_open_sale(&conn, "sale-stw-1", 50_000, "IDR");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_redeemed_status BEFORE UPDATE ON gift_cards
+         WHEN NEW.status = 'redeemed'
+         BEGIN SELECT RAISE(ABORT, 'cards unavailable'); END;",
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-STW-1", 50_000, "sale-stw-1").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-STW-1"), 50_000);
+    assert_eq!(redeem_rows(&conn, "sale-stw-1"), 0);
+}
+
+#[test]
+fn redeem_card_vanishing_before_readback_is_not_found() {
+    let conn = fresh();
+    seed_card(&conn, "GC-VAN-2");
+    seed_open_sale(&conn, "sale-van-2", 10_000, "IDR");
+    conn.execute_batch(
+        "CREATE TRIGGER vanish_redeemed_card AFTER INSERT ON gift_card_transactions
+         WHEN NEW.txn_type = 'redeem'
+         BEGIN
+           DELETE FROM gift_card_transactions WHERE gift_card_id = NEW.gift_card_id;
+           DELETE FROM gift_cards WHERE id = NEW.gift_card_id;
+         END;",
+    )
+    .unwrap();
+    let err = redeem_in_tx(&conn, "GC-VAN-2", 1_000, "sale-van-2").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::NotFound {
+                entity: "gift_card",
+                ..
+            }
+        ),
+        "expected NotFound gift_card, got {err:?}"
+    );
+}
+
+#[test]
+fn top_up_frozen_reactivation_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-FRZ-1");
+    store(&conn).freeze_gift_card("GC-FRZ-1").unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_reactivate BEFORE UPDATE ON gift_cards
+         WHEN OLD.status = 'frozen' AND NEW.status = 'active'
+         BEGIN SELECT RAISE(ABORT, 'cards unavailable'); END;",
+    )
+    .unwrap();
+    let err = store(&conn)
+        .top_up_gift_card("GC-FRZ-1", 1_000, None)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-FRZ-1"), 50_000);
+    let (status, _) = status_and_updated_at(&conn, "GC-FRZ-1");
+    assert_eq!(status, "frozen");
+}
+
+#[test]
+fn top_up_balance_readback_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-RB3-1");
+    conn.execute_batch(
+        "CREATE TRIGGER corrupt_after_topup AFTER UPDATE ON gift_cards
+         WHEN NEW.current_balance_minor > OLD.current_balance_minor
+         BEGIN
+           UPDATE gift_cards SET current_balance_minor = x'deadbeef' WHERE id = NEW.id;
+         END;",
+    )
+    .unwrap();
+    let err = store(&conn)
+        .top_up_gift_card("GC-RB3-1", 1_000, None)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-RB3-1"), 50_000);
+}
+
+#[test]
+fn top_up_ledger_write_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-LED-2");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_topup_txn BEFORE INSERT ON gift_card_transactions
+         WHEN NEW.txn_type = 'topup'
+         BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END;",
+    )
+    .unwrap();
+    let err = store(&conn)
+        .top_up_gift_card("GC-LED-2", 1_000, None)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(balance_of(&conn, "GC-LED-2"), 50_000);
+}
+
+#[test]
+fn freeze_write_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-FRZ-2");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_freeze BEFORE UPDATE ON gift_cards
+         WHEN NEW.status = 'frozen'
+         BEGIN SELECT RAISE(ABORT, 'cards unavailable'); END;",
+    )
+    .unwrap();
+    let err = store(&conn).freeze_gift_card("GC-FRZ-2").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    let (status, _) = status_and_updated_at(&conn, "GC-FRZ-2");
+    assert_eq!(status, "active");
+}
+
+#[test]
+fn freeze_card_vanishing_before_readback_is_not_found() {
+    let conn = fresh();
+    seed_card(&conn, "GC-VAN-3");
+    conn.execute_batch(
+        "CREATE TRIGGER vanish_frozen_card AFTER UPDATE ON gift_cards
+         WHEN NEW.status = 'frozen'
+         BEGIN
+           DELETE FROM gift_card_transactions WHERE gift_card_id = NEW.id;
+           DELETE FROM gift_cards WHERE id = NEW.id;
+         END;",
+    )
+    .unwrap();
+    let err = store(&conn).freeze_gift_card("GC-VAN-3").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::NotFound {
+                entity: "gift_card",
+                ..
+            }
+        ),
+        "expected NotFound gift_card, got {err:?}"
+    );
+}
+
+#[test]
+fn unfreeze_write_failure_rolls_back() {
+    let conn = fresh();
+    seed_card(&conn, "GC-UFR-1");
+    store(&conn).freeze_gift_card("GC-UFR-1").unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_unfreeze BEFORE UPDATE ON gift_cards
+         WHEN OLD.status = 'frozen' AND NEW.status = 'active'
+         BEGIN SELECT RAISE(ABORT, 'cards unavailable'); END;",
+    )
+    .unwrap();
+    let err = store(&conn).unfreeze_gift_card("GC-UFR-1").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    let (status, _) = status_and_updated_at(&conn, "GC-UFR-1");
+    assert_eq!(status, "frozen");
+}
+
+#[test]
+fn unfreeze_card_vanishing_before_readback_is_not_found() {
+    let conn = fresh();
+    seed_card(&conn, "GC-VAN-4");
+    store(&conn).freeze_gift_card("GC-VAN-4").unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER vanish_unfrozen_card AFTER UPDATE ON gift_cards
+         WHEN OLD.status = 'frozen' AND NEW.status = 'active'
+         BEGIN
+           DELETE FROM gift_card_transactions WHERE gift_card_id = NEW.id;
+           DELETE FROM gift_cards WHERE id = NEW.id;
+         END;",
+    )
+    .unwrap();
+    let err = store(&conn).unfreeze_gift_card("GC-VAN-4").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::NotFound {
+                entity: "gift_card",
+                ..
+            }
+        ),
+        "expected NotFound gift_card, got {err:?}"
+    );
+}
