@@ -150,6 +150,7 @@ CRATE_PREFIXES = {
     "modules-reporting": "modules/reporting/",
     "modules-staff": "modules/staff/",
     "modules-terminal": "modules/terminal/",
+    "modules-settings": "modules/settings/",
     # License floor added 2026-12-26 (see _ratchet_license_2026_12_26 in
     # scripts/coverage-floors.json); previously unfloored.
     "kasirmu-license": "crates/kasirmu-license/",
