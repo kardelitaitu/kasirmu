@@ -201,6 +201,8 @@ pub use kds_sync::{
     PeerSubscription, TableLeaseProvider, TableStateProvider, event_station_scope, should_deliver,
 };
 pub use noise::{PskV2Config, PskV2Error};
+#[doc(hidden)]
+pub use peer::fuzz_parse_discover_msg;
 pub use table_sync::{
     EVENT_TABLE_CLAIM_REQUESTED, EVENT_TABLE_LOCK_ACQUIRED, EVENT_TABLE_LOCK_RELEASED,
     EVENT_TABLE_STATUS_CHANGED, TABLE_EVENT_TAG_PREFIX, TableClaimRequested, TableLease,

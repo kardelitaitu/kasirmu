@@ -479,6 +479,78 @@ pub(crate) fn import_kasirpkg_with_limits(
     password: &str,
     limits: ImportLimits,
 ) -> Result<(KasirpkgHeader, KasirpkgPayload), CoreError> {
+    import_kasirpkg_inner(data, limits, |salt| {
+        // Derive the AES-256 key via Argon2id (step 3 of the inner
+        // import, after the header and salt have been validated).
+        let mut key = [0u8; KEY_LEN];
+        Argon2::new(
+            argon2::Algorithm::Argon2id,
+            argon2::Version::V0x13,
+            argon2::Params::new(
+                ARGON_MEMORY,
+                ARGON_ITERATIONS,
+                ARGON_PARALLELISM,
+                Some(KEY_LEN),
+            )
+            .map_err(|e| CoreError::Internal(format!("Argon2 params: {e}")))?,
+        )
+        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .map_err(|e| CoreError::Internal(format!("Argon2 key derivation: {e}")))?;
+        Ok(key)
+    })
+}
+
+/// Fixed key the `fuzz` seam decrypts with. Public only so the fuzz
+/// harness can build envelopes the seam will open; it is NOT a
+/// production key (production keys are Argon2id-derived per package)
+/// and the seam below only exists under the `fuzz` feature, which no
+/// production build enables.
+#[cfg(feature = "fuzz")]
+pub const FUZZ_KASIRPKG_KEY: [u8; KEY_LEN] = [0x4b; KEY_LEN];
+
+/// Fuzz-only import entry: the exact [`import_kasirpkg`] code path
+/// (header parse, version/AAD rule, salt/nonce validation, AES-GCM
+/// decrypt, bounded zstd decode, payload JSON, row caps) with two
+/// substitutions that keep a fuzzer fast and the bounds reachable:
+///
+/// * the key is [`FUZZ_KASIRPKG_KEY`] instead of an Argon2id
+///   derivation (~19 MiB / 2 iterations per input would cap the
+///   fuzzer at a handful of executions per second, and arbitrary
+///   ciphertext would still fail the GCM tag before ever reaching
+///   the zstd/row-cap code), and
+/// * the limits are small (256 KiB compressed, 256 KiB decompressed,
+///   4096 rows per collection) so seed-sized inputs can cross every
+///   cap instead of needing 64 MiB / 256 MiB / 1M-row fixtures.
+///
+/// Only compiled under the `fuzz` feature; never enable that feature
+/// in a shipped build — a package encrypted to the fixed key above
+/// would import without a password.
+///
+/// # Errors
+///
+/// Exactly the errors [`import_kasirpkg`] returns.
+#[cfg(feature = "fuzz")]
+pub fn fuzz_import_kasirpkg(data: &[u8]) -> Result<(KasirpkgHeader, KasirpkgPayload), CoreError> {
+    import_kasirpkg_inner(
+        data,
+        ImportLimits {
+            compressed_bytes: 256 * 1024,
+            decompressed_bytes: 256 * 1024,
+            rows_per_collection: 4096,
+        },
+        |_salt| Ok(FUZZ_KASIRPKG_KEY),
+    )
+}
+
+/// The import itself, with key derivation injected. Production passes
+/// the Argon2id derivation; the `fuzz` seam passes a fixed key. The
+/// closure runs only after the header, version and salt/nonce have
+/// been validated, so a malformed package costs no derivation.
+fn import_kasirpkg_inner(
+    data: &[u8],
+    limits: ImportLimits,
+    derive_key: impl FnOnce(&[u8]) -> Result<[u8; KEY_LEN], CoreError>,
+) -> Result<(KasirpkgHeader, KasirpkgPayload), CoreError> {
     // 0. Bound the file BEFORE touching the header or the ciphertext. The
     //    cheaper metadata check belongs to the caller (`check_package_size`,
     //    called on `fs::metadata` before `fs::read`); this one covers every
@@ -531,21 +603,9 @@ pub(crate) fn import_kasirpkg_with_limits(
         return Err(CoreError::Internal("invalid salt or nonce length".into()));
     }
 
-    // 3. Derive AES-256 key via Argon2id.
-    let mut key = [0u8; KEY_LEN];
-    Argon2::new(
-        argon2::Algorithm::Argon2id,
-        argon2::Version::V0x13,
-        argon2::Params::new(
-            ARGON_MEMORY,
-            ARGON_ITERATIONS,
-            ARGON_PARALLELISM,
-            Some(KEY_LEN),
-        )
-        .map_err(|e| CoreError::Internal(format!("Argon2 params: {e}")))?,
-    )
-    .hash_password_into(password.as_bytes(), &salt, &mut key)
-    .map_err(|e| CoreError::Internal(format!("Argon2 key derivation: {e}")))?;
+    // 3. Derive the AES-256 key (Argon2id in production; injected so
+    //    the fuzz seam can skip the derivation cost).
+    let key = derive_key(&salt)?;
 
     // 4. Decrypt with AES-256-GCM.
     let cipher = Aes256Gcm::new_from_slice(&key)

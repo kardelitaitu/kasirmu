@@ -657,9 +657,11 @@ jobs:
   # Linux-runner work with a budget this job does not claim. Typechecking the
   # targets is the half that catches the failure mode actually observed --
   # unreachable targets -- and it is cheap. `--all-features` is load-bearing:
-  # cart_deser, kasirpkg_parse and manifest_parse live behind
-  # kasirmu-core-fuzz / kasirmu-plugin-fuzz, so a default-feature check would
-  # typecheck four of the seven and silently skip three.
+  # cart_deser, kasirpkg_parse, manifest_parse, sync_conflict,
+  # kasirpkg_import and lan_parse live behind kasirmu-core-fuzz /
+  # kasirmu-plugin-fuzz / platform-sync-fuzz / kasirmu-lan-fuzz, so a
+  # default-feature check would typecheck four of the ten and silently
+  # skip six (their stub arms compile clean either way).
   #
   # Gate: scripts/gates.json -> "fuzz-typecheck".
   fuzz-typecheck:
