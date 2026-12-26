@@ -385,11 +385,17 @@ fn write_response(stream: &mut TcpStream, status: &str, body: &str) -> Result<()
 /// A code wins over a reason: if both are present the server did hand one over.
 fn parse_callback_target(request_line: &str, expected_state: &str) -> Option<LinkCallback> {
     let mut parts = request_line.split_whitespace();
-    let _method = parts.next()?;
+    // The licence server's 302 is followed as a GET; any other method
+    // on the loopback port is another local process talking, and it
+    // does not get to end the wait.
+    if parts.next()? != "GET" {
+        return None;
+    }
     let target = parts.next()?;
     let query = target.split_once('?')?.1;
     let mut code: Option<String> = None;
     let mut reason: Option<String> = None;
+    let mut duplicated = false;
     let mut states: Vec<String> = Vec::new();
     for pair in query.split('&') {
         let (key, value) = match pair.split_once('=') {
@@ -397,13 +403,22 @@ fn parse_callback_target(request_line: &str, expected_state: &str) -> Option<Lin
             None => (pair, ""),
         };
         match key {
-            "link_code" if !value.is_empty() => code = Some(decode_component(value)),
-            "link_error" if !value.is_empty() => reason = Some(decode_component(value)),
+            "link_code" if !value.is_empty() => {
+                // A second non-empty code is the same ambiguity a
+                // duplicated state is refused for: last-wins would let
+                // whoever appended it choose the code the flow spends.
+                duplicated |= code.is_some();
+                code = Some(decode_component(value));
+            }
+            "link_error" if !value.is_empty() => {
+                duplicated |= reason.is_some();
+                reason = Some(decode_component(value));
+            }
             "state" => states.push(decode_component(value)),
             _ => {}
         }
     }
-    if code.is_none() && reason.is_none() {
+    if duplicated || (code.is_none() && reason.is_none()) {
         return None;
     }
     // Exactly one state, compared in constant time: a duplicated parameter
@@ -534,8 +549,23 @@ where
     let code = match outcome {
         LinkCallback::Code(code) => code,
         LinkCallback::Error(reason) => {
+            // The reason vocabulary is the server's own tokens; the
+            // value on the wire is whatever arrived. Echo only a
+            // token-shaped reason — anything else (newlines, markup,
+            // a forged log line) is reported as unknown, keeping the
+            // module invariant that the query is never reflected.
+            let shown = if !reason.is_empty()
+                && reason.len() <= 64
+                && reason
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                reason.as_str()
+            } else {
+                "unknown"
+            };
             return Err(BridgeError::Invalid(format!(
-                "the sign-in was not completed ({reason})"
+                "the sign-in was not completed ({shown})"
             )));
         }
     };
