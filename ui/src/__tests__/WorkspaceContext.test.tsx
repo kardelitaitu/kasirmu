@@ -1123,7 +1123,7 @@ describe('WorkspaceContext — the failed mint and the switches around it', () =
     expect(result.current.workspace.sessionError).toBeNull();
     // The retry replays the SAME instance it failed on, not the picker's first one.
     const second = mocks.createSession.mock.calls[1]?.[0] as Record<string, unknown>;
-    expect(second.instance_id).toBe('inst-restaurant');
+    expect(second['instance_id']).toBe('inst-restaurant');
   });
 
   it('does nothing when a retry is asked for before any attempt was made', async () => {
@@ -1218,15 +1218,15 @@ describe('WorkspaceContext — the failed mint and the switches around it', () =
     await flushAsync();
 
     const mintArgs = mocks.createSession.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(mintArgs.picker_ticket).toBe('');
-    expect(mintArgs.terminal_id).toBe('');
+    expect(mintArgs['picker_ticket']).toBe('');
+    expect(mintArgs['terminal_id']).toBe('');
     expect(result.current.workspace.sessionToken).toBe('tok-abc-123');
 
     // The same two fallbacks inside swapSessionToken.
     await act(async () => { await result.current.workspace.swapSessionToken('user-2', 'role-2'); });
     const swapArgs = mocks.createSession.mock.calls[1]?.[0] as Record<string, unknown>;
-    expect(swapArgs.picker_ticket).toBe('');
-    expect(swapArgs.terminal_id).toBe('');
+    expect(swapArgs['picker_ticket']).toBe('');
+    expect(swapArgs['terminal_id']).toBe('');
   });
 
   it('abandons the mint when the screen goes away during the ticket refresh', async () => {
@@ -1349,14 +1349,14 @@ describe('WorkspaceContext — the guards around an unmounted provider', () => {
     await flushAsync();
 
     const args = mocks.createSession.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(args.org_id).toBe('org-9');
+    expect(args['org_id']).toBe('org-9');
 
     // A routing hint is for ONE mint: the retry lever and later switches must not
     // replay it, so the provider clears it on success.
     act(() => { result.current.workspace.setActiveInstance(STORE_POS); });
     await flushAsync();
     const nextArgs = mocks.createSession.mock.calls[1]?.[0] as Record<string, unknown>;
-    expect(nextArgs.org_id).toBeUndefined();
+    expect(nextArgs['org_id']).toBeUndefined();
   });
 
   it('keeps the org label empty when the re-scope answer has none', async () => {
