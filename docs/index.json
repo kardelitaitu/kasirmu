@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1032,
+ "count": 1035,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2581,10 +2581,55 @@
    "keywords": "admin allow api apps behaviour boot cloud compose control cutover deployment enforced environment error escape every flag key local log mandatory ops owner refuse refuses rls secret server set src token without"
   },
   {
+   "path": "docs/decisions/2026-12-26-adr84-unified-threat-model.md",
+   "class": "claims",
+   "title": "ADR-84: Unified threat model",
+   "lines": 146,
+   "headings": [
+    "ADR-84: Unified threat model",
+    "1. Context",
+    "2. Assets",
+    "3. Actors",
+    "4. Boundaries and controls",
+    "5. Residual risks (accepted, named, not hidden)",
+    "6. Open questions",
+    "7. Consequences"
+   ],
+   "keywords": "amplop audit closed credentials data database doors entitlement envelope fails file identity install key lan legacy licence license lisensi must owner password record refused role secret security session settings signing sinkronisasi sync tag tenant terminal verified without"
+  },
+  {
+   "path": "docs/decisions/2026-12-26-adr85-lan-trust-model.md",
+   "class": "claims",
+   "title": "ADR-85: LAN trust model",
+   "lines": 88,
+   "headings": [
+    "ADR-85: LAN trust model",
+    "1. Context",
+    "2. Decision",
+    "3. Consequences",
+    "4. Open questions"
+   ],
+   "keywords": "asserted bound boundary broadcast byte cannot capped claim crates credential derivation device handshake holder identity kasirmu key leases network noise passphrase peer pencabutan psk refused revocation rotation ruling secret settings shop static terminal"
+  },
+  {
+   "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
+   "class": "claims",
+   "title": "ADR-86: TLS and transport policy",
+   "lines": 88,
+   "headings": [
+    "ADR-86: TLS and transport policy",
+    "1. Context",
+    "2. Decision",
+    "3. Consequences",
+    "4. Open questions"
+   ],
+   "keywords": "body cannot client development domain door downgrade endpoint every headers host hsts http local loopback means migration never operator origin plain platform postgres posture public record require security server settings sinkronisasi src sync"
+  },
+  {
    "path": "docs/decisions/README.md",
    "class": "claims",
    "title": "Architectural Decision Records",
-   "lines": 272,
+   "lines": 275,
    "headings": [
     "Architectural Decision Records",
     "Numbered ADRs",
@@ -2593,7 +2638,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amended amplop architecture cloud command currency custom dev envelope every file files gate implemented index key kuota langganan owner payment pembayaran phase plan proposed quota read refund retur row ruling scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v2 v3",
+   "keywords": "accepted amended amplop cloud command currency custom dev envelope every file files gate implemented index key kuota langganan migration owner payment pembayaran phase plan proposed quota read refund retur row ruling scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v2 v3",
    "audited": "2026-12-08"
   },
   {
@@ -6409,7 +6454,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 865,
+   "lines": 868,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",

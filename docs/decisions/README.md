@@ -8,7 +8,7 @@ an ADR in this directory (`docs/decisions/`). Each ADR follows the
 its header. Some ADRs have a companion `*.status.md` file with a fuller
 implementation-status walkthrough.
 
-- Numbered ADRs run **#1–#83** and are the primary record. Re-derive the ceiling rather than
+- Numbered ADRs run **#1–#86** and are the primary record. Re-derive the ceiling rather than
   trusting it: `ls docs/decisions/*adr*.md | sed 's/.*adr\([0-9]*\).*/\1/' | sort -n | tail -1`
   → `72` (measured 2026-12-15; the pinned figures rotted in turn — 52 when this line was written,
   61 at the 2026-09-28 reading, 65 at the 2026-10-11 one, 68 at 09:25 on 2026-12-08, 70 at 16:52 on
@@ -141,6 +141,9 @@ implementation-status walkthrough.
 | 81 | [Entitlement is the verified licence payload, never the row](./2026-12-26-adr81-licence-entitlement-is-the-verified-payload.md) | Accepted (2026-12-26) — owner ruling: derive entitlement from the signed payload at read time; bind tier_key/expires_at to it; on mismatch degrade to free with revalidation, never block selling; refresh may write status only; support writes must re-sign |
 | 82 | [Gift-card redemption is a settlement operation, not a standalone debit](./2026-12-26-adr82-gift-card-redemption-is-settlement.md) | Accepted (2026-12-26) — owner ruling: debit, ledger row, tender row and sale finalize in one transaction; cap re-derived from the sale; real open sale required; legacy lane refuses gift cards; refunds credit the card in the refund transaction |
 | 83 | [Production posture fails closed](./2026-12-26-adr83-production-posture-fails-closed.md) | Accepted (2026-12-26) — owner ruling: admin key and RLS posture are mandatory regardless of OZ_PRODUCTION; explicit loud escape hatches only; OZ_PRODUCTION keeps environment-shaped behaviour; ops sets the flag and verifies /health |
+| 84 | [Unified threat model](./2026-12-26-adr84-unified-threat-model.md) | Accepted (2026-12-26) — records implemented posture: actors, boundaries (IPC, settings ingest, sync, licence, web BFF, CI signing, at rest, audit), residual risks and open questions |
+| 85 | [LAN trust model](./2026-12-26-adr85-lan-trust-model.md) | Accepted (2026-12-26) — PSK is the shop boundary, Noise XXpsk3 only, identity asserted then bound, rotation is revocation; per-terminal identity open |
+| 86 | [TLS and transport policy](./2026-12-26-adr86-tls-transport-policy.md) | Accepted (2026-12-26) — no silent downgrade: require_tls tri-state fail-closed, migration 421 same-domain https, plain http loopback-only, HSTS both hosts |
 | — | [BRIDGE-7 — the hardware commands take a session but name no permission](./2026-10-23-bridge7-hardware-permission-gap.md) | Closed (2026-11-10) — Option B adopted and shipped; `print_kasbon_settlement_slip_scoped` gated on `receivables:view` permission |
 
 ## Research notes
