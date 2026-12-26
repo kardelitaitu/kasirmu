@@ -25,6 +25,12 @@ describe('enterprise trial failure handling', () => {
     expect(astro).toContain("typeof licenseKey !== 'string'");
     expect(astro).toContain('.catch(() => null)');
   });
+  it('posts same-origin through the Worker, never direct to licence', () => {
+    expect(astro).toContain("fetch('/__oz/enterprise-trial'");
+    expect(astro).toContain("'X-Oz-Bff': '1'");
+    expect(astro).not.toContain('license.kasir.mu');
+    expect(astro).not.toContain('apiBase');
+  });
   it('moves focus to the success heading and uses theme tokens', () => {
     expect(astro).toContain("getElementById('success-title')?.focus()");
     expect(astro).not.toMatch(/bg-green-|text-green-|bg-gray-|bg-white/);

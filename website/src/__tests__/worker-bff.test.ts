@@ -201,4 +201,64 @@ describe('BFF deploy-A additive worker slice', () => {
     expect(res.status).toBe(502);
     expect(res.headers.getSetCookie()).toHaveLength(0);
   });
+
+  it('enterprise trial proxies same-origin, forwards CF IP, returns key only', async () => {
+    global.fetch = upstream({ status: 'trial_key_minted', license_key: 'ENT-KEY', email: 'a@b.co', tier_key: 'enterprise' }) as never;
+    const req = new Request('https://kasir.mu/__oz/enterprise-trial', { method: 'POST',
+      headers: { ...H, 'CF-Connecting-IP': '9.9.9.9', Authorization: 'Bearer <redacted>', Cookie: 'kasirmu_session=old', 'X-Forwarded-For': '1.2.3.4' },
+      body: JSON.stringify({ approval_code: 'ENT-VALID-01', email: ' A@B.co ', extra: 'drop' }) });
+    const res = await worker.fetch(req, env);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ license_key: 'ENT-KEY' });
+    const [url, init] = (global.fetch as never as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(url).toBe('https://license.test.kasir.mu/api/v1/license/enterprise-trial');
+    expect(JSON.parse(init.body)).toEqual({ approval_code: 'ENT-VALID-01', email: 'a@b.co' });
+    const uh = new Headers(init.headers);
+    expect(uh.get('Authorization')).toBeNull(); expect(uh.get('Cookie')).toBeNull();
+    expect(uh.get('X-Forwarded-For')).toBe('9.9.9.9');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('enterprise trial CSRF + shape gates never reach upstream', async () => {
+    global.fetch = upstream({ license_key: 'K' }) as never;
+    const mk = (headers: Record<string,string>, body: string) => new Request('https://kasir.mu/__oz/enterprise-trial', { method: 'POST', headers, body });
+    const good = JSON.stringify({ approval_code: 'ENT-VALID-01', email: 'a@b.co' });
+    for (const req of [
+      mk({ ...H, Origin: 'https://evil.example' }, good),
+      mk({ 'Content-Type': 'application/json', Origin: 'https://kasir.mu', 'Sec-Fetch-Site': 'same-origin' }, good),
+      mk({ ...H, 'Sec-Fetch-Site': 'cross-site' }, good),
+      mk(H, 'not json'),
+      mk(H, JSON.stringify({ approval_code: 'SHORT', email: 'a@b.co' })),
+      mk(H, JSON.stringify({ approval_code: 'ENT-VALID-01', email: 'nope' })),
+      mk(H, JSON.stringify({ approval_code: 'x'.repeat(5000), email: 'a@b.co' })),
+      new Request('https://kasir.mu/__oz/enterprise-trial', { headers: { 'Sec-Fetch-Site': 'same-origin' } }),
+      new Request('https://admin.kasir.mu/__oz/enterprise-trial', { method: 'POST', headers: { ...H, Origin: 'https://admin.kasir.mu' }, body: good }),
+    ]) {
+      const res = await worker.fetch(req, env);
+      expect([302, 400, 403, 404, 405, 413]).toContain(res.status); // 302 = admin host login gate
+      expect(await res.text()).not.toContain('ENT-VALID');
+    }
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('enterprise trial upstream errors are generic, status/Retry-After kept', async () => {
+    const req = () => new Request('https://kasir.mu/__oz/enterprise-trial', { method: 'POST', headers: H,
+      body: JSON.stringify({ approval_code: 'ENT-VALID-01', email: 'a@b.co' }) });
+    global.fetch = upstream({ error: 'approval code has already been redeemed' }, 409) as never;
+    let res = await worker.fetch(req(), env);
+    expect(res.status).toBe(409);
+    expect(await res.text()).not.toContain('already been redeemed');
+    global.fetch = upstream({ error: 'rate limit exceeded, try again later' }, 429, { 'Retry-After': '60' }) as never;
+    res = await worker.fetch(req(), env);
+    expect(res.status).toBe(429); expect(res.headers.get('Retry-After')).toBe('60');
+    for (const impl of [upstream({ error: 'server misconfiguration: tenants' }, 500),
+      upstream({ status: 'trial_key_minted' }), upstream({ license_key: 42 }),
+      vi.fn(async () => new Response('not json', { status: 200 })),
+      vi.fn(async () => { throw new Error('down'); })]) {
+      global.fetch = impl as never;
+      res = await worker.fetch(req(), env);
+      expect(res.status).toBe(502);
+      expect(await res.text()).not.toContain('misconfiguration');
+    }
+  });
 });

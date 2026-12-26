@@ -460,7 +460,7 @@ describe('Cloudflare Worker — session & hardening', () => {
       expect(h).toContain(`Strict-Transport-Security: ${hsts}`);
       for (const line of h.split('\n').filter((l) => l.includes('Content-Security-Policy'))) {
         const c = line.split(';').map((d) => d.trim()).find((d) => d.startsWith('connect-src')) ?? '';
-        expect(c).not.toContain('*'); expect(c).toContain('https://license.kasir.mu');
+        expect(c).not.toContain('*'); expect(c).not.toContain('license.kasir.mu');
       }
     });
   });

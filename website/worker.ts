@@ -1,37 +1,16 @@
 /**
- * Cloudflare Worker for kasir.mu — marketing site, admin panel, edge proxies.
- * Import-free by design (single-file deploy); shared constants are mirrored
- * in src/ and pinned by worker.test.ts.
- *
- * Hostname routing (https enforced first: http 301s, non-GET 308s, and
- * www.kasir.mu 301s to the apex in the same hop):
- *   kasir.mu           → marketing site (static assets), /__oz/runtime-config.js,
- *                        /__oz/session + /__oz/logout for the account portal,
- *                        ?code= exchange minting a HOST-ONLY session cookie,
- *                        /api/contact → Discord webhook, /admin/* → admin host
- *   admin.kasir.mu     → auth-gated admin panel: /api/v1/ proxy to the license
- *                        server, ?code= exchange minting a subdomain-scoped
- *                        cookie, /__oz/session + /__oz/logout, the secret-
- *                        relaying Health-tab /__oz routes (verified session
- *                        required), login page when signed out, admin SPA
- *                        assets under strict CSP when signed in
- *   dashboard.kasir.mu → 302 to the marketing account portal (no SPA of its own)
- *   www.kasir.mu       → 301 to the apex
- *   admin/dashboard    → own /robots.txt (Disallow: /); apex serves the static one
- *
- * Auth gate (ADR #42): login issues a one-time ?code=; this Worker exchanges
- * it at the license server for the real session token, sets the httpOnly
- * `kasirmu_session` cookie (legacy `oz_session` still read), and redirects to
- * the clean URL — the token never appears in a URL. Exchange/session/logout
- * plumbing is shared between hosts; only cookie scope, the JS-readable
- * signed-in hint (marketing only) and failure destinations differ, each
- * parameterized at the call site.
- *
- * Runtime config: /__oz/runtime-config.js from LICENSE_API_URL [vars]
- * (no rebuild to change backend); contactEndpoint '/api/contact' only
- * when CONTACT_WEBHOOK_URL set, else null (support leads with mailto).
- * src/lib/runtime-config.ts falls back to build-time URL when absent.
-*/
+ * Cloudflare Worker for kasir.mu — marketing, admin, edge proxies.
+ * Import-free by design; shared constants mirrored in src/, pinned.
+ * Hosts (https/www canonicalised first): kasir.mu marketing + /__oz/*
+ * (runtime-config, session/logout, BFF auth/api, enterprise-trial),
+ * ?code= exchange (host-only cookie), /api/contact webhook;
+ * admin.kasir.mu auth-gated panel + licence proxy + secret-relay
+ * /__oz Health routes (verified session); dashboard 302 to account;
+ * admin/dashboard own robots.txt. Exchange/session/logout shared,
+ * cookie scope/hint/failure target parameterised per host.
+ * Runtime config from LICENSE_API_URL; contactEndpoint only when
+ * CONTACT_WEBHOOK_URL set, else null (support leads with mailto).
+ */
 
 interface Env {
   /** Static-assets binding (wrangler.toml `assets.binding`). */
@@ -62,6 +41,7 @@ const RUNTIME_CONFIG_PATH = '/__oz/runtime-config.js';
 const RUNTIME_CONFIG_EVENT = 'oz:runtime-config';
 const SESSION_PATH = '/__oz/session';
 const LOGOUT_PATH = '/__oz/logout';
+const ENTERPRISE_TRIAL_PATH = '/__oz/enterprise-trial';
 /** Health-tab platform logs — proxied to Northflank with the NF_API_KEY secret. */
 const NF_LOGS_PATH = '/__oz/nf-logs';
 /** The license server's Northflank coordinates (fixed deployment). */
@@ -463,8 +443,8 @@ async function logoutResponse(opts: {
 // never hold the token. Legacy residue inventory (deploy B removes, in
 // one deliberate commit): sessionResponse token field, LEGACY_COOKIE_NAME
 // read (retire only if logs show no legacy traffic), session.ts storage
-// scrub stays. Marketing CSP licence origin stays until enterprise-trial
-// moves behind the Worker; admin CSP needs none (relative api + probes).
+// scrub stays. No browser fetch reaches the licence origin (enterprise
+// trial proxies below), so neither CSP carries it.
 // Allowlist method+pattern on raw pathname, default deny; upstream URL from
 // the allowlist entry; inbound Authorization/Cookie never forwarded.
 const BFF_MINT = new Set(['login', 'verify-otp', 'reset-password']);
@@ -485,7 +465,7 @@ function bffCsrfOk(request: Request): boolean {
 }
 async function bffProxy(opts: {
   request: Request; env: Env; upstreamPath: string; token?: string | null;
-  mint?: boolean; cookieDomain?: string; hintDomain?: string;
+  mint?: boolean; trial?: boolean; cookieDomain?: string; hintDomain?: string;
 }): Promise<Response> {
   const { request } = opts;
   const mutating = request.method !== 'GET';
@@ -499,7 +479,18 @@ async function bffProxy(opts: {
     const ct = (request.headers.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
     body = await request.text();
     if (body && ct !== 'application/json') return jsonResponse({ error: 'Expected application/json' }, 415);
-    if (body.length > 256 * 1024) return jsonResponse({ error: 'Payload too large' }, 413);
+    if (body.length > (opts.trial ? 4096 : 256 * 1024)) return jsonResponse({ error: 'Payload too large' }, 413);
+    if (opts.trial) {
+      // Shape-validate + rebuild: extra fields dropped, generic errors.
+      let v: { approval_code?: unknown; email?: unknown };
+      try { v = JSON.parse(body) as typeof v; } catch { return jsonResponse({ error: 'Invalid request' }, 400); }
+      const code = typeof v?.approval_code === 'string' ? v.approval_code.trim() : '';
+      const email = typeof v?.email === 'string' ? v.email.trim().toLowerCase() : '';
+      if (code.length < 8 || code.length > 128 || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return jsonResponse({ error: 'Invalid request' }, 400);
+      }
+      body = JSON.stringify({ approval_code: code, email });
+    }
   }
   const headers = new Headers({ Origin: 'https://kasir.mu' });
   if (body) headers.set('Content-Type', 'application/json');
@@ -519,6 +510,20 @@ async function bffProxy(opts: {
   const retry = res.headers.get('Retry-After');
   if (retry) respHeaders.set('Retry-After', retry);
   const text = await res.text();
+  if (opts.trial) {
+    // Key only on validated success; raw upstream errors never reach JS.
+    if (res.status === 200 && text.length <= 16384) {
+      let v: { license_key?: unknown };
+      try { v = JSON.parse(text) as typeof v; } catch { v = {}; }
+      if (typeof v.license_key === 'string' && v.license_key && v.license_key.length <= 256) {
+        return jsonResponse({ license_key: v.license_key });
+      }
+    }
+    if ([400, 403, 409, 429].includes(res.status)) {
+      return new Response(JSON.stringify({ error: 'enterprise trial request failed' }), { status: res.status, headers: respHeaders });
+    }
+    return jsonResponse({ error: 'enterprise trial unavailable' }, 502);
+  }
   if (opts.mint && res.status === 200) {
     let parsed: Record<string, unknown>;
     try { parsed = JSON.parse(text) as Record<string, unknown>; } catch { parsed = {}; }
@@ -559,6 +564,7 @@ async function bffRoute(request: Request, env: Env, url: URL, cookieDomain?: str
   if (!token) return notSignedIn();
   return bffProxy({ request, env, upstreamPath: `/api/v1/${rest}${url.search}`, token });
 }
+
 
 /** Controlled answer when the ASSETS binding itself throws. */
 function assetsUnavailable(): Response {
@@ -634,20 +640,9 @@ function withStrictCSP(resp: Response): Response {
 }
 
 /**
- * Serve static assets from the ASSETS binding with optimized caching.
- *
- * Cache strategy (Lighthouse "use efficient cache lifetimes"):
- *   - /_astro/*: content-hashed filenames → immutable, 1-year cache.
- *     Without this, the Worker's default (no header) lets Cloudflare
- *     apply its own ~4h TTL, triggering a Lighthouse warning.
- *   - Everything else: must-revalidate (default) — HTML pages and
- *     unfingerprinted assets must reflect deploys immediately.
- *
- * HTML is passed through untouched. The global stylesheet is an
- * external content-hashed file under /_astro/ (immutable-cached above),
- * linked render-blocking from <head> — no media="print" deferral hack,
- * which caused a flash of unstyled content on mobile reloads and was
- * removed (see git history, 3b505842).
+ * Static assets: /_astro/* content-hashed -> immutable 1y; rest
+ * must-revalidate so HTML/unfingerprinted assets reflect deploys.
+ * No media=print stylesheet deferral (mobile FOUC, removed 3b505842).
  */
 async function serveStatic(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -1237,6 +1232,12 @@ export default {
         failureLocation: `https://${MARKETING_HOST}/en/login`,
         hintDomain: hostname,
       });
+    }
+
+    if (url.pathname === ENTERPRISE_TRIAL_PATH) {
+      return request.method === 'POST'
+        ? bffProxy({ request, env, upstreamPath: '/api/v1/license/enterprise-trial', trial: true })
+        : jsonResponse({ error: 'not found' }, 404);
     }
 
     // /__oz/session identity query (see sessionResponse).

@@ -71,12 +71,10 @@
 #   promotion is the csp-mode.json marker runbook above.
 # - style-src covers the Paddle.js overlay stylesheet (injected into the
 #   page from cdn.paddle.com / sandbox-cdn.paddle.com).
-# - frame-src/connect-src cover the Paddle.js checkout overlay. BFF
-#   auth/account/contact are same-origin now; the licence origin stays
-#   ONLY for enterprise-trial's direct fetch (deploy-B blocker: move it
-#   behind the Worker, then drop licence here + verify-deploy pin).
-#   Google sign-in is navigation, not connect-src. LICENSE_API_URL
-#   drift reddens verify-deploy; moving it must move this + that pin.
+# - frame-src/connect-src cover the Paddle.js checkout overlay. Every
+#   first-party fetch is same-origin (BFF auth/account/contact and the
+#   enterprise-trial Worker proxy), so connect-src carries NO licence
+#   origin; Google sign-in is navigation, not connect-src.
 # - fonts.googleapis.com (style-src) + fonts.gstatic.com (font-src) cover
 #   the Google Fonts <link> tags in website/public/admin/*.html — standalone
 #   pages with their own CDN stylesheet. The public site does NOT use them:
@@ -148,6 +146,6 @@
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(self)
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://license.kasir.mu https://checkout.paddle.com https://sandbox-checkout.paddle.com https://buy.paddle.com https://sandbox-buy.paddle.com https://log.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
-  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://license.kasir.mu https://checkout.paddle.com https://sandbox-checkout.paddle.com https://buy.paddle.com https://sandbox-buy.paddle.com https://log.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; report-to csp-endpoint; report-uri /__oz/csp-report
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://checkout.paddle.com https://sandbox-checkout.paddle.com https://buy.paddle.com https://sandbox-buy.paddle.com https://log.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://checkout.paddle.com https://sandbox-checkout.paddle.com https://buy.paddle.com https://sandbox-buy.paddle.com https://log.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; report-to csp-endpoint; report-uri /__oz/csp-report
   Reporting-Endpoints: csp-endpoint="https://kasir.mu/__oz/csp-report"

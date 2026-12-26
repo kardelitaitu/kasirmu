@@ -112,6 +112,7 @@ export function probePlanFor(origin) {
       { url: `https://${host}/__oz/session`, kind: 'bff-session' },
       { url: `https://${host}/__oz/api/web/me`, kind: 'bff-api' },
       { url: `https://${host}/__oz/auth/login`, kind: 'bff-auth-csrf', method: 'POST' },
+      { url: `https://${host}/__oz/enterprise-trial`, kind: 'bff-auth-csrf', method: 'POST' },
     ];
   }
   if (host === 'admin.kasir.mu') return [
@@ -151,7 +152,7 @@ export function statusProblem(kind, status, headers) {
 /**
  * Body problems, runtime-config + BFF. Pure. Config must advertise the
  * contact route AND exact licence origin (auth islands hide without
- * licenseApiUrl; enterprise/CSP name it). BFF anon shapes pin A and B
+ * licenseApiUrl; Google href names it — CSP no longer does). BFF shapes
  * (token absent = null; non-null anon token reddens).
  */
 export function runtimeConfigProblems(kind, status, body, headers = {}) {
@@ -165,7 +166,7 @@ export function runtimeConfigProblems(kind, status, body, headers = {}) {
   if (kind === 'runtime-config') {
     const problems = [];
     if (value?.contactEndpoint !== '/api/contact') problems.push(`runtime-config contactEndpoint is ${JSON.stringify(value?.contactEndpoint ?? null)}, expected "/api/contact" (support form dead; CONTACT_WEBHOOK_URL unset?)`);
-    if (value?.licenseApiUrl !== 'https://license.kasir.mu') problems.push(`runtime-config licenseApiUrl is ${JSON.stringify(value?.licenseApiUrl ?? null)}, expected "https://license.kasir.mu" (auth islands hide / Google href dead; LICENSE_API_URL drifted from CSP?)`);
+    if (value?.licenseApiUrl !== 'https://license.kasir.mu') problems.push(`runtime-config licenseApiUrl is ${JSON.stringify(value?.licenseApiUrl ?? null)}, expected "https://license.kasir.mu" (auth islands hide / Google href dead; LICENSE_API_URL drifted?)`);
     return problems;
   }
   const problems = [];
@@ -231,8 +232,10 @@ export function kindHeaderProblems(kind, status, headers, { promote = false } = 
     const dirs = directivesOf(csp);
     if (!scriptTokensOk(dirs.get('script-src'))) problems.push(`content-security-policy script-src has widened tokens: ${(dirs.get('script-src') ?? []).join(' ')}`);
     const connect = dirs.get('connect-src') ?? [];
-    const connectOk = connect.every((t) => ["'self'",'https://license.kasir.mu','https://checkout.paddle.com','https://sandbox-checkout.paddle.com','https://buy.paddle.com','https://sandbox-buy.paddle.com','https://log.paddle.com','https://app.midtrans.com','https://app.sandbox.midtrans.com'].includes(t))
-      && connect.includes('https://license.kasir.mu');
+    // No licence origin: every first-party fetch is same-origin (BFF +
+    // enterprise-trial proxy); its presence is a widened token.
+    const connectOk = connect.every((t) => ["'self'",'https://checkout.paddle.com','https://sandbox-checkout.paddle.com','https://buy.paddle.com','https://sandbox-buy.paddle.com','https://log.paddle.com','https://app.midtrans.com','https://app.sandbox.midtrans.com'].includes(t))
+      && connect.includes('https://checkout.paddle.com');
     if (!connectOk) problems.push(`content-security-policy connect-src has widened tokens: ${connect.join(' ')}`);
     if (pp !== 'camera=(), microphone=(), geolocation=(), payment=(self)') problems.push(`permissions-policy is ${JSON.stringify(pp)}, expected exact marketing value`);
     if (!get('content-security-policy-report-only').includes('report-uri /__oz/csp-report')) {
@@ -269,7 +272,7 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
     'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'SAMEORIGIN',
     'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(self)',
     'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
-    'content-security-policy': `default-src 'self'; script-src 'self' ${h} https://cdn.paddle.com https://app.midtrans.com https://static.cloudflareinsights.com; connect-src 'self' https://license.kasir.mu https://checkout.paddle.com https://app.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`,
+    'content-security-policy': `default-src 'self'; script-src 'self' ${h} https://cdn.paddle.com https://app.midtrans.com https://static.cloudflareinsights.com; connect-src 'self' https://checkout.paddle.com https://app.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`,
     'content-security-policy-report-only': `script-src 'self' ${h}; report-uri /__oz/csp-report`,
   };
   const admin = {
@@ -285,7 +288,7 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
     if (url.endsWith('/dev/')) return { status: 404, headers: marketing };
     if (url.endsWith('/__oz/session')) return { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: '{"signedIn":false,"email":null,"token":null}' };
     if (url.endsWith('/__oz/api/web/me') || url.endsWith('/api/v1/admin/tenants')) return { status: 401, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: '{"error":"not signed in"}' };
-    if (url.endsWith('/__oz/auth/login')) return { status: 403, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: '{"error":"forbidden"}' };
+    if (url.endsWith('/__oz/auth/login') || url.endsWith('/__oz/enterprise-trial')) return { status: 403, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: '{"error":"forbidden"}' };
     if (url.startsWith('https://admin.')) return { status: 200, headers: admin };
     if (url.startsWith('https://www.') || url.startsWith('https://dashboard.')) {
       return { status: 302, headers: { location: 'https://kasir.mu/en/account/' } };
@@ -300,7 +303,7 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
         const seen = [];
         const r = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => { seen.push(u); return byUrl(u); } });
         assert(r.exit === 0, `exit ${r.exit}: ${r.stderr}`);
-        assert(seen.length === 15, `probed ${seen.length}: ${seen.join(' ')}`);
+        assert(seen.length === 16, `probed ${seen.length}: ${seen.join(' ')}`);
         assert(seen.includes('https://kasir.mu/__oz/api/web/me') && seen.includes('https://admin.kasir.mu/api/v1/admin/tenants') && seen.filter((u) => u.endsWith('/__oz/session')).length === 2, seen.join(' '));
       },
     },
@@ -321,6 +324,7 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
           [(u) => u.endsWith('/__oz/api/web/me') ? { status: 404, headers: marketing } : byUrl(u), /bff-api/],
           [(u) => u === 'https://kasir.mu/__oz/session' ? { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: '{"signedIn":true,"email":"a@b.c","token":"x"}' } : byUrl(u), /bff-session/],
           [(u) => u.endsWith('/__oz/auth/login') ? { status: 200, headers: marketing } : byUrl(u), /bff-auth-csrf/],
+          [(u) => u.endsWith('/__oz/enterprise-trial') ? { status: 404, headers: marketing } : byUrl(u), /bff-auth-csrf/],
           [(u) => u.endsWith('/api/v1/admin/tenants') ? { status: 404, headers: admin } : byUrl(u), /bff-admin-api/],
           [(u) => u.endsWith('/__oz/runtime-config.js') ? { status: 200, headers: {}, body: 'window.__OZ_CONFIG__={"licenseApiUrl":null,"contactEndpoint":"/api/contact"};' } : byUrl(u), /licenseApiUrl/],
         ];

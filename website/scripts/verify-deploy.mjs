@@ -386,7 +386,7 @@ async function runMain({ toml, extra = [], fetchStatus, promote = false }) {
 
 const bareStatus = (o) => o.endsWith('/dev/') ? 404 : o.includes('www.') || o.includes('dashboard.') ? 302
   : o.endsWith('/__oz/api/web/me') || o.endsWith('/api/v1/admin/tenants') ? 401
-  : o.endsWith('/__oz/auth/login') ? 403 : 200;
+  : o.endsWith('/__oz/auth/login') || o.endsWith('/__oz/enterprise-trial') ? 403 : 200;
 const CASES = [
   // The invocation guard: it compared process.argv[1] with import.meta.url as raw
   // strings, and import.meta.url resolves a symlinked invocation to the REAL path
@@ -660,8 +660,8 @@ const CASES = [
         },
       });
       assert(r.exit === 0, `exit ${r.exit}, stderr: ${r.stderr}`);
-      assert(/^verify-deploy: 15 probe\(s\) reachable$/m.test(r.stdout), r.stdout);
-      assert(seen.length === 15 && seen.includes('https://kasir.mu/__oz/api/web/me'), `fetched ${JSON.stringify(seen)}`);
+      assert(/^verify-deploy: 16 probe\(s\) reachable$/m.test(r.stdout), r.stdout);
+      assert(seen.length === 16 && seen.includes('https://kasir.mu/__oz/api/web/me'), `fetched ${JSON.stringify(seen)}`);
     },
   },
   {
@@ -672,7 +672,7 @@ const CASES = [
         fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : bareStatus(origin)),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
-      assert(/verify-deploy: 1 of 15 probe\(s\) failed verification/.test(r.stderr), r.stderr);
+      assert(/verify-deploy: 1 of 16 probe\(s\) failed verification/.test(r.stderr), r.stderr);
       assert(!/probe\(s\) reachable/.test(r.stdout), `clean sentence printed: ${r.stdout}`);
     },
   },

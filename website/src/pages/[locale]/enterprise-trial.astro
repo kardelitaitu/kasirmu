@@ -8,7 +8,6 @@ import { isNonPublic } from '../../lib/site';
 
 const locale = Astro.currentLocale ?? 'en';
 const pageTitle = `kasir.mu — ${t(locale, 'enterpriseTrial.title')}`;
-const apiBase = 'https://license.kasir.mu';
 // The script below is bundled (not inline, CSP promotion path); the
 // strings a visitor reads when a submit fails, and the two labels it swaps on
 // the copy button, arrive as data-* attributes on the form. The submit label needs no key at all: the
@@ -40,7 +39,6 @@ const noindex = isNonPublic(Astro.url.pathname);
         id="enterprise-trial-form"
         class="flex flex-col gap-4"
         novalidate
-        data-api-base={apiBase}
         data-copy-label={copyLabel}
         data-copied-label={copiedLabel}
         data-invalid-code={invalidCode}
@@ -132,7 +130,7 @@ const noindex = isNonPublic(Astro.url.pathname);
       const errorEl = document.getElementById('form-error');
       const submitBtn = document.getElementById('submit-btn') as HTMLButtonElement | null;
       if (!form || !errorEl || !submitBtn) return;
-      const { apiBase, copyLabel, copiedLabel, invalidCode, invalidEmail, processing, requestFailed } =
+      const { copyLabel, copiedLabel, invalidCode, invalidEmail, processing, requestFailed } =
         form.dataset;
       // Captured before anything rewrites it: the localized label the page
       // rendered, and the one string the restore path needs.
@@ -164,16 +162,16 @@ const noindex = isNonPublic(Astro.url.pathname);
         submitBtn.textContent = processing ?? '';
 
         try {
-          // Bounded wait + localized failure only: a hung licence origin
+          // Bounded wait + localized failure only: a hung Worker/licence
           // must not strand the button, and raw server/parse error text
           // (English, possibly internal) never renders on either locale.
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 15000);
           let res: Response;
           try {
-            res = await fetch(`${apiBase}/api/v1/license/enterprise-trial`, {
+            res = await fetch('/__oz/enterprise-trial', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json', 'X-Oz-Bff': '1' },
               body: JSON.stringify({ approval_code: code, email }),
               signal: controller.signal,
             });
