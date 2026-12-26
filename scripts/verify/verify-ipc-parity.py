@@ -2917,7 +2917,7 @@ export function applyScopedAliases(): void {
 
 
 # WIRING DECISION (C55, 2026-09-23): this self-test is NOT invoked by any always-run gate.
-# .github/workflows/dev-ci.yml:694, scripts/check.sh:71 and scripts/run-pre-push.py:252 all call
+# .github/workflows/dev-ci.yml:694, scripts/check.sh:255 and scripts/run-pre-push.py:252 all call
 # this script WITHOUT --self-test, so a case here can sit red for weeks while every gate stays
 # green -- which is exactly how the two stale expectations fixed in C55 survived. It belongs as
 # its own CI step immediately beside "IPC command parity" in dev-ci.yml, mirroring the sibling

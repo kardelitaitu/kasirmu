@@ -680,7 +680,7 @@ impl Store<'_> {
     /// which the tests name explicitly: "Some(true) is a coverage verdict, never
     /// an authorization one" (`db/assignments_tests.rs:1181`). It is NOT pinned
     /// either way — `l194_create_session_org_denied_without_assignment_coverage`
-    /// (`crates/kasirmu-bridge/src/auth_tests.rs:1755`) exercises `Some(false)` (a user whose
+    /// (`crates/kasirmu-bridge/src/auth_tests.rs:1929`) exercises `Some(false)` (a user whose
     /// assignment covers a different org), never `None`. Listed rather than
     /// changed because resolving it is a product ruling: the two gates are
     /// STRICTER than the enforcement path, so 'fixing' them would LOOSEN access

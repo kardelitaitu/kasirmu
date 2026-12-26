@@ -106,7 +106,7 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
     // earn basis (base currency) proportionally when the two differ — the same
     // conversion the sale itself used. Half-up, floored at zero.
     // FINALIZE-REFUNDS-READ-FAULT-ACCRUES-GROSS-01: this used `.unwrap_or(0)`,
-    // the shape `crates/kasirmu-core/src/db/refunds.rs:147` records as fixed
+    // the shape `crates/kasirmu-core/src/db/refunds.rs:231` records as fixed
     // ("never be mistaken for 'no refunds yet' via unwrap_or(0)"). Here the
     // mistake is bigger than the over-refund guard's: an unreadable refunds
     // table reads as "nothing was refunded", so the award below credits points
@@ -373,7 +373,7 @@ impl Store<'_> {
         // `sales_checkout.rs`, and for the same reason. This used to substitute the
         // literal `"default"` as a workspace-instance id and resolve through
         // `resolve_primary_location`, which is keyed by workspace instance: nothing is
-        // ever registered under that id. `provision_device` (provisioning.rs:394) creates
+        // ever registered under that id. `provision_device` (provisioning.rs:418) creates
         // workspaces with `new_id()` and `seed_provisioned_baseline` names them
         // `default-store-pos` and friends — neither produces a bare `default`.
         // Measured 2026-10-01: 10 `db::sales::tests` failed with

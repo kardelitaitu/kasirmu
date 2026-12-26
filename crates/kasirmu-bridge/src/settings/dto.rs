@@ -95,7 +95,7 @@ pub struct CreditSettingsDto {
 /// emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
 /// `settled_at` / `cashier_name` while its only consumer — the retail credit
 /// list — reads the camelCase names its interface declares
-/// (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
+/// (`ui/src/api/settings.ts:78`; read at the retail credit modals and filtered
 /// in the retail POS screen). Every field but `currency` was
 /// therefore `undefined` against a real backend: em-dash customer, NaN amount,
 /// "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the

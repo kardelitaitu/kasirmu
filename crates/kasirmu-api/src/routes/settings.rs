@@ -317,7 +317,7 @@ pub async fn put_settings_handler(
                 // The one shape newly refused here that was storable before is
                 // a from-address whose domain has no dot — `reports@localhost`
                 // — rejected by the `!self.from.contains('.')` clause of
-                // SmtpConfig::validate (email_report.rs:101). A desktop install
+                // SmtpConfig::validate (email_report.rs:110). A desktop install
                 // can legitimately run that shape, because its sender skips
                 // validate(); a cloud tenant never could, because its sender
                 // already refused it. So the shape stays storable where it

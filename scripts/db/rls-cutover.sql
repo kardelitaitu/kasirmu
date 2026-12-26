@@ -205,7 +205,7 @@ END $$;
 --
 --     THE ONE WITH A LIVE WRITE PATH: sale_idempotency. The cloud server
 --     mounts the full kasirmu_api router (apps/cloud-server/src/main.rs:1043,
---     crates/kasirmu-api/src/lib.rs:441 mounts POST /api/v1/sales), and the
+--     crates/kasirmu-api/src/lib.rs:467 mounts POST /api/v1/sales), and the
 --     PG branch of that handler CLAIMS IDEMPOTENCY BEFORE ANY SALE ROW IS
 --     WRITTEN (crates/kasirmu-api/src/routes/sales.rs:352 ->
 --     crates/kasirmu-api/src/pg/sales.rs:511, INSERT INTO

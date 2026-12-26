@@ -501,7 +501,7 @@ pub async fn delete_offline_item_scoped(
 /// bridge's own helper — and the gate matches, so nothing but the log text
 /// differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 /// against `"dead-lettered remote item requeued (scoped)"` in the twin
-/// (`crates/kasirmu-bridge/src/offline.rs:440`). §4 pins log text byte-identical.
+/// (`crates/kasirmu-bridge/src/offline.rs:451`). §4 pins log text byte-identical.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]

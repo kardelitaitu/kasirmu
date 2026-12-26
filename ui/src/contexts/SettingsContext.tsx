@@ -380,7 +380,7 @@ export function SettingsProvider({ children }: SettingsProviderProps) {
         // Write-through for the thousands separator.
         //
         // The store setting `currency.thousands_separator` is honoured by the PRINTER
-        // through `ReceiptConfig.grouping` (receipt.rs:193) and, since e84ccdc62, arrives
+        // through `ReceiptConfig.grouping` (receipt.rs:236) and, since e84ccdc62, arrives
         // on this DTO. `formatMoney` is synchronous and is called from 149 non-test
         // sites, so it cannot await this load -- it reads localStorage instead, exactly
         // as `getDecimalSep` does for the decimal separator. Without this write the

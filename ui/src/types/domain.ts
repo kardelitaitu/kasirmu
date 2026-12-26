@@ -555,7 +555,7 @@ export const formatMoney = (
   // `Intl.NumberFormat` derives grouping from the LOCALE, so before this the
   // preview could not agree with the paper: the printer honours
   // `currency.thousands_separator` through `ReceiptConfig.grouping`
-  // (receipt.rs:193) while this formatter grouped the Indonesian way whatever the
+  // (receipt.rs:236) while this formatter grouped the Indonesian way whatever the
   // store asked for. Passing `useGrouping: false` and grouping the integer part
   // ourselves is the only way to express a separator the locale does not choose.
   //

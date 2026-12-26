@@ -28,7 +28,7 @@ use crate::state::AppState;
 /// shells: tablet `apps/mobile-tauri/src/app_builder.rs:292`,
 /// desktop `apps/desktop-tauri/src/app_builder.rs:362`), and nothing sends this struct a payload at all
 /// (the hand-written wrapper is the scoped `processRefundScoped` at
-/// `ui/src/api/sales.ts:505`, invoking `process_refund_scoped`; the unscoped
+/// `ui/src/api/sales.ts:516`, invoking `process_refund_scoped`; the unscoped
 /// name appears in `ui/src/api` only inside the generated bindings, and the unscoped name exists only as a dev-mock
 /// handler and in `dev-mock-envelope-shapes.test.ts:63`, whose own comment
 /// says it has no caller). So what was removed is a latent trap exactly one

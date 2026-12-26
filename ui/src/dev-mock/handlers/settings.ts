@@ -288,7 +288,7 @@ export const settingsWriteHandlers: Record<string, MockHandler> = {
     return true;
   },
   // DEV-MOCK-PG-SYNC-NULL-01 (round 16, 2026-12-24). The five scoped PostgreSQL
-  // sync commands (ui/src/api/offline.ts:223-240) had no `_scoped` handler and no
+  // sync commands (ui/src/api/offline.ts:159-180) had no `_scoped` handler and no
   // unscoped base for applyScopedAliases to mirror, so each warned "Unhandled
   // command" and resolved null. SettingsPage.tsx:196 reads `pg_sync_status_scoped`
   // for the nav's dead-letter badge and the DTO field is camelCase

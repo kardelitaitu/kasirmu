@@ -86,7 +86,7 @@ pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown};
 /// bound does not exist in `kasirmu-core`:
 ///
 /// * `Store::list_sales_with_history_cap(&self, days: Option<i64>)
-///   -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:437`)
+///   -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:494`)
 ///   builds its clause from a `FROM …` fragment and forwards to the private
 ///   `list_sales_sql` (`:469`), which appends no LIMIT. Its callers are
 ///   `crates/kasirmu-bridge/src/history.rs:87` (the DESKTOP path), this file

@@ -1588,7 +1588,7 @@ fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
 //
 #[test]
 fn wire_pin_credit_sale_carries_every_key_the_renderer_declares() {
-    // ui/src/api/settings.ts:79 — CreditSaleDto. The renderer reads it as
+    // ui/src/api/settings.ts:78 — CreditSaleDto. The renderer reads it as
     // camelCase in three places: features/retail/RetailModals.tsx:375-389
     // (`c.saleId` as the row key and again for Settle, `c.customerName`,
     // `c.totalMinor`, `c.createdAt`) and features/retail/RetailPosScreen.tsx:1274
@@ -1761,7 +1761,7 @@ fn wire_pin_credit_settings_carries_every_key_the_renderer_declares() {
 
 #[test]
 fn wire_pin_user_pref_entry_carries_every_key_the_renderer_declares() {
-    // ui/src/api/settings.ts:289 — UserPrefEntry. Single-word fields, so this
+    // ui/src/api/settings.ts:241 — UserPrefEntry. Single-word fields, so this
     // pin is cheap insurance against a future rename_all on the struct.
     const PAYLOAD: &str = r#"{"key": "cardsize", "value": "large"}"#;
     assert_wire_matches::<UserPrefEntry>(PAYLOAD, &["key", "value"], "UserPrefEntry");

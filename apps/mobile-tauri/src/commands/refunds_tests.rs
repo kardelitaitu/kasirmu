@@ -335,7 +335,7 @@ fn refund_wire_types_are_bridge_reexports_graded_on_values() {
     //
     // Read site, field by field: ui/src/api/sales.ts:489 aliases the generated
     //   ProcessRefundResult { refundId: string; totalMinor: number }
-    // and ui/src/api/sales.ts:511 aliases the generated scoped args as
+    // and ui/src/api/sales.ts:514 aliases the generated scoped args as
     //   { saleId: string; reason: string; note?: string | null; lines: RefundLineArg[] }
     // both camelCase, which is what the bridge serde rename_all emits and accepts.
     let result = ProcessRefundResult {

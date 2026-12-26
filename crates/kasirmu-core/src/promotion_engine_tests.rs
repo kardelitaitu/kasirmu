@@ -448,7 +448,7 @@ fn discount_is_never_negative() {
 
 /// STACKING: each promotion computes against the ALREADY-REDUCED total.
 ///
-/// `Store::compute_checkout_promotions` (db/promotions.rs:403) reduces
+/// `Store::compute_checkout_promotions` (db/promotions.rs:466) reduces
 /// `sale.total` in place as it goes, and `compute_discount` takes `sale.total`
 /// as the base for an unscoped promotion (promotion_engine.rs:125). So two 10%
 /// promotions on 10000 give 8100, not 8000 -- sequential, compounding downward.
