@@ -21,8 +21,9 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 use super::{
-    RoleDto, StaffMemberDto, enforce_role_authoring_grants, enforce_staff_scope_policy,
-    invalidate_user_sessions_except, require_permission_for_user, role_dto, to_staff_dto,
+    RoleDto, StaffMemberDto, caller_staff_reach, enforce_role_authoring_grants,
+    enforce_staff_scope_policy, invalidate_user_sessions_except, require_permission_for_user,
+    role_dto, staff_within_reach, to_staff_dto,
 };
 
 /// Move a staff member to the trash (the soft delete, 90-day window).
@@ -158,8 +159,13 @@ pub async fn list_staff_trash_scoped(
     // cannot be read is an error, not a name with a blank profile.
     let roles = store.list_roles()?;
     let trashed = store.list_trashed_users()?;
+    // Read reach mirrors write reach: scoped callers see only in-reach trash.
+    let reach = caller_staff_reach(&store, &session.user_id)?;
     let mut dtos = Vec::with_capacity(trashed.len());
     for entry in &trashed {
+        if !staff_within_reach(&store, &reach, &entry.user.id)? {
+            continue;
+        }
         let profile = store.get_user_profile(&entry.user.id)?;
         let assignment = store.assignment_for_user(&entry.user.id)?;
         let mut dto = to_staff_dto(&entry.user, &roles, profile.as_ref(), assignment.as_ref());

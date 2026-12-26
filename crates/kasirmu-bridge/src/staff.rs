@@ -557,22 +557,47 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, Bridge
 ///
 /// [`BridgeError::PermissionDenied`] carrying [`STAFF_SCOPE_REFUSAL`] for every
 /// refusal above, and [`BridgeError::Core`] on store errors.
+/// The caller's staff reach: `None` is unrestricted (org-global Owner/Admin,
+/// or a legacy caller with no assignment row — spec 0048 ruling 5, kept by
+/// owner ruling 2026-12-26); `Some(assignment)` restricts reads and writes
+/// alike to accounts that assignment covers. A corrupt caller row refuses,
+/// never reads as unrestricted.
+pub(crate) fn caller_staff_reach(
+    store: &Store<'_>,
+    caller_user_id: &str,
+) -> Result<Option<Assignment>, BridgeError> {
+    if is_org_global_caller(store, caller_user_id)? {
+        return Ok(None);
+    }
+    match store.assignment_for_scope_verdict(caller_user_id) {
+        Ok(reach) => Ok(reach),
+        Err(CoreError::PermissionDenied(_)) => Err(staff_scope_refusal()),
+        Err(other) => Err(other.into()),
+    }
+}
+
+/// Whether `target_user_id` is inside `reach` (see [`caller_staff_reach`]).
+/// A target with no readable assignment is covered by nobody restricted —
+/// the same verdict the write policy gives it.
+pub(crate) fn staff_within_reach(
+    store: &Store<'_>,
+    reach: &Option<Assignment>,
+    target_user_id: &str,
+) -> Result<bool, BridgeError> {
+    match reach {
+        None => Ok(true),
+        Some(caller) => Ok(store.assignment_covers_assignment(caller, target_user_id)?),
+    }
+}
+
 pub fn enforce_staff_scope_policy(
     store: &Store<'_>,
     caller_user_id: &str,
     target_user_id: Option<&str>,
     requested: Option<&AssignmentSpec>,
 ) -> Result<(), BridgeError> {
-    if is_org_global_caller(store, caller_user_id)? {
+    let Some(caller) = caller_staff_reach(store, caller_user_id)? else {
         return Ok(());
-    }
-    let caller = match store.assignment_for_scope_verdict(caller_user_id) {
-        Ok(Some(caller)) => caller,
-        // No assignment row: not scope-restricted (spec 0048 ruling 5).
-        Ok(None) => return Ok(()),
-        // A row that exists but cannot be read is a refusal, never "no row".
-        Err(CoreError::PermissionDenied(_)) => return Err(staff_scope_refusal()),
-        Err(other) => return Err(other.into()),
     };
     if let Some(target_id) = target_user_id
         && !store.assignment_covers_assignment(&caller, target_id)?
@@ -694,6 +719,9 @@ pub async fn list_staff_scoped(
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_READ)?;
+    // Read reach mirrors write reach (owner ruling 2026-12-26): a scoped
+    // caller sees only accounts their assignment covers.
+    let reach = caller_staff_reach(&store, &session.user_id)?;
     let users = store.list_users()?;
     let roles = store.list_roles()?;
     let role_map: std::collections::HashMap<&str, &str> = roles
@@ -708,6 +736,9 @@ pub async fn list_staff_scoped(
 
     let mut dtos = Vec::with_capacity(users.len());
     for u in &users {
+        if !staff_within_reach(&store, &reach, &u.id)? {
+            continue;
+        }
         let profile = profiles.remove(&u.id);
         let assignment = assignments.remove(&u.id);
         let role_name = role_map
@@ -751,6 +782,11 @@ pub async fn get_staff_profile_scoped(
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_READ)?;
+    // Out-of-reach reads answer exactly like a missing account: no oracle.
+    let reach = caller_staff_reach(&store, &session.user_id)?;
+    if !staff_within_reach(&store, &reach, user_id)? {
+        return Err(BridgeError::Invalid(format!("no such user: {user_id}")));
+    }
     let view = store
         .get_user_profile_viewed_by(&session.user_id, user_id)?
         .ok_or_else(|| BridgeError::Invalid(format!("no such user: {user_id}")))?;
@@ -1025,7 +1061,8 @@ pub async fn update_role_scoped(
 /// # Errors
 ///
 /// [`BridgeError::InvalidSession`] for an unknown or expired token;
-/// [`BridgeError::PermissionDenied`] without `staff:manage_roles`;
+/// [`BridgeError::PermissionDenied`] without `staff:manage_roles`, or when
+/// the role carries grants the caller lacks ([`ROLE_GRANT_REFUSAL`]);
 /// [`BridgeError::Core`] on store errors.
 pub async fn delete_role_scoped(
     ctx: &BridgeCtx<'_>,
@@ -1036,11 +1073,23 @@ pub async fn delete_role_scoped(
     ctx.require_session_permission(&session, permissions::STAFF_MANAGE_ROLES)
         .await?;
     let db = ctx.lock_global().await;
-    Store::new(&db).soft_delete_role(id)?;
+    let store = Store::new(&db);
+    // Deleting is destructive authoring: the same ceiling as create/update/
+    // restore — a caller may not trash a role carrying grants they lack
+    // (Owner exempt inside the check). Unreadable grants cannot be proven
+    // a subset and refuse, mirroring restore. A missing role falls through
+    // to soft_delete_role's error unchanged.
+    if let Some(role) = store.get_role(id)? {
+        let grants: Vec<String> = serde_json::from_str(&role.permissions).map_err(|_| {
+            BridgeError::PermissionDenied("role grants cannot be read; delete refused".into())
+        })?;
+        enforce_role_authoring_grants(&store, &session.user_id, &grants)?;
+    }
+    store.soft_delete_role(id)?;
     Ok(())
 }
 
-/// List the accounts that hold one role, org-wide.
+/// List the accounts that hold one role, within the caller's staff reach.
 ///
 /// No store filter, deliberately: `users`, `assignments` and `roles` are
 /// tenant-global identity records (ADR #4 / #7) and a store-scoped database
@@ -1071,6 +1120,22 @@ pub async fn list_role_holders_scoped(
     let store = Store::new(&db);
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_READ)?;
     let (holders, total) = store.role_holders(id, kasirmu_core::db::roles::ROLE_HOLDERS_MAX)?;
+    // Same read reach as the roster: a scoped caller sees only in-reach
+    // holders, and the total counts only those (no out-of-scope count leak).
+    // Filtering runs over the capped window core returns.
+    let reach = caller_staff_reach(&store, &session.user_id)?;
+    let (holders, total) = if reach.is_none() {
+        (holders, total)
+    } else {
+        let mut visible = Vec::new();
+        for holder in holders {
+            if staff_within_reach(&store, &reach, &holder.user_id)? {
+                visible.push(holder);
+            }
+        }
+        let total = visible.len() as i64;
+        (visible, total)
+    };
     Ok(RoleHoldersDto {
         holders: holders.into_iter().map(RoleHolderDto::from).collect(),
         total,

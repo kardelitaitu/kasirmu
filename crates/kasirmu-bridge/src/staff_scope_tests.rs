@@ -657,3 +657,148 @@ async fn branch_manager_cannot_restore_a_role_above_own_grants() {
         .await
         .unwrap();
 }
+
+// -- read doors: same reach rule as writes (owner ruling 2026-12-26) --
+
+#[tokio::test]
+async fn branch_manager_roster_is_scope_filtered_and_owner_sees_all() {
+    let bridge = manager_bridge();
+    let ctx = bridge.ctx();
+    let roster = crate::staff::list_staff_scoped(&ctx, MANAGER_TOKEN)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = roster.iter().map(|m| m.id.as_str()).collect();
+    assert!(ids.contains(&"user-manager"), "self visible: {ids:?}");
+    assert!(ids.contains(&"user-insider"), "insider visible: {ids:?}");
+    assert!(!ids.contains(&"user-outsider"), "outsider hidden: {ids:?}");
+    assert!(!ids.contains(&"user-owner"), "org-global hidden: {ids:?}");
+
+    let bridge = owner_bridge();
+    let ctx = bridge.ctx();
+    let roster = crate::staff::list_staff_scoped(&ctx, OWNER_TOKEN)
+        .await
+        .unwrap();
+    assert_eq!(roster.len(), 4, "owner sees everyone");
+}
+
+#[tokio::test]
+async fn legacy_caller_without_assignment_sees_full_roster() {
+    // Spec 0048 ruling 5 kept: no assignment row = unrestricted.
+    let conn = seeded_conn();
+    conn.execute("DELETE FROM assignments WHERE user_id = 'user-manager'", [])
+        .unwrap();
+    let bridge = bridge_for(conn, MANAGER_TOKEN, "user-manager", "role-manager");
+    let ctx = bridge.ctx();
+    let roster = crate::staff::list_staff_scoped(&ctx, MANAGER_TOKEN)
+        .await
+        .unwrap();
+    assert_eq!(roster.len(), 4);
+}
+
+#[tokio::test]
+async fn branch_manager_trash_list_is_scope_filtered() {
+    let bridge = trash_manager_bridge();
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        let store = Store::new(&db);
+        store.soft_delete_user("user-outsider").unwrap();
+        store.soft_delete_user("user-insider").unwrap();
+    }
+    let trash = crate::staff::list_staff_trash_scoped(&ctx, MANAGER_TOKEN)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = trash.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["user-insider"], "only in-reach trash: {ids:?}");
+}
+
+#[tokio::test]
+async fn branch_manager_profile_read_hides_out_of_scope_like_missing() {
+    let bridge = manager_bridge();
+    let ctx = bridge.ctx();
+    let outsider = crate::staff::get_staff_profile_scoped(&ctx, MANAGER_TOKEN, "user-outsider")
+        .await
+        .expect_err("out-of-scope profile must refuse");
+    let ghost = crate::staff::get_staff_profile_scoped(&ctx, MANAGER_TOKEN, "user-ghost")
+        .await
+        .expect_err("missing profile must refuse");
+    assert_eq!(
+        format!("{outsider:?}").replace("user-outsider", "X"),
+        format!("{ghost:?}").replace("user-ghost", "X"),
+        "no existence oracle"
+    );
+    crate::staff::get_staff_profile_scoped(&ctx, MANAGER_TOKEN, "user-insider")
+        .await
+        .expect("insider profile readable");
+}
+
+#[tokio::test]
+async fn branch_manager_role_holders_are_scope_filtered() {
+    let bridge = manager_bridge();
+    let ctx = bridge.ctx();
+    let holders = crate::staff::list_role_holders_scoped(&ctx, "role-lite", MANAGER_TOKEN)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = holders.holders.iter().map(|h| h.user_id.as_str()).collect();
+    assert_eq!(ids, vec!["user-insider"], "holders filtered: {ids:?}");
+    assert_eq!(holders.total, 1, "total must not leak out-of-scope count");
+}
+
+#[tokio::test]
+async fn branch_manager_cannot_delete_a_role_above_own_grants() {
+    let bridge = trash_manager_bridge();
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-powerful', 'Powerful', 'x', '[\"sales:refund\"]',
+                 '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z'),
+                ('role-modest', 'Modest', 'x', '[\"staff:read\"]',
+                 '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z'),
+                ('role-unreadable', 'Unreadable', 'x', 'not-json',
+                 '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let err = crate::staff::delete_role_scoped(&ctx, "role-powerful", MANAGER_TOKEN)
+        .await
+        .expect_err("deleting grants the caller lacks must refuse");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+    let err = crate::staff::delete_role_scoped(&ctx, "role-unreadable", MANAGER_TOKEN)
+        .await
+        .expect_err("unreadable grants must refuse");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+    // Refusals wrote nothing; modest role deletes fine.
+    crate::staff::delete_role_scoped(&ctx, "role-modest", MANAGER_TOKEN)
+        .await
+        .unwrap();
+    let db = ctx.lock_global().await;
+    let store = Store::new(&db);
+    assert!(store.get_role("role-powerful").unwrap().is_some());
+    assert!(store.get_role("role-unreadable").unwrap().is_some());
+}
+
+#[tokio::test]
+async fn owner_can_delete_a_role_above_manager_grants() {
+    let bridge = owner_bridge();
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-powerful', 'Powerful', 'x', '[\"sales:refund\"]',
+                 '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    crate::staff::delete_role_scoped(&ctx, "role-powerful", OWNER_TOKEN)
+        .await
+        .unwrap();
+}
