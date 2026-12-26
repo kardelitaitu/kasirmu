@@ -42,6 +42,13 @@ impl Store<'_> {
         let max_backoff_secs = limits.max_backoff_secs;
         let now = chrono::Utc::now().timestamp();
         let window_start = now - window_secs as i64;
+        // Wave 5: failures are remembered for a day, not one window. The
+        // escalating gap below is computed from this horizon; pruning at
+        // the window (the old behaviour) reset the strike count every
+        // 60s, so the claimed exponential backoff never materialised and
+        // a 4-digit PIN could be guessed ~120 times an hour forever.
+        let horizon_secs = max_backoff_secs.max(86_400);
+        let horizon_start = now - horizon_secs as i64;
 
         // C18: the prune, the three limit checks, the INSERT and the re-check are
         // ONE decision and run inside one transaction. They were separate
@@ -60,13 +67,13 @@ impl Store<'_> {
         // global counters all share the same window).
         self.conn.execute(
             "DELETE FROM login_attempts WHERE attempted_at < ?1",
-            params![window_start],
+            params![horizon_start],
         )?;
 
         // ── Per-account limit ────────────────────────────────────
         let account_count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM login_attempts WHERE username = ?1",
-            params![username],
+            "SELECT COUNT(*) FROM login_attempts WHERE username = ?1 AND attempted_at >= ?2",
+            params![username, window_start],
             |row| row.get(0),
         )?;
         if account_count >= max_attempts as i64 {
@@ -86,8 +93,8 @@ impl Store<'_> {
         // ── Per-device limit (across all usernames) ───────────────
         if let Some(device) = device_id.filter(|d| !d.is_empty()) {
             let device_count: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM login_attempts WHERE device_id = ?1",
-                params![device],
+                "SELECT COUNT(*) FROM login_attempts WHERE device_id = ?1 AND attempted_at >= ?2",
+                params![device, window_start],
                 |row| row.get(0),
             )?;
             if device_count >= device_max_attempts as i64 {
@@ -104,9 +111,11 @@ impl Store<'_> {
         }
 
         // ── Global abuse limit ────────────────────────────────────
-        let global_count: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM login_attempts", [], |row| row.get(0))?;
+        let global_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM login_attempts WHERE attempted_at >= ?1",
+            params![window_start],
+            |row| row.get(0),
+        )?;
         if global_count >= global_max_attempts as i64 {
             let strikes = (global_count as usize / global_max_attempts).max(1);
             if let Some(tx) = tx {
@@ -119,6 +128,43 @@ impl Store<'_> {
             )));
         }
 
+        // ── Escalating gap (Wave 5) ──────────────────────────────
+        // Once failures within the horizon reach a full strike set, the
+        // next attempt must wait out base * 2^(strikes-1) (capped) since
+        // the last recorded failure. Blocked retries are not recorded, so
+        // polling cannot extend the lock; a success clears the history.
+        // Steady state against a 4-digit PIN: 2 guesses per capped gap.
+        for (key_sql, key_val, key_max) in [
+            ("username", username, max_attempts),
+            (
+                "device_id",
+                device_id.filter(|d| !d.is_empty()).unwrap_or(""),
+                device_max_attempts,
+            ),
+        ] {
+            if key_val.is_empty() || key_max == 0 {
+                continue;
+            }
+            let (total, last_at): (i64, Option<i64>) = self.conn.query_row(
+                &format!(
+                    "SELECT COUNT(*), MAX(attempted_at) FROM login_attempts WHERE {key_sql} = ?1"
+                ),
+                params![key_val],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if total >= key_max as i64 {
+                let strikes = (total as usize / key_max).max(1);
+                let gap = Self::login_backoff_secs(window_secs, strikes, max_backoff_secs);
+                let elapsed = last_at.map_or(gap as i64, |last| now - last);
+                if elapsed < gap as i64 {
+                    if let Some(tx) = tx {
+                        tx.commit()?;
+                    }
+                    return Ok(Err((gap as i64 - elapsed).max(1) as u64));
+                }
+            }
+        }
+
         // Record this attempt.
         self.conn.execute(
             "INSERT INTO login_attempts (id, username, device_id, attempted_at) VALUES (?1, ?2, ?3, ?4)",
@@ -127,8 +173,8 @@ impl Store<'_> {
 
         // Re-check after recording to catch the push-over-the-limit case.
         let new_count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM login_attempts WHERE username = ?1",
-            params![username],
+            "SELECT COUNT(*) FROM login_attempts WHERE username = ?1 AND attempted_at >= ?2",
+            params![username, window_start],
             |row| row.get(0),
         )?;
         // The attempt IS recorded, so the prune and the INSERT commit together.

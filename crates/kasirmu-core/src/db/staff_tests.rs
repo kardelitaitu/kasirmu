@@ -1400,6 +1400,31 @@ fn record_login_attempt_locks_after_max() {
 }
 
 #[test]
+fn login_backoff_escalates_across_windows() {
+    // Wave 5: the claimed exponential backoff must be real. Six failures
+    // ending 61s ago (two full windows of strikes) must still lock: the
+    // second strike owes a 120s gap, not a fresh 3-per-minute allowance
+    // once the 60s window slides past.
+    let conn = fresh();
+    let s = store(&conn);
+    let now = chrono::Utc::now().timestamp();
+    for i in 0..6 {
+        conn.execute(
+            "INSERT INTO login_attempts (id, username, device_id, attempted_at) VALUES (?1, ?2, NULL, ?3)",
+            rusqlite::params![format!("seed-{i}"), "alice", now - 61 - i],
+        )
+        .unwrap();
+    }
+    let attempt = s
+        .record_login_attempt_scoped("alice", None, LIMITS)
+        .unwrap();
+    assert!(
+        matches!(attempt, Err(retry) if retry >= 30),
+        "escalated lockout must survive the window slide, got {attempt:?}"
+    );
+}
+
+#[test]
 fn record_login_attempt_returns_remaining() {
     let conn = fresh();
     let s = store(&conn);
@@ -1428,10 +1453,9 @@ fn record_login_attempt_is_all_or_nothing_when_the_insert_fails() {
     let conn = fresh();
     let s = store(&conn);
 
-    // Seed an OLD attempt that the prune would delete (outside the window).
-    let stale_at = chrono::Utc::now().timestamp()
-        - i64::try_from(LIMITS.window_secs).expect("window fits i64")
-        - 60;
+    // Seed an OLD attempt that the prune would delete (outside the
+    // failure horizon — Wave 5 remembers failures for a day).
+    let stale_at = chrono::Utc::now().timestamp() - 86_400 - 60;
     conn.execute(
         "INSERT INTO login_attempts (id, username, device_id, attempted_at) VALUES ('stale-1', 'alice', NULL, ?1)",
         rusqlite::params![stale_at],
