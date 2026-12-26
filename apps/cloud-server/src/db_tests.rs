@@ -475,6 +475,68 @@ async fn from_env_detects_postgres_url() {
     );
 }
 
+/// A `DATABASE_URL` that is set but is not a Postgres URL must refuse
+/// the boot, never silently fall back to a fresh local SQLite file:
+/// health would go green on empty tenants while writes split-brain
+/// away from the real Postgres. Empty/whitespace is the
+/// docker-compose pass-through shape and still means SQLite (cf.
+/// `OZ_ADMIN_KEY`); a padded Postgres URL is trimmed and routed.
+/// The refusal must never echo the URL -- it carries the password.
+#[serial(pg_rls_cutover)]
+#[tokio::test]
+async fn non_postgres_database_url_refuses_instead_of_sqlite_fallback() {
+    let lookup = fake_env(&[
+        ("DATABASE_URL", None),
+        ("OZ_DB_PATH", Some(":memory:")),
+        ("OZ_ADMIN_KEY", Some("test-admin-key")),
+    ]);
+    let base = CloudServerConfig::from_lookup(lookup).expect("config should parse");
+
+    for url in [
+        "mysql://user:secret@localhost/db",
+        "POSTGRES://localhost/db",
+        "postgres:/localhost",
+        "sqlite:///tmp/kasir.db",
+    ] {
+        let mut config = base.clone();
+        config.database_url = Some(url.to_string());
+        let err = DbPool::from_config_with_retries(&config, 1)
+            .await
+            .expect_err("a non-Postgres DATABASE_URL must refuse, not boot on SQLite");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("DATABASE_URL"),
+            "refusal must name DATABASE_URL for {url:?}: {msg}"
+        );
+        assert!(
+            !msg.contains("secret"),
+            "refusal must never echo the URL credentials: {msg}"
+        );
+    }
+
+    for url in ["", "   "] {
+        let mut config = base.clone();
+        config.database_url = Some(url.to_string());
+        let pool = DbPool::from_config_with_retries(&config, 1)
+            .await
+            .expect("empty DATABASE_URL is the compose pass-through shape: SQLite");
+        assert!(pool.is_sqlite());
+    }
+
+    // Padded Postgres URL: trimmed, then routed to PG (dead port,
+    // one attempt) -- not a config refusal and not SQLite.
+    let mut config = base.clone();
+    config.database_url = Some(" postgresql://127.0.0.1:1/db ".to_string());
+    let err = DbPool::from_config_with_retries(&config, 1)
+        .await
+        .expect_err("padded Postgres URL must route to PG and fail to connect");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Connection") || msg.contains("connection"),
+        "expected connection error, got: {msg}"
+    );
+}
+
 #[test]
 fn db_error_sqlite_display() {
     let err = DbError::Sqlite(rusqlite::Error::InvalidColumnName("x".into()));

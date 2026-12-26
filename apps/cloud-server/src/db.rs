@@ -51,7 +51,13 @@ impl DbPool {
     /// Resolution order:
     /// 1. If `database_url` starts with `postgres://` or `postgresql://`,
     ///    connect to PostgreSQL.
-    /// 2. Otherwise, open SQLite from `db_path`.
+    /// 2. If it is unset or empty (the docker-compose pass-through
+    ///    shape), open SQLite from `db_path`.
+    /// 3. Anything else is a configuration refusal: a set-but-not-
+    ///    Postgres `DATABASE_URL` (typo'd scheme, uppercase scheme,
+    ///    another database entirely) must never silently boot on a
+    ///    fresh local SQLite file while health goes green on empty
+    ///    tenants and writes split-brain away from the real data.
     pub async fn from_config(config: &CloudServerConfig) -> Result<Self, DbError> {
         Self::from_config_with_retries(config, 5).await
     }
@@ -64,9 +70,22 @@ impl DbPool {
         config: &CloudServerConfig,
         max_attempts: u32,
     ) -> Result<Self, DbError> {
-        if let Some(ref url) = config.database_url
-            && (url.starts_with("postgres://") || url.starts_with("postgresql://"))
-        {
+        // Trim first: a padded URL from an env file is the same URL,
+        // and empty-after-trim is the compose pass-through shape.
+        let database_url = config
+            .database_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty());
+        if let Some(url) = database_url {
+            if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
+                // Never echo the URL: it carries the password.
+                return Err(DbError::Config(
+                    "DATABASE_URL is set but does not start with 'postgres://' or \
+                     'postgresql://'; refusing to fall back to SQLite"
+                        .into(),
+                ));
+            }
             return Self::connect_postgres_with_retries(
                 url,
                 config.require_tls,
