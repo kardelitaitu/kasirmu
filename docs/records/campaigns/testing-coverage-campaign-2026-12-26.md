@@ -3374,3 +3374,63 @@ this one drives everything that happens AFTER a refusal.
 
 51/51 across the three suites; UI typecheck at the standing 26 production errors;
 eslint clean on both changed files.
+
+## Round 56 — ThresholdConfigScreen: 76.36% to 100% statements and branches
+
+Date: 2026-12-27 (Asia/Jakarta). Target: ui/src/features/inventory/ThresholdConfigScreen.tsx
+(383 lines, 110 statements), ranked 26-uncovered at 76.4% on the round-47 board — the
+weakest percentage left on a screen that WRITES (it upserts and deletes stock thresholds).
+
+### Measurement
+
+| basis | statements | functions | branches |
+| --- | --- | --- | --- |
+| before (own suite, 10 cases, report /tmp/thr1) | 84/110 = 76.36% | 19/29 = 65.52% | 35/48 = 72.92% |
+| after (26 cases, report /tmp/thr5) | 110/110 = 100% | 29/29 = 100% | 48/48 = 100% |
+
+Run: npx vitest run src/__tests__/ThresholdConfigScreen.test.tsx --coverage
+--coverage.include=src/features/inventory/ThresholdConfigScreen.tsx (thresholds raised to 0).
+
+Commits e4378d5f0 (the guard suite) and d9de104e5 (the branch arms).
+
+### The harness change that unlocked half the file
+
+Every guard on this screen tests sessionToken, and the suite's WorkspaceContext mock was a
+frozen object literal — so the no-token arms were unreachable BY CONSTRUCTION. Replacing it
+with a tiny store read through useSyncExternalStore
+(vi.mock('@/contexts/WorkspaceContext', async () => { const { useSyncExternalStore } = await
+import('react'); ... })) lets a case take the token away MID-LIFE and watch the screen
+re-render. That is also the only honest way to reach them: a screen never mounts without a
+token in this shell, so the interesting moment is the token lapsing while a dialog is open.
+
+Three statements that looked like dead defensive code were in fact reachable that way:
+handleSave's no-token return (dialog open, token gone, submit), handleDeleteClick's (row
+clicked after the lapse) and handleDeleteConfirm's (confirmation already on screen when the
+token went). The last one is the one that matters: a delete could otherwise be CONFIRMED
+with no session.
+
+### What the 26 cases pin
+
+loads nothing and keeps its loading region without a session (and still opens the add dialog,
+on an EMPTY product list — the pre-select skips rather than reaching into an absent first
+product); the read-failure toast; the edit dialog opening on the row it was clicked from
+(threshold 10, product and location both DISABLED, so an existing key cannot be re-pointed);
+the add dialog writing the picked location and the unchecked Enabled box; a fractional
+('1.5') and a negative ('-3') threshold refused with the qty toast and no write; a failed
+write toasting while the dialog stays open to correct; a failed delete toasting; cancel on
+both dialogs writing nothing; a double submit landing exactly one write (the savingRef
+guard); the pager over 60 rows (50 then 10 then 50); the global-fallback filter leaving one
+row; an orphan row naming 'Unknown Product' and 'Global (All Locations)'; the global row
+editing without inventing a location; and the token lapsing while a dialog or a confirmation
+is open.
+
+### Nothing left uncovered
+
+All 110 statements, all 29 functions and all 48 branch arms execute. Two branch arms needed
+their own cases: the empty product list (no rows loaded) and t.location_id || '' for a global
+row.
+
+### Verification
+
+26/26 green; UI typecheck at the standing 26 production errors; eslint exit 0; the
+screenExtraction and userActionTokenGuardReports guards 328/328.
