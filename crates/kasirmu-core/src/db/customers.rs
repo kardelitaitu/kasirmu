@@ -1,4 +1,4 @@
-//! Customer CRUD — list, get, create, update, delete.
+//! Customer CRUD — list, get, create, update, delete, erase.
 /*
 last audited 25-07-26 by RSA-Agent (kasirmu-core slice B5 part 3)
 crate: kasirmu-core | status: SAFE | lint: CLEAN
@@ -79,6 +79,29 @@ fn row_to_customer(row: &rusqlite::Row<'_>) -> rusqlite::Result<Customer> {
     })
 }
 
+/// Outcome of [`Store::erase_customer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomerErasure {
+    /// This call scrubbed the row and stamped `erased_at`.
+    Erased,
+    /// The row was already a tombstone; the scrub re-ran as a no-op and
+    /// no second sync tombstone was enqueued.
+    AlreadyErased,
+}
+
+/// Outcome of [`Store::delete_customer`]: hard delete when nothing
+/// references the row, erasure in place when the ledger does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomerDeletion {
+    /// The row is gone.
+    Deleted,
+    /// References blocked the hard delete, so the row was anonymised.
+    Erased,
+    /// References blocked the hard delete and the row was already an
+    /// erased tombstone — an idempotent repeat of an earlier delete.
+    AlreadyErased,
+}
+
 impl Store<'_> {
     /// List all customers, ordered by name.
     pub fn list_customers(&self) -> Result<Vec<Customer>, CoreError> {
@@ -101,7 +124,8 @@ impl Store<'_> {
     /// Shared customer page query; `limit < 0` means every row.
     fn list_customers_page(&self, limit: i64, offset: i64) -> Result<Vec<Customer>, CoreError> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {CUSTOMER_COLUMNS} FROM customers ORDER BY name LIMIT ?1 OFFSET ?2"
+            "SELECT {CUSTOMER_COLUMNS} FROM customers
+             WHERE erased_at IS NULL ORDER BY name LIMIT ?1 OFFSET ?2"
         ))?;
         let rows = stmt.query_map(params![limit, offset], row_to_customer)?;
         rows.map(|r| Ok(r?)).collect()
@@ -118,7 +142,7 @@ impl Store<'_> {
     pub fn list_customers_for_store(&self, store_id: &str) -> Result<Vec<Customer>, CoreError> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {CUSTOMER_COLUMNS} FROM customers
-             WHERE store_id IS NULL OR store_id = ?1
+             WHERE erased_at IS NULL AND (store_id IS NULL OR store_id = ?1)
              ORDER BY name"
         ))?;
         let rows = stmt.query_map(params![store_id], row_to_customer)?;
@@ -149,7 +173,7 @@ impl Store<'_> {
         let pattern = format!("%{escaped}%");
         // ESCAPE '\' so user input with literal % or _ does not broaden the
         // match beyond intent.
-        let filter = "(name LIKE ?1 ESCAPE '\\' OR COALESCE(email, '') LIKE ?1 ESCAPE '\\' OR COALESCE(phone, '') LIKE ?1 ESCAPE '\\')";
+        let filter = "erased_at IS NULL AND (name LIKE ?1 ESCAPE '\\' OR COALESCE(email, '') LIKE ?1 ESCAPE '\\' OR COALESCE(phone, '') LIKE ?1 ESCAPE '\\')";
 
         let total: u64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM customers WHERE {filter}"),
@@ -291,11 +315,35 @@ impl Store<'_> {
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let rows = self.conn.execute(
-            "UPDATE customers SET name = ?1, email = ?2, phone = ?3, notes = ?4, updated_at = ?5 WHERE id = ?6",
-            params![name.trim(), email, phone, notes.unwrap_or_default(), now, id],
+            "UPDATE customers SET name = ?1, email = ?2, phone = ?3, notes = ?4, updated_at = ?5
+             WHERE id = ?6 AND erased_at IS NULL",
+            params![
+                name.trim(),
+                email,
+                phone,
+                notes.unwrap_or_default(),
+                now,
+                id
+            ],
         )?;
 
         if rows == 0 {
+            // Zero rows is either no such customer or an erased
+            // tombstone, which must not be editable back into a person.
+            let erased: Option<bool> = self
+                .conn
+                .query_row(
+                    "SELECT erased_at IS NOT NULL FROM customers WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .ok();
+            if erased == Some(true) {
+                return Err(CoreError::Validation {
+                    field: "customer_id",
+                    message: "this customer has been erased and cannot be edited".to_owned(),
+                });
+            }
             return Err(CoreError::NotFound {
                 entity: "customer",
                 id: id.to_owned(),
@@ -408,33 +456,142 @@ impl Store<'_> {
         Ok(rows)
     }
 
+    /// Erase a customer's personal data in place, keeping the row.
+    ///
+    /// The staff-trash purge shape (`purge_expired_users`) applied to
+    /// customers: `sales.customer_id`, `loyalty_accounts.customer_id`
+    /// and `receivables.customer_id` reference this row with no
+    /// cascade, so deleting the row would orphan the ledger and
+    /// deleting the ledger would take the books with it. What goes is
+    /// the person — name, email, phone, notes, credit limit, and the
+    /// free-text receivable notes that can carry contact details. What
+    /// stays is the money: id, `total_spent_minor`, `loyalty_points`,
+    /// currency, and every referencing row untouched.
+    ///
+    /// Idempotent: erasing a tombstone re-runs the scrub (defence in
+    /// depth against a raw-SQL writer) but keeps the original
+    /// `erased_at` stamp and enqueues no second tombstone.
+    ///
+    /// The scrub and its `customer.erased` sync tombstone commit in one
+    /// transaction (the outbox shape): a crash cannot leave a locally
+    /// erased customer whose erasure never reaches the other
+    /// terminals. The payload carries the id and the stamp only —
+    /// never the identity being erased. Customers otherwise do not
+    /// sync (no create/update action exists), so the tombstone is the
+    /// one customer fact that propagates; a peer with no such row
+    /// treats it as already satisfied.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::NotFound`] when no row has this id;
+    /// [`CoreError::Db`] on a failed statement.
+    pub fn erase_customer(&self, id: &str) -> Result<CustomerErasure, CoreError> {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let tx = self.conn.unchecked_transaction()?;
+        let outcome = Self::erase_customer_in_tx(&tx, id, &now)?;
+        if outcome == CustomerErasure::Erased {
+            let payload = serde_json::json!({
+                "customer_id": id,
+                "erased_at": now,
+            });
+            Self::enqueue_offline_in_tx(
+                &tx,
+                "customer.erased",
+                &payload.to_string(),
+                "default",
+                crate::offline::SyncPriority::Normal,
+            )?;
+        }
+        tx.commit()?;
+        Ok(outcome)
+    }
+
+    /// The scrub itself, inside the caller's transaction — the sync
+    /// receiver's door, which must not re-enqueue the tombstone it is
+    /// applying (no echo loop). `erased_at` is the producer's stamp so
+    /// every terminal's tombstone agrees; an already-erased row keeps
+    /// its original stamp.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::NotFound`] when no row has this id (the receiver
+    /// treats that as already satisfied); [`CoreError::Db`] on a
+    /// failed statement.
+    pub fn erase_customer_in_tx(
+        tx: &rusqlite::Connection,
+        id: &str,
+        erased_at: &str,
+    ) -> Result<CustomerErasure, CoreError> {
+        let existing: Option<Option<String>> = tx
+            .query_row(
+                "SELECT erased_at FROM customers WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(CoreError::from(other)),
+            })?;
+        let Some(previous_stamp) = existing else {
+            return Err(CoreError::NotFound {
+                entity: "customer",
+                id: id.to_owned(),
+            });
+        };
+        tx.execute(
+            "UPDATE customers SET name = 'Erased customer', email = NULL, phone = NULL, \
+                 notes = '', credit_limit_minor = NULL, \
+                 erased_at = COALESCE(erased_at, ?1), updated_at = ?1 \
+             WHERE id = ?2",
+            params![erased_at, id],
+        )?;
+        // The one PII copy outside the customer row: free-text notes on
+        // the customer's receivables and their payments can carry a
+        // name or phone number. Amounts, status and references — the
+        // ledger — are untouched. (Sales and loyalty rows carry no
+        // name snapshot; receivables contact fields are join-derived
+        // from the row scrubbed above.)
+        tx.execute(
+            "UPDATE receivables SET note = '' WHERE customer_id = ?1 AND note <> ''",
+            params![id],
+        )?;
+        tx.execute(
+            "UPDATE receivable_payments SET note = '' \
+             WHERE note <> '' AND receivable_id IN \
+                 (SELECT id FROM receivables WHERE customer_id = ?1)",
+            params![id],
+        )?;
+        Ok(if previous_stamp.is_some() {
+            CustomerErasure::AlreadyErased
+        } else {
+            CustomerErasure::Erased
+        })
+    }
+
     /// Delete a customer by id.
-    pub fn delete_customer(&self, id: &str) -> Result<(), CoreError> {
-        // COR-23: the referential guard is the FK itself (`sales.customer_id`
-        // and `loyalty_accounts.customer_id`, both NO ACTION), which is the
-        // INTENDED design — CUST-11 blocks the delete so no orphaned child rows
-        // can be left behind. What was missing is only the NAME of the failure:
-        // a bare `DELETE` met `FOREIGN KEY constraint failed`, which reaches the
-        // client as `CoreError::Db` and names neither the customer nor what is
-        // holding it. Mapped to `Validation` rather than `Conflict`: the
-        // customer EXISTS, so `NotFound` would be a lie, and the shared
-        // `Conflict` message is written for a uniqueness collision ("already
-        // exists") which reads as a failed CREATE here. `Validation` carries a
-        // free-form message, so the refusal can say what holds the row and what
-        // to do — and `field: "customer_id"` names the column both referrers
-        // share.
+    ///
+    /// Unreferenced rows are hard-deleted. A row the ledger references
+    /// (sales, a loyalty account, receivables — all NO ACTION FKs, the
+    /// CUST-11 guard) is erased in place instead of refused: the
+    /// caller asked for the person to be gone, and anonymising the
+    /// tombstone is the strongest form of that the books allow. The
+    /// outcome says which happened so the caller can audit it.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::NotFound`] when no row has this id;
+    /// [`CoreError::Db`] on a failed statement.
+    pub fn delete_customer(&self, id: &str) -> Result<CustomerDeletion, CoreError> {
         let deleted = self
             .conn
             .execute("DELETE FROM customers WHERE id = ?1", params![id]);
         if let Err(rusqlite::Error::SqliteFailure(e, _)) = &deleted
             && e.code == rusqlite::ErrorCode::ConstraintViolation
         {
-            return Err(CoreError::Validation {
-                field: "customer_id",
-                message: "this customer still has sales or a loyalty account; those rows \
-                          reference it and must be removed or reassigned before the customer \
-                          can be deleted"
-                    .to_owned(),
+            return Ok(match self.erase_customer(id)? {
+                CustomerErasure::Erased => CustomerDeletion::Erased,
+                CustomerErasure::AlreadyErased => CustomerDeletion::AlreadyErased,
             });
         }
         let rows = deleted?;
@@ -444,7 +601,7 @@ impl Store<'_> {
                 id: id.to_owned(),
             });
         }
-        Ok(())
+        Ok(CustomerDeletion::Deleted)
     }
 }
 

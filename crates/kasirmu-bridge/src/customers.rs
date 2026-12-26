@@ -358,9 +358,53 @@ pub async fn delete_global(
         .require_permission(&args.user_id, permissions::CUSTOMERS_DELETE)
         .map_err(map_gate_error)?;
 
-    store.delete_customer(&args.id)?;
+    let outcome = store.delete_customer(&args.id)?;
+    record_customer_deletion_audit(&store, &args.user_id, &args.id, outcome);
     drop(db);
     Ok(())
+}
+/// Record a customer delete/erasure on the audit trail.
+///
+/// The actor lands in `user_id`, the customer in `target_id`
+/// (`target_type` = "customer"), and the action names which of the two
+/// outcomes happened — `customer.deleted` for a hard delete,
+/// `customer.erased` for the anonymised tombstone. Details carry no
+/// identity: an audit row that repeated the name/email would defeat
+/// the erasure it records. An `AlreadyErased` repeat changed nothing
+/// and records nothing.
+///
+/// Rides [`Store::log_audit`] like the role-authoring audit; a failed
+/// INSERT is logged and swallowed, because the delete has already
+/// committed and returning an error would tell the caller the
+/// opposite of what happened to the customer.
+fn record_customer_deletion_audit(
+    store: &Store<'_>,
+    actor_user_id: &str,
+    customer_id: &str,
+    outcome: kasirmu_core::db::CustomerDeletion,
+) {
+    use kasirmu_core::db::CustomerDeletion;
+    let action = match outcome {
+        CustomerDeletion::Deleted => "customer.deleted",
+        CustomerDeletion::Erased => "customer.erased",
+        CustomerDeletion::AlreadyErased => return,
+    };
+    let entry = kasirmu_core::AuditEntry::new(
+        actor_user_id.to_string(),
+        action,
+        Some("customer"),
+        Some(customer_id.to_string()),
+        Some("{}".to_string()),
+        "success",
+    );
+    if let Err(e) = store.log_audit(&entry) {
+        tracing::warn!(
+            error = %e,
+            action,
+            customer_id,
+            "customer deletion audit write failed — the deletion stands"
+        );
+    }
 }
 
 // ── Session-scoped operations (ADR #7) ───────────────────────────────
@@ -491,6 +535,13 @@ pub async fn update_scoped(
 
 /// Delete a customer from the store resolved from a session token. ADR #7.
 ///
+/// A customer the ledger references (sales, loyalty, receivables) is
+/// erased in place rather than refused — see
+/// `Store::delete_customer`. Either outcome is audited
+/// (`customer.deleted` / `customer.erased`) under the same
+/// `customers:delete` gate; no separate erase command exists, so the
+/// IPC surface and its Specta registration are unchanged.
+///
 /// # Errors
 ///
 /// Returns [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`],
@@ -507,7 +558,8 @@ pub async fn delete_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
-    store.delete_customer(id)?;
+    let outcome = store.delete_customer(id)?;
+    record_customer_deletion_audit(&store, &session.user_id, id, outcome);
     Ok(())
 }
 

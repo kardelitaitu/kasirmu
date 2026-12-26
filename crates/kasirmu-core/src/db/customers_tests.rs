@@ -297,18 +297,11 @@ fn delete_customer_not_found() {
     let err = store(&conn).delete_customer("nope").unwrap_err();
     assert!(matches!(err, CoreError::NotFound { .. }));
 }
-/// COR-23: a blocked delete must NAME what is holding the row.
-///
-/// The reference guard is the FK itself (`sales.customer_id` and
-/// `loyalty_accounts.customer_id`, both NO ACTION) and that is deliberate —
-/// CUST-11 wants the delete blocked rather than cascading. What was missing is
-/// only the reporting: the bare `DELETE` met a raw
-/// `FOREIGN KEY constraint failed` and reached the client as `CoreError::Db`,
-/// which names neither the customer nor the blocker, so a UI can only show a
-/// storage fault. `Conflict` is the right variant over `NotFound` because the
-/// customer genuinely exists.
+/// Wave 3 erasure: a transacted customer cannot be hard-deleted (the FK
+/// guard CUST-11/COR-23 pinned), so the delete door anonymises the row in
+/// place instead of refusing — PII scrubbed, id and ledger preserved.
 #[test]
-fn delete_customer_with_sales_is_a_named_conflict() {
+fn delete_customer_with_sales_erases_in_place_and_preserves_the_ledger() {
     let conn = fresh();
     seed_customers(&conn);
     conn.execute(
@@ -319,39 +312,181 @@ fn delete_customer_with_sales_is_a_named_conflict() {
         [],
     )
     .unwrap();
+    conn.execute(
+        "UPDATE customers SET total_spent_minor = 2500, credit_limit_minor = 9000
+         WHERE id = 'cust-1'",
+        [],
+    )
+    .unwrap();
 
-    let err = store(&conn).delete_customer("cust-1").unwrap_err();
-    let CoreError::Validation { field, message } = &err else {
-        panic!("a blocked delete must be a typed Validation, not a raw FK error: {err:?}");
-    };
-    assert_eq!(
-        *field, "customer_id",
-        "the field names the blocker, not the entity"
-    );
+    let outcome = store(&conn).delete_customer("cust-1").unwrap();
+    assert_eq!(outcome, CustomerDeletion::Erased);
+
+    // The tombstone still resolves by id (sales history keeps its row),
+    // but every identity field is gone from the COLUMN, not just the API.
+    let tombstone = store(&conn).get_customer("cust-1").unwrap().unwrap();
+    assert_eq!(tombstone.name, "Erased customer");
+    assert!(tombstone.email.is_none() && tombstone.phone.is_none());
+    assert_eq!(tombstone.notes, "");
+    assert_eq!(tombstone.total_spent_minor, 2500, "money is preserved");
+    let (erased_at, credit_limit): (Option<String>, Option<i64>) = conn
+        .query_row(
+            "SELECT erased_at, credit_limit_minor FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(erased_at.is_some(), "the tombstone stamp is written");
     assert!(
-        message.contains("loyalty account") && message.contains("reassigned"),
-        "the message must say what is holding the row and what to do: {message}"
+        credit_limit.is_none(),
+        "the credit line does not survive erasure"
     );
-    // And the row survives — the guard still blocks, only the message changed.
-    assert!(store(&conn).get_customer("cust-1").unwrap().is_some());
+
+    // The sale is untouched: same total, same customer link.
+    let (total, customer_id): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT total_minor, customer_id FROM sales WHERE id = 's-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(total, 2500);
+    assert_eq!(customer_id.as_deref(), Some("cust-1"));
+
+    // Erased rows leave the live surfaces: list and search no longer
+    // offer the person, by the old name or the tombstone label.
+    let listed = store(&conn).list_customers().unwrap();
+    assert!(listed.iter().all(|c| c.id != "cust-1"));
+    let (found, _) = store(&conn).search_customers("Alice", 10, 0).unwrap();
+    assert!(found.is_empty());
+    let (found, _) = store(&conn).search_customers("Erased", 10, 0).unwrap();
+    assert!(found.is_empty());
+
+    // Idempotent: deleting again is a no-op success, not an error.
+    let again = store(&conn).delete_customer("cust-1").unwrap();
+    assert_eq!(again, CustomerDeletion::AlreadyErased);
 }
 
-/// The loyalty half of the same guard, since it is a SECOND referrer and a
-/// mapping that only covered `sales` would report this one as a raw DB error.
+/// The loyalty referrer takes the same erasure path, and the points
+/// balance — a ledger fact — survives it.
 #[test]
-fn delete_customer_with_a_loyalty_account_is_the_same_named_conflict() {
+fn delete_customer_with_a_loyalty_account_erases_and_keeps_points() {
     let conn = fresh();
     seed_customers(&conn);
-    store(&conn)
+    let account = store(&conn)
         .get_or_create_loyalty_account("cust-1")
         .unwrap();
+    conn.execute(
+        "UPDATE loyalty_accounts SET points = 40, lifetime_points = 90 WHERE id = ?1",
+        [&account.id],
+    )
+    .unwrap();
 
-    let err = store(&conn).delete_customer("cust-1").unwrap_err();
+    let outcome = store(&conn).delete_customer("cust-1").unwrap();
+    assert_eq!(outcome, CustomerDeletion::Erased);
+    let points: i64 = conn
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE customer_id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(points, 40);
+}
+
+/// Direct erasure scrubs the receivable free-text notes (the one PII
+/// copy outside the customer row) while preserving every money field,
+/// and enqueues exactly one `customer.erased` tombstone for sync —
+/// carrying the id, never the identity it just scrubbed.
+#[test]
+fn erase_customer_scrubs_receivable_notes_and_enqueues_one_tombstone() {
+    let conn = fresh();
+    seed_customers(&conn);
+    conn.execute_batch(
+        "INSERT INTO receivables (id, tenant_id, customer_id, amount_minor, paid_minor,
+                                  currency, status, note, created_at, updated_at)
+         VALUES ('r-1', 'default', 'cust-1', 5000, 1000, 'USD', 'partial',
+                 'Alice pays Fridays, call +1-555-0101',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor,
+                                          currency, paid_at, note)
+         VALUES ('rp-1', 'default', 'r-1', 1000, 'USD',
+                 '2025-01-02T00:00:00.000Z', 'cash from Alice');",
+    )
+    .unwrap();
+
+    let outcome = store(&conn).erase_customer("cust-1").unwrap();
+    assert_eq!(outcome, CustomerErasure::Erased);
+    // Idempotent, and the second call enqueues nothing new.
+    let again = store(&conn).erase_customer("cust-1").unwrap();
+    assert_eq!(again, CustomerErasure::AlreadyErased);
+
+    let (note, amount, paid): (String, i64, i64) = conn
+        .query_row(
+            "SELECT note, amount_minor, paid_minor FROM receivables WHERE id = 'r-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(note, "");
+    assert_eq!(
+        (amount, paid),
+        (5000, 1000),
+        "receivable money is preserved"
+    );
+    let payment_note: String = conn
+        .query_row(
+            "SELECT note FROM receivable_payments WHERE id = 'rp-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(payment_note, "");
+
+    let payloads: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT payload FROM offline_queue WHERE action = 'customer.erased'")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(payloads.len(), 1, "exactly one tombstone is enqueued");
+    assert!(payloads[0].contains("cust-1"));
+    assert!(
+        !payloads[0].contains("Alice") && !payloads[0].contains("alice@example.com"),
+        "the tombstone must not carry the identity it erases: {}",
+        payloads[0]
+    );
+}
+
+#[test]
+fn erase_customer_not_found() {
+    let conn = fresh();
+    let err = store(&conn).erase_customer("nope").unwrap_err();
+    assert!(matches!(err, CoreError::NotFound { .. }));
+}
+
+/// An erased tombstone must not be editable back into a person.
+#[test]
+fn update_customer_refuses_an_erased_row() {
+    let conn = fresh();
+    seed_customers(&conn);
+    store(&conn).erase_customer("cust-1").unwrap();
+    let err = store(&conn)
+        .update_customer(
+            "cust-1",
+            "Alice Again",
+            Some("alice@example.com"),
+            None,
+            None,
+        )
+        .unwrap_err();
     assert!(
         matches!(&err, CoreError::Validation { field, .. } if *field == "customer_id"),
-        "the loyalty referrer must produce the same typed refusal: {err:?}"
+        "editing an erased customer is a typed refusal: {err:?}"
     );
-    assert!(store(&conn).get_customer("cust-1").unwrap().is_some());
+    let tombstone = store(&conn).get_customer("cust-1").unwrap().unwrap();
+    assert_eq!(tombstone.name, "Erased customer");
 }
 
 // ── Additional edge cases ─────────────────────────────────────

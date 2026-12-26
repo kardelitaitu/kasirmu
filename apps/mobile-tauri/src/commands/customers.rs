@@ -218,7 +218,39 @@ pub async fn delete_customer_scoped(
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
-    store.delete_customer(&id)?;
+    let outcome = store.delete_customer(&id)?;
+    // Audit parity with the bridge door (this body is not delegated,
+    // ADR #49 §4): a hard delete records `customer.deleted`, the
+    // anonymised tombstone `customer.erased`, an idempotent repeat
+    // nothing. Details carry no identity — an audit row repeating the
+    // name would defeat the erasure it records. A failed INSERT is
+    // swallowed: the delete has committed either way.
+    {
+        use kasirmu_core::db::CustomerDeletion;
+        let action = match outcome {
+            CustomerDeletion::Deleted => Some("customer.deleted"),
+            CustomerDeletion::Erased => Some("customer.erased"),
+            CustomerDeletion::AlreadyErased => None,
+        };
+        if let Some(action) = action {
+            let entry = kasirmu_core::AuditEntry::new(
+                session.user_id.clone(),
+                action,
+                Some("customer"),
+                Some(id.clone()),
+                Some("{}".to_string()),
+                "success",
+            );
+            if let Err(e) = store.log_audit(&entry) {
+                tracing::warn!(
+                    error = %e,
+                    action,
+                    customer_id = %id,
+                    "customer deletion audit write failed — the deletion stands"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

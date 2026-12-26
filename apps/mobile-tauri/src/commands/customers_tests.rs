@@ -678,10 +678,11 @@ async fn get_customer_history_scoped_unknown_customer_is_not_found() {
 }
 
 #[tokio::test]
-async fn delete_customer_scoped_is_blocked_by_loyalty_and_sales_references() {
-    // CUST-11: a customer referenced by a loyalty account or sales rows
-    // must NOT be silently deleted — the FK guard (foreign_keys = ON)
-    // rejects the delete so no orphaned child rows can be left behind.
+async fn delete_customer_scoped_erases_a_transacted_customer() {
+    // Wave 3 erasure, tablet parity with the bridge door: a customer
+    // referenced by a loyalty account and sales rows is anonymised in
+    // place instead of refused (CUST-11 FK guard blocks the hard
+    // delete), leaving the live list while the ledger keeps its row.
     let conn = kasirmu_core::migrations::fresh_db();
     seed_owner_user(&conn);
 
@@ -726,18 +727,21 @@ async fn delete_customer_scoped_is_blocked_by_loyalty_and_sales_references() {
         .unwrap();
     }
 
-    let result = delete_customer_scoped("store-a-token".into(), "cust-1".into(), app.state()).await;
-    assert!(
-        matches!(result, Err(AppError::Core { .. })),
-        "delete must be blocked by the FK guard, got: {result:?}"
-    );
+    delete_customer_scoped("store-a-token".into(), "cust-1".into(), app.state())
+        .await
+        .unwrap();
+    // Idempotent repeat.
+    delete_customer_scoped("store-a-token".into(), "cust-1".into(), app.state())
+        .await
+        .unwrap();
 
-    // The customer row is retained — nothing was silently cascaded.
     let remaining = list_customers_scoped("store-a-token".into(), app.state())
         .await
         .unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].id, "cust-1");
+    assert!(
+        remaining.is_empty(),
+        "the erased customer leaves the live list"
+    );
 }
 
 #[tokio::test]

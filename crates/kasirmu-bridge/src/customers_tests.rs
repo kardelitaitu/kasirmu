@@ -584,10 +584,12 @@ async fn get_customer_history_scoped_unknown_customer_is_not_found() {
 }
 
 #[tokio::test]
-async fn delete_customer_scoped_is_blocked_by_loyalty_and_sales_references() {
-    // CUST-11: a customer referenced by a loyalty account or sales rows
-    // must NOT be silently deleted — the FK guard (foreign_keys = ON)
-    // rejects the delete so no orphaned child rows can be left behind.
+async fn delete_customer_scoped_erases_a_transacted_customer_and_audits_it() {
+    // Wave 3 erasure: a customer referenced by a loyalty account and
+    // sales rows cannot be hard-deleted (CUST-11 FK guard), so the
+    // delete door anonymises the row in place instead of refusing —
+    // the person leaves the live list, the ledger keeps its row, and
+    // the audit trail records `customer.erased` without the identity.
     let conn = crate::testing::temp_conn();
     seed_owner_user(&conn);
 
@@ -621,26 +623,75 @@ async fn delete_customer_scoped_is_blocked_by_loyalty_and_sales_references() {
         .unwrap();
     }
 
-    let result = delete_scoped(&state.ctx(), "store-a-token", "cust-1").await;
-    // MSL-76: the refusal is a TYPED validation now, not a raw DB error. The FK
-    // is still what blocks the delete (this asserts the row survives below), but
-    // the sub_kind reaching the UI distinguishes "still referenced" from
-    // "database failed", which the previous `Core { sub_kind: Db }` could not.
-    assert!(
-        matches!(
-            &result,
-            Err(BridgeError::Core {
-                sub_kind: kasirmu_core::error::CoreErrorKind::Validation,
-                message,
-            }) if message.contains("loyalty account") && message.contains("reassigned")
+    delete_scoped(&state.ctx(), "store-a-token", "cust-1")
+        .await
+        .unwrap();
+    // Idempotent: a second delete of the tombstone also succeeds.
+    delete_scoped(&state.ctx(), "store-a-token", "cust-1")
+        .await
+        .unwrap();
+
+    // Gone from the live list; the sale total is untouched.
+    let remaining = list_scoped(&state.ctx(), "store-a-token").await.unwrap();
+    assert!(remaining.is_empty());
+    {
+        let store_a = state.db_manager().open_store("store-a").unwrap();
+        let db = store_a.lock().unwrap();
+        let total: i64 = db
+            .query_row("SELECT total_minor FROM sales WHERE id = 's-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(total, 2500);
+        // Exactly one audit row (the repeat records nothing), naming
+        // the actor and target, carrying no identity in details.
+        let (action, actor, details): (String, String, String) = db
+            .query_row(
+                "SELECT action, user_id, details FROM audit_log
+                 WHERE target_type = 'customer' AND target_id = 'cust-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(action, "customer.erased");
+        assert_eq!(actor, "user-owner");
+        assert!(!details.contains("Alice"));
+    }
+}
+
+#[tokio::test]
+async fn delete_customer_scoped_denies_user_without_delete_permission() {
+    // Erasure rides the same `customers:delete` gate as the hard
+    // delete it falls back from: a role without the grant cannot
+    // erase a transacted customer either.
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-lite', 'Lite', 'Limited', '[\"customers:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-kitchen', 'kitchen', 'hash', 'Kitchen', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let state = TestBridge::new().with_conn(conn);
+    state.sessions().write().unwrap().insert(
+        "kitchen-token".into(),
+        SessionContext::new(
+            "user-kitchen".into(),
+            "role-lite".into(),
+            "terminal-1".into(),
+            "store-kitchen".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
         ),
-        "delete must be blocked by a named Validation naming the reference, got: {result:?}"
     );
 
-    // The customer row is retained — nothing was silently cascaded.
-    let remaining = list_scoped(&state.ctx(), "store-a-token").await.unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].id, "cust-1");
+    let result = delete_scoped(&state.ctx(), "kitchen-token", "cust-1").await;
+    assert!(matches!(result, Err(BridgeError::PermissionDenied(_))));
 }
 
 #[tokio::test]
