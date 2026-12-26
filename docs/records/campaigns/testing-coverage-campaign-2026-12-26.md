@@ -5528,3 +5528,31 @@ Reaching 100% on all three metrics here was not the goal in itself — the goal 
 ### Verification
 
 29/29 cases green, all three metrics at 100% on the hook. UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+## Round 93 — the topology Apply boundary (and the dead legacy-wire fallback)
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 57/70 = 81.43% | 64/70 = 91.43% |
+| functions | 7/7 | 7/7 = 100% |
+| branches | 39/60 = 65.00% | 53/60 = 88.33% |
+
+ui/src/features/locations/topologyApply.ts is the boundary every topology Save crosses: normalize, validate, diff, remap, one atomic apply_topology_diff call, toast, refresh. TopologyScreen.test.tsx drives it end-to-end, but only through the shapes its fixtures build — one rename, one create, one archive. The helper's own contract is wider, and none of the wider half had ever run.
+
+### What the new suite pins
+
+NEW ui/src/__tests__/topologyApply.test.ts (11 cases), driven through the REAL normalize/validate/diff stack with only the two IPC calls mocked (applyTopologyDiff, listWorkspacesScoped).
+
+- **Validation boundary.** A duplicate node throws TopologyApplyValidationError with the contract's message and reaches NO IPC. The dismissible warehouse prompt is pinned in both directions: undismissed it blocks with topology-validation-warehouse-missing-stock-routing, and dismissed through the contract's own topologyIssueKey format it carries the apply through. That pair is the whole point of the resolved-key filter — before it, the filter's has() arm had never returned false, so an unconditional bypass would have looked identical to correct code.
+- **The committed-revision guard.** A null answer, a fractional revision and a negative one all throw 'topology Apply returned no committed revision'. This is the arm that turns a backend that committed nothing into a visible failure instead of a toast that says 'saved'.
+- **Payload completeness.** Every optional node field (store_profile_id, subtitle, tier_requirement, telemetry_badge, telemetry_status) and wire field (label, bends, from_port, to_port, semantic ports) reaches the IPC, and a type change is proven to be archive-and-recreate: the node comes back under a fresh ws-<uuid>, every wire that pointed at the old id follows it, metadata carries persisted: true, and idMap comes back for the caller to repoint its canvas.
+- **The recreate accounting.** With one type change the toast is created 0 / updated 0 / archived 0 / typeChanged 1 — a type change is counted ONCE, exactly what the source comment claims (a single node must never be counted three times). I had guessed updated 1 and the suite corrected me.
+- **Best-effort refresh.** A failed listWorkspacesScoped keeps the result and shows one toast; a failed refresh after a type change still hands back idMap, because losing it would leave the diagram wired to an instance the apply just archived.
+- **Defaults.** baseRevision absent travels as 0 and resolvedIssueKeys absent as [], so an editor Save that builds a partial context does not put 'undefined' on the wire.
+
+### The dead fallback, proven rather than assumed
+
+buildDiagramPayloads keeps a legacy escape hatch at topologyApply.ts:242-246: when a wire's id is not found in the normalized graph, it copies fromPortId/toPortId/relationshipType straight off the input wire. That branch cannot run. normalizeTopologyGraph maps EVERY input wire into semanticGraph.wires with the SAME id (topologyContract.ts:429-445 — one map() over the array, id passed through verbatim), so the find() above it always matches. The six statements are recorded as a measured ceiling in the suite, and the live half — semantic ports win over the input wire — is what the cases pin.
+
+### Verification
+
+11/11 green; the file stands at 91.43% statements / 100% functions / 88.33% branches with the only remainder being those six dead statements. UI typecheck at the standing 26 production errors (one exactOptionalPropertyTypes slip on `label: undefined` in a Partial override was caught by the count before commit), ESLint exit 0. Nothing pushed.

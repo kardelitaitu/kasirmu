@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 5531,
+   "lines": 5559,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16535,7 +16535,8 @@
     "Round 89 — AppLayout: the sidebar overlay, the accordion and the Escape race",
     "Round 90 — Tooltip: the portal branch and the viewport clamp",
     "Round 91 — the topology wire-commit controller",
-    "Round 92 — the KDS zone-chip and filter-popover keyboard trio"
+    "Round 92 — the KDS zone-chip and filter-popover keyboard trio",
+    "Round 93 — the topology Apply boundary (and the dead legacy-wire fallback)"
    ],
    "keywords": "bindings both cabang case file functions harga jeda kuota lanjutkan lines lokasi outlet pause pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src struk toko v8"
   },
