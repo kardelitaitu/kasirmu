@@ -730,8 +730,23 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 5
+      # Redis for kasirmu-cloud's redis_backend integration tests: they
+      # gate on OZ_TEST_REDIS_URL and panic when it is set but no server
+      # answers, so the service and the variable land together or not
+      # at all. Without both, the tests skip and redis_backend.rs sits
+      # at ~14% line coverage while the suite stays green.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     env:
       OZ_TEST_PG_URL: postgres://oz_test:oz_test_password@localhost:5432/oz_test_db
+      OZ_TEST_REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
@@ -852,8 +867,23 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 5
+      # Redis for kasirmu-cloud's redis_backend integration tests: they
+      # gate on OZ_TEST_REDIS_URL and panic when it is set but no server
+      # answers, so the service and the variable land together or not
+      # at all. Without both, the tests skip and redis_backend.rs sits
+      # at ~14% line coverage while the suite stays green.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     env:
       OZ_TEST_PG_URL: postgres://oz_test:oz_test_password@localhost:5432/oz_test_db
+      OZ_TEST_REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the

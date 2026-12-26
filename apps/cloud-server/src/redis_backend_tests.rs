@@ -3,7 +3,11 @@
 //!
 //! Integration tests that require a live Redis are gated behind the
 //! `OZ_TEST_REDIS_URL` environment variable (mirroring the PG integration
-//! tests' `OZ_TEST_PG_URL` pattern): they skip when Redis is unavailable.
+//! tests' `OZ_TEST_PG_URL` pattern): they skip only when the variable is
+//! unset. A set-but-unreachable URL panics in `test_backend()` — CI sets
+//! the variable against a health-checked service, and a silent skip
+//! there would pass the suite while covering none of this file (the
+//! exact failure the coverage job's Postgres comment warns about).
 //!
 //! # What runs without a server (O-T14)
 //!
@@ -18,9 +22,10 @@
 //!
 //! # What needs `OZ_TEST_REDIS_URL`
 //!
-//! Everything below `test_backend()`: the snapshot round trip, the rate
-//! limiter burst, and the TTL expiry. Point `OZ_TEST_REDIS_URL` at any
-//! reachable Redis/Valkey and all three run for real.
+//! Everything below `test_backend()`: the snapshot round trip, partial
+//! entries, the rate limiter burst/refill/cap, and the TTL expiry.
+//! Point `OZ_TEST_REDIS_URL` at any reachable Redis/Valkey and they all
+//! run for real.
 //!
 //! # Why TTL/expiry cannot be tested without a server
 //!
@@ -70,8 +75,9 @@ fn lua_source_is_non_empty_and_contains_key_operations() {
     // Both outcome shapes are returned.
     assert!(src.contains("{1, 0}"), "allowed outcome must be {{1, 0}}");
     assert!(
-        src.contains("{0, retry_after}"),
-        "denied outcome must include retry_after"
+        src.contains("{0, retry_after_ms}"),
+        "denied outcome must include retry_after_ms (whole milliseconds: \
+         Redis truncates fractional Lua numbers in replies to integers)"
     );
 }
 
@@ -123,16 +129,13 @@ async fn test_backend() -> Option<RedisBackend> {
     let Ok(url) = std::env::var("OZ_TEST_REDIS_URL") else {
         return None;
     };
+    // The variable being set is the operator/CI stating a server exists:
+    // failing to reach it must fail the test loudly, never skip — a skip
+    // here passes the suite while this file's coverage silently vanishes.
     match RedisBackend::connect(&url).await {
         Ok(Some(b)) => Some(b),
-        Ok(None) => {
-            eprintln!("Redis integration test skipped: no server at {url}");
-            None
-        }
-        Err(e) => {
-            eprintln!("Redis integration test skipped: {e}");
-            None
-        }
+        Ok(None) => panic!("OZ_TEST_REDIS_URL is set but no server answered at {url}"),
+        Err(e) => panic!("OZ_TEST_REDIS_URL is set but unusable: {e}"),
     }
 }
 
@@ -217,5 +220,148 @@ async fn integration_snapshot_ttl_expires() {
     assert!(
         polls > 0,
         "the entry vanished before the first poll — TTL not applied at all"
+    );
+}
+
+// ── Integration arms: partial entries, isolation, bucket maths ──────
+
+/// A raw connection to the same server `test_backend` used, for tests
+/// that must damage or inspect keys behind the backend's back.
+async fn raw_redis() -> redis::aio::ConnectionManager {
+    let url = std::env::var("OZ_TEST_REDIS_URL").expect("caller checked test_backend");
+    let client = redis::Client::open(url).expect("test redis url parses");
+    redis::aio::ConnectionManager::new(client)
+        .await
+        .expect("raw redis connection")
+}
+
+#[tokio::test]
+async fn integration_snapshot_partial_entry_is_a_miss_and_tenants_are_isolated() {
+    let Some(backend) = test_backend().await else {
+        return;
+    };
+    assert!(backend.ping().await, "live backend must answer PING");
+    let tenant = format!("partial-{}", uuid::Uuid::now_v7());
+    let other = format!("partial-other-{}", uuid::Uuid::now_v7());
+
+    // Non-UTF8 bytes round-trip byte-for-byte: the snapshot payload is
+    // opaque bytes, not text the backend may lossy-convert.
+    backend
+        .snapshot_set(&tenant, "v9", &[0x00, 0x9f, 0xff, b'{'], 30)
+        .await
+        .unwrap();
+    let (version, bytes) = backend.snapshot_get(&tenant).await.unwrap().unwrap();
+    assert_eq!(version, "v9");
+    assert_eq!(bytes, [0x00, 0x9f, 0xff, b'{']);
+
+    // Another tenant reads a clean miss, never this tenant's entry.
+    assert_eq!(backend.snapshot_get(&other).await.unwrap(), None);
+
+    // Half an entry is a miss, whichever half survived: serving a
+    // version with no bytes (or bytes with no version) would hand the
+    // handler a snapshot it cannot validate against the DB version.
+    let mut raw = raw_redis().await;
+    redis::cmd("DEL")
+        .arg(RedisBackend::snapshot_data_key(&tenant))
+        .query_async::<i64>(&mut raw)
+        .await
+        .unwrap();
+    assert_eq!(
+        backend.snapshot_get(&tenant).await.unwrap(),
+        None,
+        "version without data must be a miss"
+    );
+
+    backend
+        .snapshot_set(&tenant, "v10", b"{}", 30)
+        .await
+        .unwrap();
+    redis::cmd("DEL")
+        .arg(RedisBackend::snapshot_ver_key(&tenant))
+        .query_async::<i64>(&mut raw)
+        .await
+        .unwrap();
+    assert_eq!(
+        backend.snapshot_get(&tenant).await.unwrap(),
+        None,
+        "data without version must be a miss"
+    );
+}
+
+#[tokio::test]
+async fn integration_snapshot_set_zero_ttl_is_refused_and_stores_nothing() {
+    let Some(backend) = test_backend().await else {
+        return;
+    };
+    let tenant = format!("zero-ttl-{}", uuid::Uuid::now_v7());
+    // SETEX with a zero TTL is a server error; it must surface as Err
+    // (caller falls back to in-process) and leave no half entry behind
+    // for a later get to trip over.
+    let result = backend.snapshot_set(&tenant, "v1", b"{}", 0).await;
+    assert!(result.is_err(), "zero TTL must be refused, got {result:?}");
+    assert_eq!(backend.snapshot_get(&tenant).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn integration_rate_limit_retry_after_bounds_and_refill() {
+    let Some(backend) = test_backend().await else {
+        return;
+    };
+    let key = format!("retry-{}", uuid::Uuid::now_v7());
+    // Capacity 1, refill 2/sec: the first consume drains the bucket,
+    // the second is denied with a retry_after in (0, 0.5] — the exact
+    // deficit/refill the caller turns into a Retry-After for the client.
+    assert_eq!(backend.check_rate_limit(&key, 1, 2.0).await.unwrap(), None);
+    let retry_after = backend
+        .check_rate_limit(&key, 1, 2.0)
+        .await
+        .unwrap()
+        .expect("drained bucket must deny");
+    assert!(
+        retry_after > 0.0 && retry_after <= 0.5,
+        "retry_after {retry_after} outside (0, 0.5]"
+    );
+
+    // Waiting out the advertised retry (plus slack for the scheduler)
+    // must admit exactly the next consume: a denied call consumes
+    // nothing, and refill is real, not a permanent denial.
+    tokio::time::sleep(Duration::from_secs_f64(retry_after + 0.25)).await;
+    assert_eq!(
+        backend.check_rate_limit(&key, 1, 2.0).await.unwrap(),
+        None,
+        "bucket must admit after retry_after elapses"
+    );
+}
+
+#[tokio::test]
+async fn integration_rate_limit_refill_caps_at_capacity() {
+    let Some(backend) = test_backend().await else {
+        return;
+    };
+    let key = format!("cap-{}", uuid::Uuid::now_v7());
+    // Capacity 2, refill 10/sec: drain, then idle ~1s, during which an
+    // uncapped bucket would bank ~10 tokens. One consume after the idle
+    // must leave at most capacity - 1 stored — idle time must not bank a
+    // burst larger than capacity (the in-process bucket caps the same
+    // way, and the two implementations must not diverge by deployment).
+    // Reading the stored hash pins the cap directly instead of racing
+    // refill between back-to-back consumes.
+    assert_eq!(backend.check_rate_limit(&key, 2, 10.0).await.unwrap(), None);
+    assert_eq!(backend.check_rate_limit(&key, 2, 10.0).await.unwrap(), None);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(backend.check_rate_limit(&key, 2, 10.0).await.unwrap(), None);
+
+    let mut raw = raw_redis().await;
+    let stored: f64 = redis::cmd("HGET")
+        .arg(RedisBackend::rate_limit_key(&key))
+        .arg("tokens")
+        .query_async::<String>(&mut raw)
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        (0.0..=1.0).contains(&stored),
+        "stored tokens {stored} after idle+consume: refill exceeded capacity 2"
     );
 }
