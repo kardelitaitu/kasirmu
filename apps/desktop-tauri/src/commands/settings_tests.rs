@@ -146,7 +146,8 @@ fn decision_pin_get_setting_refuses_stripe_api_key_at_the_read_door() {
 #[test]
 fn decision_pin_desktop_shims_reach_the_one_refused_door() {
     let src = include_str!("settings.rs");
-    for signature in ["pub async fn get_setting_scoped("] {
+    {
+        let signature = "pub async fn get_setting_scoped(";
         let body = fn_body(src, signature);
         assert!(
             body.contains("kasirmu_bridge::settings::get_setting"),

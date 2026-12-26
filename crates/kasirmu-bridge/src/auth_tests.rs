@@ -4194,11 +4194,12 @@ async fn s20a_destroy_session_is_idempotent_and_leaves_peers_live() {
     destroy_session(&app.ctx(), "").await.unwrap();
     destroy_session(&app.ctx(), "never-issued").await.unwrap();
 
-    let sessions = app.sessions();
-    let sessions = sessions.read().unwrap();
-    assert_eq!(sessions.len(), 1, "only the peer session survives");
-    assert!(sessions.contains_key("tok-b"), "the peer stays live");
-    drop(sessions);
+    {
+        let sessions = app.sessions();
+        let sessions = sessions.read().unwrap();
+        assert_eq!(sessions.len(), 1, "only the peer session survives");
+        assert!(sessions.contains_key("tok-b"), "the peer stays live");
+    }
     let rows = audit_rows(&app).await;
     assert_eq!(
         rows.len(),

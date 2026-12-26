@@ -341,21 +341,6 @@ impl LruTracker {
     }
 }
 
-/// Hashes already present on disk as non-empty `.webp` files.
-///
-/// O-M33: scan the images directory once with read_dir into a HashSet and
-/// diff in memory, rather than issuing N sequential try_exists stat
-/// syscalls. A zero-byte file is not a cached image: an earlier failed
-/// download could leave one behind (the body read used to be
-/// `unwrap_or_default`), and counting it as present would make the cache
-
-/// Referenced hashes missing from disk, primary-first: stable sort by slot
-
-/// Fetch one image by hash. A failed or empty body read is NOT a
-/// successful image: `unwrap_or_default` turned a mid-body disconnect into
-/// an empty byte slice, which was then written as a 0-byte `.webp` — and
-/// because the missing set is "referenced minus files present on disk",
-
 // ── Download manager ───────────────────────────────────────────────────
 
 /// The tablet download manager.
@@ -670,8 +655,6 @@ impl ImageDownloadManager {
         }
         let _ = downloaded;
     }
-
-    /// Write one downloaded image atomically (temp + rename) and touch the
 
     /// Seed the LRU from the on-disk cache (mtime-order = age estimate).
     fn seed_lru(&mut self, cache_dir: &std::path::Path) {

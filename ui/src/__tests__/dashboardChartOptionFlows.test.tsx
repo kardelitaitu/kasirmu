@@ -5,6 +5,7 @@ import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import DashboardScreen from '@/features/reports/DashboardScreen';
 import reportsFtl from '@/locales/reports.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
+import subscriptionFtl from '@/locales/subscription.ftl?raw';
 
 // ── Why this file exists ────────────────────────────────────────────
 // DashboardScreen.test.tsx grades the KPIs and the per-currency split through
@@ -109,6 +110,7 @@ vi.mock('@/features/reports/DashboardScreen.css', () => ({}));
 const bundle = new FluentBundle('en', { useIsolating: false });
 bundle.addResource(new FluentResource(reportsFtl));
 bundle.addResource(new FluentResource(sharedFtl));
+bundle.addResource(new FluentResource(subscriptionFtl));
 const l10n = new ReactLocalization([bundle]);
 
 function renderScreen() {
@@ -168,7 +170,7 @@ describe('DashboardScreen option builders and series arms', () => {
     gate.locked = true;
     await armDefaults();
     renderScreen();
-    expect(screen.getByLabelText(l10n.getString('admin-locked-title'))).toBeTruthy();
+    expect(screen.getByLabelText('Administrative features locked')).toBeTruthy();
     await Promise.resolve();
     expect(api.daily).not.toHaveBeenCalled();
   });
@@ -317,7 +319,7 @@ describe('DashboardScreen option builders and series arms', () => {
     await renderLoaded({
       daily: [revenueRow('USD', 1234, 3), revenueRow('IDR', 500000, 2)],
     });
-    fireEvent.click(screen.getByLabelText(l10n.getString('dashboard-export-csv-aria')));
+    fireEvent.click(screen.getByLabelText('Export dashboard data as CSV'));
     expect(api.downloadCsv).toHaveBeenCalledTimes(1);
     const [filename, columns, rows] = api.downloadCsv.mock.calls[0] as [string, Array<{ key: string }>, Array<Record<string, string>>];
     expect(filename).toMatch(/^reports-dashboard-.*-to-.*\.csv$/);
@@ -330,8 +332,8 @@ describe('DashboardScreen option builders and series arms', () => {
     await renderLoaded({ daily: [revenueRow('USD', 1234)] });
     // The To input carries min={fromDraft}, and the default window ends today,
     // so the edited value must sit INSIDE the draft window to be accepted.
-    const fromInput = screen.getByLabelText(l10n.getString('dashboard-filter-from')) as HTMLInputElement;
-    const to = screen.getByLabelText(l10n.getString('dashboard-filter-to'));
+    const fromInput = screen.getByLabelText('From') as HTMLInputElement;
+    const to = screen.getByLabelText('To');
     const nextDay = (() => {
       const [y, m, d] = fromInput.value.split('-').map(Number);
       const date = new Date(Date.UTC(y!, m! - 1, d! + 1));
@@ -339,7 +341,7 @@ describe('DashboardScreen option builders and series arms', () => {
     })();
     fireEvent.change(to, { target: { value: nextDay } });
     const before = api.daily.mock.calls.length;
-    fireEvent.click(screen.getByLabelText(l10n.getString('dashboard-btn-apply')));
+    fireEvent.click(screen.getByLabelText('Apply'));
     await waitFor(() => expect(api.daily.mock.calls.length).toBeGreaterThan(before));
     // Each load reads the current range AND the previous period, so the newest
     // call is not necessarily the current one — match on the edited bound.
