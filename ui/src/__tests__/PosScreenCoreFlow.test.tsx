@@ -4603,3 +4603,143 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
       code: string) => mockLookupByBarcode(code)) as never);
   });
 });
+
+// ── The restaurant Escape cascade, driven deterministically ─────────────
+//
+// The cascade at PosScreen.tsx:2141-2178 runs LAST on this screen: it stands down
+// whenever an ARIA modal is open, whenever the key came from a field, and it is
+// registered on `document` in the bubble phase — so any listener a sub-screen
+// installs for itself answers the same key after it. The sub-screen cases above
+// therefore PASS whether the cascade ran or not, and a coverage run of all four
+// suites measured :2165-2177 at ZERO because the Escape had already been consumed
+// (or had arrived before the effect re-registered with the new flags).
+//
+// These cases wait for the flag flip to be committed before sending the key, and
+// assert ONLY on outcomes no other listener can produce.
+describe('PosScreen — the restaurant Escape cascade', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockReset();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
+      code: string) => mockLookupByBarcode(code)) as never);
+    localStorage.clear();
+    mockedBarcode.reset();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'store-pos';
+    wsState.scopeTypeKey = 'store-pos';
+    vi.mocked(salesApi.listOpenBillsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.getHeldCartScoped).mockReset().mockResolvedValue(null);
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Let every pending effect commit before a key is sent, so the listener the
+   *  cascade registers carries the flags it is about to act on. */
+  async function settleListener(): Promise<void> {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  async function escapeOn(target: EventTarget): Promise<void> {
+    await act(async () => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+  }
+
+  async function openSidebar(): Promise<void> {
+    const trigger = document.querySelector('.restaurant-sidebar-btn') as HTMLElement | null;
+    expect(trigger, 'the restaurant sidebar trigger is not mounted').not.toBeNull();
+    await userEvent.click(trigger!);
+  }
+
+  async function sidebarRow(testid: string): Promise<HTMLElement> {
+    return waitFor(() => {
+      const el = document.querySelector('[data-testid="' + testid + '"]') as HTMLElement | null;
+      expect(el, 'sidebar row ' + testid + ' did not appear').not.toBeNull();
+      return el!;
+    });
+  }
+
+  it('closes the sidebar popover on Escape when nothing else owns the key', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+
+    await openSidebar();
+    await sidebarRow('restaurant-sidebar-history');
+    await settleListener();
+
+    await escapeOn(document.body);
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="restaurant-sidebar-history"]')).toBeNull(),
+    );
+    // The sale survived: the cascade unwinds this screen, it never navigates away.
+    expect(document.querySelector('.pos-cart-panel')).not.toBeNull();
+  });
+
+  it('ignores Escape typed into a field so a half-typed table number survives', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    await renderPosScreenWithShift();
+
+    const tableInput = (await waitFor(() => {
+      const el = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+      expect(el, 'the table-number field is not mounted').not.toBeNull();
+      return el!;
+    }));
+
+    // Dirty the sidebar state too: if the field guard were missing, the key typed
+    // HERE would be swallowed and this popover would close under the operator.
+    await openSidebar();
+    await sidebarRow('restaurant-sidebar-history');
+    tableInput.focus();
+    tableInput.value = 'Table 1';
+    await settleListener();
+
+    await escapeOn(tableInput);
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-testid="restaurant-sidebar-history"]'),
+        'Escape typed into a field closed the sidebar',
+      ).not.toBeNull(),
+    );
+  });
+
+  it('dismisses the Exit Terminal confirmation with Escape and stays on the till', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    // goToWorkspacePicker's own contract is asserted by the case above; this one
+    // cares that the CONFIRMATION is what Escape removes, not the screen.
+    window.location.hash = '#pos';
+    await renderPosScreenWithShift();
+
+    await openSidebar();
+    await userEvent.click(await waitFor(() => screen.getByRole('button', { name: /exit terminal/i })));
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="confirm-dialog-confirm"]')).not.toBeNull(),
+    );
+    // Measured, not assumed: the confirmation IS an aria-modal dialog (Modal.tsx:92
+    // puts role="dialog" AND the aria-modal attribute on the shell ConfirmDialog
+    // renders through). That makes PosScreen.tsx:2174 — the cascade's showExitConfirm
+    // arm — UNREACHABLE while this dialog is up: the cascade stands down at :2163 and
+    // the dialog's own focus trap owns Escape. Pinned here so nobody "fixes" the arm
+    // into acting twice, and so the ceiling is on the record.
+    expect(document.querySelector('[aria-modal="true"]')).not.toBeNull();
+    await settleListener();
+
+    await escapeOn(document.body);
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="confirm-dialog-confirm"]')).toBeNull(),
+    );
+    // Escape cancelled the confirmation; it must not have taken the exit path.
+    expect(window.location.hash).toBe('#pos');
+  });
+});
+
