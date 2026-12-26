@@ -32,7 +32,7 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
   useWorkspace: () => ({ sessionToken: 'tok-1', activeWorkspace: null, logout: vi.fn() }),
 }));
 vi.mock('@/components/Toast', () => ({
-  useToast: () => ({ addToast: vi.fn(), removeToast: vi.fn(), clearToasts: vi.fn() }),
+  useToast: () => ({ addToast: mockAddToast, removeToast: vi.fn(), clearToasts: vi.fn() }),
 }));
 
 import { StaffDetailDrawer } from '@/features/staff/components/StaffDetailDrawer';
@@ -146,5 +146,112 @@ describe('StaffDetailDrawer — create re-entry', () => {
     });
     fireEvent.click(screen.getByTestId('staff-detail-save'));
     await waitFor(() => expect(mockCreateStaff).toHaveBeenCalledTimes(1));
+  });
+});
+
+// ── Validation arms and edit mode (round 63) ─────────────────────
+const { mockAddToast } = vi.hoisted(() => ({ mockAddToast: vi.fn() }));
+
+const MEMBER = {
+  id: 'staff-2', username: 'john', display_name: 'John Doe', phone: '+628123456789',
+  role_id: 'role-staff', role_name: 'staff', is_active: true, national_id_masked: '****',
+  is_profile_complete: false,
+  assignment: { scope_mode: 'global', branches_all: true, branch_ids: [], workspaces_all: true, workspace_keys: [], scope_type: 'organization', scope_id: null },
+} as never;
+
+describe('StaffDetailDrawer — field validation and edit mode (round 63)', () => {
+  beforeEach(() => {
+    mockCreateStaff.mockReset();
+    mockUpdateStaff.mockReset();
+    mockGetProfile.mockReset();
+    mockAddToast.mockReset();
+  });
+
+  const open = () => renderWithFluentSync(
+    <StaffDetailDrawer open member={null} roles={ROLES} onClose={vi.fn()} onSaved={vi.fn()} />,
+    staffFtl, sharedFtl,
+  );
+
+  it('refuses a phone that is not in E.164 form and names the field', async () => {
+    open();
+    await waitFor(() => expect(document.getElementById('staff-field-phone')).toBeTruthy());
+    fillRequiredFields();
+    // No leading +: the backend stores E.164 and cannot repair a local prefix,
+    // so this must be refused before the write.
+    fireEvent.change(document.getElementById('staff-field-phone')!, { target: { value: '0812345678' } });
+    const saveBtn = screen.getByTestId('staff-detail-save') as HTMLButtonElement;
+    expect(saveBtn.disabled, 'the button must be enabled or nothing reaches the handler').toBe(false);
+    fireEvent.click(saveBtn);
+
+    // The message renders twice on purpose: once as the field error and once as
+    // the drawer's summary line, so a screen reader hears it on either path.
+    await waitFor(() => {
+      expect(screen.getAllByText('Phone must be in +country number format.').length).toBeGreaterThan(0);
+    });
+    expect(mockCreateStaff).not.toHaveBeenCalled();
+  });
+
+  it('refuses a NIK of the wrong length', async () => {
+    open();
+    await waitFor(() => expect(document.getElementById('staff-field-national-id')).toBeTruthy());
+    fillRequiredFields();
+    // NIK is 16 digits; fifteen is refused by the shared length rule.
+    fireEvent.change(document.getElementById('staff-field-national-id')!, {
+      target: { value: '123456789012345' },
+    });
+    fireEvent.click(screen.getByTestId('staff-detail-save'));
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText('National ID must be 9 digits (SSN) or 16 digits (NIK).').length,
+      ).toBeGreaterThan(0);
+    });
+    expect(mockCreateStaff).not.toHaveBeenCalled();
+  });
+
+  it('refuses a non-positive take-home pay', async () => {
+    open();
+    await waitFor(() => expect(document.getElementById('staff-field-pay')).toBeTruthy());
+    fillRequiredFields();
+    fireEvent.change(document.getElementById('staff-field-pay')!, { target: { value: '0' } });
+    fireEvent.click(screen.getByTestId('staff-detail-save'));
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Enter a positive amount.').length).toBeGreaterThan(0);
+    });
+    expect(mockCreateStaff).not.toHaveBeenCalled();
+  });
+
+  it('opens an incomplete member for editing: hero, disabled username, no create', async () => {
+    mockGetProfile.mockResolvedValue({ identity_withheld: false, date_of_birth: '1990-01-01', phone: '+628123456789' });
+    mockUpdateStaff.mockResolvedValue(undefined);
+    renderWithFluentSync(
+      <StaffDetailDrawer open member={MEMBER} roles={ROLES} onClose={vi.fn()} onSaved={vi.fn()} />,
+      staffFtl, sharedFtl,
+    );
+
+    await waitFor(() => expect(document.getElementById('staff-field-username')).toBeTruthy());
+    // The username is the account's identity: it is rendered read-only on an
+    // existing member, and the hero prints the handle with its role badge.
+    expect((document.getElementById('staff-field-username') as HTMLInputElement).disabled).toBe(true);
+    expect(document.body.textContent).toContain('@');
+    expect(document.body.textContent).toContain('john');
+    expect(mockCreateStaff).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed profile read without losing the drawer', async () => {
+    mockGetProfile.mockRejectedValue(new Error('read failed'));
+    renderWithFluentSync(
+      <StaffDetailDrawer open member={MEMBER} roles={ROLES} onClose={vi.fn()} onSaved={vi.fn()} />,
+      staffFtl, sharedFtl,
+    );
+
+    await waitFor(() => expect(mockGetProfile).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(mockAddToast).toHaveBeenCalled();
+    });
+    // The drawer must still be there: a failed option load is not a reason to
+    // strand the operator with a closed panel.
+    expect(document.getElementById('staff-field-name')).toBeTruthy();
   });
 });
