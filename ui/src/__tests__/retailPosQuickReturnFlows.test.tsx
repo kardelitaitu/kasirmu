@@ -30,12 +30,18 @@ import salesFtl from '@/locales/sales.ftl?raw';
 import productsFtl from '@/locales/products.ftl?raw';
 import tablesFtl from '@/locales/tables.ftl?raw';
 import RetailPosScreen from '@/features/retail/RetailPosScreen';
+import * as salesApi from '@/api/sales';
 import type { Sale } from '@/api/sales';
 
-const { mockLookup, mockSettings, mockShift } = vi.hoisted(() => ({
+const { mockLookup, mockSettings, mockShift, cartTotals } = vi.hoisted(() => ({
   mockLookup: vi.fn(),
   mockSettings: vi.fn(),
   mockShift: vi.fn(),
+  // The cart's money, owned by the test that needs it. The shared factory
+  // reports subtotal null, and `handleHold` refuses to park a cart whose
+  // subtotal is falsy (:1635), so a hold case that does not set this one first
+  // proves nothing about the hold write.
+  cartTotals: { subtotal: { minor_units: 0, currency: 'IDR' } as { minor_units: number; currency: string } | null },
 }));
 
 // The cart hook is STATEFUL here, unlike the shared factory.
@@ -81,6 +87,7 @@ vi.mock('@/features/sales/usePosState', async () => {
         // resetCart backs the confirmed clear; inert it would leave the cart
         // looking untouched after the dialog closes.
         resetCart: (() => { setLines([]); }) as never,
+        subtotal: cartTotals.subtotal as never,
       });
     },
   };
@@ -481,3 +488,304 @@ describe('RetailPosScreen store settings', () => {
     expect(search).not.toBeNull();
   });
 });
+
+// ── Held-cart resilience: the parked tab is untrusted JSON ──────────
+//
+// WHY THIS DESCRIBE EXISTS. handleResumeCart is the one place the retail
+// till turns a string it did not write back into a cart, a discount and a
+// total. Its arms were entirely uncovered (RetailPosScreen.tsx:1652-1653,
+// :1665-1668, :1673-1675, :1677-1679, :1685-1693, :1752-1753, :1769-1770,
+// :1784-1785) because every existing suite let the default mocks answer: an
+// empty list, a null cart, a resolving write. The interesting cases are the
+// ones a real till meets after a bad shutdown, a schema change or a failed
+// disk write, and each of them decides whether a cashier loses a parked sale
+// or silently resumes a cart priced at NaN.
+//
+// The mount effect (:1793-1811) runs the first listHeldCartsScoped before
+// any case body, so each mock below is installed before mount() and is
+// therefore in place for BOTH the mount read and the F4 read.
+describe('RetailPosScreen held-cart resilience', () => {
+  const HELD_ROW = {
+    id: 'hold-1',
+    label: 'Hold #1',
+    cart_data: '{}',
+    item_count: 1,
+    total_minor: 500000,
+    currency: 'IDR',
+    bill_type: 'hold',
+    created_at: '2026-12-26T10:00:00Z',
+  } as never;
+
+  const heldModal = () => qs<HTMLElement>('.retail-held-carts-modal');
+  const resumeRow = () => qs<HTMLElement>('.retail-held-cart-info')!;
+  /**
+   * The fn-bar Hold/Resume control. Addressed by its accessible name, not by
+   * position: the bar ships seven .retail-fn-btn siblings and the first one is
+   * Pay, so a class-only query clicks the wrong control and proves nothing.
+   * With a held cart seeded, the label is retail-resume-button ('Resume').
+   */
+  const holdResumeBtn = () =>
+    within(screen.getByRole('toolbar', { name: 'Function bar' })).getByRole('button', { name: /Resume/ });
+
+  /** Park a cart on the server, then walk to its row in the held list. */
+  async function reachHeldList(cartData: string): Promise<void> {
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValue([HELD_ROW] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({
+      ...(HELD_ROW as unknown as Record<string, unknown>),
+      cart_data: cartData,
+    } as never);
+    await mount();
+    await userEvent.keyboard('{F4}');
+    await waitFor(() => expect(heldModal()).not.toBeNull());
+  }
+
+  beforeEach(() => {
+    cartTotals.subtotal = { minor_units: 0, currency: 'IDR' };
+    vi.mocked(salesApi.listHeldCartsScoped).mockReset();
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValue([]);
+    vi.mocked(salesApi.getHeldCartScoped).mockReset();
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(null);
+    vi.mocked(salesApi.deleteHeldCartScoped).mockReset();
+    vi.mocked(salesApi.deleteHeldCartScoped).mockResolvedValue(undefined as never);
+    vi.mocked(salesApi.holdCartScoped).mockReset();
+    vi.mocked(salesApi.holdCartScoped).mockResolvedValue({ id: 'held-9' } as never);
+  });
+
+  it('deletes a held tab whose cart_data is not JSON, and says so', async () => {
+    await reachHeldList('{ not json at all');
+
+    fireEvent.click(resumeRow());
+
+    // The write is the assertion, not the toast: a corrupt row that is only
+    // reported is still offered on the next F4 and fails the same way forever.
+    await waitFor(() => expect(salesApi.deleteHeldCartScoped).toHaveBeenCalledWith(expect.any(String), 'hold-1'));
+    await waitFor(() => expect(screen.getByText('Held cart data is corrupted and has been removed')).toBeInTheDocument());
+    await waitFor(() => expect(heldModal()).toBeNull());
+    // Nothing half-loaded: the cart is exactly as empty as it was before.
+    expect(qs('.retail-cart-qty-value')).toBeNull();
+  });
+
+  it('treats a payload whose lines is not an array as corrupt rather than as an empty cart', async () => {
+    // The arm a truthiness test would miss: lines IS present, so a check that
+    // only asked 'is there a lines key' would resume an empty basket and lose
+    // the sale without a word.
+    await reachHeldList(JSON.stringify({ lines: 'AQUA-600', discountPercent: 5 }));
+
+    fireEvent.click(resumeRow());
+
+    await waitFor(() => expect(salesApi.deleteHeldCartScoped).toHaveBeenCalledWith(expect.any(String), 'hold-1'));
+    await waitFor(() => expect(screen.getByText('Held cart data is corrupted and has been removed')).toBeInTheDocument());
+    expect(qs('.retail-cart-qty-value')).toBeNull();
+  });
+
+  it('keeps the readable lines of a partly corrupt tab, drops the rest, and warns once', async () => {
+    await reachHeldList(JSON.stringify({
+      lines: [
+        { sku: 'AQUA-600', name: 'Aqua 600ml', category: 'Drinks', qty: 2, unit_price: { minor_units: 5000, currency: 'IDR' } },
+        // No unit_price at all: the price is what makes the line a money
+        // object, so this one cannot be priced and must not enter the cart.
+        { sku: 'INDOMIE', name: 'Indomie Goreng', category: 'Food', qty: 1 },
+      ],
+    }));
+
+    fireEvent.click(resumeRow());
+
+    // The surviving line is resumed at its parked quantity (2), not at 1: the
+    // qty of a recovered line is part of what the cashier parked.
+    await waitFor(() => expect(qs<HTMLElement>('.retail-cart-qty-value')!.textContent).toBe('2'));
+    expect(screen.getByText('Held cart data is corrupted and has been removed')).toBeInTheDocument();
+    // Resuming the good part COMMITS the resume: the row is consumed, so it is
+    // not offered again alongside the cart it just became.
+    expect(salesApi.deleteHeldCartScoped).toHaveBeenCalledWith(expect.any(String), 'hold-1');
+    await waitFor(() => expect(heldModal()).toBeNull());
+  });
+
+  it('reports a failed hold and lets the next press try again', async () => {
+    // A parked cart is priced, so the subtotal the hook reports must be real:
+    // handleHold refuses a falsy one before it reaches the write.
+    cartTotals.subtotal = { minor_units: 500000, currency: 'IDR' };
+    await mount();
+    const row = screen.getByText('Indomie Goreng').closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Add Indomie Goreng to cart' }));
+    await waitFor(() => expect(qs<HTMLElement>('.retail-cart-qty-value')!.textContent).toBe('1'));
+
+    vi.mocked(salesApi.holdCartScoped).mockRejectedValueOnce(new Error('disk full'));
+    await userEvent.keyboard('{F4}');
+    await waitFor(() => expect(screen.getByText('Failed to hold order')).toBeInTheDocument());
+    // A refused hold keeps the cart: the cashier can still be paid.
+    expect(qs<HTMLElement>('.retail-cart-qty-value')!.textContent).toBe('1');
+
+    // The re-entry guard is released in finally, so the retry is a SECOND
+    // write rather than a press the guard swallows for the rest of the shift.
+    await userEvent.keyboard('{F4}');
+    await waitFor(() => expect(salesApi.holdCartScoped).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByText('Order held')).toBeInTheDocument());
+  });
+
+  it('reports a failed held-cart read instead of opening an empty list', async () => {
+    vi.mocked(salesApi.listHeldCartsScoped).mockReset();
+    // First answer serves the mount read; the F4 read is the one that fails.
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValueOnce([] as never);
+    vi.mocked(salesApi.listHeldCartsScoped).mockRejectedValueOnce(new Error('ipc down'));
+    await mount();
+
+    await userEvent.keyboard('{F4}');
+
+    await waitFor(() => expect(screen.getByText('Failed to load held carts')).toBeInTheDocument());
+    // The distinction matters: an empty list is a claim ('there are none'),
+    // and a failed read is not that claim.
+    expect(heldModal()).toBeNull();
+  });
+
+  it('reports the mount-time held-cart read failure and stays usable', async () => {
+    vi.mocked(salesApi.listHeldCartsScoped).mockReset();
+    vi.mocked(salesApi.listHeldCartsScoped).mockRejectedValue(new Error('ipc down'));
+    await mount();
+
+    await waitFor(() => expect(screen.getByText('Failed to load held carts')).toBeInTheDocument());
+    expect(screen.getByText('Indomie Goreng')).toBeInTheDocument();
+  });
+
+  it('does not offer a resume when the re-read finds no held carts', async () => {
+    vi.mocked(salesApi.listHeldCartsScoped).mockReset();
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValueOnce([HELD_ROW] as never);
+    await mount();
+    // The mount read seeded one hold, so the fn-bar control is enabled and
+    // bound to handleResume (:2351/:2371) rather than to handleHold.
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValueOnce([] as never);
+
+    fireEvent.click(holdResumeBtn());
+
+    // Another till already resumed it: there is nothing to open and nothing to
+    // resume, so the screen must not show an empty modal or start a cart read.
+    await waitFor(() => expect(salesApi.listHeldCartsScoped).toHaveBeenCalledTimes(2));
+    expect(heldModal()).toBeNull();
+    expect(salesApi.getHeldCartScoped).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed resume read', async () => {
+    vi.mocked(salesApi.listHeldCartsScoped).mockReset();
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValueOnce([HELD_ROW] as never);
+    await mount();
+    vi.mocked(salesApi.listHeldCartsScoped).mockRejectedValueOnce(new Error('ipc down'));
+
+    fireEvent.click(holdResumeBtn());
+
+    await waitFor(() => expect(screen.getByText('Failed to load held carts')).toBeInTheDocument());
+    expect(heldModal()).toBeNull();
+  });
+
+  it('reports a failed held-tab delete and keeps the row on offer', async () => {
+    await reachHeldList('{}');
+    vi.mocked(salesApi.deleteHeldCartScoped).mockRejectedValueOnce(new Error('ipc down'));
+
+    fireEvent.click(screen.getByTestId('held-cart-delete'));
+    await waitFor(() => expect(qs('.retail-clear-modal')).not.toBeNull());
+    fireEvent.click(screen.getByTestId('held-cart-delete-confirm'));
+
+    await waitFor(() => expect(screen.getByText('Failed to delete held cart')).toBeInTheDocument());
+    // The row survives a failed delete: pretending it is gone would hide a tab
+    // that is still parked on the server.
+    expect(screen.getByText('Hold #1')).toBeInTheDocument();
+    expect(salesApi.deleteHeldCartScoped).toHaveBeenCalledWith(expect.any(String), 'hold-1');
+  });
+});
+
+// ── The function-key table ──────────────────────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. The key table at RetailPosScreen.tsx:2043-2068 was
+// the largest uncovered cluster left in the file: every existing retail suite
+// used F11 only, so F2/F3/F6/F7/F8/F9/the shortcut list/Escape and the KEY-03
+// typing guard never ran. These are the till's function bar, and each arm is a
+// money or navigation decision: F2 must ASK before voiding, F3 must open the
+// discount editor rather than apply one, F9 must open a shift when there is none.
+describe('RetailPosScreen function keys', () => {
+  const productsGrid = () => qs<HTMLElement>('.retail-products');
+
+  async function mountWithCart(): Promise<void> {
+    await mount();
+    const row = screen.getByText('Indomie Goreng').closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Add Indomie Goreng to cart' }));
+    await waitFor(() => expect(qs('.retail-cart-qty-value')).not.toBeNull());
+  }
+
+  /** Overlays own Escape through their own handler, so it is dispatched there. */
+  async function escapeOverlay(selector: string): Promise<void> {
+    fireEvent.keyDown(qs<HTMLElement>(selector)!, { key: 'Escape' });
+    await waitFor(() => expect(qs(selector)).toBeNull());
+  }
+
+  it('opens each dialog and sub-view from its key and backs out of it', async () => {
+    await mountWithCart();
+
+    // F2 is a consent dialog, not a silent void.
+    await userEvent.keyboard('{F2}');
+    await waitFor(() => expect(qs('.retail-clear-overlay')).not.toBeNull());
+    await escapeOverlay('.retail-clear-overlay');
+    expect(qs('.retail-cart-qty-value')).not.toBeNull();
+
+    await userEvent.keyboard('{F3}');
+    await waitFor(() => expect(qs('.retail-discount-overlay')).not.toBeNull());
+    await escapeOverlay('.retail-discount-overlay');
+
+    await userEvent.keyboard('{F7}');
+    await waitFor(() => expect(qs('.retail-customer-overlay')).not.toBeNull());
+    await escapeOverlay('.retail-customer-overlay');
+
+    // The shortcut list is toggled by the '?' key alone (no modifier).
+    // The screen listens on DOCUMENT (:2071), so the event is dispatched on body:
+    // a keydown fired AT window never reaches a document listener.
+    fireEvent.keyDown(document.body, { key: '?' });
+    await waitFor(() => expect(qs('.retail-shortcuts-overlay')).not.toBeNull());
+    await escapeOverlay('.retail-shortcuts-overlay');
+
+    // No active shift in this harness, so F9 must choose the OPEN dialog.
+    await userEvent.keyboard('{F9}');
+    await waitFor(() => expect(qs('.retail-shift-overlay')).not.toBeNull());
+    await escapeOverlay('.retail-shift-overlay');
+
+    // F6 and F8 REPLACE the till with a sub-view; Escape is the way back and
+    // reaches the screen's own handler because no overlay is open.
+    await userEvent.keyboard('{F6}');
+    await waitFor(() => expect(productsGrid()).toBeNull());
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(productsGrid()).not.toBeNull());
+
+    await userEvent.keyboard('{F8}');
+    await waitFor(() => expect(productsGrid()).toBeNull());
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(productsGrid()).not.toBeNull());
+
+    // F5 is the hardware-terminal escape hatch: it focuses the SKU box.
+    await userEvent.keyboard('{F5}');
+    expect(document.activeElement).toBe(qs('.retail-sku-input'));
+
+    // F12 asks the shell to navigate. Rendered standalone there is no shell, and
+    // the requirement is that it neither throws nor opens anything here.
+    await userEvent.keyboard('{F12}');
+    expect(productsGrid()).not.toBeNull();
+  });
+
+  it('suppresses the high-impact keys while the cashier is typing', async () => {
+    await mountWithCart();
+    const sku = qs<HTMLInputElement>('.retail-sku-input')!;
+    sku.focus();
+    expect(document.activeElement).toBe(sku);
+
+    // Every one of these would open a dialog or charge the cart if the KEY-03
+    // guard did not hold. F5 is exempt by design and is not in this list.
+    for (const key of ['{F1}', '{F2}', '{F3}', '{F4}', '{F6}', '{F9}', '{F12}']) {
+      await userEvent.keyboard(key);
+    }
+
+    expect(qs('.retail-clear-overlay')).toBeNull();
+    expect(qs('.retail-discount-overlay')).toBeNull();
+    expect(qs('.retail-held-carts-modal')).toBeNull();
+    expect(qs('.retail-shift-overlay')).toBeNull();
+    // The till is still on the sale screen, with the cart the cashier typed for.
+    expect(productsGrid()).not.toBeNull();
+    expect(qs('.retail-cart-qty-value')).not.toBeNull();
+  });
+});
+
+
