@@ -2186,3 +2186,64 @@ Ceilings unchanged from round 37: the loyalty-redeem catch at `:1260-1283` (unre
 and the `:1093`/`:1094-1119` mapping artifact. The same artifact family now also shows on
 `:2383-2384`, two statements whose neighbours (`:2385`, the `:2386-2444` literal, and the receipt
 assertions that prove the committed sale was read) all run.
+
+## Round 39 — a split tender through a shortfall, and a measured-pair ratchet (2026-12-27)
+
+Two acts. Both are measured, neither is pushed.
+
+### The split-tender shortfall (`PaymentModal.tsx:2427-2431`)
+
+The retry path builds its own payment rows from `paymentSplitsFromState()`. On a single-tender
+sale that call returns `undefined` and the code falls back to one `methodLabel` row — which is
+every case written until now. The `.map` arm is reached only when a SPLIT sale also hits a stock
+shortfall: split mode, a gift-card row naming a real card, a rejection carrying the tagged
+`AppError`, then `Confirm & Continue`.
+
+Measured on the sixteen-suite set: statements **620 -> 621**, functions **126 -> 127**,
+branches **663 -> 665**, lines 573/620; `:2427-2431` moves from hit 0 to hit 2.
+
+The case proves two mapped rows in entry order (`cash:100`, `gift_card:600`) and that the retry
+result's fallback number `SALE-sale-2` reaches the paper when the read-back is absent. The first
+assertion used a deep `toEqual` on the whole row and failed on fields the retry adds — the pin is
+now on the `method:amountMinor` pairs, which is the part the receipt actually prints.
+
+### The ratchet
+
+Two identical full runs of HEAD `3c8d12070` (git-archive export, its own repo so the build-id
+footer suites see a sha, `ui/node_modules` symlinked):
+
+| | Run 1 | Run 2 | Floor now | Was |
+|---|---|---|---|---|
+| lines | 34897/37029 = 94.24 | 34897/37029 = 94.24 | **92.2** | 90.5 |
+| statements | 38911/42294 = 92.00 | 38911/42294 = 92.00 | **90.0** | 88.0 |
+| functions | 10196/11241 = 90.70 | 10196/11241 = 90.70 | **88.7** | 86.7 |
+| branches | 24754/29408 = 84.17 | 24753/29408 = 84.17 | **82.1** | 80.5 |
+
+Both runs green: 933 files, 14672 passed | 3 skipped | 1 todo, no failures. Lines, statements and
+functions are bit-identical; branches jitter by one unit, the same drift the round-3 and round-4
+pairs showed. Floors sit two points below the measured figures per `_policy_ui`; all four moves
+are raises and none is a lowering, recorded in `_ratchet_ui_2026_12_26_round5`.
+
+The 34 per-area floors are deliberately unchanged: every area clears its floor (the narrowest gap
+is `contexts` branches at 78.83 against 76.8), and raising 34 floors is its own recorded act rather
+than a side effect of an aggregate ratchet.
+
+### A stale ranking, and what replaced it
+
+Round 37's target list said `KdsHamburgerPanel` had 47 uncovered statements. Measured against its
+own two suites it is at **156/157**, the single miss being a `minRef` guard — that number came from
+a report older than several lanes' work. The ranking used from here on comes from the fresh full
+run:
+
+| File | Uncovered statements |
+|---|---|
+| features/retail/RetailPosScreen.tsx | 157 |
+| features/tables/TableManagementScreen.tsx | 112 |
+| features/sales/PosScreen.tsx | 88 |
+| features/sales/PaymentModal.tsx | 65 |
+| features/stock-transfers/StockTransfersScreen.tsx | 42 |
+| features/workspaces/WorkspaceHome.tsx | 41 |
+| features/restaurant/RestaurantMenu.tsx | 41 |
+
+Lesson recorded: a coverage ranking is only valid for the tree it was produced on; a list older
+than a day of parallel landings sends a round after work that is already done.
