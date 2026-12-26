@@ -343,8 +343,15 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
       // identical to a previous one, the counter advances so the client
       // can eventually lock the pad and force a cooldown.
       setPinAttempts((prev) => prev + 1);
-      // Parse backend rate-limit error to sync the client lockout timer.
-      const lockoutMatch = message.match(/Try again in (\d+)s/);
+      // Sync the client lockout timer with the server's retry window.
+      //
+      // The hint is read from the RAW error, never from `message`:
+      // plainErrorMessage maps an error onto the static USER_ERROR_FALLBACKS
+      // table, so the server's "Try again in Ns" cannot survive into the text
+      // the operator sees. Parsing the display string meant this block could
+      // never run and the pad could never follow the server's cooldown.
+      const rawMessage = err instanceof Error ? err.message : "";
+      const lockoutMatch = rawMessage.match(/Try again in (\d+)s/);
       if (lockoutMatch && lockoutMatch[1]) {
         const seconds = parseInt(lockoutMatch[1], 10);
         setLockedUntil(Date.now() + seconds * 1000);
