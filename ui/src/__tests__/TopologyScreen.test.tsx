@@ -122,6 +122,18 @@ vi.mock('@/utils/shellKind', () => ({
   isTabletShell: () => mockIsTablet.value,
 }));
 
+// The upgrade CTA shells out to the OS browser; capture the URL instead of
+// letting the opener module reach for a Tauri command jsdom does not have.
+// Typed signature: an untyped vi.fn() types calls as [] so the asserted URL
+// cannot be indexed (TS2493).
+const browserApi = vi.hoisted(() => ({
+  openExternalUrl: vi.fn<(url: string) => Promise<void>>(() => Promise.resolve()),
+}));
+vi.mock('@/api/browser', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, openExternalUrl: browserApi.openExternalUrl };
+});
+
 vi.mock('@fluent/react', () => {
   // Minimal stand-in for ErrorBoundary's module-level bundle: it constructs
   // `new ReactLocalization([bundle])` and formats its emergency fallback
@@ -1999,5 +2011,199 @@ describe('TopologyScreen', () => {
     );
     render(<TopologyScreen />);
     expect(screen.getByTestId('topology-tablet-web-managed')).toBeInTheDocument();
+  });
+
+  // ── Branch CRUD guards and failure arms ────────────────────────
+  //
+  // The happy paths were already pinned; everything below is the side of
+  // each handler that a user reaches by pressing Enter early, retrying after
+  // a failed write, or landing on a branch that vanished between the list
+  // read and the click. Without these the whole try/catch of every branch
+  // mutation was unexecuted code.
+
+  it('refuses to create a branch from an empty name typed as Enter', async () => {
+    await renderReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    const input = screen.getByRole('textbox', { name: 'New branch name' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(mockCreateStore).not.toHaveBeenCalled();
+    // The form stays armed so the operator can type a name.
+    expect(input).toBeInTheDocument();
+  });
+
+  it('shows the location-limit banner and refuses a create past the quota', async () => {
+    mockUseSubscriptionCaps.mockReturnValue(
+      makeSubscriptionCaps({ tier: 'plus', maxLocations: 1, locationCount: 1 }),
+    );
+    await renderReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+
+    expect(screen.getByRole('note')).toHaveTextContent(/allows 1 location\(s\)/i);
+    const input = screen.getByRole('textbox', { name: 'New branch name' });
+    fireEvent.change(input, { target: { value: 'Second Floor' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    // The inline banner is the explanation, so no toast and no write.
+    expect(mockCreateStore).not.toHaveBeenCalled();
+    expect(mockAddToast).not.toHaveBeenCalled();
+    mockUseSubscriptionCaps.mockReturnValue(null);
+  });
+
+  it('reports a failed branch delete and keeps the branch selected', async () => {
+    await renderReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Branch' }));
+    mockDeleteStore.mockRejectedValueOnce(new Error('boom'));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() =>
+      // A plain Error carries no user-facing copy, so the toast names the
+      // operation and lets the shared fallback say "something went wrong".
+      expect(mockAddToast).toHaveBeenCalledWith({
+        message: expect.stringMatching(/^Could not delete branch:/),
+        type: 'error',
+      }),
+    );
+    // The store list is untouched, so the deleted branch is still offered.
+    expect(capturedBranchOptions).toHaveLength(1);
+  });
+
+  it('refuses a rename for a branch id the store list does not contain', async () => {
+    await renderReady();
+    const ok = await capturedEditorProps.onRenameBranch!('store-missing', 'Ghost');
+    expect(ok).toBe(false);
+    expect(mockUpdateStore).not.toHaveBeenCalled();
+  });
+
+  it('refuses a rename that would not change the branch name', async () => {
+    await renderReady();
+    const ok = await capturedEditorProps.onRenameBranch!('store-1', '  Main Street  ');
+    expect(ok).toBe(false);
+    expect(mockUpdateStore).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed branch rename', async () => {
+    await renderReady();
+    mockUpdateStore.mockRejectedValueOnce(new Error('boom'));
+    const ok = await capturedEditorProps.onRenameBranch!('store-1', 'Main Street (Flagship)');
+    expect(ok).toBe(false);
+    expect(mockAddToast).toHaveBeenCalledWith({
+      message: expect.stringMatching(/^Could not rename branch:/),
+      type: 'error',
+    });
+  });
+
+  it('refuses a workspace rename for an instance that is not loaded', async () => {
+    await renderReady();
+    const ok = await capturedEditorProps.onRenameWorkspace!('ws-missing', 'Ghost');
+    expect(ok).toBe(false);
+    expect(mockUpdateWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('refuses a workspace rename that would not change the name', async () => {
+    await renderReady();
+    const ok = await capturedEditorProps.onRenameWorkspace!('ws-existing', ' Front Register ');
+    expect(ok).toBe(false);
+    expect(mockUpdateWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed workspace rename', async () => {
+    await renderReady();
+    mockUpdateWorkspace.mockRejectedValueOnce(new Error('boom'));
+    const ok = await capturedEditorProps.onRenameWorkspace!('ws-existing', 'Renamed Register');
+    expect(ok).toBe(false);
+    expect(mockAddToast).toHaveBeenCalledWith({
+      message: expect.stringMatching(/^Could not rename workspace:/),
+      type: 'error',
+    });
+  });
+
+  it('treats picking the already-selected branch as a no-op', async () => {
+    await renderReady();
+    const readsBefore = mockListWorkspacesScoped.mock.calls.length;
+
+    act(() => { capturedBranchOnChange?.('store-1'); });
+
+    expect(mockListWorkspacesScoped).toHaveBeenCalledTimes(readsBefore);
+    expect(mockLoadTopology).not.toHaveBeenCalled();
+  });
+
+  it('marks the instances unavailable instead of emptying them when the read fails', async () => {
+    mockListWorkspacesScoped.mockRejectedValue(new Error('boom'));
+    render(<TopologyScreen />);
+    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
+
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith({
+        message: expect.stringMatching(/^Failed to load topology:/),
+        type: 'error',
+      }),
+    );
+    // No seed was produced from the failure: an empty list would let Apply
+    // persist an incomplete graph.
+    expect(capturedEditorProps.workspaceInstances).toBeUndefined();
+  });
+
+  it('closes the add-branch form from Cancel and forgets the typed name', async () => {
+    await renderReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    const input = screen.getByRole('textbox', { name: 'New branch name' });
+    fireEvent.change(input, { target: { value: 'Half typed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(screen.queryByRole('textbox', { name: 'New branch name' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    // Re-opening starts blank — the abandoned draft is gone.
+    expect(screen.getByRole('textbox', { name: 'New branch name' })).toHaveValue('');
+  });
+
+  it('closes the delete-branch confirmation from Cancel without writing', async () => {
+    await renderReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Branch' }));
+    expect(screen.getByText('Delete Main Street?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(screen.queryByText('Delete Main Street?')).toBeNull();
+    expect(mockDeleteStore).not.toHaveBeenCalled();
+  });
+
+  it('clears the canvas instances when the last branch is deleted', async () => {
+    await renderReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Branch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => expect(mockDeleteStore).toHaveBeenCalledWith('test-session-token', 'store-1'));
+    // Nothing owns the graph any more, so the seed must not survive as a
+    // stale canvas the next store would inherit.
+    await waitFor(() => expect(capturedEditorProps.workspaceInstances).toEqual([]));
+  });
+
+  it('sends the operator to the Pro upgrade from the location-limit banner', async () => {
+    mockUseSubscriptionCaps.mockReturnValue(
+      makeSubscriptionCaps({ tier: 'plus', maxLocations: 1, locationCount: 1 }),
+    );
+    await renderReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    browserApi.openExternalUrl.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade to Pro' }));
+
+    // Opened in the OS browser (the tablet WebView drops window.open), on the
+    // Pro anchor of the localized pricing page.
+    await waitFor(() => expect(browserApi.openExternalUrl).toHaveBeenCalledTimes(1));
+    // Locale-agnostic on purpose: the active bundle decides the path segment
+    // (this harness resolves to 'id'), the tier anchor is the contract.
+    expect(browserApi.openExternalUrl.mock.calls[0]![0]).toMatch(/\/pricing\/#pro$/);
+    mockUseSubscriptionCaps.mockReturnValue(null);
+  });
+
+  it('carries a workspace instance colour onto the canvas seed', async () => {
+    mockListWorkspacesScoped.mockResolvedValue([
+      { ...loadedInstances[0]!, colour: '#ff0000' },
+    ]);
+    await renderReady();
+    expect((capturedEditorProps.workspaceInstances as unknown[]).length).toBe(1);
+    expect(capturedEditorProps.workspaceInstances).toEqual([
+      expect.objectContaining({ instanceId: 'ws-existing', colour: '#ff0000' }),
+    ]);
   });
 });

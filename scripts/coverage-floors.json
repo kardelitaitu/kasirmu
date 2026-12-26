@@ -117,7 +117,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 92.6,
+    "kasirmu-bridge": 93.1,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -397,6 +397,17 @@
     "floor": "91.6 -> 92.6 = measured 94.64 minus 2, rounded down. Margin above Platform/API target 85 is now 9.64 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice21 (auth/security, sync/licence, data/workspaces, topology replication/terminals doors) reached.",
     "next_uncovered": "sync.rs 58, staff.rs 40, topology/commands.rs 39, kds.rs 38, products.rs 37, pos/checkout.rs 37, audit.rs 37.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Measurement head 64298897b predates later same-day landings on the branch, none of which touched bridge files; the floor is set from this measurement, not from the moving tip."
+  },
+  "_measured_bridge_slice22_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol in clean detached worktree at slice22 landed tip 847b991d3 (four slice22 commits 509dec93e/8ad77eb63/1665662e9/847b991d3 cherry-picked onto 0.0.44 tip 0edaaf942), isolated CARGO_TARGET_DIR: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only -- --test-threads=4, dev profile; second run after clean --profraw-only. Test threads pinned to 4 per the slice20 contention finding (same tests and object set; scheduling only). Not a quiet window (load avg 45.40 at run 1 start falling to 5.54 at run 2 end, other lanes running), but isolated target/worktree prevents object-set contamination. An earlier run at the pre-0.0.44 union tip f7c4ed358 read 23208/24380 = 95.19 with suite green (2575 passed); its repeat was lost when that worktree was removed mid-run, so the landed tree was remeasured twice instead. The branch moved during remeasurement (27 commits incl. lan_peers bridge changes after the measured tip); the floor is set from this measurement, not from the moving tip, and the 2-point margin absorbs that delta.",
+    "covered_total": "23336/24522 (run 2, lower) / 23337/24522 (run 1)",
+    "line_pct": 95.16,
+    "regions_pct": 91.63,
+    "repeatability": "Denominators identical exactly both runs: 24522 lines, 36059 regions, 93 files. Covered lines differ by one (23337 vs 23336, desktop_link.rs timing line), so the floor is set from the lower run. Suite green both runs (2582 passed, 0 failed, 1 ignored) despite --ignore-run-fail. Slice22 added 61 tests (sync/staff, topology/kds, products/pos, audit/desktop-link doors plus kasirmu-core audit); covered lines rose 22992 -> 23336 against slice21 while the denominator grew 24295 -> 24522 (lan_peers landing between slices).",
+    "floor": "92.6 -> 93.1 = measured 95.16 (lower run) minus 2, rounded down. Margin above Platform/API target 85 is now 10.16 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice22 reached.",
+    "next_uncovered": "sync.rs 49, topology/commands.rs 37, pos/checkout.rs 37, testing.rs 33, license/machine.rs 33, license.rs 33, topology/revisions.rs 31, reports.rs 31, auth.rs 30, products_images.rs 29, products.rs 29.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
     "date": "2026-12-26",
