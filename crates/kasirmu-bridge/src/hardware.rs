@@ -1330,8 +1330,13 @@ pub async fn display_show_scoped(
         line1: args.line1,
         line2: args.line2,
     };
-    display.connect().await?;
-    display.show(&content).await?;
+    // `connect` returns the connected instance: show on THAT, not on the
+    // registered original. A driver whose connected handle is a distinct
+    // object (the trait contract, and how the scanner door already treats
+    // its connect) would otherwise be shown content on an unconnected
+    // handle while the live connection is dropped unused.
+    let connected = display.connect().await?;
+    connected.show(&content).await?;
     Ok(())
 }
 
@@ -1350,7 +1355,20 @@ pub async fn discover_hardware_scoped(
     // the data at this terminal. See print_kasbon_settlement_slip_scoped for
     // the one command in this module that required a permission gate.
     ctx.resolve_scope(session_token)?;
-    match probe_all() {
+    map_discovery(probe_all())
+}
+
+/// Map a USB probe outcome onto the discovery door's result.
+///
+/// Split out because `probe_all` folds enumeration failure into an empty
+/// list today, so its `Err` arm is unreachable through the door; the
+/// mapping itself (a probe failure is an `Internal` naming discovery,
+/// never a silently empty device list) is still the contract a future
+/// fallible probe must keep.
+fn map_discovery(
+    probed: Result<Vec<UsbDeviceInfo>, kasirmu_hal::HalError>,
+) -> Result<Vec<UsbDeviceInfo>, BridgeError> {
+    match probed {
         Ok(devices) => Ok(devices),
         Err(e) => Err(BridgeError::Internal(format!(
             "hardware discovery failed: {e}"
@@ -1379,7 +1397,12 @@ pub async fn display_clear_scoped(
         ctx.registry.display(display_id).await.ok_or_else(|| {
             BridgeError::Invalid(format!("no display registered as '{display_id}'"))
         })?;
-    display.clear().await?;
+    // Connect first, exactly as `display_show_scoped` does: a clear issued
+    // before any show (fresh boot, display never connected) must open the
+    // device rather than fail "not connected" on the registered original,
+    // and the clear lands on the connected instance `connect` returns.
+    let connected = display.connect().await?;
+    connected.clear().await?;
     Ok(())
 }
 
