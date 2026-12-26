@@ -2046,3 +2046,245 @@ async fn a_failed_dedup_read_is_not_answered_as_a_new_event() {
         "the handler must not queue a finalize_sale when it cannot tell whether the event already ran"
     );
 }
+
+// ── Signature refusal matrix ────────────────────────────────────────
+
+#[test]
+fn stripe_signature_refuses_every_malformed_shape() {
+    let secret = "whsec_matrix";
+    let payload = b"{\"id\":\"evt_m\"}";
+    let good = stripe_signature(payload, secret);
+    assert!(verify_stripe_signature(payload, &good, secret));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for header in [
+        String::new(),
+        "v1=abcd".into(),                    // no timestamp
+        format!("t={now}"),                  // no signature
+        "t=notanumber,v1=abcd".into(),       // unparseable timestamp
+        format!("t={},v1=zzzz", now),        // non-hex signature
+        format!("t={},v1=abcd", now - 3600), // stale (replay window)
+        format!("t={},v1=abcd", now + 3600), // future beyond window
+        "garbage-without-equals".into(),
+    ] {
+        assert!(
+            !verify_stripe_signature(payload, &header, secret),
+            "header {header:?} must refuse"
+        );
+    }
+    // A VALID signature outside the freshness window still refuses:
+    // replay protection must not depend on the signature being wrong.
+    for ts in [now - 3600, now + 3600] {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{ts}.").as_bytes());
+        mac.update(payload);
+        let header = format!("t={ts},v1={}", hex::encode(mac.finalize().into_bytes()));
+        assert!(
+            !verify_stripe_signature(payload, &header, secret),
+            "validly signed but out-of-window ts={ts} must refuse"
+        );
+    }
+    // Unknown extra parts are ignored; the valid pair still verifies.
+    assert!(verify_stripe_signature(
+        payload,
+        &format!("{good},v0=ignored"),
+        secret
+    ));
+}
+
+#[test]
+fn square_signature_and_base64_refuse_malformed_input() {
+    let secret = "sq_matrix";
+    let url = "https://example.com/api/webhooks/square";
+    let payload = b"{\"event_id\":\"e1\"}";
+    let fresh = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let good = square_signature(payload, url, secret);
+    assert!(verify_square_signature(payload, &good, url, secret, &fresh));
+    for (sig, ts) in [
+        (good.as_str(), "not-a-timestamp"),
+        ("!!!not-base64!!!", fresh.as_str()),
+        ("abc", fresh.as_str()),      // length not a multiple of 4
+        ("ab=c", fresh.as_str()),     // padding in a data position
+        ("abcd====", fresh.as_str()), // excess padding
+        ("", fresh.as_str()),
+    ] {
+        assert!(
+            !verify_square_signature(payload, sig, url, secret, ts),
+            "sig {sig:?} ts {ts:?} must refuse"
+        );
+    }
+    // Decoder contract directly: padding counts and alphabet.
+    assert_eq!(decode_base64("YQ=="), Some(b"a".to_vec()));
+    assert_eq!(decode_base64("YWI="), Some(b"ab".to_vec()));
+    assert_eq!(decode_base64("YWJj"), Some(b"abc".to_vec()));
+    assert_eq!(decode_base64("YWJjZA=="), Some(b"abcd".to_vec()));
+    assert_eq!(decode_base64("Y Q=="), None, "whitespace refused");
+    assert_eq!(decode_base64(""), None);
+}
+
+#[test]
+fn subscription_status_and_price_binding_matrix() {
+    use kasirmu_core::TenantPlan;
+    for status in ["active", "trialing", "past_due"] {
+        assert_eq!(
+            plan_for_subscription_status(Some(status)),
+            Some(TenantPlan::Pro)
+        );
+    }
+    for status in ["canceled", "unpaid", "incomplete_expired"] {
+        assert_eq!(
+            plan_for_subscription_status(Some(status)),
+            Some(TenantPlan::Free)
+        );
+    }
+    for status in [None, Some("incomplete"), Some("paused"), Some("")] {
+        assert_eq!(
+            plan_for_subscription_status(status),
+            None,
+            "{status:?} leaves plan unchanged"
+        );
+    }
+    // Newer invoice pricing shape also binds; empty allowlist binds nothing.
+    let mut state = test_state_with_stripe("whsec_price");
+    let newer = serde_json::json!({
+        "lines": {"data": [{"pricing": {"price_details": {"price": "price_pro_test"}}}]}
+    });
+    assert!(object_has_pro_price(&state, &newer));
+    let other = serde_json::json!({
+        "items": {"data": [{"price": {"id": "price_someone_else"}}]}
+    });
+    assert!(!object_has_pro_price(&state, &other));
+    state.stripe_pro_price_ids.clear();
+    assert!(
+        !object_has_pro_price(&state, &newer),
+        "empty allowlist is fail-closed"
+    );
+}
+
+#[tokio::test]
+async fn unconfigured_webhook_secrets_are_500_not_silent_accepts() {
+    // Stripe: signature header present but no secret configured.
+    let app = webhooks_router(test_state());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/stripe")
+                .header("Stripe-Signature", "t=1,v1=abcd")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Square: created_at present but no signature key configured.
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let body = format!(r#"{{"created_at":"{created_at}","event_id":"e1"}}"#);
+    let app = webhooks_router(test_state());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("x-square-hmacsha256-signature", "AAAA")
+                .body(Body::from(body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Square: key configured but webhook URL missing.
+    let mut state = test_state_with_square("sq_key", "https://example.com/hook");
+    state.square_webhook_url = None;
+    let resp = webhooks_router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("x-square-hmacsha256-signature", "AAAA")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn square_missing_created_at_and_signed_garbage_are_400() {
+    let secret = "sq_400";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    // No created_at: freshness cannot be established, refuse before verify.
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("x-square-hmacsha256-signature", "AAAA")
+                .body(Body::from(r#"{"event_id":"e1"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // Validly signed but structurally invalid event body.
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let payload = format!(r#"{{"created_at":"{created_at}"}}"#);
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let resp = webhooks_router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("x-square-hmacsha256-signature", &signature)
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn stripe_signed_garbage_and_missing_payment_id_are_400() {
+    let secret = "whsec_400";
+    let state = test_state_with_stripe(secret);
+    // Signed, parseable JSON, but not a StripeEvent shape.
+    let payload = br#"{"hello":"world"}"#;
+    let signature = stripe_signature(payload, secret);
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/stripe")
+                .header("Stripe-Signature", &signature)
+                .body(Body::from(payload.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // Paid type+status but no pi_ id anywhere: refuse, never guess a sale.
+    let payload = br#"{"id":"evt_no_pi","type":"payment_intent.succeeded","data":{"object":{"id":"ch_123","status":"succeeded","amount":1000,"currency":"usd"}}}"#;
+    let signature = stripe_signature(payload, secret);
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/stripe")
+                .header("Stripe-Signature", &signature)
+                .body(Body::from(payload.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(finalize_queue_count(&state).await, 0);
+}
