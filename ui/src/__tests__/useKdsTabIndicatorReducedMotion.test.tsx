@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, act } from '@testing-library/react';
+import type React from 'react';
 
 /**
  * `useKdsTabIndicator` drives the Open/Completed pill with the Web Animations
@@ -53,15 +54,19 @@ afterEach(() => {
   reducedMotion = false;
 });
 
+// React 19 types `useRef<T>(null)` as RefObject<T | null>, while JSX's ref prop for a
+// DOM node still asks for a Ref<T>. The hook is what it is; the harness bridges the two.
+type DomRef<T extends Element> = React.Ref<T>;
+
 function Host({ activeTab }: { activeTab: 'open' | 'completed' }) {
   const { tabIndicator, tabsTrackRef, tabOpenRef, tabCompletedRef, tabIndicatorRef } =
     useKdsTabIndicator({ activeTab, orderCount: 3 });
   return (
-    <div ref={tabsTrackRef}>
-      <button type="button" ref={tabOpenRef}>Open</button>
-      <button type="button" ref={tabCompletedRef}>Completed</button>
+    <div ref={tabsTrackRef as unknown as DomRef<HTMLDivElement>}>
+      <button type="button" ref={tabOpenRef as unknown as DomRef<HTMLButtonElement>}>Open</button>
+      <button type="button" ref={tabCompletedRef as unknown as DomRef<HTMLButtonElement>}>Completed</button>
       <span
-        ref={tabIndicatorRef}
+        ref={tabIndicatorRef as unknown as DomRef<HTMLSpanElement>}
         style={{ left: tabIndicator.left, width: tabIndicator.width }}
       />
     </div>

@@ -220,8 +220,9 @@ describe('useContextMenu', () => {
     // Attach the menuRef to a real element; a mousedown on document.body
     // lands outside it, so the outside-click listener closes the menu.
     const menuEl = document.createElement('div');
-    // Assign a DOM element to the mutable menu ref.
-    result.current.menuRef.current = menuEl;
+    // React 19 types the hook's ref as RefObject (read-only `current`); a test that
+    // attaches a real element needs the mutable shape the runtime actually has.
+    (result.current.menuRef as unknown as { current: HTMLDivElement | null }).current = menuEl;
 
     act(() => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
     expect(result.current.menu).toBeNull();
@@ -234,8 +235,9 @@ describe('useContextMenu', () => {
 
     // Attach the menuRef to a real element and click inside it.
     const menuEl = document.createElement('div');
-    // Assign a DOM element to the mutable menu ref.
-    result.current.menuRef.current = menuEl;
+    // React 19 types the hook's ref as RefObject (read-only `current`); a test that
+    // attaches a real element needs the mutable shape the runtime actually has.
+    (result.current.menuRef as unknown as { current: HTMLDivElement | null }).current = menuEl;
 
     act(() => { menuEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
     // Outside-click listener checks `menuRef.current.contains(target)`.
