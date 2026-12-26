@@ -30,6 +30,10 @@ package main
 // Env vars:
 //
 //	MIDTRANS_SERVER_KEY   (required) — server key for signature verification
+//	MIDTRANS_API_URL      (optional) — Core API base for refund/chargeback
+//	                      status confirmation; defaults to
+//	                      https://api.midtrans.com (sandbox derived from
+//	                      MIDTRANS_SNAP_URL when that points at sandbox)
 //	MIDTRANS_PRICE_TIERS  (required for provisioning) — comma-separated
 //	                      "gross_amount:tier_key[:period]" pairs, e.g.
 //	                      "149000:plus:month,1490000:plus:year"
@@ -40,12 +44,14 @@ package main
 import (
 	"crypto/sha512"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -305,18 +311,143 @@ func midtransChargeSucceeded(n midtransNotification) bool {
 // notification could be mutated to cancel/expire/deny. Genuine
 // cancel/expire/deny notifications carry non-200 status codes, and the
 // signed status_code cannot be forged, so those arms require it.
-// Refund/partial_refund genuinely arrive with status_code 200; a mutated
-// settlement-to-refund remains possible until the handler confirms status
-// against the Midtrans status API (Wave 2).
+// Refund/partial_refund/chargeback genuinely arrive with status_code
+// 200, so the signed fields cannot distinguish them from a mutated
+// settlement: those arms additionally require server-side confirmation
+// against the Midtrans status API before any mutation (see
+// confirmMidtransClawback) — this predicate only routes them there.
 func midtransChargeFailed(n midtransNotification) bool {
 	switch n.TransactionStatus {
 	case "cancel", "expire", "deny":
 		return n.StatusCode != "200"
-	case "refund", "partial_refund":
-		return true
+	case "refund", "partial_refund", "chargeback", "partial_chargeback":
+		return n.StatusCode == "200"
 	default:
 		return false
 	}
+}
+
+// midtransIsClawback reports whether the status is a refund/chargeback
+// arm whose unsigned transaction_status (and refund_amount) must be
+// confirmed against the status API before mutating anything.
+func midtransIsClawback(status string) bool {
+	switch status {
+	case "refund", "partial_refund", "chargeback", "partial_chargeback":
+		return true
+	}
+	return false
+}
+
+// midtransAPIURL returns the Midtrans Core API base used for status
+// confirmation. MIDTRANS_API_URL overrides; otherwise the sandbox API is
+// derived when MIDTRANS_SNAP_URL points at sandbox, production otherwise.
+func midtransAPIURL() string {
+	if u := strings.TrimRight(strings.TrimSpace(os.Getenv("MIDTRANS_API_URL")), "/"); u != "" {
+		return u
+	}
+	if strings.Contains(midtransSnapURL(), "sandbox") {
+		return "https://api.sandbox.midtrans.com"
+	}
+	return "https://api.midtrans.com"
+}
+
+// midtransStatusResponse is the subset of GET /v2/{order_id}/status the
+// clawback confirmation cross-checks. refunds[] is how partial refunds
+// are itemised; refund_amount is the flat form some responses carry.
+type midtransStatusResponse struct {
+	TransactionID     string `json:"transaction_id"`
+	OrderID           string `json:"order_id"`
+	TransactionStatus string `json:"transaction_status"`
+	StatusCode        string `json:"status_code"`
+	GrossAmount       string `json:"gross_amount"`
+	RefundAmount      string `json:"refund_amount"`
+	Refunds           []struct {
+		RefundAmount string `json:"refund_amount"`
+	} `json:"refunds"`
+}
+
+// fetchMidtransStatus is a package-level var so tests can stub the status
+// API call (mirrors createMidtransSnap).
+var fetchMidtransStatus = fetchMidtransStatusHTTP
+
+// fetchMidtransStatusHTTP calls GET {api}/v2/{order_id}/status with Basic
+// auth (server key as username, empty password — Midtrans's scheme).
+func fetchMidtransStatusHTTP(orderID, secret string) (midtransStatusResponse, error) {
+	req, err := http.NewRequest(http.MethodGet,
+		midtransAPIURL()+"/v2/"+url.PathEscape(orderID)+"/status", nil)
+	if err != nil {
+		return midtransStatusResponse{}, fmt.Errorf("build status request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(secret+":")))
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return midtransStatusResponse{}, fmt.Errorf("status API call failed: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode != http.StatusOK {
+		return midtransStatusResponse{}, fmt.Errorf("status API returned %d", resp.StatusCode)
+	}
+	var out midtransStatusResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return midtransStatusResponse{}, fmt.Errorf("decode status response: %w", err)
+	}
+	return out, nil
+}
+
+// confirmMidtransClawback verifies a refund/chargeback notification
+// against the Midtrans status API before the handler mutates the
+// subscription or records a revenue adjustment. transaction_status and
+// refund_amount are unsigned, so the notification alone proves nothing:
+// the API must report the same status for the same order/transaction at
+// the same gross amount, and for partial clawbacks the same refund
+// amount. Any API error or mismatch fails closed — the handler answers
+// 500 so Midtrans retries a genuine notification once the API recovers,
+// while a mutated settlement never mutates. On success it returns the
+// API-confirmed refund amount ("" for a full clawback the API does not
+// itemise), which replaces the unsigned notification amount downstream.
+func confirmMidtransClawback(n midtransNotification, secret string) (string, error) {
+	if n.OrderID == "" {
+		return "", fmt.Errorf("clawback notification missing order_id — cannot confirm")
+	}
+	st, err := fetchMidtransStatus(n.OrderID, secret)
+	if err != nil {
+		return "", err
+	}
+	if st.TransactionStatus != n.TransactionStatus {
+		return "", fmt.Errorf("status API reports %q, notification claims %q", st.TransactionStatus, n.TransactionStatus)
+	}
+	if st.OrderID != "" && st.OrderID != n.OrderID {
+		return "", fmt.Errorf("status API order %q != notification order %q", st.OrderID, n.OrderID)
+	}
+	if st.TransactionID != "" && n.TransactionID != "" && st.TransactionID != n.TransactionID {
+		return "", fmt.Errorf("status API transaction %q != notification transaction %q", st.TransactionID, n.TransactionID)
+	}
+	if normalizeMidtransAmount(st.GrossAmount) != normalizeMidtransAmount(n.GrossAmount) {
+		return "", fmt.Errorf("status API gross %q != notification gross %q", st.GrossAmount, n.GrossAmount)
+	}
+	// API-confirmed refund total: flat field, else sum of refunds[].
+	confirmed := strings.TrimSpace(st.RefundAmount)
+	if confirmed == "" && len(st.Refunds) > 0 {
+		var total int64
+		for _, r := range st.Refunds {
+			total += parseMidtransGrossAmountMinor(r.RefundAmount)
+		}
+		if total > 0 {
+			confirmed = fmt.Sprintf("%d", total)
+		}
+	}
+	partial := n.TransactionStatus == "partial_refund" || n.TransactionStatus == "partial_chargeback"
+	if partial && confirmed == "" {
+		return "", fmt.Errorf("status API does not itemise the partial %s amount — refusing to trust the unsigned refund_amount", n.TransactionStatus)
+	}
+	if claimed := strings.TrimSpace(n.RefundAmount); claimed != "" && confirmed != "" &&
+		normalizeMidtransAmount(claimed) != normalizeMidtransAmount(confirmed) {
+		return "", fmt.Errorf("status API refund amount %q != notification refund_amount %q", confirmed, claimed)
+	}
+	return confirmed, nil
 }
 
 // midtransAlreadyProvisioned reports whether this order was already
@@ -389,6 +520,21 @@ func handleMidtransWebhook(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 
 		case midtransChargeFailed(n):
+			// Refund/chargeback arms carry unsigned status/amount fields:
+			// confirm against the status API first, fail closed (500 so
+			// Midtrans retries) on any error or mismatch.
+			if midtransIsClawback(n.TransactionStatus) {
+				confirmedAmount, err := confirmMidtransClawback(n, secret)
+				if err != nil {
+					log.Printf("midtrans webhook: %s for order %s not confirmed by status API, refusing to mutate: %v", n.TransactionStatus, n.OrderID, err)
+					return e.JSON(http.StatusInternalServerError, map[string]any{
+						"error": "clawback not confirmed",
+					})
+				}
+				if confirmedAmount != "" {
+					n.RefundAmount = confirmedAmount
+				}
+			}
 			if err := midtransSetGrace(app, n); err != nil {
 				log.Printf("midtrans webhook: grace update failed for transaction=%s: %v", n.TransactionID, err)
 				return e.JSON(http.StatusInternalServerError, map[string]any{
@@ -743,6 +889,8 @@ func midtransCaptureAdjustment(app core.App, n midtransNotification) {
 		kind = "refund"
 	case "partial_refund":
 		kind = "partial_refund"
+	case "chargeback", "partial_chargeback":
+		kind = "chargeback"
 	default:
 		return // not a claw-back
 	}
@@ -751,8 +899,8 @@ func midtransCaptureAdjustment(app core.App, n midtransNotification) {
 	// field). A partial refund without a refund_amount can't be quantified
 	// honestly — skip it instead of overstating the claw-back.
 	amountStr := strings.TrimSpace(n.RefundAmount)
-	if amountStr == "" && kind == "partial_refund" {
-		log.Printf("midtrans adjustment: partial_refund without refund_amount (transaction=%s) — skipping", n.TransactionID)
+	if amountStr == "" && (n.TransactionStatus == "partial_refund" || n.TransactionStatus == "partial_chargeback") {
+		log.Printf("midtrans adjustment: %s without refund_amount (transaction=%s) — skipping", n.TransactionStatus, n.TransactionID)
 		return
 	}
 	if amountStr == "" {

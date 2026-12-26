@@ -106,6 +106,7 @@ func TestMidtransWebhook_RefundCapture(t *testing.T) {
 		t.Fatalf("expected revenue_events to exist: %v", err)
 	}
 
+	stubMidtransStatusAPI(t, "refund", "")
 	// Now send a refund notification (same transaction_id, different status).
 	// Midtrans refund notifications reuse the original transaction_id.
 	refundBody := midtransSignedBody("test-midtrans-server-key", txnID, orderID, "sub_refund_001", "refund", "200", "149000", "plus", email)
@@ -143,6 +144,7 @@ func TestMidtransWebhook_PartialRefundCapture(t *testing.T) {
 	body := midtransSignedBody("test-midtrans-server-key", txnID, orderID, "sub_partial_001", "settlement", "200", "149000", "plus", email)
 	serveMidtrans(t, se, body)
 
+	stubMidtransStatusAPI(t, "partial_refund", "50000.00")
 	// Send a partial_refund notification WITH refund_amount.
 	raw := fmt.Sprintf(`{
 	  "transaction_id": %q,"order_id": %q,"transaction_status": "partial_refund","status_code": "200",

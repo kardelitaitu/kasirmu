@@ -370,6 +370,7 @@ The license server requires the RSA private key as an environment variable. **Ne
 
      An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Checkout additionally fails safe: a mapped amount that disagrees with the published price book (yearly = 10× monthly) is refused with 400 rather than charged, so a stale env map cannot bill a different amount than the pricing page shows. Webhook provisioning is not gated this way — historical charges still provision. Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
    - **Key:** `MIDTRANS_SNAP_URL` (optional) — Snap API base. Defaults to `https://app.midtrans.com` (production). **Sandbox testing:** set `https://app.sandbox.midtrans.com` — otherwise sandbox keys hit the production Snap API and fail token creation. Must match the `MIDTRANS_SERVER_KEY` environment (sandbox key + sandbox URL, production key + production URL).
+   - **Key:** `MIDTRANS_API_URL` (optional) — Core API base for refund/chargeback status confirmation (`GET /v2/{order_id}/status`). Defaults to `https://api.midtrans.com`, or `https://api.sandbox.midtrans.com` when `MIDTRANS_SNAP_URL` points at sandbox. Refund/chargeback notifications mutate only after this API confirms the same status/amount; on API error the webhook answers 500 so Midtrans retries — a wrong-environment URL therefore delays (never forges) clawback handling.
 9. Click **Save**.
 
 ### 7.2 CORS for the website
