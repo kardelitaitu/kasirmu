@@ -631,6 +631,63 @@ async fn scoped_update_staff_denies_manager_promoting_to_owner() {
     );
 }
 
+/// H3 residual, closed 2026-12-26: a caller with NO assignment row is refused
+/// instead of reading as the widest reach in the schema.
+///
+/// The fixture is built so only the CALLER arm can refuse: the target holds an
+/// org-wide assignment row (so a global caller would cover it), the role does
+/// not change (no hierarchy refusal), and the request carries no new scope (no
+/// subset refusal). Before the fix `caller_staff_reach` returned `None` — the
+/// "unrestricted" reading of the absent row — short-circuited the whole gate
+/// and the write succeeded.
+#[tokio::test]
+async fn scoped_update_staff_denies_rowless_caller() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-lite',    1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         -- The TARGET is org-wide; the CALLER deliberately has no row at all.
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-cashier', 'role-lite', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let bridge = scoped_state_with_token(
+        conn,
+        "manager-token",
+        "user-manager",
+        "role-manager",
+        "store-a",
+    );
+    let ctx = bridge.ctx();
+    let result = update_staff_scoped(
+        "manager-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-cashier".into(),
+            username: "cashier".into(),
+            display_name: "Cashier Renamed".into(),
+            role_id: "role-lite".into(),
+            is_active: true,
+            pin: None,
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await;
+    match result {
+        Err(BridgeError::PermissionDenied(message)) => assert_eq!(
+            message, STAFF_SCOPE_REFUSAL,
+            "a row-less caller must get the scope refusal, not a generic permission text"
+        ),
+        other => panic!("row-less caller must be refused, got {other:?}"),
+    }
+}
+
 /// Seed a Manager caller plus the extra users/roles a hierarchy test
 /// names, returning the bridge with a manager session installed.
 fn manager_bridge(extra_sql: &str) -> TestBridge {
@@ -797,7 +854,12 @@ async fn scoped_update_staff_allows_manager_assigning_authored_subset_role() {
             ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
             ('role-authored-sub', 'Authored Sub', 'Within manager', '[\"sales:view\",\"staff:read\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
          INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
-            ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+            ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         -- H3 deny-by-default: a migrated Manager HAS the org-wide row the old
+         -- absent row implied (20261227_staff_assignment_backfill.sql), so the
+         -- fixture models post-backfill state rather than a row-less account.
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-manager', 'role-manager', 'global', 'all', 'all', 'organization', NULL);",
     );
     let ctx = bridge.ctx();
     let dto = update_staff_scoped(
@@ -1803,7 +1865,11 @@ async fn update_staff_scoped_allows_manager_updating_staff() {
             ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
          INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
             ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
-            ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+            ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         -- H3 deny-by-default: the Manager holds the org-wide row the backfill
+         -- migration gives every migrated user (20261227_staff_assignment_backfill.sql).
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-manager', 'role-manager', 'global', 'all', 'all', 'organization', NULL);",
     )
     .unwrap();
     let bridge = scoped_state_with_token(

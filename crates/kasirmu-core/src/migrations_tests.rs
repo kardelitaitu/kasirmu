@@ -4632,6 +4632,67 @@ fn pg_index_definition(name: &str) -> String {
     def
 }
 
+/// H3 residual (2026-12-26): the backfill gives a row-less user the org-wide
+/// assignment the absent row used to imply, and re-running it inserts nothing.
+///
+/// Re-run safety is asserted by executing the file body twice: the migration
+/// runner tolerates a drifted re-apply by replaying the script, so an
+/// unguarded INSERT here would duplicate (or hit the user_id primary key) on
+/// every edited-file drift.
+#[test]
+fn staff_assignment_backfill_covers_rowless_users_once() {
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    let store = crate::Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-legacy', 'legacy', 'hash', 'Legacy', 'role-staff', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let backfill = include_str!("../migrations/20261227_staff_assignment_backfill.sql");
+    conn.execute_batch(backfill).unwrap();
+    // The drift path replays the file; the NOT EXISTS guard must keep it a no-op.
+    conn.execute_batch(backfill).unwrap();
+
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM assignments WHERE user_id = 'user-legacy'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "the backfill must insert exactly one row");
+
+    let (mode, branches, workspaces, scope_type): (String, String, String, String) = conn
+        .query_row(
+            "SELECT scope_mode, branch_scope, workspace_scope, scope_type
+             FROM assignments WHERE user_id = 'user-legacy'",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            mode.as_str(),
+            branches.as_str(),
+            workspaces.as_str(),
+            scope_type.as_str()
+        ),
+        ("global", "all", "all", "organization"),
+        "a backfilled row must preserve the reach the absent row already meant"
+    );
+}
+
 #[test]
 #[ignore = "TENANT-UNIQUE-01: un-ignore with the per-tenant unique rebuild (owner ruling 2026-12-22)"]
 fn pg_unique_indexes_follow_the_tenant_scoping_ruling() {

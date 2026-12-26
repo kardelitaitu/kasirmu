@@ -587,6 +587,16 @@ pub const ALL: &[Migration] = &[
         id: "20261226_customer_erasure.sql",
         sql: include_str!("../migrations/20261226_customer_erasure.sql"),
     },
+    // H3 residual (2026-12-26): staff scope is deny-by-default for a caller
+    // with no assignment row, so every existing user gets the org-wide row the
+    // absent row already meant. Pure INSERT guarded by NOT EXISTS — no schema
+    // change, no index, and the PG twin regenerates from the final SQLite
+    // state (the generator drops DML, which is correct here: a freshly created
+    // PG schema has no users to backfill).
+    Migration {
+        id: "20261227_staff_assignment_backfill.sql",
+        sql: include_str!("../migrations/20261227_staff_assignment_backfill.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.
