@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=25 h2-closed=564 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=25 h2-closed=565 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -16,7 +16,7 @@
 
 ---
 
-## `LAN-PIN-ENROLMENT-01` — PARTIAL (2026-12-26, Wave 6; doors landed, operator pinning pending)
+## `LAN-PIN-ENROLMENT-01` — PARTIAL (2026-12-26, Waves 6-7; UI + events landed, operator pinning only)
 
 - **PARTIAL 2026-12-26** (`28f99c9f2`, `2802f6735`, `c778175c7`):
   first-seen unpinned LAN peers are now reported for enrolment
@@ -32,13 +32,15 @@
   read/write, and refuse approval after the 7-day window. Desktop
   setup persists pending peers (dedup, cap, skip pinned, malformed
   list left untouched) and registers the three doors.
-- **Residue, why not CLOSED:** the doors landed but operator
-  pinning is still pending — the settings UI does not call them
-  yet (they sit in the scoped-orphans allowlist until it does),
-  approved pins take effect on next start, and no catalogued
-  security-event action exists for LAN enrolment (the structured
-  log is the record). Close when the UI wires list/approve/reject
-  and an operator has pinned the live terminals.
+- **Wave 7 update** (`ead49d931`, `4a41af017`): the desktop
+  settings UI now wires list/approve/reject (LAN peers section,
+  EN/ID copy, scoped-orphans entries retired), and enrolment
+  decisions emit catalogued `lan.peer` security events instead of
+  only a structured log line.
+- **Residue, why not CLOSED:** operator pinning only — approved
+  pins take effect on next start, and the live terminals still
+  have to be pinned by the operator. Close when an operator has
+  pinned the live terminals.
 
 ## `LAN-PASSPHRASE-STRENGTH-01` — PARTIAL (2026-12-26, Wave 6; set door gated, stored weak keys remain)
 
@@ -59,7 +61,12 @@
   gated, so a weak passphrase already on disk keeps working rather
   than bricking a store LAN on upgrade. Those installs stay
   offline-guessable until the operator rotates to a strong
-  passphrase. Close when stored weak keys are rotated or an
+  passphrase. Wave 7 check: the generic settings funnel in the
+  bridge is still being edited by another lane, so if the UI sets
+  the passphrase through that funnel rather than the typed setter,
+  the same validator call still has to land there once that file
+  is clean. Close when the funnel is gated (or proven unused for
+  this key) and stored weak keys are rotated or an
   operator-facing prompt forces the rotation.
 
 ## `IMAGE-HASH-DIMENSION-BOUNDS-01` — CLOSED (2026-12-26, Wave 6)
@@ -97,6 +104,24 @@
   `verify-core-size` is red at this HEAD (42567 measured vs
   40419 ceiling, +2148) and was already red before the mirror
   (+1962 at its parent); no baseline change is claimed here.
+- **Wave 7 hardening** (`0edaaf942`, `793946637`): the cloud
+  serve path now re-checks hash/dimension/size before serving,
+  with a legacy-volume audit for oversize objects already stored,
+  and the sync image-push writer is gated on the same
+  hash/dimension/size rules, so writers that bypass the core
+  setters no longer store ungated images.
+
+## `GATE-SELFTEST-COMPLETENESS-01` — CLOSED (2026-12-26, Wave 7)
+
+- **CLOSED 2026-12-26** (`bd3c65d95`, `932b2007b`): two gate
+  repairs that had been carried as pre-existing reds.
+  `check-register-hygiene.py --self-test` failed on a stale
+  unmarked-H2 baseline expectation; the self-test now tracks the
+  baseline reaching zero. Gate-completeness reds (unclaimed
+  opener steps, gates over budget without budget notes) are
+  claimed/paid, and the hooks vocabulary is graded, so the
+  completeness checker reports clean instead of training readers
+  to ignore it.
 
 ## `RECEIPT-BOUNDS-01` — CLOSED (2026-12-26, Wave 6)
 
