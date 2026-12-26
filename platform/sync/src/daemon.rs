@@ -158,7 +158,8 @@ impl<T: HasRunningFlag + Send + Sync + 'static> RunningFlagGuard<T> {
 
     /// The shared clear rule, run exactly once.
     async fn clear_inner(&self) {
-        let slot = self.shutdown_slot.lock().await;
+        let slot: tokio::sync::MutexGuard<'_, Option<watch::Sender<bool>>> =
+            self.shutdown_slot.lock().await;
         if !Self::still_owns_slot(&slot, &self.own_shutdown) {
             return;
         }

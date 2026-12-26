@@ -1109,7 +1109,7 @@ fn open_shift_race_cannot_create_a_second_open_shift() {
 
     // A is the losing second open. It runs on the main thread so its write
     // lock request lands inside B's window instead of after B's commit.
-    let mut conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a: Connection = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
     // rusqlite's `busy_handler` takes a function POINTER, so the handler cannot
     // capture the sender: it reports through a `static` mailbox instead.
@@ -1130,7 +1130,7 @@ fn open_shift_race_cannot_create_a_second_open_shift() {
         "expected Validation error for the losing open, got: {err}"
     );
 
-    let check = Connection::open(&db_path).unwrap();
+    let check: Connection = Connection::open(&db_path).unwrap();
     let open_rows: i64 = check
         .query_row(
             "SELECT COUNT(*) FROM shifts WHERE user_id = 'user-1' AND status = 'open'",

@@ -102,13 +102,9 @@ fn is_store_db_filename(fname: &str) -> bool {
         && !fname.ends_with("-shm")
 }
 
-/// Entry point: dispatch seed-demo based on CLI flags.
-///
-/// Seeds the main database (for cross-store data) and also all per-store
-/// `store-*.sqlite` files in the same directory (for domain data like
-/// products, categories, inventory, customers). The per-store databases
-/// are used by ADR #7 scoped commands (`list_products_scoped`, etc.).
-pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
+/// Refuse an invalid seed-demo request before anything is read,
+/// migrated or written; returns the database label for later steps.
+fn validate_seed_demo_request(conn: &Connection, args: &SeedDemoArgs) -> Result<String> {
     // CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` printed "No slice
     // selected" but carried on: it opened the database, ran migrations, wrote
     // the demo opening-stock ledger into whatever store it pointed at, printed
@@ -139,7 +135,7 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
     // that already holds tables but is not a kasir.mu store is refused before
     // anything is migrated or seeded. A brand-new/empty file (and a migrated
     // store) still proceeds.
-    let db_label = conn.path().unwrap_or("kasir.db");
+    let db_label = conn.path().unwrap_or("kasir.db").to_string();
     let table_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
@@ -147,7 +143,7 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
             |row| row.get(0),
         )
         .with_context(|| format!("inspecting the schema of the database at {db_label}"))?;
-    let missing = crate::commands::missing_core_store_tables(conn, db_label)?;
+    let missing = crate::commands::missing_core_store_tables(conn, &db_label)?;
     if table_count > 0 && !missing.is_empty() {
         anyhow::bail!(
             "seed-demo refuses to seed the database at {db_label}: it already contains tables but is not a kasir.mu store ({}); migrating and seeding it would modify another application's database. Nothing was read, migrated or written. Point --db at a new path for a fresh demo store, or at a real kasir.mu store.",
@@ -162,7 +158,37 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
     // into (measured: 132 kasir tables created, exit 0). Preflight every
     // per-store file here, BEFORE the main database is migrated or seeded, so
     // a refused run writes nothing anywhere.
-    preflight_store_databases(&store_db_directory(db_label))?;
+    preflight_store_databases(&store_db_directory(&db_label))?;
+
+    Ok(db_label)
+}
+
+/// Seed the selected slices into the main database.
+fn seed_main_slices(conn: &Connection, args: &SeedDemoArgs, days: u32) -> Result<()> {
+    // ── Seed main database ──────────────────────────────────────
+    if args.all || args.retail {
+        crate::output::status_line(format_args!(
+            "Seeding retail POS demo data ({days} days)..."
+        ));
+        seed_retail(conn, days)?;
+    }
+    if args.all || args.restaurant {
+        crate::output::status_line(format_args!(
+            "Seeding restaurant POS demo data ({days} days)..."
+        ));
+        seed_restaurant(conn, days)?;
+    }
+    Ok(())
+}
+
+/// Entry point: dispatch seed-demo based on CLI flags.
+///
+/// Seeds the main database (for cross-store data) and also all per-store
+/// `store-*.sqlite` files in the same directory (for domain data like
+/// products, categories, inventory, customers). The per-store databases
+/// are used by ADR #7 scoped commands (`list_products_scoped`, etc.).
+pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
+    let _db_label = validate_seed_demo_request(conn, args)?;
 
     // Disable FK checks during bulk seeding for performance and to avoid
     // ordering issues. Demo data is self-consistent; FKs will be checked
@@ -204,19 +230,7 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
 
     let days = args.days;
 
-    // ── Seed main database ──────────────────────────────────────
-    if args.all || args.retail {
-        crate::output::status_line(format_args!(
-            "Seeding retail POS demo data ({days} days)..."
-        ));
-        seed_retail(conn, days)?;
-    }
-    if args.all || args.restaurant {
-        crate::output::status_line(format_args!(
-            "Seeding restaurant POS demo data ({days} days)..."
-        ));
-        seed_restaurant(conn, days)?;
-    }
+    seed_main_slices(conn, args, days)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
 
     // DEMO-SEED-NO-OPENING-LEDGER-01: the slices above write sales, products

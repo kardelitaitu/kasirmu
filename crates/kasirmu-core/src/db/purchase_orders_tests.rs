@@ -1271,7 +1271,7 @@ fn update_po_status_race_cannot_overwrite_a_competing_transition() {
 
     // A's busy handler replaces the default busy_timeout handler, so A waits
     // in 5ms steps for as long as B holds the lock rather than giving up.
-    let mut conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a: Connection = Connection::open(&db_path).unwrap();
     conn_a.busy_handler(Some(note_blocked)).unwrap();
     let outcome = store(&conn_a).update_po_status(&po_id, "cancelled");
     rival.join().unwrap();

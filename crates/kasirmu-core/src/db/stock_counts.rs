@@ -561,7 +561,7 @@ impl Store<'_> {
                 message: "stock count was completed or changed concurrently".into(),
             });
         }
-        let mut lines_stmt = tx.prepare(
+        let mut lines_stmt: rusqlite::Statement<'_> = tx.prepare(
             "SELECT id, count_id, sku, product_name, expected_qty, counted_qty, difference, notes
              FROM stock_count_lines WHERE count_id = ?1 ORDER BY sku",
         )?;

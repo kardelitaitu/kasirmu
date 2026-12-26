@@ -822,7 +822,7 @@ fn void_sale_race_reports_the_conflict_rather_than_overwriting_a_completed_sale(
     };
     staged_rx.recv().unwrap();
 
-    let mut conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a: Connection = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
     A_WAITING_TX.lock().unwrap().replace(a_waiting_tx);
     conn_a.busy_handler(Some(note_a_is_waiting)).unwrap();

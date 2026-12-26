@@ -441,7 +441,7 @@ impl PluginManager {
         let lua = runtime.inner();
 
         // ── Shared binding implementations (cloned into each gated oz table) ──
-        let get_time_fn = lua
+        let get_time_fn: mlua::Function = lua
             .create_function(|ctx, ()| {
                 let now = chrono::Utc::now();
                 let tbl = ctx.create_table()?;
@@ -458,7 +458,7 @@ impl PluginManager {
                 Ok(tbl)
             })
             .map_err(|e| PluginError::Lua(e.to_string()))?;
-        let log_fn = lua
+        let log_fn: mlua::Function = lua
             .create_function(|_, (level, message): (String, String)| {
                 match level.as_str() {
                     "error" => tracing::error!(target: "plugin", "{message}"),
@@ -471,7 +471,7 @@ impl PluginManager {
             })
             .map_err(|e| PluginError::Lua(e.to_string()))?;
         let pd = pending_discounts.clone();
-        let apply_discount_fn = lua
+        let apply_discount_fn: mlua::Function = lua
             .create_function(move |_, (target, percent): (String, i64)| {
                 // P0 Finding #5: Validate discount percentage is in 0-100 range.
                 // A malicious or buggy plugin could otherwise give 1000% discounts

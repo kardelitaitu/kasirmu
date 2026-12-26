@@ -21,7 +21,7 @@ fn configured_admin_key_missing_is_none() {
 
 #[test]
 fn configured_admin_key_empty_is_none() {
-    assert_eq!(configured_admin_key(Ok(String::new())), None);
+    assert_eq!(configured_admin_key(Ok(String::default())), None);
 }
 
 #[test]

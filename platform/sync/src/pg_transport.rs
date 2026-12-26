@@ -715,7 +715,7 @@ impl PgTransport {
                 .iter()
                 .map(|&index| i64::from(items[index].v))
                 .collect();
-            let params = pg_insert_params(items, chunk, &envelope_vs);
+            let params: Vec<&(dyn ToSql + Sync)> = pg_insert_params(items, chunk, &envelope_vs);
             let sql = pg_insert_sql(params.len());
             let result = tx.execute(&sql, &params).await;
             drop(params);

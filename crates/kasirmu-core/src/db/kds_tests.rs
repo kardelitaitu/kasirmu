@@ -172,7 +172,7 @@ fn get_kds_order_by_sale() {
             items_summary: "Tea".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -199,7 +199,7 @@ fn update_kds_status_sets_timestamps() {
             items_summary: "Test".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -551,7 +551,7 @@ fn seed_completed_sale_to_kds(s: &Store<'_>) -> (KdsOrder, Sale) {
             items_summary: "Burger x1".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -575,7 +575,7 @@ fn update_kds_status_invalid() {
             items_summary: "Test".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -612,7 +612,7 @@ fn list_kds_orders_with_status_filter() {
         items_summary: "Order 1".into(),
         item_count: 1,
         kitchen_zone: None,
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     })
@@ -624,7 +624,7 @@ fn list_kds_orders_with_status_filter() {
         items_summary: "Order 2".into(),
         item_count: 2,
         kitchen_zone: None,
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     })
@@ -661,7 +661,7 @@ fn get_kds_queue_returns_pending_and_preparing() {
             items_summary: "Pending".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -674,7 +674,7 @@ fn get_kds_queue_returns_pending_and_preparing() {
             items_summary: "Preparing".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -687,7 +687,7 @@ fn get_kds_queue_returns_pending_and_preparing() {
             items_summary: "Served".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -755,7 +755,7 @@ fn display_number_increments_per_day() {
             items_summary: "First".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -768,7 +768,7 @@ fn display_number_increments_per_day() {
             items_summary: "Second".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -799,7 +799,7 @@ fn display_number_is_per_store() {
             items_summary: "A1".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -811,7 +811,7 @@ fn display_number_is_per_store() {
             items_summary: "A2".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -824,7 +824,7 @@ fn display_number_is_per_store() {
             items_summary: "B1".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -924,7 +924,7 @@ fn get_kds_queue_excludes_served_and_cancelled() {
                 items_summary: st.to_string(),
                 item_count: 1,
                 kitchen_zone: None,
-                notes: String::new(),
+                notes: String::default(),
                 table_number: None,
                 priority: false,
             })
@@ -973,7 +973,7 @@ fn get_kds_queue_with_zone_filter() {
             items_summary: format!("Order in {zone}"),
             item_count: 1,
             kitchen_zone: Some(zone.to_string()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1005,7 +1005,7 @@ fn get_kds_queue_empty_zone_returns_unzoned_orders() {
             items_summary: format!("Order {suffix}"),
             item_count: 1,
             kitchen_zone: zone.map(std::string::ToString::to_string),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1107,7 +1107,7 @@ fn complete_sale_to_kds_fanout_is_idempotent_on_retry() {
         items_summary: "Steak".into(),
         item_count: 1,
         kitchen_zone: Some("grill".into()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     })
@@ -1420,7 +1420,7 @@ fn kds_order_has_runtime_target_instance_column() {
             items_summary: "Burger".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1481,7 +1481,7 @@ fn list_kds_orders_ordered_by_received_at_desc() {
             items_summary: "First".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1497,7 +1497,7 @@ fn list_kds_orders_ordered_by_received_at_desc() {
             items_summary: "Second".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1507,7 +1507,7 @@ fn list_kds_orders_ordered_by_received_at_desc() {
     // LATER stamp and the SECOND the earlier one, so a passing result cannot be
     // satisfied by insertion order or rowid: only `ORDER BY received_at DESC`
     // puts `o1` first.
-    let mut set_received_at = conn
+    let mut set_received_at: rusqlite::Statement<'_> = conn
         .prepare("UPDATE kds_orders SET received_at = ?1 WHERE id = ?2")
         .unwrap();
     assert_eq!(
@@ -1554,7 +1554,7 @@ fn update_kds_order_items_updates_summary_and_count() {
             items_summary: "Coffee x2".into(),
             item_count: 2,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1600,7 +1600,7 @@ fn update_kds_order_items_rejects_empty_summary() {
     let err = s
         .update_kds_order_items(crate::UpdateKdsOrderItemsInput {
             id: "any-id".into(),
-            items_summary: String::new(),
+            items_summary: String::default(),
             item_count: 1,
             line_items: None,
         })
@@ -1634,12 +1634,12 @@ fn create_kds_order_rejects_empty_sale_id() {
     let s = store(&conn);
     let err = s
         .create_kds_order(CreateKdsOrderInput {
-            sale_id: String::new(),
+            sale_id: String::default(),
             store_id: None,
             items_summary: "Items".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1661,10 +1661,10 @@ fn create_kds_order_rejects_empty_items_summary() {
         .create_kds_order(CreateKdsOrderInput {
             sale_id: "sale-1".into(),
             store_id: None,
-            items_summary: String::new(),
+            items_summary: String::default(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1689,7 +1689,7 @@ fn create_kds_order_rejects_zero_item_count() {
             items_summary: "Items".into(),
             item_count: 0,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1714,7 +1714,7 @@ fn create_kds_order_rejects_negative_item_count() {
             items_summary: "Items".into(),
             item_count: -1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1866,7 +1866,7 @@ fn ack_order_first_device_wins() {
             items_summary: "Item".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1892,7 +1892,7 @@ fn ack_order_second_device_loses() {
             items_summary: "Item".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1926,7 +1926,7 @@ fn ack_moves_to_preparing_and_sets_started_at() {
             items_summary: "Item".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1971,7 +1971,7 @@ fn ack_order_already_ready_is_noop() {
             items_summary: "Item".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -2123,7 +2123,7 @@ fn ack_order_records_device_and_timestamp() {
             items_summary: "Item".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -2746,7 +2746,7 @@ fn e2e_enrollment_flow_register_validate_route_ack() {
             items_summary: "Classic Burger".into(),
             item_count: 1,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -2833,7 +2833,7 @@ fn make_kds_order(s: &Store<'_>, sale_id: &str, zone: Option<&str>) -> crate::Kd
         items_summary: "Burger x1".into(),
         item_count: 1,
         kitchen_zone: zone.map(std::borrow::ToOwned::to_owned),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     })
@@ -2906,7 +2906,7 @@ fn update_kds_order_items_replacement_preserves_item_status() {
     // FOH edits the order: same burger + fries, plus a new coke.
     s.update_kds_order_items(crate::UpdateKdsOrderItemsInput {
         id: order.id.clone(),
-        items_summary: String::new(),
+        items_summary: String::default(),
         item_count: 0,
         line_items: Some(vec![
             CreateKdsLineItemInput {
@@ -3302,8 +3302,8 @@ fn kds_fanout_stamps_table_number_from_assigned_table() {
             section: "Main".into(),
             active: true,
             sort_order: 0,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
         })
         .unwrap();
 
@@ -3369,7 +3369,7 @@ fn seed_ticket_with_lines(s: &Store<'_>) -> (crate::KdsOrder, Vec<crate::KdsLine
             items_summary: "Burger, Fries".into(),
             item_count: 2,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -3515,7 +3515,7 @@ fn ticket_for(conn: &Connection, store_id: Option<&str>) -> String {
             items_summary: "Steak x2".into(),
             item_count: 2,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -4020,7 +4020,7 @@ fn replicated_order(id: &str, status: &str) -> KdsOrder {
         served_at: None,
         prep_time_seconds: 0,
         kitchen_zone: Some("grill".to_string()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: Some("T4".to_string()),
         priority: false,
     }
