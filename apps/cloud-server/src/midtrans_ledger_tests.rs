@@ -474,3 +474,209 @@ async fn lookup_returns_all_fields_verbatim() {
     assert_eq!(e.currency, "IDR");
     assert_eq!(e.amount_minor, 42);
 }
+
+// ── PostgreSQL arms ─────────────────────────────────────────────────────
+//
+// Every test above exercises the SQLite arm (`pg: None`). The Postgres
+// arms of `record_issue` / `lookup` / `mark_status` are the production
+// money path on a PG deployment and had no executed coverage: the
+// replay-vs-collision verdict, the resolver-scoped pre-tenant lookup and
+// the three-status terminal guard were only ever proven against SQLite,
+// so a PG-only divergence (RLS scoping, `ON CONFLICT` shape, parameter
+// typing) would ship silently. These mirror the SQLite pins against a
+// real Postgres, following the crate's established skip pattern: ignored
+// without the `pg-tests` feature, loud failure with it when the resource
+// is unreachable.
+
+/// Build a `LedgerDb` on the Postgres arm, or `None` when Postgres is
+/// unreachable (the caller then returns, per the skip pattern).
+async fn pg_ledger() -> Option<LedgerDb> {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match crate::db::DbPool::connect_postgres(&url, false, 4, true).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        Ok(crate::db::DbPool::Sqlite(_)) => {
+            eprintln!("PG integration test skipped: OZ_TEST_PG_URL is not a Postgres URL");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but OZ_TEST_PG_URL is not a Postgres URL");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+        }
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+        }
+    };
+    Some(LedgerDb {
+        db: Arc::new(Mutex::new(fresh_db())),
+        pg: Some(pool),
+    })
+}
+
+/// Order/tenant ids unique to this process and test, so parallel tests
+/// sharing one database never collide on the ledger primary key.
+fn pg_ids(tag: &str) -> (String, String) {
+    let pid = std::process::id();
+    (
+        format!("QRIS-pg-{tag}-{pid}"),
+        format!("tenant-pg-{tag}-{pid}"),
+    )
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_record_and_lookup_roundtrip() {
+    let Some(l) = pg_ledger().await else { return };
+    let (order, tenant) = pg_ids("roundtrip");
+    l.record_issue(&order, &tenant, "sale-pg-1", 27500, "IDR")
+        .await
+        .unwrap();
+    let e = l.lookup(&order).await.unwrap().expect("row present");
+    assert_eq!(e.order_id, order);
+    assert_eq!(e.tenant_id, tenant);
+    assert_eq!(e.sale_id, "sale-pg-1");
+    assert_eq!(e.amount_minor, 27500);
+    assert_eq!(e.currency, "IDR");
+    assert_eq!(e.status, "issued");
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_lookup_unknown_order_is_none() {
+    let Some(l) = pg_ledger().await else { return };
+    let (order, _tenant) = pg_ids("unknown");
+    assert!(l.lookup(&order).await.unwrap().is_none());
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_identical_retry_is_absorbed_as_a_replay() {
+    let Some(l) = pg_ledger().await else { return };
+    let (order, tenant) = pg_ids("replay");
+    l.record_issue(&order, &tenant, "sale-pg-2", 15000, "IDR")
+        .await
+        .unwrap();
+    // The timeout-plus-retry shape: same order_id, same facts.
+    l.record_issue(&order, &tenant, "sale-pg-2", 15000, "IDR")
+        .await
+        .expect("identical retry is a replay, not an error");
+    let e = l.lookup(&order).await.unwrap().expect("row present");
+    assert_eq!(e.amount_minor, 15000);
+    assert_eq!(e.status, "issued");
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_replay_after_settlement_keeps_terminal_status() {
+    let Some(l) = pg_ledger().await else { return };
+    let (order, tenant) = pg_ids("replay-settled");
+    l.record_issue(&order, &tenant, "sale-pg-3", 15000, "IDR")
+        .await
+        .unwrap();
+    l.mark_status(&order, &tenant, "settlement").await.unwrap();
+    l.record_issue(&order, &tenant, "sale-pg-3", 15000, "IDR")
+        .await
+        .expect("replay after settlement is still absorbed");
+    let e = l.lookup(&order).await.unwrap().expect("row present");
+    assert_eq!(e.status, "settlement", "replay must not reset the row");
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_collision_is_refused_and_original_row_unchanged() {
+    let Some(l) = pg_ledger().await else { return };
+    let (order, tenant) = pg_ids("collision");
+    l.record_issue(&order, &tenant, "sale-pg-4", 15000, "IDR")
+        .await
+        .unwrap();
+    // Same order_id, different amount: a second charge claiming the key.
+    let err = l
+        .record_issue(&order, &tenant, "sale-pg-4", 99999, "IDR")
+        .await
+        .expect_err("differing amount on the same order_id must refuse");
+    assert!(
+        err.contains("collision") || err.contains("disappeared"),
+        "refusal names the collision, got: {err}"
+    );
+    // Same order_id, different tenant: re-pointing across tenants refuses.
+    let other_tenant = format!("{tenant}-other");
+    assert!(
+        l.record_issue(&order, &other_tenant, "sale-pg-4", 15000, "IDR")
+            .await
+            .is_err(),
+        "cross-tenant re-point must refuse"
+    );
+    let e = l.lookup(&order).await.unwrap().expect("row present");
+    assert_eq!(e.tenant_id, tenant);
+    assert_eq!(e.amount_minor, 15000);
+    assert_eq!(e.status, "issued");
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_mark_status_terminal_guard() {
+    let Some(l) = pg_ledger().await else { return };
+    let (order, tenant) = pg_ids("terminal");
+    l.record_issue(&order, &tenant, "sale-pg-5", 15000, "IDR")
+        .await
+        .unwrap();
+    // Non-terminal statuses move freely.
+    l.mark_status(&order, &tenant, "pending").await.unwrap();
+    assert_eq!(l.lookup(&order).await.unwrap().unwrap().status, "pending");
+    // Settlement is terminal: a later expire must not downgrade it.
+    l.mark_status(&order, &tenant, "settlement").await.unwrap();
+    l.mark_status(&order, &tenant, "expire").await.unwrap();
+    assert_eq!(
+        l.lookup(&order).await.unwrap().unwrap().status,
+        "settlement",
+        "settled row never downgrades"
+    );
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_amount_mismatch_is_never_overwritten() {
+    let Some(l) = pg_ledger().await else { return };
+    let (order, tenant) = pg_ids("mismatch");
+    l.record_issue(&order, &tenant, "sale-pg-6", 15000, "IDR")
+        .await
+        .unwrap();
+    l.mark_status(&order, &tenant, "amount_mismatch")
+        .await
+        .unwrap();
+    // A redelivered settlement must not erase the incident record.
+    l.mark_status(&order, &tenant, "settlement").await.unwrap();
+    assert_eq!(
+        l.lookup(&order).await.unwrap().unwrap().status,
+        "amount_mismatch",
+        "incident status is terminal on the PG arm too"
+    );
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_capture_is_terminal_against_later_settlement() {
+    let Some(l) = pg_ledger().await else { return };
+    let (order, tenant) = pg_ids("capture");
+    l.record_issue(&order, &tenant, "sale-pg-7", 15000, "IDR")
+        .await
+        .unwrap();
+    l.mark_status(&order, &tenant, "capture").await.unwrap();
+    l.mark_status(&order, &tenant, "settlement").await.unwrap();
+    assert_eq!(l.lookup(&order).await.unwrap().unwrap().status, "capture");
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_mark_status_unknown_order_creates_nothing() {
+    let Some(l) = pg_ledger().await else { return };
+    let (order, tenant) = pg_ids("mark-unknown");
+    l.mark_status(&order, &tenant, "settlement").await.unwrap();
+    assert!(
+        l.lookup(&order).await.unwrap().is_none(),
+        "marking an unknown order must not fabricate a row"
+    );
+}
