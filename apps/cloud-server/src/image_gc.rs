@@ -222,6 +222,37 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &Path) {
 /// (across all tenants — the GC is the one reader that is deliberately not
 /// tenant-scoped), same 24-hour grace, same IMG-01 file guard, same metrics.
 async fn run_image_gc_cycle_pg(pool: &Pool, image_dir: &Path) {
+    // M8 residual (2026-12-26): `image_refs` carries the tenant_isolation
+    // policy now, so the two cross-tenant reads below are only trustworthy when
+    // this role sees the whole table. A non-bypassing role under FORCE RLS
+    // would read one tenant — the IMG-01 guard would then answer "nobody needs
+    // this file" for a file another tenant still uses, and the tenant list would
+    // silently omit rows. Decline the cycle loudly instead of deleting a shared
+    // file; there is no data loss, only retained bytes, and the WARN names the
+    // fix (a GC role with BYPASSRLS, or FORCE off for this table).
+    let client = match pool.get().await {
+        Ok(client) => client,
+        Err(e) => {
+            error!(error = %e, "image GC (Postgres): could not take a connection — skipping this cycle");
+            return;
+        }
+    };
+    match kasirmu_api::pg::image_refs_globally_visible(&client).await {
+        Ok(true) => {}
+        Ok(false) => {
+            warn!(
+                "image GC (Postgres): the current role cannot see all of image_refs \
+                 (RLS is enforced for it) — skipping this cycle to avoid deleting a \
+                 file another tenant still references; run the GC as a BYPASSRLS role"
+            );
+            return;
+        }
+        Err(e) => {
+            error!(error = %e, "image GC (Postgres): could not read the image_refs RLS posture — skipping this cycle");
+            return;
+        }
+    }
+
     let tenants = match kasirmu_api::pg::image_ref_tenants(pool).await {
         Ok(t) => t,
         Err(e) => {
