@@ -332,7 +332,7 @@ needed.
 | `OZ_API_PORT` | `3099` | pos-cloud-server | HTTP listen port |
 | `RUST_LOG` | `info` | pos-cloud-server | Log level (debug, info, warn, error) |
 | `OZ_DB_PATH` | `var/kasir.db` (compose sets `/data/kasir.db`) | pos-cloud-server | SQLite database path — the compiled default at `apps/cloud-server/src/config.rs:527` is relative, which is why compose pins an absolute path (`ops/docker/docker-compose.yml:72`) |
-| `OZ_REDIS_URL` | *(unset)* | pos-cloud-server | Redis connection string, read as `OZ_REDIS_URL` (`apps/cloud-server/src/config.rs:606`) and consumed by `connect_redis` at `apps/cloud-server/src/main.rs:372`. **Compose exports the bare `REDIS_URL`** (`ops/docker/docker-compose.yml:86`), which nothing in Rust reads — on this stack the rate limiter falls back to in-process. Set `OZ_REDIS_URL` to use the Redis container. |
+| `OZ_REDIS_URL` | *(unset)* | pos-cloud-server | Redis connection string, read as `OZ_REDIS_URL` (`apps/cloud-server/src/config.rs:606`) and consumed by `connect_redis` at `apps/cloud-server/src/main.rs:387`. **Compose exports the bare `REDIS_URL`** (`ops/docker/docker-compose.yml:86`), which nothing in Rust reads — on this stack the rate limiter falls back to in-process. Set `OZ_REDIS_URL` to use the Redis container. |
 
 > **Not a variable: `REDIS_CACHE_TTL`.** This table used to list it as a server knob.
 > It has no reader in any language here — the only surviving trace is the settings key
