@@ -364,12 +364,14 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // merely absent. They stay unmocked here, which is the hazard this ledger is for:
   // a suite routing through them gets `undefined`. The mock belongs to whoever owns
   // those two screens; until then this map says out loud that the gap is live.
-  // `readScaleWeight` left the gap entirely — the factory now mocks it.
+  // `readScaleWeightScoped` left the gap entirely — the factory now mocks it
+  // (round 34: ScaleIndicator's poll was the only reader, and a null reading is
+  // the honest answer when no scale is registered).
   '@/api/hardware <- createHardwareApiMock': [
     'ScannerError', 'discoverHardwareScoped', 'displayClearScoped',
     'displayShowScoped', 'listDisplaysScoped', 'listScannersScoped',
     'openCashDrawerScoped', 'printEdcSettlementSlipScoped', 'printKasbonSettlementSlipScoped', 'printReceiptScoped',
-    'printSalesReceiptScoped', 'readScaleWeightScoped',
+    'printSalesReceiptScoped',
     'startScannerScoped', 'stopScannerScoped',
   ],
   // 7 names. `createCategoryScoped` was on this list until the retail category-persistence
@@ -482,7 +484,7 @@ describe('mock factory surface conforms to the module it replaces', () => {
         'discoverHardwareScoped', 'displayClearScoped', 'displayShowScoped',
         'listDisplaysScoped', 'listScannersScoped', 'openCashDrawerScoped',
         'printEdcSettlementSlipScoped', 'printKasbonSettlementSlipScoped',
-        'printReceiptScoped', 'printSalesReceiptScoped', 'readScaleWeightScoped',
+        'printReceiptScoped', 'printSalesReceiptScoped',
         'startScannerScoped', 'stopScannerScoped',
       ],
       '@/api/customers <- createRetailCustomersApiMock': [
