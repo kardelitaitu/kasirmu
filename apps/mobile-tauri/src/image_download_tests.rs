@@ -539,7 +539,24 @@ async fn run_cycle_skips_a_referenced_hash_outside_the_hash16_grammar() {
     let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
     let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(tmp.join("images")).unwrap();
-    configure_sync_and_image(&db, &url, "../escape").await;
+    {
+        let guard = db.lock().await;
+        kasirmu_core::settings::Settings::set_sync_enabled(&guard, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(&guard, &url).unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&guard, "sk-test").unwrap();
+        let product_id = uuid::Uuid::new_v4().to_string();
+        seed_product(&guard, &product_id);
+        // Direct row insert, bypassing `set_product_image` (which now
+        // refuses this hash): a synced/imported row is how a traversal
+        // hash could still reach the download manager.
+        guard
+            .execute(
+                "INSERT INTO product_images (product_id, slot, hash, position, updated_at)
+                 VALUES (?1, 1, '../escape', 0, '2026-01-01T00:00:00.000Z')",
+                rusqlite::params![product_id],
+            )
+            .unwrap();
+    }
 
     let mut mgr = ImageDownloadManager::new();
     mgr.run_cycle(&db, &tmp).await;
@@ -606,7 +623,8 @@ async fn silent_server_does_not_stall_a_download_forever() {
         std::time::Duration::from_millis(200),
         std::time::Duration::from_millis(200),
         std::time::Duration::from_millis(500),
-    );
+    )
+    .expect("timed client must build");
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         client
@@ -626,4 +644,51 @@ fn image_download_timeouts_are_bounded_and_ordered() {
     assert!(IMAGE_CONNECT_TIMEOUT <= IMAGE_READ_TIMEOUT);
     assert!(IMAGE_READ_TIMEOUT <= IMAGE_TOTAL_TIMEOUT);
     assert!(IMAGE_TOTAL_TIMEOUT <= std::time::Duration::from_secs(30));
+}
+
+#[test]
+fn client_builder_failure_is_fail_closed_not_an_untimed_default() {
+    // The fallback this pins against: `unwrap_or_default()` substituted
+    // a timeout-free `reqwest::Client::default()` when the timed builder
+    // failed, silently dropping every ceiling above.
+    let failed: Option<reqwest::Client> =
+        finish_client_build(Err::<reqwest::Client, _>("tls init failed"));
+    assert!(
+        failed.is_none(),
+        "a builder failure must disable downloads, not fall back untimed"
+    );
+    assert!(
+        build_image_client(
+            IMAGE_CONNECT_TIMEOUT,
+            IMAGE_READ_TIMEOUT,
+            IMAGE_TOTAL_TIMEOUT
+        )
+        .is_some(),
+        "the production budgets must build a timed client"
+    );
+}
+
+#[tokio::test]
+async fn run_cycle_without_a_timed_client_downloads_nothing() {
+    // Manager whose timed client failed to build: the cycle must not
+    // contact the server at all (no untimed fallback client exists).
+    let body = b"RIFFxxxxWEBP".to_vec();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.client = None;
+    mgr.run_cycle(&db, &tmp).await;
+    server.abort();
+
+    assert!(
+        !tmp.join("images").join(format!("{hash}.webp")).exists(),
+        "nothing may be downloaded without the timed client"
+    );
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    let _ = std::fs::remove_dir_all(&tmp);
 }

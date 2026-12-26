@@ -131,9 +131,7 @@ const MAX_IMAGE_BYTES: usize = 48 * 1024;
 /// so it is checked before it reaches a URL path or a filesystem path,
 /// where `../` would escape the images directory.
 fn is_valid_hash16(s: &str) -> bool {
-    s.len() == 16
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    kasirmu_core::db::Hash16::is_valid(s)
 }
 
 /// First 16 hex chars of the SHA-256 digest — the content address.
@@ -338,7 +336,10 @@ impl LruTracker {
 /// The tablet download manager.
 pub struct ImageDownloadManager {
     /// Base URL + auth resolved per cycle (config may change at runtime).
-    client: reqwest::Client,
+    /// `None` when the timed client could not be built: the manager then
+    /// downloads nothing rather than falling back to an untimed default
+    /// client (see [`build_image_client`]).
+    client: Option<reqwest::Client>,
     /// LRU budget.
     lru: LruTracker,
     /// Whether the LRU has been seeded from disk yet.
@@ -370,18 +371,45 @@ const IMAGE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// budgets and prove the ceiling really fires against a silent
 /// server; production always passes the constants above (the same
 /// split as the updater's `build_download_client`).
+///
+/// Fail-closed: a builder failure (TLS/resolver init) yields `None` and
+/// the manager downloads nothing. The previous `unwrap_or_default()`
+/// fallback silently substituted `reqwest::Client::default()` — a client
+/// with NO connect/read/total timeouts — so the one path where the
+/// timed client could not be built was exactly the path that could
+/// stall a download slot forever against a silent server.
 fn build_image_client(
     connect_timeout: std::time::Duration,
     read_timeout: std::time::Duration,
     total_timeout: std::time::Duration,
-) -> reqwest::Client {
-    reqwest::Client::builder()
-        .pool_max_idle_per_host(4)
-        .connect_timeout(connect_timeout)
-        .read_timeout(read_timeout)
-        .timeout(total_timeout)
-        .build()
-        .unwrap_or_default()
+) -> Option<reqwest::Client> {
+    finish_client_build(
+        reqwest::Client::builder()
+            .pool_max_idle_per_host(4)
+            .connect_timeout(connect_timeout)
+            .read_timeout(read_timeout)
+            .timeout(total_timeout)
+            .build(),
+    )
+}
+
+/// Map a client-builder result to the manager's client: success keeps
+/// the timed client, failure is `None` (download nothing), never an
+/// untimed default. Split out so the failure arm is testable without
+/// needing to make reqwest's builder actually fail.
+fn finish_client_build<E: std::fmt::Display>(
+    result: Result<reqwest::Client, E>,
+) -> Option<reqwest::Client> {
+    match result {
+        Ok(client) => Some(client),
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "image download: timed HTTP client failed to build; downloads disabled (no untimed fallback)"
+            );
+            None
+        }
+    }
 }
 
 impl ImageDownloadManager {
@@ -412,6 +440,10 @@ impl ImageDownloadManager {
         db: &tokio::sync::Mutex<rusqlite::Connection>,
         cache_dir: &std::path::Path,
     ) {
+        let Some(client) = self.client.clone() else {
+            tracing::warn!("image download: no timed HTTP client; skipping cycle (fail-closed)");
+            return;
+        };
         // Phase 1: brief lock.
         let (config, referenced): (Option<SyncConfig>, Vec<(String, i32)>) = {
             let guard = db.lock().await;
@@ -519,7 +551,7 @@ impl ImageDownloadManager {
                 match iter.next() {
                     Some((hash, _slot)) => {
                         let url = format!("{base_url}/api/v1/images/{hash}");
-                        let client = self.client.clone();
+                        let client = client.clone();
                         let bearer = token.clone();
                         let h = hash.clone();
                         tasks.spawn(async move {
