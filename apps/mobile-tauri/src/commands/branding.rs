@@ -14,7 +14,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 /// All brand settings in one shot.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 pub struct BrandSettingsDto {
     /// Primary brand colour as a hex string (e.g. `"#147EFB"`).
     pub primary_colour: String,
@@ -38,6 +38,7 @@ pub struct BrandSettingsDto {
 /// extraction. Which store is canonical here is the same owner question T4-3
 /// raises for hardware.
 #[command]
+#[specta::specta]
 pub async fn get_brand_settings(state: State<'_, AppState>) -> Result<BrandSettingsDto, AppError> {
     let conn = state.db.lock().await;
     Ok(BrandSettingsDto {
@@ -76,6 +77,7 @@ pub async fn get_brand_settings(state: State<'_, AppState>) -> Result<BrandSetti
 /// Session-scoped variant of `get_brand_settings`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn get_brand_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -95,6 +97,7 @@ pub async fn get_brand_settings_scoped(
 /// Session-scoped variant of `set_brand_primary_colour`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn set_brand_primary_colour_scoped(
     session_token: String,
     colour: String,
@@ -111,6 +114,7 @@ pub async fn set_brand_primary_colour_scoped(
 /// Session-scoped variant of `set_brand_logo_path`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn set_brand_logo_path_scoped(
     session_token: String,
     path: String,
@@ -150,6 +154,7 @@ pub async fn set_brand_logo_path_scoped(
 /// Session-scoped variant of `set_brand_store_name`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn set_brand_store_name_scoped(
     session_token: String,
     name: String,

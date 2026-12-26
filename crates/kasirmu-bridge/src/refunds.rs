@@ -24,7 +24,7 @@ use kasirmu_core::{Money, Refund, RefundLine, Sale};
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Refundlinearg.
 pub struct RefundLineArg {
@@ -42,7 +42,7 @@ pub struct RefundLineArg {
     pub line_total_minor: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Processrefundargs.
 pub struct ProcessRefundArgs {
@@ -60,7 +60,7 @@ pub struct ProcessRefundArgs {
 
 /// Args for `process_refund_scoped` — identical to `ProcessRefundArgs`
 /// but without `user_id` (read from the session token instead).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessRefundScopedArgs {
     /// ID of the associated sale.
@@ -73,7 +73,7 @@ pub struct ProcessRefundScopedArgs {
     pub lines: Vec<RefundLineArg>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Processrefundresult.
 pub struct ProcessRefundResult {

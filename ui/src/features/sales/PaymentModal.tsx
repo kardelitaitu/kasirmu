@@ -2396,7 +2396,7 @@ retryCurrencyLoad,
                 // `SALE-<uuid>`. Legacy sales keep the fallback below.
                 receiptNumber: completedSale?.displayCode ?? `SALE-${result.saleId}`,
                 items: (completedSale?.lines ?? []).map((line) => ({
-                  name: line.name || line.sku,
+                  name: line.sku,
                   quantity: line.qty,
                   // RECEIPT-PRINTS-CATALOG-PRICE-01: print the price the customer
                   // actually paid. An overridden line keeps its catalogue unit price
@@ -2406,11 +2406,11 @@ retryCurrencyLoad,
                     minorUnits: receiptUnitPriceMinor({
                       qty: line.qty,
                       unit_price_minor: line.unit_price.minor_units,
-                      total_minor: line.total_minor,
+                      total_minor: line.line_total.minor_units,
                     }),
                     currency: line.unit_price.currency,
                   },
-                  totalPrice: { minorUnits: line.total_minor, currency: line.unit_price.currency },
+                  totalPrice: { minorUnits: line.line_total.minor_units, currency: line.unit_price.currency },
                   ...(line.tax_amount
                     ? { taxAmount: { minorUnits: line.tax_amount.minor_units, currency: line.tax_amount.currency } }
                     : {}),

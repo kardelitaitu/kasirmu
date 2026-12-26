@@ -33,15 +33,16 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
+// The foundation Refund wire is snake_case (generated RefundDto).
 type RefundDto = {
   id: string;
-  saleId: string;
+  sale_id: string;
   total: { minor_units: number; currency: string };
   reason: string;
   note: string;
-  processedBy: string;
-  createdAt: string;
-  lines: Array<{ id: string; refundId: string; sku: string; qty: number }>;
+  processed_by: string;
+  created_at: string;
+  lines: Array<{ id: string; refund_id: string; sale_line_id: string; sku: string; qty: number }>;
 };
 
 const processRefund = (saleId: string, lines: Array<{ sku: string; qty: number; lineTotalMinor: number; currency: string }>) =>
@@ -85,20 +86,20 @@ describe('dev-mock refund persistence', () => {
     const [refund] = await listRefunds(saleId);
     expect(refund).toBeTruthy();
     expect(Object.keys(refund!).sort()).toEqual([
-      'createdAt',
+      'created_at',
       'id',
       'lines',
       'note',
-      'processedBy',
+      'processed_by',
       'reason',
-      'saleId',
+      'sale_id',
       'total',
     ]);
-    expect(refund!.saleId).toBe(saleId);
+    expect(refund!.sale_id).toBe(saleId);
     expect(refund!.reason).toBe('Wrong item');
     expect(refund!.note).toBe('customer changed mind');
     expect(refund!.total.minor_units).toBe(16000);
-    expect(refund!.createdAt).toBeTruthy();
+    expect(refund!.created_at).toBeTruthy();
     // The line items are what the history detail view renders.
     expect(refund!.lines.length).toBe(1);
     expect(refund!.lines[0]!.sku).toBe('ES-TEH');
@@ -114,7 +115,7 @@ describe('dev-mock refund persistence', () => {
 
     const forA = await listRefunds(a);
     expect(forA.length).toBe(1);
-    expect(forA[0]!.saleId).toBe(a);
+    expect(forA[0]!.sale_id).toBe(a);
     expect(forA[0]!.total.minor_units).toBe(50000);
   });
 });

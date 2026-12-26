@@ -28,7 +28,7 @@ use crate::error::BridgeError;
 ///
 /// Returned by `get_gift_card_balance` to show the card's
 /// current balance, currency, and active status.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct BalanceResult {
     /// Current balance in minor units (cents).
     pub balance_minor: i64,

@@ -94,6 +94,11 @@ const EOD_BASE = {
     { hour: 8, currency: 'USD', total_minor: 50000, sale_count: 1 },
     { hour: 14, currency: 'USD', total_minor: 450000, sale_count: 9 },
   ],
+  receivable_collections_count: 0,
+  receivable_collections_total: 0,
+  receivable_breakdown: [],
+  totals_by_currency: [],
+  mixed_currency: false,
 } satisfies EodReport;
 
 function makeEodReport(overrides: Partial<EodReport> = {}): EodReport {

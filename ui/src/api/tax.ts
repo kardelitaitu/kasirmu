@@ -1,123 +1,80 @@
 // ── Tax Rates ──────────────────────────────────────────────────────
+//
+// Specta migration: DTOs are generated from Rust (generated/tablet.ts;
+// both shells register the same eight doors). Response shapes
+// re-export the generated `_Serialize` type; argument shapes the
+// `_Deserialize` type. Generated calls route through loggedInvoke;
+// wrapper argument order is preserved (session token first).
+// Wire truths the hand mirrors got wrong: the category-assignment
+// args are snake_case on the wire (`category_id` / `tax_rate_ids` —
+// the Rust struct carries no camelCase rename; the old wrapper
+// translated a camelCase hand type), and the create/update args
+// carry no `roundingMode` field in Rust yet — it stays a UI-side
+// wire-additive extra below, dropped on the preference arm.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
 import { commands } from './generated/tablet';
 import type {
   CartLineTaxInput as GeneratedCartLineTaxInput,
   CartTaxResult as GeneratedCartTaxResult,
+  CategoryTaxRateRow as GeneratedCategoryTaxRateRow,
+  CreateTaxRateArgs_Deserialize,
+  RoundingMode as GeneratedRoundingMode,
+  SetCategoryTaxRatesArgs as GeneratedSetCategoryTaxRatesArgs,
+  TaxRateDependencyCountsDto,
+  TaxRateDto_Serialize,
+  TaxRateScopeDto_Serialize,
+  TaxRateWindowDto_Serialize,
+  UpdateTaxRateArgs_Deserialize,
 } from './generated/tablet';
 
-/** A tax rate definition in basis points. */
-export interface TaxRateDto {
-  id: string;
-  name: string;
-  rate_bps: number;
-  is_default: boolean;
-  is_inclusive: boolean;
-  display_rate: string;
-  created_at: string;
-  updated_at: string;
-  /** The rate's authoring scope (Option B side-channel join — the
-   *  backend composes it from list_tax_rate_scopes, it is not stored on
-   *  the core struct). null when the active row has no scope entry. */
-  scope: TaxRateScope | null;
-  /** The rate's validity window, joined the same way. */
-  window: TaxRateWindow | null;
-}
+/** A tax rate definition in basis points (generated; `scope`/`window`
+ *  are the Option B side-channel joins, null when the row has none). */
+export type TaxRateDto = TaxRateDto_Serialize;
 
-/** The authoring scope of a tax-rate row. Mirrors the backend's
- *  TaxRateScopeDto (camelCase wire). */
-export interface TaxRateScope {
-  /** "global" | "legal_entity" | "location". */
-  scope: string;
-  /** The owning legal entity, for entity-scoped rows. */
-  legalEntityId: string | null;
-  /** The owning location, for location-scoped rows. */
-  locationId: string | null;
-}
+/** The authoring scope of a tax-rate row (generated, camelCase wire). */
+export type TaxRateScope = TaxRateScopeDto_Serialize;
 
-/** The validity window of a tax-rate row. Mirrors the backend's
- *  TaxRateWindowDto (camelCase wire). */
-export interface TaxRateWindow {
-  /** Inclusive first business date, "YYYY-MM-DD". null = no lower bound. */
-  effectiveFrom: string | null;
-  /** EXCLUSIVE last business date, "YYYY-MM-DD". null = never expires. */
-  effectiveTo: string | null;
-}
+/** The validity window of a tax-rate row (generated, camelCase wire). */
+export type TaxRateWindow = TaxRateWindowDto_Serialize;
 
-/** Arguments for creating a new tax rate.
+/** The statutory rounding directive of a rate row (generated union,
+ *  verbatim from the core RoundingMode serde snake_case spellings). */
+export type RoundingModeKey = GeneratedRoundingMode;
+
+/** Arguments for creating a new tax rate (generated, plus the E1-6
+ *  wire-additive `roundingMode` extra: ''/undefined = the store
+ *  preference applies and the key is omitted from the payload; the
+ *  backend Args do not carry the field yet and serde drops unknown
+ *  keys, so sending it is a no-op until that slice lands).
  *
  *  Scope/window fields are OPTIONAL and mutually exclusive:
  *  legalEntityId XOR locationId (sending both is refused with a typed
  *  validation error); omitting every scope/window field keeps the legacy
  *  tenant-global write. Dates are strict "YYYY-MM-DD"; the exclusive end
  *  must be after the start. */
-export interface CreateTaxRateArgs {
-  name: string;
-  rateBps: number;
-  isDefault: boolean;
-  isInclusive: boolean;
-  /** Scope the rate to this legal entity (mutually exclusive with
-   *  locationId; omit both for the tenant-global arm). */
-  legalEntityId?: string;
-  /** Scope the rate to this location (mutually exclusive with
-   *  legalEntityId). */
-  locationId?: string;
-  /** Inclusive first business date, "YYYY-MM-DD". undefined = no bound. */
-  effectiveFrom?: string;
-  /** EXCLUSIVE last business date, "YYYY-MM-DD". undefined = never
-   *  expires. */
-  effectiveTo?: string;
-  /** E1-6: statutory rounding directive for the device-global authoring
-   *  arm only. ''/undefined = the store preference applies and the key
-   *  is omitted from the payload. Wire-additive: the backend Args do not
-   *  carry the field yet and serde drops unknown keys, so sending it is
-   *  a no-op until that slice lands. */
+export type CreateTaxRateArgs = CreateTaxRateArgs_Deserialize & {
   roundingMode?: RoundingModeKey | '';
-}
+};
 
-/** Arguments for updating an existing tax rate. Optional scope/window
- *  fields follow the same routing rule as {@link CreateTaxRateArgs}.
+/** Arguments for updating an existing tax rate (generated, plus the
+ *  E1-6 `roundingMode` extra — see {@link CreateTaxRateArgs}).
+ *  Optional scope/window fields follow the same routing rule.
  *  NOTE: moving a rate between tiers silently empties the vacated tier's
  *  default — the configuration UI must warn before saving. */
-export interface UpdateTaxRateArgs {
-  id: string;
-  name: string;
-  rateBps: number;
-  isDefault: boolean;
-  isInclusive: boolean;
-  /** New legal-entity scope (mutually exclusive with locationId). */
-  legalEntityId?: string;
-  /** New location scope (mutually exclusive with legalEntityId). */
-  locationId?: string;
-  /** New inclusive first business date, "YYYY-MM-DD". */
-  effectiveFrom?: string;
-  /** New exclusive last business date, "YYYY-MM-DD". */
-  effectiveTo?: string;
-  /** E1-6: see {@link CreateTaxRateArgs.roundingMode} — same
-   *  device-global-arm-only rule; '' = clear back to the preference.
-   *  Wire-additive until the backend Args slice lands. */
+export type UpdateTaxRateArgs = UpdateTaxRateArgs_Deserialize & {
   roundingMode?: RoundingModeKey | '';
-}
+};
 
-/** A product category and its assigned tax rate identifiers. */
-export interface CategoryTaxRateRow {
-  category_id: string;
-  tax_rate_ids: string[];
-}
+/** A product category and its assigned tax rate identifiers (generated). */
+export type CategoryTaxRateRow = GeneratedCategoryTaxRateRow;
 
-/** Arguments for setting tax rates on a product category. */
-export interface SetCategoryTaxRatesArgs {
-  categoryId: string;
-  taxRateIds: string[];
-}
+/** Arguments for setting tax rates on a product category (generated;
+ *  snake_case keys are the wire shape). */
+export type SetCategoryTaxRatesArgs = GeneratedSetCategoryTaxRatesArgs;
 
-/** Reference counts for a tax rate (TAX-03) — used by the delete confirmation UI. */
-export interface TaxRateDependencyCounts {
-  products: number;
-  categories: number;
-  sale_lines: number;
-}
+/** Reference counts for a tax rate (TAX-03) — used by the delete
+ *  confirmation UI (generated; snake_case `sale_lines` is the wire). */
+export type TaxRateDependencyCounts = TaxRateDependencyCountsDto;
 
 /** A cart line for computing tax in a live preview (generated). */
 export type CartLineTaxInput = GeneratedCartLineTaxInput;
@@ -153,10 +110,6 @@ export const computeCartTax = (
     ? commands.computeCartTaxScoped(sessionToken, lines, currency)
     : Promise.reject(new Error(CART_TAX_NO_SESSION_MESSAGE));
 
-/** The statutory rounding directive of a rate row (E1-5), verbatim from
- *  the core RoundingMode serde snake_case spellings. */
-export type RoundingModeKey = 'half_up' | 'truncate';
-
 /** Batch-read the statutory rounding directive of each named rate
  *  (E1-5, over the E1-2 core batch door): `'half_up'` / `'truncate'` =
  *  the row carries a statutory directive that outranks the store
@@ -167,14 +120,11 @@ export const listTaxRateRoundingModesScoped = (
   sessionToken: string,
   rateIds: string[],
 ): Promise<Record<string, RoundingModeKey | null>> =>
-  loggedInvoke<Record<string, RoundingModeKey | null>>(
-    'list_tax_rate_rounding_modes_scoped',
-    { sessionToken, rateIds },
-  );
+  commands.listTaxRateRoundingModesScoped(sessionToken, rateIds);
 
 /** List all tax rates for the store resolved from a session token. ADR #7. */
 export const listTaxRatesScoped = (sessionToken: string): Promise<TaxRateDto[]> =>
-  loggedInvoke<TaxRateDto[]>('list_tax_rates_scoped', { sessionToken });
+  commands.listTaxRatesScoped(sessionToken);
 
 /** Create a tax rate in the store resolved from a session token. ADR #7.
  *
@@ -188,10 +138,13 @@ export const createTaxRateScoped = (
   args: CreateTaxRateArgs,
 ): Promise<TaxRateDto> => {
   const { roundingMode, ...rest } = args;
-  return loggedInvoke<TaxRateDto>('create_tax_rate_scoped', {
-    sessionToken,
-    args: roundingMode ? { ...rest, roundingMode } : rest,
-  });
+  // roundingMode is wire-additive (see CreateTaxRateArgs): it rides
+  // the payload as an extra key serde drops until the backend Args
+  // slice lands, so it is cast into the generated shape here.
+  const payload = (
+    roundingMode ? { ...rest, roundingMode } : rest
+  ) as CreateTaxRateArgs_Deserialize;
+  return commands.createTaxRateScoped(sessionToken, payload);
 };
 
 /** Update a tax rate in the store resolved from a session token. ADR #7.
@@ -203,39 +156,31 @@ export const updateTaxRateScoped = (
   args: UpdateTaxRateArgs,
 ): Promise<TaxRateDto> => {
   const { roundingMode, ...rest } = args;
-  return loggedInvoke<TaxRateDto>('update_tax_rate_scoped', {
-    sessionToken,
-    args: roundingMode ? { ...rest, roundingMode } : rest,
-  });
+  const payload = (
+    roundingMode ? { ...rest, roundingMode } : rest
+  ) as UpdateTaxRateArgs_Deserialize;
+  return commands.updateTaxRateScoped(sessionToken, payload);
 };
 
 /** Delete a tax rate in the store resolved from a session token. ADR #7. */
 export const deleteTaxRateScoped = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke('delete_tax_rate_scoped', { sessionToken, id });
+  commands.deleteTaxRateScoped(sessionToken, id).then(() => undefined);
 
 /** Get reference counts for a tax rate in the session store (TAX-03). */
 export const getTaxRateDependencyCountsScoped = (
   sessionToken: string,
   id: string,
 ): Promise<TaxRateDependencyCounts> =>
-  loggedInvoke<TaxRateDependencyCounts>('get_tax_rate_dependency_counts_scoped', {
-    sessionToken,
-    id,
-  });
+  commands.getTaxRateDependencyCountsScoped(sessionToken, id);
 
 /** List category-to-tax-rate assignments for a session store. ADR #7. */
-export const listCategoryTaxRatesScoped = (sessionToken: string): Promise<CategoryTaxRateRow[]> =>
-  loggedInvoke<CategoryTaxRateRow[]>('list_category_tax_rates_scoped', { sessionToken });
+export const listCategoryTaxRatesScoped = (
+  sessionToken: string,
+): Promise<CategoryTaxRateRow[]> => commands.listCategoryTaxRatesScoped(sessionToken);
 
 /** Set category tax rates in the store resolved from a session token. ADR #7. */
 export const setCategoryTaxRatesScoped = (
   sessionToken: string,
   args: SetCategoryTaxRatesArgs,
 ): Promise<void> =>
-  loggedInvoke<void>('set_category_tax_rates_scoped', {
-    sessionToken,
-    args: {
-      category_id: args.categoryId,
-      tax_rate_ids: args.taxRateIds,
-    },
-  });
+  commands.setCategoryTaxRatesScoped(sessionToken, args).then(() => undefined);

@@ -30,6 +30,7 @@ pub use kasirmu_bridge::refunds::{
 /// permission checks and the refund record is read from the resolved
 /// `SessionContext`.
 #[tauri::command]
+#[specta::specta]
 pub async fn process_refund_scoped(
     session_token: String,
     args: ProcessRefundScopedArgs,
@@ -63,6 +64,7 @@ fn run_process_refund_unchecked(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn lookup_sale_by_receipt_barcode_scoped(
     session_token: String,
     barcode: String,
@@ -80,6 +82,7 @@ pub async fn lookup_sale_by_receipt_barcode_scoped(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_refunds_scoped(
     session_token: String,
     sale_id: String,

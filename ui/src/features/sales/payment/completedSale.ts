@@ -660,10 +660,10 @@ export function buildReprintReceipt(
     items: detail.lines.map((l): LineItemDto => {
       const currency = l.unit_price?.currency ?? detail.total?.currency ?? 'IDR';
       const item: LineItemDto = {
-        name: l.name || l.sku,
+        name: l.sku,
         quantity: l.qty,
         unitPrice: { minorUnits: l.unit_price?.minor_units ?? 0, currency },
-        totalPrice: { minorUnits: l.total_minor ?? (l as { line_total?: { minor_units: number } }).line_total?.minor_units ?? 0, currency },
+        totalPrice: { minorUnits: l.line_total?.minor_units ?? 0, currency },
       };
       if (l.tax_amount) {
         item.taxAmount = { minorUnits: l.tax_amount.minor_units, currency: l.tax_amount.currency ?? currency };

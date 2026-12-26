@@ -10,7 +10,12 @@
 // `StartSaleResult.cartId` is re-branded to the domain `CartId` at
 // this IPC boundary, as the hand type had it. The void door joined
 // the registry in the void/browser/scale/avatars batch (2026-12-26);
-// history/refund/report/print commands below stay hand-invoked.
+// history/refunds joined in the gift-cards/tax/history/branding/
+// refunds batch (2026-12-26): response shapes re-export the generated
+// `_Serialize` type, argument shapes the `_Deserialize` type. The
+// unscoped history/report wrappers below stay hand-invoked — those
+// doors are registered in neither shell (dev-mock only); only their
+// scoped twins are generated. Print commands stay hand-invoked.
 
 import { loggedInvoke } from '@/utils/logged-invoke';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -18,6 +23,23 @@ import type { CartId, Money } from '@/types/domain';
 import { commands } from './generated/tablet';
 import type {
   AddLineArgs_Deserialize,
+  DailySummaryRow as GeneratedDailySummaryRow,
+  EodCurrencyTotal_Serialize,
+  EodReport_Serialize,
+  FakturPajakInfo,
+  PaymentBreakdown as GeneratedPaymentBreakdown,
+  ProcessRefundArgs_Deserialize,
+  ProcessRefundResult as GeneratedProcessRefundResult,
+  ProcessRefundScopedArgs_Deserialize,
+  Refund as GeneratedRefund,
+  RefundLine as GeneratedRefundLine,
+  RefundLineArg as GeneratedRefundLineArg,
+  SaleDetail_Serialize,
+  SaleLine_Serialize,
+  SaleListItem_Serialize,
+  SaleListResponse_Serialize,
+  SalesByHourRow as GeneratedSalesByHourRow,
+  StampFakturPajakArgs_Deserialize,
   AddLineResult_Deserialize,
   CartLineData_Deserialize,
   CompleteSaleResult_Deserialize,
@@ -264,112 +286,42 @@ export const overrideLinePriceScoped = async (
 };
 
 // ── Sales History ─────────────────────────────────────────────────
+//
+// Wire truths the hand mirrors got wrong: a sale-detail line is the
+// foundation `SaleLine` (snake_case, `line_total` Money, no `name`,
+// no `total_minor` — consumers reading those read undefined), and
+// `SaleDetail` carries no base-currency/tender-rate fields (those
+// live on the foundation `Sale`, not the detail DTO). The tablet's
+// sale-list row omits `displayCode`/`fakturPajak` (its local DTO
+// predates them; the desktop bridge row carries both), so the list
+// item type keeps them optional and the normalizer fills null.
 
-/** A summary row for a sale in the sales history list. */
-export interface SaleListItem {
-  id: string;
-  total: Money;
-  lineCount: number;
-  status: string;
-  paymentMethod: string | null;
-  userId: string | null;
-  createdAt: string;
-  /** Phase 4: frozen 22-char receipt hierarchy code (location-terminal-YYMMDD-staff-seq),
-   *  or null for sales predating the code / sales with no known terminal. */
+/** A summary row for a sale in the sales history list (generated;
+ *  `displayCode`/`fakturPajak` are desktop-row fields, optional here
+ *  because the tablet row does not carry them). */
+export type SaleListItem = SaleListItem_Serialize & {
   displayCode?: string | null;
-  /** Phase 6: 17-digit DJP Faktur Pajak string ({kodeTransaksi}{status}{nsfp}) or null. */
   fakturPajak?: string | null;
-}
+};
 
-/** Phase 6: Indonesian e-Faktur Pajak compliance metadata (DJP Coretax PER-11/PJ/2025). */
-export interface FakturPajakDto {
-  /** 13-digit NSFP issued by DJP (e.g. "2600000000123"). */
-  nsfp: string;
-  /** 2-digit transaction code ("01".."10"). */
-  kodeTransaksi: string;
-  /** 2-digit status code ("00" for normal, "01", "02"... for pengganti). */
-  status: string;
-  /** Complete 17-digit DJP string. */
-  formatted: string;
-}
+/** Phase 6: Indonesian e-Faktur Pajak compliance metadata (DJP
+ *  Coretax PER-11/PJ/2025) (generated). */
+export type FakturPajakDto = FakturPajakInfo;
 
-/** A line item within a sale detail. */
-export interface SaleLineDto {
-  id: string;
-  sku: string;
-  name: string;
-  qty: number;
-  unit_price: Money;
-  total_minor: number;
-  tax_amount: Money | null;
-  tax_rate_id: string | null;
-  course?: string | null;
-  modifiers_json?: string | null;
-}
+/** A line item within a sale detail (generated foundation SaleLine). */
+export type SaleLineDto = SaleLine_Serialize;
 
-/** Full detail of a completed sale, including line items. */
-export interface SaleDetail {
-  id: string;
-  total: Money;
-  subtotal: Money;
-  taxTotal: Money;
-  lineCount: number;
-  status: string;
-  paymentMethod: string | null;
-  tenderedMinor: number | null;
-  userId: string | null;
-  createdAt: string;
-  lines: SaleLineDto[];
-  /** F2-7 (forward-wired): the F2 audit stamp when the sale's tax was
-   *  computed against a non-fresh estimate. Optional until F2-6 threads
-   *  `Store::sale_tax_estimate_note` through the detail command — the same
-   *  optional-field rule the caps DTO used (runtime presence pinned by the
-   *  badge test, absence renders no badge). */
-  taxEstimateNote?: string | null;
-  /** Phase 4: frozen 22-char receipt hierarchy code (location-terminal-YYMMDD-staff-seq),
-   *  or null for sales predating the code / sales with no known terminal. */
-  displayCode?: string | null;
-  /** Phase 6: Indonesian e-Faktur Pajak compliance metadata (DJP Coretax PER-11/PJ/2025). */
-  fakturPajak?: FakturPajakDto | null;
-  /** Units already refunded, keyed by sale-line id. The refund dialog caps each
-   *  line at its SOLD quantity minus this, so the operator sees the real limit
-   *  instead of meeting it as a server refusal (REFUND-MODAL-NO-CUMULATIVE-CAP-01). */
-  refundedQtyByLine?: Record<string, number>;
-  /** CUR-02: original sale currency when multi-currency checkout was used. */
-  baseCurrency?: string | null;
-  /** CUR-02: original sale total in baseCurrency minor units. */
-  baseTotalMinor?: number | null;
-  /** CUR-02: fixed-point rate (millionths) used for the conversion. */
-  tenderRateMillionths?: number | null;
-  /** Statutory document number (e.g. Tax Invoice number) stamped on the sale. */
-  statutoryNumber?: string | null;
-  /** Discount percentage applied (0-100). 0 means no discount.
-   *  Non-optional: the bridge sends a bare `i64` with `#[serde(default)]`
-   *  (history.rs:188-190), so the key is always present. */
-  discountPercent: number;
-  /** Human-readable discount label (e.g. "Senior 10%"). */
-  discountLabel?: string | null;
-  /** Tip amount in minor units collected at checkout (default 0).
-   *  REQUIRED, not optional: `SaleDetail` (`history.rs:149`) declares
-   *  `tip_minor: i64` with `#[serde(default)]` (:194-196), so serde always emits
-   *  the key. Do not confuse this with `CompleteSaleArgs`, whose same-named field is
-   *  an `Option<i64>` — two structs, opposite contracts. */
-  tipMinor: number;
-  /** Service-charge amount in minor units collected at checkout (default 0).
-   *  REQUIRED for the same reason as `tipMinor`; see there. */
-  serviceChargeMinor: number;
-}
+/** Full detail of a completed sale, including line items (generated). */
+export type SaleDetail = SaleDetail_Serialize;
 
 /**
  * C1.2: response for the sale-list commands — the sales (already capped to
  * the tier's history window) plus the cap flag so the UI can show the
- * upgrade teaser.
+ * upgrade teaser (generated).
  */
-export interface SaleListResponse {
+export type SaleListResponse = Omit<SaleListResponse_Serialize, 'sales'> & {
   sales: SaleListItem[];
-  /** True when the tier's history window (Free = 3 months) was applied. */
-  salesHistoryCapped: boolean;
-}
+};
 
 interface RawSaleListItem extends SaleListItem {
   line_count?: number;
@@ -419,7 +371,7 @@ export const listSalesScoped = async (
   limit?: number,
   offset?: number,
 ): Promise<SaleListResponse> => {
-  const res = await loggedInvoke<SaleListResponse>('list_sales_scoped', { sessionToken, limit, offset });
+  const res = await commands.listSalesScoped(sessionToken, limit ?? null, offset ?? null);
   return normalizeSaleListResponse(res);
 };
 
@@ -429,28 +381,22 @@ export const getSale = (id: string): Promise<SaleDetail | null> =>
 
 /** ADR #7: Fetch a sale by ID from the store resolved from a session token. */
 export const getSaleScoped = (sessionToken: string, id: string): Promise<SaleDetail | null> =>
-  loggedInvoke<SaleDetail | null>('get_sale_scoped', { sessionToken, id });
+  commands.getSaleScoped(sessionToken, id);
 
-/** Phase 6: Arguments for stamping a DJP-approved NSFP onto a completed sale. */
-export interface StampFakturPajakArgs {
-  saleId: string;
-  nsfp: string;
-  kodeTransaksi?: string;
-}
+/** Phase 6: Arguments for stamping a DJP-approved NSFP onto a completed sale (generated). */
+export type StampFakturPajakArgs = StampFakturPajakArgs_Deserialize;
 
 /** Phase 6: Stamp a DJP-approved NSFP onto a completed sale. */
 export const stampFakturPajakScoped = (
   sessionToken: string,
   args: StampFakturPajakArgs,
-): Promise<FakturPajakDto> =>
-  loggedInvoke<FakturPajakDto>('stamp_faktur_pajak_scoped', { sessionToken, args });
+): Promise<FakturPajakDto> => commands.stampFakturPajakScoped(sessionToken, args);
 
 /** Phase 6: Create a Faktur Pengganti for an existing e-Faktur on a completed sale. */
 export const createFakturPenggantiScoped = (
   sessionToken: string,
   saleId: string,
-): Promise<FakturPajakDto> =>
-  loggedInvoke<FakturPajakDto>('create_faktur_pengganti_scoped', { sessionToken, saleId });
+): Promise<FakturPajakDto> => commands.createFakturPenggantiScoped(sessionToken, saleId);
 
 // ── Void Sale ─────────────────────────────────────────────────────
 
@@ -522,138 +468,76 @@ export const deleteHeldCartScoped = async (sessionToken: string, id: string): Pr
 };
 
 // ── Refunds ───────────────────────────────────────────────────────
+//
+// Wire truth the hand mirrors got wrong: `list_refunds_scoped`
+// returns the foundation `Refund`/`RefundLine` — snake_case
+// (`sale_id`, `processed_by`, `created_at`, `refund_id`,
+// `sale_line_id`, `unit_price`, `line_total`, plus the line
+// `created_at` the hand type omitted) — not the camelCase
+// RefundDto the UI declared, so every camelCase read was undefined.
+// The receipt-barcode lookup likewise returns the foundation `Sale`
+// (snake_case), not `SaleDetail`.
 
-/** A single line item being refunded. */
-export interface RefundLineArg {
-  saleLineId: string;
-  sku: string;
-  qty: number;
-  unitPriceMinor: number;
-  currency: string;
-  lineTotalMinor: number;
-}
+/** A single line item being refunded (generated). */
+export type RefundLineArg = GeneratedRefundLineArg;
 
-/** Arguments for processing a refund against a completed sale. */
-export interface ProcessRefundArgs {
-  saleId: string;
-  reason: string;
-  note?: string | null;
-  userId: string;
-  lines: RefundLineArg[];
-}
+/** Arguments for processing a refund against a completed sale
+ *  (generated; typ-exported — only the scoped twin is registered). */
+export type ProcessRefundArgs = ProcessRefundArgs_Deserialize;
 
-/** Result of processing a refund. */
-export interface ProcessRefundResult {
-  refundId: string;
-  totalMinor: number;
-}
+/** Result of processing a refund (generated). */
+export type ProcessRefundResult = GeneratedProcessRefundResult;
 
-/** A processed refund record with its associated line items. */
-export interface RefundDto {
-  id: string;
-  saleId: string;
-  total: Money;
-  reason: string;
-  note: string;
-  processedBy: string;
-  createdAt: string;
-  lines: RefundLineDto[];
-}
+/** A processed refund record with its associated line items
+ *  (generated foundation Refund, snake_case wire). */
+export type RefundDto = GeneratedRefund;
 
-/** A line item within a refund record. */
-export interface RefundLineDto {
-  id: string;
-  refundId: string;
-  saleLineId: string;
-  sku: string;
-  qty: number;
-  unitPrice: Money;
-  lineTotal: Money;
-}
+/** A line item within a refund record (generated foundation
+ *  RefundLine, snake_case wire). */
+export type RefundLineDto = GeneratedRefundLine;
+
+/** A completed sale as the foundation `Sale` wire shape (generated,
+ *  snake_case) — what the receipt-barcode lookup actually returns. */
+export type Sale = Sale_Serialize;
 
 /** ADR #7: Scoped receipt barcode lookup using session token. */
-export const lookupSaleByReceiptBarcodeScoped = (sessionToken: string, barcode: string): Promise<SaleDetail | null> =>
-  loggedInvoke<SaleDetail | null>('lookup_sale_by_receipt_barcode_scoped', { sessionToken, barcode });
+export const lookupSaleByReceiptBarcodeScoped = (
+  sessionToken: string,
+  barcode: string,
+): Promise<Sale | null> => commands.lookupSaleByReceiptBarcodeScoped(sessionToken, barcode);
 
-/** Arguments for processing a refund scoped to the session store. `userId` is read from session, not args. ADR #7. */
-export interface ProcessRefundScopedArgs {
-  saleId: string;
-  reason: string;
-  note?: string | null;
-  lines: RefundLineArg[];
-}
+/** Arguments for processing a refund scoped to the session store.
+ *  `userId` is read from session, not args. ADR #7. (Generated.) */
+export type ProcessRefundScopedArgs = ProcessRefundScopedArgs_Deserialize;
 
-export const processRefundScoped = (sessionToken: string, args: ProcessRefundScopedArgs): Promise<ProcessRefundResult> =>
-  loggedInvoke<ProcessRefundResult>('process_refund_scoped', { sessionToken, args });
+export const processRefundScoped = (
+  sessionToken: string,
+  args: ProcessRefundScopedArgs,
+): Promise<ProcessRefundResult> => commands.processRefundScoped(sessionToken, args);
 
 /** ADR #7: Scoped refund listing using session token. */
 export const listRefundsScoped = (sessionToken: string, saleId: string): Promise<RefundDto[]> =>
-  loggedInvoke<RefundDto[]>('list_refunds_scoped', { sessionToken, saleId });
+  commands.listRefundsScoped(sessionToken, saleId);
 
 // ── Dashboard & Reports ───────────────────────────────────────────
 
-/** A single row in the daily sales summary export. */
-export interface DailySummaryRow {
-  sale_id: string;
-  total_minor: number;
-  currency: string;
-  line_count: number;
-  status: string;
-  created_at: string;
-}
+/** A single row in the daily sales summary export (generated). */
+export type DailySummaryRow = GeneratedDailySummaryRow;
 
-/** A row in the sales-by-hour breakdown. */
-/** One hour's takings in ONE currency (HOURLY-EXPORT-MIXED-CURRENCY-01). */
-export interface SalesByHourRow {
-  hour: number;
-  /** ISO-4217 code — rows are one per (hour, currency), never a mixed sum. */
-  currency: string;
-  total_minor: number;
-  sale_count: number;
-}
+/** One hour's takings in ONE currency (HOURLY-EXPORT-MIXED-CURRENCY-01)
+ *  (generated). */
+export type SalesByHourRow = GeneratedSalesByHourRow;
 
-/** A payment method breakdown with count and total. */
-export interface PaymentBreakdown {
-  method: string;
-  count: number;
-  total: number;
-}
+/** A payment method breakdown with count and total (generated). */
+export type PaymentBreakdown = GeneratedPaymentBreakdown;
 
-/** End-of-day report aggregating sales, voids, discounts, and hourly breakdown. */
-export interface EodReport {
-  total_sales: number;
-  total_revenue: number;
-  currency: string;
-  payment_breakdown: PaymentBreakdown[];
-  void_count: number;
-  void_total: number;
-  discount_count: number;
-  discount_total: number;
-  hourly_breakdown: SalesByHourRow[];
-  receivable_collections_count?: number;
-  receivable_collections_total?: number;
-  receivable_breakdown?: PaymentBreakdown[];
-  /**
-   * One slice per currency traded that day, largest first. The totals above
-   * describe `currency` only — never a sum of different currencies
-   * (EOD-MIXED-CURRENCY-SUM-01). Absent on older backends.
-   */
-  totals_by_currency?: EodCurrencyTotal[];
-  /** True when the day held completed sales in more than one currency. */
-  mixed_currency?: boolean;
-}
+/** End-of-day report aggregating sales, voids, discounts, and hourly
+ *  breakdown (generated; the serde-defaulted slices are always
+ *  present on the wire, so no field is optional). */
+export type EodReport = EodReport_Serialize;
 
-/** One currency's slice of an EOD report. */
-export interface EodCurrencyTotal {
-  currency: string;
-  sale_count: number;
-  total_minor: number;
-  discount_count: number;
-  discount_total_minor: number;
-  /** Voided sales in this currency; their totals are in `void_total_minor`. */
-  void_count?: number;
-  void_total_minor?: number;
-}
+/** One currency's slice of an EOD report (generated). */
+export type EodCurrencyTotal = EodCurrencyTotal_Serialize;
 
 /** Export the daily sales summary. */
 export const exportDailySummary = (): Promise<DailySummaryRow[]> =>
@@ -661,7 +545,7 @@ export const exportDailySummary = (): Promise<DailySummaryRow[]> =>
 
 /** ADR #7: Scoped daily summary report for the store resolved from a session token. */
 export const exportDailySummaryScoped = (sessionToken: string): Promise<DailySummaryRow[]> =>
-  loggedInvoke<DailySummaryRow[]>('export_daily_summary_scoped', { sessionToken });
+  commands.exportDailySummaryScoped(sessionToken);
 
 /** Export the sales-by-hour breakdown. */
 export const exportSalesByHour = (): Promise<SalesByHourRow[]> =>
@@ -669,7 +553,7 @@ export const exportSalesByHour = (): Promise<SalesByHourRow[]> =>
 
 /** ADR #7: Scoped sales-by-hour report for the store resolved from a session token. */
 export const exportSalesByHourScoped = (sessionToken: string): Promise<SalesByHourRow[]> =>
-  loggedInvoke<SalesByHourRow[]>('export_sales_by_hour_scoped', { sessionToken });
+  commands.exportSalesByHourScoped(sessionToken);
 
 /** Export the end-of-day report. */
 export const exportEodReport = (): Promise<EodReport> =>
@@ -677,7 +561,7 @@ export const exportEodReport = (): Promise<EodReport> =>
 
 /** ADR #7: Scoped EOD report for the store resolved from a session token. */
 export const exportEodReportScoped = (sessionToken: string): Promise<EodReport> =>
-  loggedInvoke<EodReport>('export_eod_report_scoped', { sessionToken });
+  commands.exportEodReportScoped(sessionToken);
 
 // ── Receipt Printing ──────────────────────────────────────────────
 

@@ -83,6 +83,7 @@ import {
   issueTaxInvoiceScoped,
   getSaleStatutoryNumberScoped,
   voidSaleScoped,
+  type SaleDetail,
 } from '@/api/sales';
 import { listStaffScoped } from '@/api/staff';
 import { getSaleLineMarginsScoped } from '@/api/reports';
@@ -131,17 +132,24 @@ const sampleStaff = [
   { id: 'user-2', display_name: 'Bob' },
 ];
 
-const sampleDetail = {
+const sampleDetail: SaleDetail = {
   id: 'sale-001-aaaa-bbbb-cccc-ddddeeee', status: 'completed',
   createdAt: '2026-07-07T10:00:00.000Z', total: { minor_units: 50000, currency: 'IDR' },
   subtotal: { minor_units: 50000, currency: 'IDR' },
   taxTotal: { minor_units: 0, currency: 'IDR' },
+  lineCount: 1,
   paymentMethod: 'cash', userId: 'user-1',
   tenderedMinor: 100000,
+  displayCode: null, taxEstimateNote: null, fakturPajak: null,
+  statutoryNumber: null, discountPercent: 0, discountLabel: null,
+  tipMinor: 0, serviceChargeMinor: 0, refundedQtyByLine: {},
   lines: [
-    { id: 'line-1', sku: 'SKU-001', name: 'Widget', qty: 2,
+    { id: 'line-1', sale_id: 'sale-001-aaaa-bbbb-cccc-ddddeeee', sku: 'SKU-001', qty: 2,
       unit_price: { minor_units: 25000, currency: 'IDR' },
-      total_minor: 50000, tax_amount: null },
+      line_total: { minor_units: 50000, currency: 'IDR' }, line_position: 1,
+      tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null,
+      tax_breakdown_json: null, serial_number: null, course: null,
+      modifiers_json: null },
   ],
 };
 
@@ -639,13 +647,12 @@ describe('SalesHistoryScreen', () => {
       ...sampleDetail,
       lines: [
         {
+          ...sampleDetail.lines[0]!,
           id: 'line-m1',
           sku: 'STEAK-01',
-          name: 'Sirloin Steak',
           qty: 1,
           unit_price: { minor_units: 120000, currency: 'IDR' },
-          total_minor: 120000,
-          tax_amount: null,
+          line_total: { minor_units: 120000, currency: 'IDR' },
           course: 'main',
           modifiers_json: JSON.stringify([
             { name: 'Doneness', choice: 'Medium Rare' },
@@ -664,7 +671,7 @@ describe('SalesHistoryScreen', () => {
     await user.click(screen.getAllByText('View')[0]!);
 
     await waitFor(() => {
-      expect(screen.getByText('Sirloin Steak')).toBeInTheDocument();
+      expect(screen.getByText('STEAK-01')).toBeInTheDocument();
       expect(screen.getByText('main')).toBeInTheDocument();
       expect(screen.getByText('Medium Rare')).toBeInTheDocument();
       expect(screen.getByText('Mushroom')).toBeInTheDocument();
@@ -686,8 +693,8 @@ describe('SalesHistoryScreen', () => {
     await user.click(screen.getAllByText('View')[0]!);
 
     await waitFor(() => {
+      // The SaleLine wire carries no product name; SKU is the identifier.
       expect(screen.getByText('SKU-001')).toBeInTheDocument();
-      expect(screen.getByText('Widget')).toBeInTheDocument();
     });
   });
 
@@ -726,13 +733,13 @@ describe('SalesHistoryScreen', () => {
       lines: [
         { ...sampleDetail.lines[0]!, id: 'line-1' },
         {
+          ...sampleDetail.lines[0]!,
           id: 'line-2',
           sku: 'SKU-002',
-          name: 'Gadget',
           qty: 1,
           unit_price: { minor_units: 10000, currency: 'IDR' },
-          total_minor: 10000,
-          tax_amount: null,
+          line_total: { minor_units: 10000, currency: 'IDR' },
+          line_position: 2,
         },
       ],
     };
@@ -754,7 +761,7 @@ describe('SalesHistoryScreen', () => {
     });
     await user.click(screen.getAllByText('View')[0]!);
     await waitFor(() => {
-      expect(screen.getByText('Gadget')).toBeInTheDocument();
+      expect(screen.getByText('SKU-002')).toBeInTheDocument();
     });
 
     const table = document.querySelector('.sales-history-lines-table')!;
@@ -900,10 +907,10 @@ describe('SalesHistoryScreen', () => {
     mockListSalesScoped.mockResolvedValue({ sales: [sampleSales[0]!], salesHistoryCapped: false });
     mockGetSaleScoped.mockResolvedValue(sampleDetail);
     mockListRefunds.mockResolvedValue([{
-      id: 'refund-1', saleId: sampleDetail.id,
+      id: 'refund-1', sale_id: sampleDetail.id,
       total: { minor_units: 12000, currency: 'IDR' },
-      reason: 'Damaged', note: '', processedBy: 'user-1',
-      createdAt: '2026-07-07T12:00:00.000Z', lines: [],
+      reason: 'Damaged', note: '', processed_by: 'user-1',
+      created_at: '2026-07-07T12:00:00.000Z', lines: [],
     }]);
     renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
 
@@ -1531,21 +1538,22 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     mockListRefunds.mockResolvedValue([
       {
         id: 'refund-1',
-        saleId: sampleDetail.id,
+        sale_id: sampleDetail.id,
         total: { minor_units: 50000, currency: 'IDR' },
         reason: 'everything back',
         note: '',
-        processedBy: 'user-1',
-        createdAt: '2026-07-07T11:00:00.000Z',
+        processed_by: 'user-1',
+        created_at: '2026-07-07T11:00:00.000Z',
         lines: [
           {
             id: 'refund-line-1',
-            refundId: 'refund-1',
-            saleLineId: 'line-1',
+            refund_id: 'refund-1',
+            sale_line_id: 'line-1',
             sku: 'SKU-001',
             qty: 2,
-            unitPrice: { minor_units: 25000, currency: 'IDR' },
-            lineTotal: { minor_units: 50000, currency: 'IDR' },
+            unit_price: { minor_units: 25000, currency: 'IDR' },
+            line_total: { minor_units: 50000, currency: 'IDR' },
+            created_at: '2026-07-07T11:00:00.000Z',
           },
         ],
       },

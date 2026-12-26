@@ -32,6 +32,7 @@ pub use kasirmu_bridge::gift_cards::BalanceResult;
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn issue_gift_card_scoped(
     session_token: String,
     input: IssueGiftCardInput,
@@ -47,6 +48,7 @@ pub async fn issue_gift_card_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn get_gift_card_scoped(
     session_token: String,
     card_number_or_id: String,
@@ -62,6 +64,7 @@ pub async fn get_gift_card_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn list_gift_cards_scoped(
     session_token: String,
     filter: GiftCardFilter,
@@ -78,6 +81,7 @@ pub async fn list_gift_cards_scoped(
 /// ADR #49: the body is the bridge's, including the `(balance, currency, status)`
 /// tuple unpacking into `BalanceResult`.
 #[command]
+#[specta::specta]
 pub async fn get_gift_card_balance_scoped(
     session_token: String,
     card_number_or_id: String,
@@ -97,6 +101,7 @@ pub async fn get_gift_card_balance_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn redeem_gift_card_scoped(
     session_token: String,
     card_number_or_id: String,
@@ -122,6 +127,7 @@ pub async fn redeem_gift_card_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn top_up_gift_card_scoped(
     session_token: String,
     card_number_or_id: String,
@@ -145,6 +151,7 @@ pub async fn top_up_gift_card_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn freeze_gift_card_scoped(
     session_token: String,
     card_number_or_id: String,
@@ -160,6 +167,7 @@ pub async fn freeze_gift_card_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn unfreeze_gift_card_scoped(
     session_token: String,
     card_number_or_id: String,

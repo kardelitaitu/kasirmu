@@ -44,8 +44,14 @@ const makeSaleDetail = (overrides: Partial<SaleDetail> = {}): SaleDetail => ({
   // history.rs:188-199), so a fixture omitting them is not a sale the wire can
   // produce. Added when the TS type stopped claiming they were optional.
   discountPercent: 0,
+  discountLabel: null,
   tipMinor: 0,
   serviceChargeMinor: 0,
+  displayCode: null,
+  taxEstimateNote: null,
+  fakturPajak: null,
+  statutoryNumber: null,
+  refundedQtyByLine: {},
   status: 'completed',
   paymentMethod: 'cash',
   tenderedMinor: 10000,
@@ -54,13 +60,18 @@ const makeSaleDetail = (overrides: Partial<SaleDetail> = {}): SaleDetail => ({
   lines: [
     {
       id: 'sline-1',
+      sale_id: 'sale-uuid-1234',
       sku: 'SKU-Item',
-      name: 'Item',
       qty: 1,
       unit_price: makeMoney(9000),
-      total_minor: 9000,
+      line_total: makeMoney(9000),
+      line_position: 1,
       tax_amount: makeMoney(1000),
       tax_rate_id: null,
+      tax_breakdown_json: null,
+      serial_number: null,
+      course: null,
+      modifiers_json: null,
     },
   ],
   ...overrides,
@@ -166,9 +177,12 @@ describe('buildCompletedSaleReceipt', () => {
       taxTotal: makeMoney(1000),
       lines: [
         {
-          id: 'line-1', sku: 'SKU-A', name: 'A', qty: 1,
-          unit_price: makeMoney(9000), total_minor: 9000,
+          id: 'line-1', sale_id: 'sale-uuid-1234', sku: 'SKU-A', qty: 1,
+          unit_price: makeMoney(9000), line_total: makeMoney(9000),
+          line_position: 1,
           tax_amount: makeMoney(550), tax_rate_id: null,
+          tax_breakdown_json: null, serial_number: null, course: null,
+          modifiers_json: null,
         },
       ],
     });

@@ -356,7 +356,7 @@ impl Sale {
 }
 
 /// A refund against a completed sale.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct Refund {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -377,7 +377,7 @@ pub struct Refund {
 }
 
 /// A single line item within a refund.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct RefundLine {
     /// Internal row id (UUID v4).
     pub id: String,

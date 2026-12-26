@@ -7,6 +7,7 @@
 // fiscal + promotions + locations + stock-transfers + purchasing + auth + staff
 // void + browser + scale + avatars + regional + bundles + features
 // products-images + receipt-format + kds-routing + subscription + setup + product-variants
+// gift-cards + tax + history + branding + refunds
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -1328,6 +1329,184 @@ export const commands = {
 	createProductVariantScoped: (args: CreateProductVariantArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<CreateProductVariantResult>("create_product_variant_scoped", { args, sessionToken }),
 	/**  Update an existing product variant (scoped). */
 	updateProductVariantScoped: (args: UpdateProductVariantArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<UpdateProductVariantResult>("update_product_variant_scoped", { args, sessionToken }),
+	/**  Issue a new gift card (scoped — requires valid session). */
+	issueGiftCardScoped: (input: IssueGiftCardInput_Deserialize, sessionToken: string) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize>("issue_gift_card_scoped", { input, sessionToken }),
+	/**  Get a gift card by its card number or internal ID (scoped). */
+	getGiftCardScoped: (cardNumberOrId: string, sessionToken: string) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize | null>("get_gift_card_scoped", { cardNumberOrId, sessionToken }),
+	/**  List all gift cards with optional filtering by status (scoped). */
+	listGiftCardsScoped: (filter: GiftCardFilter_Deserialize, sessionToken: string) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize[]>("list_gift_cards_scoped", { filter, sessionToken }),
+	/**  Get the current balance of a gift card (scoped). */
+	getGiftCardBalanceScoped: (cardNumberOrId: string, sessionToken: string) => __TAURI_INVOKE<BalanceResult | null>("get_gift_card_balance_scoped", { cardNumberOrId, sessionToken }),
+	/**  Redeem (spend) a gift card balance against a sale (scoped). */
+	redeemGiftCardScoped: (cardNumberOrId: string, amountMinor: number, currency: string, saleId: string, sessionToken: string) => __TAURI_INVOKE<RedeemGiftCardResult_Serialize>("redeem_gift_card_scoped", { cardNumberOrId, amountMinor, currency, saleId, sessionToken }),
+	/**  Add value (top up) to an existing gift card (scoped). */
+	topUpGiftCardScoped: (cardNumberOrId: string, amountMinor: number, currency: string, sessionToken: string) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize>("top_up_gift_card_scoped", { cardNumberOrId, amountMinor, currency, sessionToken }),
+	/**  Freeze a gift card (scoped). */
+	freezeGiftCardScoped: (cardNumberOrId: string, sessionToken: string) => __TAURI_INVOKE<GiftCard_Serialize>("freeze_gift_card_scoped", { cardNumberOrId, sessionToken }),
+	/**  Unfreeze a previously frozen gift card (scoped). */
+	unfreezeGiftCardScoped: (cardNumberOrId: string, sessionToken: string) => __TAURI_INVOKE<GiftCard_Serialize>("unfreeze_gift_card_scoped", { cardNumberOrId, sessionToken }),
+	/**
+	 *  List tax rates for the store resolved from a session token. ADR #7.
+	 * 
+	 *  TAX-01: session-scoped read with `SETTINGS_READ` on the backend.
+	 */
+	listTaxRatesScoped: (sessionToken: string) => __TAURI_INVOKE<TaxRateDto_Serialize[]>("list_tax_rates_scoped", { sessionToken }),
+	/**
+	 *  Create a tax rate in the store resolved from a session token. ADR #7.
+	 * 
+	 *  TAX-01: resolves the store from the session, enforces `SETTINGS_EDIT`
+	 *  on the backend, and rejects rates outside the bounded range (TAX-04).
+	 */
+	createTaxRateScoped: (sessionToken: string, args: CreateTaxRateArgs_Deserialize) => __TAURI_INVOKE<TaxRateDto_Serialize>("create_tax_rate_scoped", { sessionToken, args }),
+	/**
+	 *  Update a tax rate in the store resolved from a session token. ADR #7.
+	 * 
+	 *  TAX-01: resolves the store from the session and enforces
+	 *  `SETTINGS_EDIT` on the backend.
+	 */
+	updateTaxRateScoped: (sessionToken: string, args: UpdateTaxRateArgs_Deserialize) => __TAURI_INVOKE<TaxRateDto_Serialize>("update_tax_rate_scoped", { sessionToken, args }),
+	/**
+	 *  Delete (archive) a tax rate in the store resolved from a session token.
+	 *  ADR #7.
+	 * 
+	 *  TAX-01: resolves the store from the session and enforces
+	 *  `SETTINGS_EDIT` on the backend.
+	 * 
+	 *  A3 coverage guard: the core refuses with a typed `Validation` error
+	 *  naming the location/entity when this delete would strip that tier's
+	 *  LAST covering rate (the tenant-global tier is deliberately unguarded —
+	 *  `Ok(None)` from the resolver is the legitimate "no tax" answer). The
+	 *  error surfaces to the wire as `AppError::Core` with the full message.
+	 *  F1 SURFACING DEBT: the refusal needs an author-replacement path in the
+	 *  configuration UI — the operator must create the replacement rate BEFORE
+	 *  the delete can succeed, not just see the refusal.
+	 */
+	deleteTaxRateScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_tax_rate_scoped", { sessionToken, id }),
+	/**
+	 *  Get dependency (reference) counts for a tax rate in the store resolved
+	 *  from a session token. ADR #7.
+	 * 
+	 *  TAX-01: session-scoped read with `SETTINGS_READ` on the backend.
+	 *  TAX-03: the delete-confirmation UI fetches these counts before showing
+	 *  the confirm dialog, so the operator can see exactly what archiving the
+	 *  rate will detach (product/category assignments) and what blocks it
+	 *  (historical sale lines).
+	 */
+	getTaxRateDependencyCountsScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<TaxRateDependencyCountsDto>("get_tax_rate_dependency_counts_scoped", { sessionToken, id }),
+	/**
+	 *  List category-to-tax-rate assignments for the store resolved from a
+	 *  session token. ADR #7. TAX-01: session-scoped with `SETTINGS_READ`.
+	 */
+	listCategoryTaxRatesScoped: (sessionToken: string) => __TAURI_INVOKE<CategoryTaxRateRow[]>("list_category_tax_rates_scoped", { sessionToken }),
+	/**
+	 *  Set (replace) the tax rates assigned to a category in the store resolved
+	 *  from a session token. ADR #7. TAX-01: session-scoped with `SETTINGS_EDIT`.
+	 */
+	setCategoryTaxRatesScoped: (sessionToken: string, args: SetCategoryTaxRatesArgs) => __TAURI_INVOKE<null>("set_category_tax_rates_scoped", { sessionToken, args }),
+	/**
+	 *  The statutory rounding directive of each named rate row, in one batch
+	 *  read (E1-5 read surface over the E1-2 core door). Mirrors the
+	 *  list_tax_rate_scopes side-channel precedent: a session-scoped read,
+	 *  gated `SETTINGS_READ`, resolving the store from the session token.
+	 * 
+	 *  Wire: a map keyed by the requested rate ids — `"half_up"` /
+	 *  `"truncate"` verbatim from the core RoundingMode serde spellings,
+	 *  `null` when the row's column is `''` or the id does not match a live
+	 *  row (both mean the store preference applies; unknown and absent read
+	 *  identically so the lookup is never a second failure mode). The core
+	 *  fn chunks ids below SQLite's bind limit and refuses out-of-alphabet
+	 *  values loudly (the CHECK makes them hand-edited data).
+	 */
+	listTaxRateRoundingModesScoped: (sessionToken: string, rateIds: string[]) => __TAURI_INVOKE<{ [key in string]: RoundingMode | null }>("list_tax_rate_rounding_modes_scoped", { sessionToken, rateIds }),
+	/**
+	 *  List all sales for the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `list_sales`. The backend resolves the
+	 *  opaque `session_token` to a `SessionContext`, opens the store-scoped
+	 *  database, and returns only that store's completed sales.
+	 */
+	listSalesScoped: (sessionToken: string, limit: number | null, offset: number | null) => __TAURI_INVOKE<SaleListResponse_Serialize>("list_sales_scoped", { sessionToken, limit, offset }),
+	/**
+	 *  Fetch a single sale by ID from the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `get_sale`. The backend resolves the
+	 *  session token to open the store-scoped database and looks up the
+	 *  sale within that store only.
+	 */
+	getSaleScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<SaleDetail_Serialize | null>("get_sale_scoped", { sessionToken, id }),
+	/**
+	 *  Fetch the daily sales summary for the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `export_daily_summary`.
+	 */
+	exportDailySummaryScoped: (sessionToken: string) => __TAURI_INVOKE<DailySummaryRow[]>("export_daily_summary_scoped", { sessionToken }),
+	/**
+	 *  Fetch sales-by-hour breakdown for the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `export_sales_by_hour`.
+	 */
+	exportSalesByHourScoped: (sessionToken: string) => __TAURI_INVOKE<SalesByHourRow[]>("export_sales_by_hour_scoped", { sessionToken }),
+	/**
+	 *  Fetch the full EOD report for the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `export_eod_report`. Opens the store-scoped
+	 *  database and builds the report from that store's data only.
+	 */
+	exportEodReportScoped: (sessionToken: string) => __TAURI_INVOKE<EodReport_Serialize>("export_eod_report_scoped", { sessionToken }),
+	/**  Stamp a DJP-approved NSFP onto a completed sale. */
+	stampFakturPajakScoped: (sessionToken: string, args: StampFakturPajakArgs_Deserialize) => __TAURI_INVOKE<FakturPajakInfo>("stamp_faktur_pajak_scoped", { sessionToken, args }),
+	/**  Create a Faktur Pengganti for an existing e-Faktur on a completed sale. */
+	createFakturPenggantiScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<FakturPajakInfo>("create_faktur_pengganti_scoped", { sessionToken, saleId }),
+	/**  Load all brand settings resolved from a session token. ADR #7. */
+	getBrandSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<BrandSettingsDto_Serialize>("get_brand_settings_scoped", { sessionToken }),
+	/**
+	 *  Load brand settings from the primary location **without a session**.
+	 * 
+	 *  Pre-auth IPC surface for the lock/login screen, which shows the location
+	 *  name, logo, and brand colour before any user is signed in. Branding is
+	 *  non-sensitive and location-wide, so the primary location is the correct
+	 *  source when no session scope exists yet.
+	 */
+	getBrandSettings: () => __TAURI_INVOKE<BrandSettingsDto_Serialize>("get_brand_settings"),
+	/**
+	 *  **Deprecated — use `pick_logo_file_scoped` (ADR #7).**
+	 * 
+	 *  Open a native file picker filtered to image files and return the
+	 *  chosen path, or `None` if the user cancelled.
+	 */
+	pickLogoFile: () => __TAURI_INVOKE<string | null>("pick_logo_file"),
+	/**  Set the primary brand colour resolved from a session token. ADR #7. */
+	setBrandPrimaryColourScoped: (colour: string, sessionToken: string) => __TAURI_INVOKE<null>("set_brand_primary_colour_scoped", { colour, sessionToken }),
+	/**  Set the brand store display name resolved from a session token. ADR #7. */
+	setBrandStoreNameScoped: (name: string, sessionToken: string) => __TAURI_INVOKE<null>("set_brand_store_name_scoped", { name, sessionToken }),
+	/**  Set the brand logo path (scoped — two-phase db access). */
+	setBrandLogoPathScoped: (path: string, sessionToken: string) => __TAURI_INVOKE<null>("set_brand_logo_path_scoped", { path, sessionToken }),
+	/**  Session-scoped variant of [`pick_logo_file`]. */
+	pickLogoFileScoped: (sessionToken: string) => __TAURI_INVOKE<string | null>("pick_logo_file_scoped", { sessionToken }),
+	/**
+	 *  Process a refund within the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `process_refund`. The `user_id` for
+	 *  permission checks and the refund record is read from the resolved
+	 *  `SessionContext`.
+	 */
+	processRefundScoped: (sessionToken: string, args: ProcessRefundScopedArgs_Deserialize) => __TAURI_INVOKE<ProcessRefundResult>("process_refund_scoped", { sessionToken, args }),
+	/**
+	 *  Look up a sale by receipt barcode from the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `lookup_sale_by_receipt_barcode`.
+	 * 
+	 *  Requires `SALES_PROCESS` permission.
+	 */
+	lookupSaleByReceiptBarcodeScoped: (sessionToken: string, barcode: string) => __TAURI_INVOKE<Sale_Serialize | null>("lookup_sale_by_receipt_barcode_scoped", { sessionToken, barcode }),
+	/**
+	 *  List all refunds for a sale from the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `list_refunds`.
+	 * 
+	 *  Requires `SALES_PROCESS` permission.
+	 */
+	listRefundsScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<Refund[]>("list_refunds_scoped", { sessionToken, saleId }),
 };
 
 /** Events */
@@ -1845,6 +2024,21 @@ export type AvailabilityReason =
 /**  The caller's scoped assignment excludes the target resource. */
 "scope";
 
+/**
+ *  Result of a balance inquiry for a gift card.
+ * 
+ *  Returned by `get_gift_card_balance` to show the card's
+ *  current balance, currency, and active status.
+ */
+export type BalanceResult = {
+	/**  Current balance in minor units (cents). */
+	balance_minor: number,
+	/**  ISO-4217 currency code (e.g., "USD", "IDR"). */
+	currency: string,
+	/**  Card status: "active", "frozen", or "redeemed". */
+	status: string,
+};
+
 /**  Average basket size for a date range. */
 export type BasketSizeRow = {
 	/**  Number of completed sales. */
@@ -1916,6 +2110,29 @@ export type BootstrapOwnerResult_Serialize = {
 	 *  never trusted for the workspace picker.
 	 */
 	picker_ticket: string,
+};
+
+/**  All brand settings in one shot. */
+export type BrandSettingsDto = BrandSettingsDto_Serialize | BrandSettingsDto_Deserialize;
+
+/**  All brand settings in one shot. */
+export type BrandSettingsDto_Deserialize = {
+	/**  Primary brand colour as a hex string (e.g. `"#147EFB"`). */
+	primary_colour: string,
+	/**  Filesystem path to the location logo, if set. */
+	logo_path?: string | null,
+	/**  Display name shown in the header. */
+	store_name: string,
+};
+
+/**  All brand settings in one shot. */
+export type BrandSettingsDto_Serialize = {
+	/**  Primary brand colour as a hex string (e.g. `"#147EFB"`). */
+	primary_colour: string,
+	/**  Filesystem path to the location logo, if set. */
+	logo_path: string | null,
+	/**  Display name shown in the header. */
+	store_name: string,
 };
 
 /**  An item within a bundle. */
@@ -2200,6 +2417,14 @@ export type CategoryPopularityRow_Serialize = {
 	catalog_ratio: number | null,
 	/**  The category's most popular products, ranked by score. */
 	top_products: CategoryTopProduct[],
+};
+
+/**  Categorytaxraterow. */
+export type CategoryTaxRateRow = {
+	/**  ID of the associated category. */
+	category_id: string,
+	/**  Tax Rate Ids. */
+	tax_rate_ids: string[],
 };
 
 /**  One product inside a category's popularity leaderboard. */
@@ -3515,6 +3740,73 @@ export type CreateSupplierArgs_Serialize = {
 	notes: string | null,
 };
 
+/**  Createtaxrateargs. */
+export type CreateTaxRateArgs = CreateTaxRateArgs_Serialize | CreateTaxRateArgs_Deserialize;
+
+/**  Createtaxrateargs. */
+export type CreateTaxRateArgs_Deserialize = {
+	/**  Display name. */
+	name: string,
+	/**  Rate Bps. */
+	rateBps: number,
+	/**  Whether this is default. */
+	isDefault: boolean,
+	/**  Whether this is inclusive. */
+	isInclusive: boolean,
+	/**
+	 *  Scope the rate to this legal entity (mutually exclusive with
+	 *  `location_id`; omit both for the tenant-global arm).
+	 */
+	legalEntityId?: string | null,
+	/**
+	 *  Scope the rate to this location (mutually exclusive with
+	 *  `legal_entity_id`).
+	 */
+	locationId?: string | null,
+	/**
+	 *  Inclusive first business date, `YYYY-MM-DD`. Strict; `None` = no
+	 *  lower bound.
+	 */
+	effectiveFrom?: string | null,
+	/**
+	 *  EXCLUSIVE last business date, `YYYY-MM-DD`. Strict; `None` = never
+	 *  expires.
+	 */
+	effectiveTo?: string | null,
+};
+
+/**  Createtaxrateargs. */
+export type CreateTaxRateArgs_Serialize = {
+	/**  Display name. */
+	name: string,
+	/**  Rate Bps. */
+	rateBps: number,
+	/**  Whether this is default. */
+	isDefault: boolean,
+	/**  Whether this is inclusive. */
+	isInclusive: boolean,
+	/**
+	 *  Scope the rate to this legal entity (mutually exclusive with
+	 *  `location_id`; omit both for the tenant-global arm).
+	 */
+	legalEntityId: string | null,
+	/**
+	 *  Scope the rate to this location (mutually exclusive with
+	 *  `legal_entity_id`).
+	 */
+	locationId: string | null,
+	/**
+	 *  Inclusive first business date, `YYYY-MM-DD`. Strict; `None` = no
+	 *  lower bound.
+	 */
+	effectiveFrom: string | null,
+	/**
+	 *  EXCLUSIVE last business date, `YYYY-MM-DD`. Strict; `None` = never
+	 *  expires.
+	 */
+	effectiveTo: string | null,
+};
+
 /**
  *  A credit sale for the reminders list.
  * 
@@ -3976,6 +4268,22 @@ export type DailyRevenueRow = {
 	net_revenue_minor: number,
 };
 
+/**  Row returned by [`Store::export_daily_summary`]. */
+export type DailySummaryRow = {
+	/**  Sale unique identifier. */
+	sale_id: string,
+	/**  Total sale amount in minor units (e.g. cents). */
+	total_minor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Number of line items in the sale. */
+	line_count: number,
+	/**  Sale status (e.g. "active", "completed", "voided"). */
+	status: string,
+	/**  RFC-3339 timestamp of when the sale was created. */
+	created_at: string,
+};
+
 /**  Info about the deduction location locked on an active cart. ADR-19 §17. */
 export type DeductionLocationInfo = DeductionLocationInfo_Serialize | DeductionLocationInfo_Deserialize;
 
@@ -4286,6 +4594,142 @@ export type EnabledFeaturesResult = {
 	features: string[],
 };
 
+/**  One currency's slice of an end-of-day report. */
+export type EodCurrencyTotal = EodCurrencyTotal_Serialize | EodCurrencyTotal_Deserialize;
+
+/**  One currency's slice of an end-of-day report. */
+export type EodCurrencyTotal_Deserialize = {
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Completed sales in this currency. */
+	sale_count: number,
+	/**  Their summed `total_minor`, in this currency's minor units. */
+	total_minor: number,
+	/**  Completed sales in this currency that carried a discount. */
+	discount_count: number,
+	/**  Discounted minor units in this currency, a slice of `total_minor`. */
+	discount_total_minor: number,
+	/**  Voided sales in this currency (a void keeps its `total_minor`). */
+	void_count?: number,
+	/**  Their summed totals, in this currency's minor units. */
+	void_total_minor?: number,
+};
+
+/**  One currency's slice of an end-of-day report. */
+export type EodCurrencyTotal_Serialize = {
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Completed sales in this currency. */
+	sale_count: number,
+	/**  Their summed `total_minor`, in this currency's minor units. */
+	total_minor: number,
+	/**  Completed sales in this currency that carried a discount. */
+	discount_count: number,
+	/**  Discounted minor units in this currency, a slice of `total_minor`. */
+	discount_total_minor: number,
+	/**  Voided sales in this currency (a void keeps its `total_minor`). */
+	void_count: number,
+	/**  Their summed totals, in this currency's minor units. */
+	void_total_minor: number,
+};
+
+/**  Eodreport. */
+export type EodReport = EodReport_Serialize | EodReport_Deserialize;
+
+/**  Eodreport. */
+export type EodReport_Deserialize = {
+	/**  Total Sales. */
+	total_sales: number,
+	/**  Total Revenue. */
+	total_revenue: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Payment Breakdown. */
+	payment_breakdown: PaymentBreakdown[],
+	/**  Void Count — for [`Self::currency`] only (see `totals_by_currency`). */
+	void_count: number,
+	/**  Void Total — for [`Self::currency`] only. */
+	void_total: number,
+	/**  Discount Count. */
+	discount_count: number,
+	/**  Discount Total. */
+	discount_total: number,
+	/**  Hourly Breakdown. */
+	hourly_breakdown: SalesByHourRow[],
+	/**  Number of customer receivable collections (piutang payments) settled today. */
+	receivable_collections_count?: number,
+	/**  Sum of customer receivable collections (piutang payments) in minor units settled today. */
+	receivable_collections_total?: number,
+	/**  Breakdown of receivable collections by tender method (e.g. cash, bank_transfer). */
+	receivable_breakdown?: PaymentBreakdown[],
+	/**
+	 *  One slice per currency traded on the business day, largest first.
+	 * 
+	 *  `total_sales`, `total_revenue`, `payment_breakdown` and both discount
+	 *  figures describe [`Self::currency`] ONLY — the slice that carries the
+	 *  day's largest amount. A store that traded in two currencies that day
+	 *  finds the other slices here; the figures are never added together,
+	 *  because a sum of different currencies is a number true in none of them
+	 *  (EOD-MIXED-CURRENCY-SUM-01). `void_count`/`void_total` stay store-wide:
+	 *  a void is a cancelled sale, not a currency's takings, and it is shown
+	 *  separately either way.
+	 */
+	totals_by_currency?: EodCurrencyTotal_Deserialize[],
+	/**
+	 *  True when the business day held completed sales in more than one
+	 *  currency, so a consumer can say so instead of presenting the headline
+	 *  slice as the whole day.
+	 */
+	mixed_currency?: boolean,
+};
+
+/**  Eodreport. */
+export type EodReport_Serialize = {
+	/**  Total Sales. */
+	total_sales: number,
+	/**  Total Revenue. */
+	total_revenue: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Payment Breakdown. */
+	payment_breakdown: PaymentBreakdown[],
+	/**  Void Count — for [`Self::currency`] only (see `totals_by_currency`). */
+	void_count: number,
+	/**  Void Total — for [`Self::currency`] only. */
+	void_total: number,
+	/**  Discount Count. */
+	discount_count: number,
+	/**  Discount Total. */
+	discount_total: number,
+	/**  Hourly Breakdown. */
+	hourly_breakdown: SalesByHourRow[],
+	/**  Number of customer receivable collections (piutang payments) settled today. */
+	receivable_collections_count: number,
+	/**  Sum of customer receivable collections (piutang payments) in minor units settled today. */
+	receivable_collections_total: number,
+	/**  Breakdown of receivable collections by tender method (e.g. cash, bank_transfer). */
+	receivable_breakdown: PaymentBreakdown[],
+	/**
+	 *  One slice per currency traded on the business day, largest first.
+	 * 
+	 *  `total_sales`, `total_revenue`, `payment_breakdown` and both discount
+	 *  figures describe [`Self::currency`] ONLY — the slice that carries the
+	 *  day's largest amount. A store that traded in two currencies that day
+	 *  finds the other slices here; the figures are never added together,
+	 *  because a sum of different currencies is a number true in none of them
+	 *  (EOD-MIXED-CURRENCY-SUM-01). `void_count`/`void_total` stay store-wide:
+	 *  a void is a cancelled sale, not a currency's takings, and it is shown
+	 *  separately either way.
+	 */
+	totals_by_currency: EodCurrencyTotal_Serialize[],
+	/**
+	 *  True when the business day held completed sales in more than one
+	 *  currency, so a consumer can say so instead of presenting the headline
+	 *  slice as the whole day.
+	 */
+	mixed_currency: boolean,
+};
+
 /**  A serializable exchange-rate DTO returned by Tauri commands. */
 export type ExchangeRateDto = {
 	/**  Unique identifier. */
@@ -4364,6 +4808,18 @@ export type ExportSecurityEventsArgs_Serialize = {
 	 *  the FOLLOWING day so the whole end day is included (D84 ruling 3).
 	 */
 	dateTo: string | null,
+};
+
+/**  DJP e-Faktur Pajak compliance metadata for a sale. */
+export type FakturPajakInfo = {
+	/**  13-digit NSFP issued by DJP (e.g. `"2600000000123"`). */
+	nsfp: string,
+	/**  2-digit DJP transaction code (`"01"`..`"10"`, default `"01"`). */
+	kodeTransaksi: string,
+	/**  2-digit status code (`"00"` = normal, `"01"`..`"99"` = pengganti). */
+	status: string,
+	/**  Complete 17-digit DJP Faktur Pajak string (`{kode_transaksi}{status}{nsfp}`). */
+	formatted: string,
 };
 
 /**  A single feature with its current state and metadata. */
@@ -4508,6 +4964,177 @@ export type GatewayStatusEntry = {
 export type GetShiftExpectedCashArgs = {
 	/**  Shift id. */
 	id: string,
+};
+
+/**
+ *  A gift card with current balance and status.
+ * 
+ *  A `pin` field lived here until 2026-09-29. It was removed rather than
+ *  hashed: nothing ever verified it, and `skip_serializing` meant the value
+ *  could not even be read back through the API that returns the card, so it
+ *  was a write-only secret with no reader and no verifier. See
+ *  `20261015_gift_cards_drop_pin.sql` for the full reasoning, which follows the
+ *  KDS pairing-token removal of the day before.
+ */
+export type GiftCard = GiftCard_Serialize | GiftCard_Deserialize;
+
+/**  Filter options for listing gift cards. */
+export type GiftCardFilter = GiftCardFilter_Serialize | GiftCardFilter_Deserialize;
+
+/**  Filter options for listing gift cards. */
+export type GiftCardFilter_Deserialize = {
+	/**  Optional search term. */
+	search?: string | null,
+	/**  Optional status filter. */
+	status?: string | null,
+	/**  Optional issued_to filter. */
+	issued_to?: string | null,
+	/**  Optional min_balance filter. */
+	min_balance?: number | null,
+};
+
+/**  Filter options for listing gift cards. */
+export type GiftCardFilter_Serialize = {
+	/**  Optional search term. */
+	search: string | null,
+	/**  Optional status filter. */
+	status: string | null,
+	/**  Optional issued_to filter. */
+	issued_to: string | null,
+	/**  Optional min_balance filter. */
+	min_balance: number | null,
+};
+
+/**  A single gift card transaction — issue, redeem, topup, refund. */
+export type GiftCardTransaction = GiftCardTransaction_Serialize | GiftCardTransaction_Deserialize;
+
+/**  A single gift card transaction — issue, redeem, topup, refund. */
+export type GiftCardTransaction_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  FK to `gift_cards.id`. */
+	gift_card_id: string,
+	/**  FK to `sales.id`, when tied to a sale. */
+	sale_id?: string | null,
+	/**  Transaction type: issue, redeem, topup, refund. */
+	txn_type: string,
+	/**  Amount delta in minor units (positive for add, negative for deduct). */
+	amount_minor: number,
+	/**  Balance after this transaction. */
+	balance_after_minor: number,
+	/**  Human-readable notes. */
+	notes: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  A single gift card transaction — issue, redeem, topup, refund. */
+export type GiftCardTransaction_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  FK to `gift_cards.id`. */
+	gift_card_id: string,
+	/**  FK to `sales.id`, when tied to a sale. */
+	sale_id: string | null,
+	/**  Transaction type: issue, redeem, topup, refund. */
+	txn_type: string,
+	/**  Amount delta in minor units (positive for add, negative for deduct). */
+	amount_minor: number,
+	/**  Balance after this transaction. */
+	balance_after_minor: number,
+	/**  Human-readable notes. */
+	notes: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  Gift card with recent transactions (returned by detail API). */
+export type GiftCardWithTransactions = GiftCardWithTransactions_Serialize | GiftCardWithTransactions_Deserialize;
+
+/**  Gift card with recent transactions (returned by detail API). */
+export type GiftCardWithTransactions_Deserialize = {
+	/**  Gift card entity. */
+	card: GiftCard_Deserialize,
+	/**  Associated transactions. */
+	transactions: GiftCardTransaction_Deserialize[],
+};
+
+/**  Gift card with recent transactions (returned by detail API). */
+export type GiftCardWithTransactions_Serialize = {
+	/**  Gift card entity. */
+	card: GiftCard_Serialize,
+	/**  Associated transactions. */
+	transactions: GiftCardTransaction_Serialize[],
+};
+
+/**
+ *  A gift card with current balance and status.
+ * 
+ *  A `pin` field lived here until 2026-09-29. It was removed rather than
+ *  hashed: nothing ever verified it, and `skip_serializing` meant the value
+ *  could not even be read back through the API that returns the card, so it
+ *  was a write-only secret with no reader and no verifier. See
+ *  `20261015_gift_cards_drop_pin.sql` for the full reasoning, which follows the
+ *  KDS pairing-token removal of the day before.
+ */
+export type GiftCard_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Human-readable card number (scannable barcode). */
+	card_number: string,
+	/**  Initial loaded value in minor units. */
+	initial_balance_minor: number,
+	/**  Current redeemable value in minor units. */
+	current_balance_minor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Card status: active, frozen, redeemed, expired. */
+	status: string,
+	/**  Customer name this card was issued to (optional). */
+	issued_to: string,
+	/**  ISO-8601 issue date. */
+	issue_date: string,
+	/**  ISO-8601 expiry date (optional). */
+	expiry_date?: string | null,
+	/**  Staff id who created this card. */
+	created_by?: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**
+ *  A gift card with current balance and status.
+ * 
+ *  A `pin` field lived here until 2026-09-29. It was removed rather than
+ *  hashed: nothing ever verified it, and `skip_serializing` meant the value
+ *  could not even be read back through the API that returns the card, so it
+ *  was a write-only secret with no reader and no verifier. See
+ *  `20261015_gift_cards_drop_pin.sql` for the full reasoning, which follows the
+ *  KDS pairing-token removal of the day before.
+ */
+export type GiftCard_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Human-readable card number (scannable barcode). */
+	card_number: string,
+	/**  Initial loaded value in minor units. */
+	initial_balance_minor: number,
+	/**  Current redeemable value in minor units. */
+	current_balance_minor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Card status: active, frozen, redeemed, expired. */
+	status: string,
+	/**  Customer name this card was issued to (optional). */
+	issued_to: string,
+	/**  ISO-8601 issue date. */
+	issue_date: string,
+	/**  ISO-8601 expiry date (optional). */
+	expiry_date: string | null,
+	/**  Staff id who created this card. */
+	created_by: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
 };
 
 /**
@@ -5103,6 +5730,41 @@ export type InventoryTurnoverRow = {
 	sku_count: number,
 	/**  Length of the queried range in days (inclusive). */
 	range_days: number,
+};
+
+/**  Input payload for issuing a new gift card. */
+export type IssueGiftCardInput = IssueGiftCardInput_Serialize | IssueGiftCardInput_Deserialize;
+
+/**  Input payload for issuing a new gift card. */
+export type IssueGiftCardInput_Deserialize = {
+	/**  Card number. */
+	card_number: string,
+	/**  Initial amount minor. */
+	initial_amount_minor: number,
+	/**  Currency. */
+	currency: string,
+	/**  Optional issued to customer. */
+	issued_to?: string | null,
+	/**  Staff user ID created by. */
+	created_by: string,
+	/**  Optional expiry date. */
+	expiry_date?: string | null,
+};
+
+/**  Input payload for issuing a new gift card. */
+export type IssueGiftCardInput_Serialize = {
+	/**  Card number. */
+	card_number: string,
+	/**  Initial amount minor. */
+	initial_amount_minor: number,
+	/**  Currency. */
+	currency: string,
+	/**  Optional issued to customer. */
+	issued_to: string | null,
+	/**  Staff user ID created by. */
+	created_by: string,
+	/**  Optional expiry date. */
+	expiry_date: string | null,
 };
 
 /**
@@ -6048,6 +6710,16 @@ export type OverrideLinePriceScopedArgs = {
 	newPriceMinor: number,
 };
 
+/**  Paymentbreakdown. */
+export type PaymentBreakdown = {
+	/**  Method. */
+	method: string,
+	/**  Count. */
+	count: number,
+	/**  Total amount in minor currency units. */
+	total: number,
+};
+
 /**  A payment gateway configuration row (from `payment_gateways`). */
 export type PaymentGatewayConfig = {
 	/**  UUID v7. */
@@ -6285,6 +6957,81 @@ export type PreviewPromotionDiscount = {
 	discountMinor: number,
 	/**  Human-readable description (name + amount). */
 	description: string,
+};
+
+/**  Processrefundargs. */
+export type ProcessRefundArgs = ProcessRefundArgs_Serialize | ProcessRefundArgs_Deserialize;
+
+/**  Processrefundargs. */
+export type ProcessRefundArgs_Deserialize = {
+	/**  ID of the original completed sale. */
+	saleId: string,
+	/**  Reason for the refund. */
+	reason: string,
+	/**  Optional internal note. */
+	note?: string | null,
+	/**  User ID of the staff processing the refund. */
+	userId: string,
+	/**  Lines being refunded. */
+	lines: RefundLineArg[],
+};
+
+/**  Processrefundargs. */
+export type ProcessRefundArgs_Serialize = {
+	/**  ID of the original completed sale. */
+	saleId: string,
+	/**  Reason for the refund. */
+	reason: string,
+	/**  Optional internal note. */
+	note: string | null,
+	/**  User ID of the staff processing the refund. */
+	userId: string,
+	/**  Lines being refunded. */
+	lines: RefundLineArg[],
+};
+
+/**  Processrefundresult. */
+export type ProcessRefundResult = {
+	/**  ID of the associated refund. */
+	refundId: string,
+	/**  Total amount in minor currency units. */
+	totalMinor: number,
+};
+
+/**
+ *  Args for `process_refund_scoped` — identical to `ProcessRefundArgs`
+ *  but without `user_id` (read from the session token instead).
+ */
+export type ProcessRefundScopedArgs = ProcessRefundScopedArgs_Serialize | ProcessRefundScopedArgs_Deserialize;
+
+/**
+ *  Args for `process_refund_scoped` — identical to `ProcessRefundArgs`
+ *  but without `user_id` (read from the session token instead).
+ */
+export type ProcessRefundScopedArgs_Deserialize = {
+	/**  ID of the associated sale. */
+	saleId: string,
+	/**  Reason. */
+	reason: string,
+	/**  Note. */
+	note?: string | null,
+	/**  Lines. */
+	lines: RefundLineArg[],
+};
+
+/**
+ *  Args for `process_refund_scoped` — identical to `ProcessRefundArgs`
+ *  but without `user_id` (read from the session token instead).
+ */
+export type ProcessRefundScopedArgs_Serialize = {
+	/**  ID of the associated sale. */
+	saleId: string,
+	/**  Reason. */
+	reason: string,
+	/**  Note. */
+	note: string | null,
+	/**  Lines. */
+	lines: RefundLineArg[],
 };
 
 /**  A product bundle — a single SKU that contains multiple sub-items. */
@@ -7873,6 +8620,25 @@ export type RecordReceivablePaymentArgs_Serialize = {
 	note: string | null,
 };
 
+/**  Result returned from a gift card redemption operation. */
+export type RedeemGiftCardResult = RedeemGiftCardResult_Serialize | RedeemGiftCardResult_Deserialize;
+
+/**  Result returned from a gift card redemption operation. */
+export type RedeemGiftCardResult_Deserialize = {
+	/**  Updated gift card. */
+	card: GiftCard_Deserialize,
+	/**  The redemption transaction. */
+	transaction: GiftCardTransaction_Deserialize,
+};
+
+/**  Result returned from a gift card redemption operation. */
+export type RedeemGiftCardResult_Serialize = {
+	/**  Updated gift card. */
+	card: GiftCard_Serialize,
+	/**  The redemption transaction. */
+	transaction: GiftCardTransaction_Serialize,
+};
+
 /**  The result of a successful loyalty points redemption. */
 export type RedeemResult = RedeemResult_Serialize | RedeemResult_Deserialize;
 
@@ -7896,6 +8662,62 @@ export type RedeemResult_Serialize = {
 export type RefreshPickerTicketResult = {
 	/**  Fresh picker ticket valid for another 5 minutes. */
 	picker_ticket: string,
+};
+
+/**  A refund against a completed sale. */
+export type Refund = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  FK to the original sale. */
+	sale_id: string,
+	/**  Total refund amount in minor units. */
+	total: Money,
+	/**  Reason for the refund. */
+	reason: string,
+	/**  Internal note about the refund. */
+	note: string,
+	/**  User ID of the staff member who processed the refund. */
+	processed_by: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  Line items being refunded. */
+	lines: RefundLine[],
+};
+
+/**  A single line item within a refund. */
+export type RefundLine = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  FK to the refund. */
+	refund_id: string,
+	/**  FK to the original sale line. */
+	sale_line_id: string,
+	/**  SKU of the refunded product. */
+	sku: string,
+	/**  Quantity refunded. */
+	qty: number,
+	/**  Unit price at time of refund. */
+	unit_price: Money,
+	/**  Line total (unit_price * qty). */
+	line_total: Money,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  Refundlinearg. */
+export type RefundLineArg = {
+	/**  ID of the associated sale line. */
+	saleLineId: string,
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit Price Minor. */
+	unitPriceMinor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Total amount in minor currency units. */
+	lineTotalMinor: number,
 };
 
 /**
@@ -8274,6 +9096,33 @@ export type RoleHoldersDto_Serialize = {
 	cap: number,
 };
 
+/**
+ *  Rounding policy applied to fractional tax amounts.
+ * 
+ *  TAX-05: tax is computed in integer minor units, so a per-line/rate
+ *  result like `333.5` must be reduced to a whole minor unit. The legacy
+ *  behavior silently truncated toward zero (understating tax); [`HalfUp`](Self::HalfUp)
+ *  is the recommended, jurisdiction-defensible default.
+ */
+export type RoundingMode = 
+/**
+ *  Truncate toward zero — legacy behavior, kept for backward
+ *  compatibility with previously recorded sales.
+ */
+"truncate" | 
+/**
+ *  Round halves toward positive infinity: `2.5` → `3`, `-2.5` → `-2`
+ *  (the mode's name, read literally) — recommended default.
+ * 
+ *  The doc here said "half away from zero" until 2026-12-24, which is a
+ *  different rule for a negative numerator (`-2.5` → `-3`). The code and
+ *  `halfup_negative_rounds_correctly` have always pinned toward +∞, and
+ *  the only domain tax math produces is non-negative (base and rate are
+ *  both ≥ 0), where the two readings agree — so the prose was corrected
+ *  rather than the behaviour. See `MISC-TAXDIV-NEGATIVE`.
+ */
+"half_up";
+
 /**  A point-of-sale transaction with line items and a state machine. */
 export type Sale = Sale_Serialize | Sale_Deserialize;
 
@@ -8290,6 +9139,127 @@ export type SaleCurrencyTotalDto = {
 	sale_count: number,
 	/**  Sum of `sales.total_minor` for those sales. */
 	sale_total_minor: number,
+};
+
+/**  Saledetail. */
+export type SaleDetail = SaleDetail_Serialize | SaleDetail_Deserialize;
+
+/**  Saledetail. */
+export type SaleDetail_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Total amount in minor currency units. */
+	total: Money,
+	/**  Subtotal. */
+	subtotal: Money,
+	/**  Tax Total. */
+	taxTotal: Money,
+	/**  Line Count. */
+	lineCount: number,
+	/**  Current status. */
+	status: string,
+	/**  Payment Method. */
+	paymentMethod?: string | null,
+	/**  Tendered Minor. */
+	tenderedMinor?: number | null,
+	/**  ID of the associated user. */
+	userId?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  Lines. */
+	lines: SaleLine_Deserialize[],
+	/**
+	 *  Frozen 22-char receipt hierarchy code (`location-terminal-YYMMDD-staff-seq`),
+	 *  or `None` for sales predating the code / sales with no known terminal.
+	 *  Surfaced read-only; the code is immutable once issued (plan §4.5).
+	 */
+	displayCode?: string | null,
+	/**
+	 *  F2-7: the core-authored tax-estimate stamp (F2-5) when the checkout
+	 *  claimed an estimate; `None` = unstamped (absence is never a claim).
+	 *  Wire-verified: the struct-wide `rename_all` above IS the drift fix —
+	 *  ui + dev-mock both read camelCase; the backend was the wrong side.
+	 */
+	taxEstimateNote?: string | null,
+	/**  Phase 6: e-Faktur Pajak compliance metadata (DJP Coretax PER-11/PJ/2025). */
+	fakturPajak?: FakturPajakInfo | null,
+	/**  Statutory document number (e.g. formal Tax Invoice or Receipt sequence number). */
+	statutoryNumber?: string | null,
+	/**  Discount percentage applied (0-100). 0 means no discount. */
+	discountPercent?: number,
+	/**  Human-readable discount label (e.g. "Senior 10%"). */
+	discountLabel?: string | null,
+	/**  Tip amount in minor units collected at checkout (default 0). */
+	tipMinor?: number,
+	/**  Service-charge amount in minor units collected at checkout (default 0). */
+	serviceChargeMinor?: number,
+	/**
+	 *  Units already refunded, keyed by sale-line id.
+	 * 
+	 *  REFUND-MODAL-NO-CUMULATIVE-CAP-01: the refund dialog derived its ceiling
+	 *  from the sold quantity alone, so a partly refunded line looked fully
+	 *  refundable and the operator met the real limit only as a server refusal.
+	 */
+	refundedQtyByLine?: { [key in string]: number },
+};
+
+/**  Saledetail. */
+export type SaleDetail_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Total amount in minor currency units. */
+	total: Money,
+	/**  Subtotal. */
+	subtotal: Money,
+	/**  Tax Total. */
+	taxTotal: Money,
+	/**  Line Count. */
+	lineCount: number,
+	/**  Current status. */
+	status: string,
+	/**  Payment Method. */
+	paymentMethod: string | null,
+	/**  Tendered Minor. */
+	tenderedMinor: number | null,
+	/**  ID of the associated user. */
+	userId: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  Lines. */
+	lines: SaleLine_Serialize[],
+	/**
+	 *  Frozen 22-char receipt hierarchy code (`location-terminal-YYMMDD-staff-seq`),
+	 *  or `None` for sales predating the code / sales with no known terminal.
+	 *  Surfaced read-only; the code is immutable once issued (plan §4.5).
+	 */
+	displayCode: string | null,
+	/**
+	 *  F2-7: the core-authored tax-estimate stamp (F2-5) when the checkout
+	 *  claimed an estimate; `None` = unstamped (absence is never a claim).
+	 *  Wire-verified: the struct-wide `rename_all` above IS the drift fix —
+	 *  ui + dev-mock both read camelCase; the backend was the wrong side.
+	 */
+	taxEstimateNote: string | null,
+	/**  Phase 6: e-Faktur Pajak compliance metadata (DJP Coretax PER-11/PJ/2025). */
+	fakturPajak: FakturPajakInfo | null,
+	/**  Statutory document number (e.g. formal Tax Invoice or Receipt sequence number). */
+	statutoryNumber: string | null,
+	/**  Discount percentage applied (0-100). 0 means no discount. */
+	discountPercent: number,
+	/**  Human-readable discount label (e.g. "Senior 10%"). */
+	discountLabel: string | null,
+	/**  Tip amount in minor units collected at checkout (default 0). */
+	tipMinor: number,
+	/**  Service-charge amount in minor units collected at checkout (default 0). */
+	serviceChargeMinor: number,
+	/**
+	 *  Units already refunded, keyed by sale-line id.
+	 * 
+	 *  REFUND-MODAL-NO-CUMULATIVE-CAP-01: the refund dialog derived its ceiling
+	 *  from the sold quantity alone, so a partly refunded line looked fully
+	 *  refundable and the operator met the real limit only as a server refusal.
+	 */
+	refundedQtyByLine: { [key in string]: number },
 };
 
 /**  A single line item within a sale. */
@@ -8420,6 +9390,101 @@ export type SaleLine_Serialize = {
 	 *  `None` or empty string when no modifiers.
 	 */
 	modifiers_json: string | null,
+};
+
+/**  Salelistitem. */
+export type SaleListItem = SaleListItem_Serialize | SaleListItem_Deserialize;
+
+/**  Salelistitem. */
+export type SaleListItem_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Total amount in minor currency units. */
+	total: Money,
+	/**  Line Count. */
+	lineCount: number,
+	/**  Current status. */
+	status: string,
+	/**  Payment Method. */
+	paymentMethod?: string | null,
+	/**  ID of the associated user. */
+	userId?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**
+	 *  Frozen 22-char receipt hierarchy code (`location-terminal-YYMMDD-staff-seq`),
+	 *  or `None` for sales predating the code / sales with no known terminal.
+	 *  Surfaced read-only; the code is immutable once issued (plan §4.5).
+	 */
+	displayCode?: string | null,
+	/**
+	 *  Phase 6: 17-digit DJP Faktur Pajak string (`{kode_transaksi}{status}{nsfp}`)
+	 *  when the sale has been approved and stamped with an NSFP, or `None`.
+	 */
+	fakturPajak?: string | null,
+};
+
+/**  Salelistitem. */
+export type SaleListItem_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Total amount in minor currency units. */
+	total: Money,
+	/**  Line Count. */
+	lineCount: number,
+	/**  Current status. */
+	status: string,
+	/**  Payment Method. */
+	paymentMethod: string | null,
+	/**  ID of the associated user. */
+	userId: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**
+	 *  Frozen 22-char receipt hierarchy code (`location-terminal-YYMMDD-staff-seq`),
+	 *  or `None` for sales predating the code / sales with no known terminal.
+	 *  Surfaced read-only; the code is immutable once issued (plan §4.5).
+	 */
+	displayCode: string | null,
+	/**
+	 *  Phase 6: 17-digit DJP Faktur Pajak string (`{kode_transaksi}{status}{nsfp}`)
+	 *  when the sale has been approved and stamped with an NSFP, or `None`.
+	 */
+	fakturPajak: string | null,
+};
+
+/**
+ *  Response for the sale-list commands (C1.2).
+ *  The sales plus whether the tier's history window was applied.
+ */
+export type SaleListResponse = SaleListResponse_Serialize | SaleListResponse_Deserialize;
+
+/**
+ *  Response for the sale-list commands (C1.2).
+ *  The sales plus whether the tier's history window was applied.
+ */
+export type SaleListResponse_Deserialize = {
+	/**  The sales — already capped to the tier's history window. */
+	sales: SaleListItem_Deserialize[],
+	/**
+	 *  C1.2: true when the tier's history window (Free = 3 months, Plus = 1
+	 *  year, Pro = 5 years) was applied, so the UI can show the upgrade teaser.
+	 */
+	salesHistoryCapped: boolean,
+};
+
+/**
+ *  Response for the sale-list commands (C1.2).
+ *  The sales plus whether the tier's history window was applied.
+ */
+export type SaleListResponse_Serialize = {
+	/**  The sales — already capped to the tier's history window. */
+	sales: SaleListItem_Serialize[],
+	/**
+	 *  C1.2: true when the tier's history window (Free = 3 months, Plus = 1
+	 *  year, Pro = 5 years) was applied, so the UI can show the upgrade teaser.
+	 */
+	salesHistoryCapped: boolean,
 };
 
 /**
@@ -8575,6 +9640,24 @@ export type Sale_Serialize = {
 	version: number,
 };
 
+/**  Row returned by [`Store::export_sales_by_hour`]. */
+export type SalesByHourRow = {
+	/**  Hour of day (0–23). */
+	hour: number,
+	/**
+	 *  ISO-4217 code these takings are denominated in.
+	 * 
+	 *  HOURLY-EXPORT-MIXED-CURRENCY-01: `sales.currency` is per sale, so one hour
+	 *  can hold two denominations. Rows are one per `(hour, currency)`; a consumer
+	 *  that sums across them is adding rupiah to dollars (REP-06).
+	 */
+	currency: string,
+	/**  Total value of all sales in this hour AND currency, in minor units. */
+	total_minor: number,
+	/**  Number of sales transacted in this hour AND currency. */
+	sale_count: number,
+};
+
 /**  Information about a detected scale device. */
 export type ScaleDeviceInfo = {
 	/**  Vendor ID in hex (e.g. `"0x0922"`). */
@@ -8692,6 +9775,14 @@ export type SetCartDiscountScopedArgs_Serialize = {
 	percent: number,
 	/**  Label. */
 	label: string | null,
+};
+
+/**  Setcategorytaxratesargs. */
+export type SetCategoryTaxRatesArgs = {
+	/**  ID of the associated category. */
+	category_id: string,
+	/**  Tax Rate Ids. */
+	tax_rate_ids: string[],
 };
 
 /**  Arguments for setting the default currency. */
@@ -9127,10 +10218,15 @@ export type StaffLoginArgs_Deserialize = {
 	/**  Plain-text PIN entered by the staff member. */
 	pin: string,
 	/**
-	 *  Optional device/terminal identifier for per-device abuse controls
-	 *  (STAFF-07). When absent the backend derives one from the host name
-	 *  (`COMPUTERNAME`/`HOSTNAME`) so distributed brute-force from a single
-	 *  terminal is still bounded.
+	 *  Optional device/terminal identifier the client already holds.
+	 * 
+	 *  This is a *claim*, and only an already-registered one is honoured:
+	 *  STAFF-07's per-device abuse controls are keyed on an id the server
+	 *  trusts (the host name — `COMPUTERNAME`/`HOSTNAME` — or an id this
+	 *  account registered earlier). An unregistered value is discarded and a
+	 *  fresh id is minted, returned in [`StaffLoginResult::device_id`], so a
+	 *  caller can never adopt another device's identity while distributed
+	 *  brute-force from a single terminal stays bounded.
 	 */
 	device_id?: string | null,
 };
@@ -9142,10 +10238,15 @@ export type StaffLoginArgs_Serialize = {
 	/**  Plain-text PIN entered by the staff member. */
 	pin: string,
 	/**
-	 *  Optional device/terminal identifier for per-device abuse controls
-	 *  (STAFF-07). When absent the backend derives one from the host name
-	 *  (`COMPUTERNAME`/`HOSTNAME`) so distributed brute-force from a single
-	 *  terminal is still bounded.
+	 *  Optional device/terminal identifier the client already holds.
+	 * 
+	 *  This is a *claim*, and only an already-registered one is honoured:
+	 *  STAFF-07's per-device abuse controls are keyed on an id the server
+	 *  trusts (the host name — `COMPUTERNAME`/`HOSTNAME` — or an id this
+	 *  account registered earlier). An unregistered value is discarded and a
+	 *  fresh id is minted, returned in [`StaffLoginResult::device_id`], so a
+	 *  caller can never adopt another device's identity while distributed
+	 *  brute-force from a single terminal stays bounded.
 	 */
 	device_id: string | null,
 };
@@ -9166,6 +10267,15 @@ export type StaffLoginResult_Deserialize = {
 	 *  never trusted for the workspace picker.
 	 */
 	picker_ticket: string,
+	/**
+	 *  The device id this login was recorded under (L3).
+	 * 
+	 *  Server-issued: either the caller's id, because this account had already
+	 *  registered it, or one minted for this login. The client persists it and
+	 *  presents it on the next login — which is the only way an id becomes
+	 *  "registered". It is never an identity on its own.
+	 */
+	device_id: string,
 };
 
 /**  Result of a successful staff login. */
@@ -9181,6 +10291,15 @@ export type StaffLoginResult_Serialize = {
 	 *  never trusted for the workspace picker.
 	 */
 	picker_ticket: string,
+	/**
+	 *  The device id this login was recorded under (L3).
+	 * 
+	 *  Server-issued: either the caller's id, because this account had already
+	 *  registered it, or one minted for this login. The client persists it and
+	 *  presents it on the next login — which is the only way an id becomes
+	 *  "registered". It is never an identity on its own.
+	 */
+	device_id: string,
 };
 
 /**  Staff member as seen by the front-end (no pin_hash exposed). */
@@ -9288,6 +10407,29 @@ export type StaffMemberDto_Serialize = {
 	assignment: AssignmentDto_Serialize,
 	/**  When the staff account was created, or None when unknown/unset. */
 	created_at?: string,
+};
+
+/**  Arguments for stamping an approved DJP e-Faktur NSFP onto a completed sale. */
+export type StampFakturPajakArgs = StampFakturPajakArgs_Serialize | StampFakturPajakArgs_Deserialize;
+
+/**  Arguments for stamping an approved DJP e-Faktur NSFP onto a completed sale. */
+export type StampFakturPajakArgs_Deserialize = {
+	/**  ID of the sale to stamp. */
+	saleId: string,
+	/**  13-digit NSFP issued by DJP (e.g. `"2600000000123"`). */
+	nsfp: string,
+	/**  2-digit transaction code (`"01"`..`"10"`, default `"01"`). */
+	kodeTransaksi?: string | null,
+};
+
+/**  Arguments for stamping an approved DJP e-Faktur NSFP onto a completed sale. */
+export type StampFakturPajakArgs_Serialize = {
+	/**  ID of the sale to stamp. */
+	saleId: string,
+	/**  13-digit NSFP issued by DJP (e.g. `"2600000000123"`). */
+	nsfp: string,
+	/**  2-digit transaction code (`"01"`..`"10"`, default `"01"`). */
+	kodeTransaksi: string | null,
 };
 
 /**  Startsaleargs. */
@@ -9849,6 +10991,139 @@ export type TableTurnoverRow = {
 	date: string,
 	/**  Completed sales linked to a KDS order carrying a table number. */
 	table_orders: number,
+};
+
+/**
+ *  DTO for tax-rate reference counts sent to the front-end.
+ * 
+ *  # Wire
+ * 
+ *  Deliberately **snake_case, with no `rename_all`**. The renderer reads
+ *  `sale_lines` — declared at `ui/src/api/tax.ts:114` and consumed by the
+ *  tax configuration screen's delete guard, whose Confirm button is
+ *  `disabled={(pendingDeleteCounts?.sale_lines ?? 0) > 0}`. This type used to
+ *  carry `rename_all = "camelCase"`, which emitted `saleLines` instead, so the
+ *  guard read `undefined`, `undefined > 0` is `false`, and the dialog offered a
+ *  rate that historical sale lines reference with no warning and a live Confirm
+ *  button. The backend refused the delete anyway
+ *  (`crates/kasirmu-core/src/db/tax/rates.rs:359`), which is why the bug cost the
+ *  operator the warning rather than the data — and why nothing surfaced it:
+ *  two of these three fields are single words, so they are spelled the same in
+ *  either convention, and only the key that gated the button moved.
+ * 
+ *  Pinned by `tax_rate_dependency_counts_wire_is_the_key_the_delete_guard_reads`
+ *  against the renderer's declaration, not against this file.
+ */
+export type TaxRateDependencyCountsDto = {
+	/**  Number of product assignments referencing this rate. */
+	products: number,
+	/**  Number of category assignments referencing this rate. */
+	categories: number,
+	/**  Number of historical sale lines referencing this rate. */
+	sale_lines: number,
+};
+
+/**  DTO for a tax rate sent to the front-end. */
+export type TaxRateDto = TaxRateDto_Serialize | TaxRateDto_Deserialize;
+
+/**  DTO for a tax rate sent to the front-end. */
+export type TaxRateDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Rate Bps. */
+	rate_bps: number,
+	/**  Whether this is default. */
+	is_default: boolean,
+	/**  Whether this is inclusive. */
+	is_inclusive: boolean,
+	/**  Display Rate. */
+	display_rate: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+	/**
+	 *  The rate's authoring scope, joined from `list_tax_rate_scopes`
+	 *  (Option B side-channel: the core `TaxRate` struct stays 7 fields and
+	 *  the sync snapshot wire is untouched). `None` only when the active
+	 *  row has no scope entry, which a migrated database does not produce.
+	 */
+	scope?: TaxRateScopeDto_Deserialize | null,
+	/**  The rate's validity window, joined the same way. */
+	window?: TaxRateWindowDto_Deserialize | null,
+};
+
+/**  DTO for a tax rate sent to the front-end. */
+export type TaxRateDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Rate Bps. */
+	rate_bps: number,
+	/**  Whether this is default. */
+	is_default: boolean,
+	/**  Whether this is inclusive. */
+	is_inclusive: boolean,
+	/**  Display Rate. */
+	display_rate: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+	/**
+	 *  The rate's authoring scope, joined from `list_tax_rate_scopes`
+	 *  (Option B side-channel: the core `TaxRate` struct stays 7 fields and
+	 *  the sync snapshot wire is untouched). `None` only when the active
+	 *  row has no scope entry, which a migrated database does not produce.
+	 */
+	scope: TaxRateScopeDto_Serialize | null,
+	/**  The rate's validity window, joined the same way. */
+	window: TaxRateWindowDto_Serialize | null,
+};
+
+/**  The authoring scope of a tax-rate row, in wire form. */
+export type TaxRateScopeDto = TaxRateScopeDto_Serialize | TaxRateScopeDto_Deserialize;
+
+/**  The authoring scope of a tax-rate row, in wire form. */
+export type TaxRateScopeDto_Deserialize = {
+	/**  `global` | `legal_entity` | `location`. */
+	scope: string,
+	/**  The owning legal entity, for entity-scoped rows. */
+	legalEntityId?: string | null,
+	/**  The owning location, for location-scoped rows. */
+	locationId?: string | null,
+};
+
+/**  The authoring scope of a tax-rate row, in wire form. */
+export type TaxRateScopeDto_Serialize = {
+	/**  `global` | `legal_entity` | `location`. */
+	scope: string,
+	/**  The owning legal entity, for entity-scoped rows. */
+	legalEntityId: string | null,
+	/**  The owning location, for location-scoped rows. */
+	locationId: string | null,
+};
+
+/**  The validity window of a tax-rate row, in wire form. */
+export type TaxRateWindowDto = TaxRateWindowDto_Serialize | TaxRateWindowDto_Deserialize;
+
+/**  The validity window of a tax-rate row, in wire form. */
+export type TaxRateWindowDto_Deserialize = {
+	/**  Inclusive first business date, `YYYY-MM-DD`. `None` = no lower bound. */
+	effectiveFrom?: string | null,
+	/**  EXCLUSIVE last business date, `YYYY-MM-DD`. `None` = never expires. */
+	effectiveTo?: string | null,
+};
+
+/**  The validity window of a tax-rate row, in wire form. */
+export type TaxRateWindowDto_Serialize = {
+	/**  Inclusive first business date, `YYYY-MM-DD`. `None` = no lower bound. */
+	effectiveFrom: string | null,
+	/**  EXCLUSIVE last business date, `YYYY-MM-DD`. `None` = never expires. */
+	effectiveTo: string | null,
 };
 
 /**  Status of a card-payment terminal, as reported by the device itself. */
@@ -10631,6 +11906,61 @@ export type UpdateSupplierArgs_Serialize = {
 	notes: string | null,
 	/**  Current status. */
 	status: string | null,
+};
+
+/**  Updatetaxrateargs. */
+export type UpdateTaxRateArgs = UpdateTaxRateArgs_Serialize | UpdateTaxRateArgs_Deserialize;
+
+/**  Updatetaxrateargs. */
+export type UpdateTaxRateArgs_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Rate Bps. */
+	rateBps: number,
+	/**  Whether this is default. */
+	isDefault: boolean,
+	/**  Whether this is inclusive. */
+	isInclusive: boolean,
+	/**
+	 *  New scope for the rate (mutually exclusive with `location_id`).
+	 *  F1 SURFACING DEBT: moving a rate between tiers silently empties the
+	 *  vacated tier's default — the configuration UI must warn.
+	 */
+	legalEntityId?: string | null,
+	/**  New location scope (mutually exclusive with `legal_entity_id`). */
+	locationId?: string | null,
+	/**  New inclusive first business date, `YYYY-MM-DD`. */
+	effectiveFrom?: string | null,
+	/**  New exclusive last business date, `YYYY-MM-DD`. */
+	effectiveTo?: string | null,
+};
+
+/**  Updatetaxrateargs. */
+export type UpdateTaxRateArgs_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Rate Bps. */
+	rateBps: number,
+	/**  Whether this is default. */
+	isDefault: boolean,
+	/**  Whether this is inclusive. */
+	isInclusive: boolean,
+	/**
+	 *  New scope for the rate (mutually exclusive with `location_id`).
+	 *  F1 SURFACING DEBT: moving a rate between tiers silently empties the
+	 *  vacated tier's default — the configuration UI must warn.
+	 */
+	legalEntityId: string | null,
+	/**  New location scope (mutually exclusive with `legal_entity_id`). */
+	locationId: string | null,
+	/**  New inclusive first business date, `YYYY-MM-DD`. */
+	effectiveFrom: string | null,
+	/**  New exclusive last business date, `YYYY-MM-DD`. */
+	effectiveTo: string | null,
 };
 
 /**  Arguments for upserting one statutory number series. */

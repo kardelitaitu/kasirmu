@@ -119,9 +119,10 @@ describe('sales.ts API contract', () => {
   });
 
   it('listSalesScoped calls correct command', async () => {
-    mockInvoke.mockResolvedValue({ sales: [], total: 0 });
+    mockInvoke.mockResolvedValue({ sales: [], salesHistoryCapped: false });
     await listSalesScoped('tok');
-    expect(mockInvoke).toHaveBeenCalledWith('list_sales_scoped', { sessionToken: 'tok' });
+    // Generated command always carries the Option args (null = absent).
+    expect(mockInvoke).toHaveBeenCalledWith('list_sales_scoped', { sessionToken: 'tok', limit: null, offset: null });
   });
 
   it('getSale calls correct command', async () => {

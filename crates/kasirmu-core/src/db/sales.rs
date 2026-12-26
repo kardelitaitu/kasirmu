@@ -73,7 +73,7 @@ pub struct CartTaxResult {
 // ── Export types ─────────────────────────────────────────────────────
 
 /// Row returned by [`Store::export_daily_summary`].
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct DailySummaryRow {
     /// Sale unique identifier.
     pub sale_id: String,
@@ -116,7 +116,7 @@ pub struct ProductMarginRow {
 }
 
 /// Row returned by [`Store::export_sales_by_hour`].
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct SalesByHourRow {
     /// Hour of day (0–23).
     pub hour: i64,

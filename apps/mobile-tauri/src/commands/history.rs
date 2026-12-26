@@ -21,7 +21,7 @@ use crate::state::AppState;
 
 // ── Sale list / detail ───────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Salelistitem.
 pub struct SaleListItem {
@@ -42,7 +42,7 @@ pub struct SaleListItem {
 }
 
 /// Response for the sale-list commands (C1.2).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// The sales plus whether the tier's history window was applied.
 pub struct SaleListResponse {
@@ -105,6 +105,7 @@ pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown};
 /// does not cover.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn list_sales_scoped(
     session_token: String,
     limit: Option<u64>,
@@ -157,6 +158,7 @@ pub async fn list_sales_scoped(
 
 /// Session-scoped variant of `get_sale`.
 #[command]
+#[specta::specta]
 pub async fn get_sale_scoped(
     session_token: String,
     id: String,
@@ -171,6 +173,7 @@ pub async fn get_sale_scoped(
 /// Session-scoped variant of `export_daily_summary`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn export_daily_summary_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -191,6 +194,7 @@ pub async fn export_daily_summary_scoped(
 /// Session-scoped variant of `export_sales_by_hour`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn export_sales_by_hour_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -211,6 +215,7 @@ pub async fn export_sales_by_hour_scoped(
 /// Session-scoped variant of `export_eod_report`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn export_eod_report_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -235,6 +240,7 @@ pub async fn export_eod_report_scoped(
 /// guard is dropped explicitly on the scoped paths.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn stamp_faktur_pajak_scoped(
     session_token: String,
     args: StampFakturPajakArgs,
@@ -258,6 +264,7 @@ pub async fn stamp_faktur_pajak_scoped(
 /// Same `allow` as the sibling scoped bodies — see `stamp_faktur_pajak_scoped`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn create_faktur_pengganti_scoped(
     session_token: String,
     sale_id: String,

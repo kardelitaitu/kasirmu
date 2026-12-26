@@ -28,6 +28,7 @@ pub use kasirmu_bridge::branding::{ALLOWED_LOGO_EXTENSIONS, BrandSettingsDto};
 
 /// Load all brand settings resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_brand_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -45,6 +46,7 @@ pub async fn get_brand_settings_scoped(
 /// non-sensitive and location-wide, so the primary location is the correct
 /// source when no session scope exists yet.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_brand_settings(state: State<'_, AppState>) -> Result<BrandSettingsDto, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::branding::get_brand_settings(&ctx)
@@ -57,6 +59,7 @@ pub async fn get_brand_settings(state: State<'_, AppState>) -> Result<BrandSetti
 /// Open a native file picker filtered to image files and return the
 /// chosen path, or `None` if the user cancelled.
 #[tauri::command]
+#[specta::specta]
 pub async fn pick_logo_file(app_handle: tauri::AppHandle) -> Result<Option<String>, AppError> {
     use tokio::sync::oneshot;
 
@@ -88,6 +91,7 @@ pub async fn pick_logo_file(app_handle: tauri::AppHandle) -> Result<Option<Strin
 
 /// Set the primary brand colour resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_brand_primary_colour_scoped(
     colour: String,
     session_token: String,
@@ -101,6 +105,7 @@ pub async fn set_brand_primary_colour_scoped(
 
 /// Set the brand store display name resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_brand_store_name_scoped(
     name: String,
     session_token: String,
@@ -114,6 +119,7 @@ pub async fn set_brand_store_name_scoped(
 
 /// Set the brand logo path (scoped — two-phase db access).
 #[tauri::command]
+#[specta::specta]
 pub async fn set_brand_logo_path_scoped(
     path: String,
     session_token: String,
@@ -131,6 +137,7 @@ pub async fn set_brand_logo_path_scoped(
 
 /// Session-scoped variant of [`pick_logo_file`].
 #[tauri::command]
+#[specta::specta]
 pub async fn pick_logo_file_scoped(
     session_token: String,
     app_handle: tauri::AppHandle,

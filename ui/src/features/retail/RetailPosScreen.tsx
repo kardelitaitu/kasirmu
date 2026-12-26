@@ -237,7 +237,36 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     try {
       const sale = await lookupSaleByReceiptBarcodeScoped(sessionToken, barcode);
       if (sale) {
-        setQuickReturnSale(sale);
+        // The barcode door returns the foundation `Sale` (snake_case),
+        // not `SaleDetail` — the hand type claimed the detail shape, so
+        // the refund modal read `createdAt`/`refundedQtyByLine` off a
+        // payload that carries `created_at` and no refunded-qty map.
+        // Map the wire fields the modal consumes; the detail-only
+        // fields the Sale does not carry stay null/empty (the modal's
+        // per-line cap then falls back to the sold quantity, as it
+        // did when the map was silently undefined).
+        setQuickReturnSale({
+          id: sale.id,
+          total: sale.total,
+          subtotal: sale.subtotal,
+          taxTotal: sale.tax_total,
+          lineCount: sale.line_count,
+          status: sale.status,
+          paymentMethod: sale.payment_method,
+          tenderedMinor: sale.tendered_minor,
+          userId: sale.user_id,
+          createdAt: sale.created_at,
+          lines: sale.lines,
+          displayCode: null,
+          taxEstimateNote: null,
+          fakturPajak: null,
+          statutoryNumber: null,
+          discountPercent: sale.discount_percent,
+          discountLabel: sale.discount_label,
+          tipMinor: sale.tip_minor,
+          serviceChargeMinor: sale.service_charge_minor,
+          refundedQtyByLine: {},
+        });
         setShowQuickReturn(false);
         setShowQuickReturnRefund(true);
         setQuickReturnBarcode('');

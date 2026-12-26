@@ -2104,7 +2104,6 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                   <thead>
                     <tr>
                       <Localized id="sales-history-line-sku"><th><span>SKU</span></th></Localized>
-                      <Localized id="sales-history-line-name"><th><span>Name</span></th></Localized>
                       <Localized id="sales-history-line-qty"><th><span>Qty</span></th></Localized>
                       <Localized id="sales-history-line-unit-price"><th><span>Unit Price</span></th></Localized>
                       <Localized id="sales-history-line-total"><th><span>Total</span></th></Localized>
@@ -2115,17 +2114,16 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                           <Localized id="sales-history-line-margin-pct"><th><span>Margin %</span></th></Localized>
                         </>
                       )}
-                      {detail.lines.some((l) => l.tax_amount) && (
+                      {detail.lines.some((l) => l.tax_amount.minor_units > 0) && (
                         <Localized id="sales-history-line-tax"><th><span>Tax</span></th></Localized>
                       )}
                     </tr>
                   </thead>
                   <tbody>{detail.lines.map((line) => (
                       <tr key={line.id}>
-                        <td className="sales-history-cell-mono">{line.sku}</td>
-                        <td>
+                        <td className="sales-history-cell-mono">
                           <div className="sales-history-line-name">
-                            {line.name || line.sku}
+                            {line.sku}
                             {line.course && (
                               <span className="sales-history-line-course">{line.course}</span>
                             )}
@@ -2151,7 +2149,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                         </td>
                         <td>{line.qty}</td>
                         <td>{line.unit_price ? formatMoney(line.unit_price) : '\u2014'}</td>
-                        <td>{formatMoney({ minor_units: line.total_minor ?? (line as { line_total?: { minor_units: number } }).line_total?.minor_units ?? ((line.unit_price?.minor_units ?? 0) * (line.qty || 1)), currency: line.unit_price?.currency ?? detail.total?.currency ?? 'IDR' })}</td>
+                        <td>{formatMoney({ minor_units: line.line_total?.minor_units ?? ((line.unit_price?.minor_units ?? 0) * (line.qty || 1)), currency: line.unit_price?.currency ?? detail.total?.currency ?? 'IDR' })}</td>
                         {lineMargins.length > 0 && (
                           (() => {
                             const m = lineMargins.find((lm) => lm.sale_line_id === line.id);
@@ -2181,8 +2179,8 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                         {/* The Tax header only exists when some line carries tax
                             (see thead above); an unconditional cell painted a
                             headerless em-dash column into every untaxed sale. */}
-                        {detail.lines.some((l) => l.tax_amount) && (
-                          <td>{line.tax_amount ? formatMoney(line.tax_amount) : '\u2014'}</td>
+                        {detail.lines.some((l) => l.tax_amount.minor_units > 0) && (
+                          <td>{formatMoney(line.tax_amount)}</td>
                         )}
                       </tr>
                     ))}
@@ -2244,7 +2242,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                     {refunds.map((rf) => (
                       <div key={rf.id} className="sales-history-refund-item">
                         <div className="sales-history-refund-meta">
-                          <span>{formatStoreTimestamp(rf.createdAt, storeTz, numLocale)}</span>
+                          <span>{formatStoreTimestamp(rf.created_at, storeTz, numLocale)}</span>
                           <span className="sales-history-refund-total">{formatMoney(rf.total)}</span>
                         </div>
                         <div className="sales-history-refund-reason">{rf.reason}</div>
@@ -2261,7 +2259,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                               <tr key={rfl.id}>
                                 <td>{rfl.sku}</td>
                                 <td>{rfl.qty}</td>
-                                <td>{formatMoney(rfl.lineTotal)}</td>
+                                <td>{formatMoney(rfl.line_total)}</td>
                               </tr>
                             ))}
 </tbody>

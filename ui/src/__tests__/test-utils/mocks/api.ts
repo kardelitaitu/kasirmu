@@ -438,7 +438,7 @@ export interface GiftCardsApiOverrides {
 }
 
 const defaultGiftCard = {
-  id: 'gc-1', card_number: '1234-5678-9012-3456', pin: '0000',
+  id: 'gc-1', card_number: '1234-5678-9012-3456',
   initial_balance_minor: 100000, current_balance_minor: 75000,
   currency: 'IDR', status: 'active', issued_to: 'Test Customer',
   issue_date: new Date().toISOString(), expiry_date: null,

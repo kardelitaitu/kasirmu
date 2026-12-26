@@ -32,6 +32,7 @@ pub use kasirmu_bridge::gift_cards::BalanceResult;
 
 /// Issue a new gift card (scoped — requires valid session).
 #[tauri::command]
+#[specta::specta]
 pub async fn issue_gift_card_scoped(
     input: IssueGiftCardInput,
     session_token: String,
@@ -45,6 +46,7 @@ pub async fn issue_gift_card_scoped(
 
 /// Get a gift card by its card number or internal ID (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_gift_card_scoped(
     card_number_or_id: String,
     session_token: String,
@@ -58,6 +60,7 @@ pub async fn get_gift_card_scoped(
 
 /// List all gift cards with optional filtering by status (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_gift_cards_scoped(
     filter: GiftCardFilter,
     session_token: String,
@@ -71,6 +74,7 @@ pub async fn list_gift_cards_scoped(
 
 /// Get the current balance of a gift card (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_gift_card_balance_scoped(
     card_number_or_id: String,
     session_token: String,
@@ -88,6 +92,7 @@ pub async fn get_gift_card_balance_scoped(
 
 /// Redeem (spend) a gift card balance against a sale (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn redeem_gift_card_scoped(
     card_number_or_id: String,
     amount_minor: i64,
@@ -111,6 +116,7 @@ pub async fn redeem_gift_card_scoped(
 
 /// Add value (top up) to an existing gift card (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn top_up_gift_card_scoped(
     card_number_or_id: String,
     amount_minor: i64,
@@ -132,6 +138,7 @@ pub async fn top_up_gift_card_scoped(
 
 /// Freeze a gift card (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn freeze_gift_card_scoped(
     card_number_or_id: String,
     session_token: String,
@@ -145,6 +152,7 @@ pub async fn freeze_gift_card_scoped(
 
 /// Unfreeze a previously frozen gift card (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn unfreeze_gift_card_scoped(
     card_number_or_id: String,
     session_token: String,

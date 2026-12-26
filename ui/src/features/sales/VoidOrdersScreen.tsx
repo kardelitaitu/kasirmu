@@ -731,9 +731,6 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
                     <Localized id="void-orders-line-sku">
                       <th>SKU</th>
                     </Localized>
-                    <Localized id="void-orders-line-name">
-                      <th>Name</th>
-                    </Localized>
                     <Localized id="void-orders-line-qty">
                       <th>Qty</th>
                     </Localized>
@@ -748,12 +745,11 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
                 <tbody>{detail.lines.map((line, i) => (
                     <tr key={i}>
                       <td className="void-orders-cell-mono">{line.sku}</td>
-                      <td>{line.name}</td>
                       <td>{line.qty}</td>
                       <td>{formatMoney(line.unit_price)}</td>
                       <td className="void-orders-cell-total">
                         {formatMoney({
-                          minor_units: line.total_minor,
+                          minor_units: line.line_total.minor_units,
                           currency: line.unit_price.currency,
                         })}
                       </td>

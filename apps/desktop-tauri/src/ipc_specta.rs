@@ -7,7 +7,8 @@
 //! stock-transfers / purchasing / auth / staff / void / browser / scale /
 //! avatars / regional / bundles / features /
 //! products-images / receipt-format / kds-routing / subscription / setup /
-//! product-variants). Every other command keeps
+//! product-variants / gift-cards / tax / history / branding / refunds).
+//! Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
 //! Foundation slice (2026-12-25): also collects the KDS domain events
@@ -327,6 +328,39 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "delete_product_variant_scoped",
     "create_product_variant_scoped",
     "update_product_variant_scoped",
+    "issue_gift_card_scoped",
+    "get_gift_card_scoped",
+    "list_gift_cards_scoped",
+    "get_gift_card_balance_scoped",
+    "redeem_gift_card_scoped",
+    "top_up_gift_card_scoped",
+    "freeze_gift_card_scoped",
+    "unfreeze_gift_card_scoped",
+    "list_tax_rates_scoped",
+    "create_tax_rate_scoped",
+    "update_tax_rate_scoped",
+    "delete_tax_rate_scoped",
+    "get_tax_rate_dependency_counts_scoped",
+    "list_category_tax_rates_scoped",
+    "set_category_tax_rates_scoped",
+    "list_tax_rate_rounding_modes_scoped",
+    "list_sales_scoped",
+    "get_sale_scoped",
+    "export_daily_summary_scoped",
+    "export_sales_by_hour_scoped",
+    "export_eod_report_scoped",
+    "stamp_faktur_pajak_scoped",
+    "create_faktur_pengganti_scoped",
+    "get_brand_settings_scoped",
+    "get_brand_settings",
+    "pick_logo_file",
+    "set_brand_primary_colour_scoped",
+    "set_brand_store_name_scoped",
+    "set_brand_logo_path_scoped",
+    "pick_logo_file_scoped",
+    "process_refund_scoped",
+    "lookup_sale_by_receipt_barcode_scoped",
+    "list_refunds_scoped",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -661,6 +695,39 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::product_variants::delete_product_variant_scoped,
             commands::product_variants::create_product_variant_scoped,
             commands::product_variants::update_product_variant_scoped,
+            commands::gift_cards::issue_gift_card_scoped,
+            commands::gift_cards::get_gift_card_scoped,
+            commands::gift_cards::list_gift_cards_scoped,
+            commands::gift_cards::get_gift_card_balance_scoped,
+            commands::gift_cards::redeem_gift_card_scoped,
+            commands::gift_cards::top_up_gift_card_scoped,
+            commands::gift_cards::freeze_gift_card_scoped,
+            commands::gift_cards::unfreeze_gift_card_scoped,
+            commands::tax::list_tax_rates_scoped,
+            commands::tax::create_tax_rate_scoped,
+            commands::tax::update_tax_rate_scoped,
+            commands::tax::delete_tax_rate_scoped,
+            commands::tax::get_tax_rate_dependency_counts_scoped,
+            commands::tax::list_category_tax_rates_scoped,
+            commands::tax::set_category_tax_rates_scoped,
+            commands::tax::list_tax_rate_rounding_modes_scoped,
+            commands::history::list_sales_scoped,
+            commands::history::get_sale_scoped,
+            commands::history::export_daily_summary_scoped,
+            commands::history::export_sales_by_hour_scoped,
+            commands::history::export_eod_report_scoped,
+            commands::history::stamp_faktur_pajak_scoped,
+            commands::history::create_faktur_pengganti_scoped,
+            commands::branding::get_brand_settings_scoped,
+            commands::branding::get_brand_settings,
+            commands::branding::pick_logo_file,
+            commands::branding::set_brand_primary_colour_scoped,
+            commands::branding::set_brand_store_name_scoped,
+            commands::branding::set_brand_logo_path_scoped,
+            commands::branding::pick_logo_file_scoped,
+            commands::refunds::process_refund_scoped,
+            commands::refunds::lookup_sale_by_receipt_barcode_scoped,
+            commands::refunds::list_refunds_scoped,
         ])
         // apply_topology_diff is deliberately NOT collected: it takes
         // twelve parameters (eleven wire args + State) and specta
@@ -672,6 +739,10 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<kasirmu_bridge::workspaces::CreateInstanceRequest>()
         .typ::<kasirmu_bridge::topology::model::UpdateInstanceRequest>()
         .typ::<kasirmu_bridge::topology::commands::TopologyApplyResult>()
+        // ProcessRefundArgs is reachable from no registered command
+        // (only the scoped twin is); typ-export it so ui/src/api/sales.ts
+        // keeps the generated shape under its existing name.
+        .typ::<kasirmu_bridge::refunds::ProcessRefundArgs>()
         .events(tauri_specta::collect_events![
             KdsOrdersChangedEvent,
             KdsCourseFiredEvent,
@@ -702,6 +773,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // fiscal + promotions + locations + stock-transfers + purchasing + auth + staff\n\
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
+         // gift-cards + tax + history + branding + refunds\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

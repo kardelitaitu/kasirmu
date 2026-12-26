@@ -24,7 +24,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// All brand settings in one shot.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 pub struct BrandSettingsDto {
     /// Primary brand colour as a hex string (e.g. `"#147EFB"`).
     pub primary_colour: String,

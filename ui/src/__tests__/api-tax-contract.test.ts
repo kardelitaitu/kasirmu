@@ -105,7 +105,7 @@ describe('tax.ts API contract', () => {
   });
 
   it('setCategoryTaxRatesScoped calls correct command', async () => {
-    const args = { categoryId: 'c1', taxRateIds: ['t1'] };
+    const args = { category_id: 'c1', tax_rate_ids: ['t1'] };
     mockInvoke.mockResolvedValue(undefined);
     await setCategoryTaxRatesScoped(TOKEN, args);
     expect(mockInvoke).toHaveBeenCalledWith('set_category_tax_rates_scoped', {

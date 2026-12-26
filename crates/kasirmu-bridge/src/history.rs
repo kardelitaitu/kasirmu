@@ -20,7 +20,7 @@ use crate::error::BridgeError;
 
 // ── Sale list / detail ───────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Salelistitem.
 pub struct SaleListItem {
@@ -50,7 +50,7 @@ pub struct SaleListItem {
 }
 
 /// Response for the sale-list commands (C1.2).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// The sales plus whether the tier's history window was applied.
 pub struct SaleListResponse {
@@ -144,7 +144,7 @@ fn map_sale_to_item(
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Saledetail.
 pub struct SaleDetail {
@@ -301,7 +301,7 @@ fn map_sale_to_detail(
 // ── e-Faktur Compliance (DJP Coretax / PER-11/PJ/2025) ────────────────
 
 /// Arguments for stamping an approved DJP e-Faktur NSFP onto a completed sale.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StampFakturPajakArgs {
     /// ID of the sale to stamp.
@@ -395,7 +395,7 @@ pub async fn export_sales_by_hour_scoped(
 
 // ── EOD (End-of-Day) Report ──────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Eodreport.
 pub struct EodReport {
     /// Total Sales.
@@ -444,7 +444,7 @@ pub struct EodReport {
     pub mixed_currency: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 /// One currency's slice of an end-of-day report.
 pub struct EodCurrencyTotal {
     /// ISO-4217 currency code.
@@ -465,7 +465,7 @@ pub struct EodCurrencyTotal {
     pub void_total_minor: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Paymentbreakdown.
 pub struct PaymentBreakdown {
     /// Method.

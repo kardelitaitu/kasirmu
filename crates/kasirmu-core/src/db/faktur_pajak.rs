@@ -46,7 +46,7 @@ pub const VALID_KODE_TRANSAKSI: &[&str] = &[
 pub const MAX_PENGGANTI_STATUS: u32 = 99;
 
 /// DJP e-Faktur Pajak compliance metadata for a sale.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FakturPajakInfo {
     /// 13-digit NSFP issued by DJP (e.g. `"2600000000123"`).

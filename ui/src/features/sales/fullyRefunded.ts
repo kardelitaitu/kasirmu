@@ -17,7 +17,8 @@ export interface RefundableLine {
 }
 
 export interface RefundLineLike {
-  saleLineId: string;
+  /** The foundation RefundLine wire key (snake_case). */
+  sale_line_id: string;
   qty: number;
 }
 
@@ -30,7 +31,7 @@ export function isFullyRefunded(lines: RefundableLine[], refunds: RefundLike[]):
   const returned = new Map<string, number>();
   for (const refund of refunds) {
     for (const line of refund.lines) {
-      returned.set(line.saleLineId, (returned.get(line.saleLineId) ?? 0) + line.qty);
+      returned.set(line.sale_line_id, (returned.get(line.sale_line_id) ?? 0) + line.qty);
     }
   }
   return lines.every((line) => (returned.get(line.id) ?? 0) >= (line.qty ?? 0));
