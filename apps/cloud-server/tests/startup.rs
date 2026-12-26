@@ -117,3 +117,166 @@ fn boot_without_production_or_admin_key_exits_naming_the_waiver() {
         "expected the error to name the only waiver, got: {stderr}"
     );
 }
+
+/// Redirect-only mode without its URL must refuse before binding: the
+/// migration window server has nothing else to serve.
+#[test]
+fn redirect_only_without_url_exits_with_clear_error() {
+    let (success, stderr) = run(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_REDIRECT_ONLY", "1"),
+    ]);
+    assert!(!success, "redirect-only without URL must exit non-zero");
+    assert!(
+        stderr.contains("OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL"),
+        "expected redirect URL error, got: {stderr}"
+    );
+}
+
+/// A typo'd sync version floor refuses boot rather than silently
+/// permitting (or blocking) every client.
+#[test]
+fn invalid_sync_min_app_version_exits_with_clear_error() {
+    let (success, stderr) = run(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SYNC_MIN_APP_VERSION", "not-a-version"),
+    ]);
+    assert!(!success, "invalid version floor must exit non-zero");
+    assert!(
+        stderr.contains("OZ_SYNC_MIN_APP_VERSION must be a dotted numeric version"),
+        "expected version floor error, got: {stderr}"
+    );
+}
+
+/// An empty admin key (docker compose absent-variable shape) is unset,
+/// not a credential: boot refuses exactly as if it were missing.
+#[test]
+fn empty_admin_key_is_treated_as_unset_and_refused() {
+    let (success, stderr) = run(&[("OZ_ADMIN_KEY", "")]);
+    assert!(!success, "empty admin key must not boot");
+    assert!(
+        stderr.contains("OZ_ALLOW_OPEN_MINT"),
+        "expected waiver naming, got: {stderr}"
+    );
+}
+
+/// Waiver spellings that mean "no" must not waive: `0`/`false`/garbage
+/// keep the mandatory admin-key gate closed.
+#[test]
+fn non_affirmative_waiver_values_do_not_waive_admin_key() {
+    for value in ["0", "false", "yes", ""] {
+        let (success, stderr) = run(&[("OZ_ALLOW_OPEN_MINT", value)]);
+        assert!(
+            !success,
+            "OZ_ALLOW_OPEN_MINT={value:?} must not waive the admin key; stderr: {stderr}"
+        );
+    }
+}
+
+/// `--validate-config` with a bad port exits 1 naming the key, without
+/// starting the server.
+#[test]
+fn validate_config_flag_rejects_bad_port() {
+    let mut cmd = Command::new(bin_path());
+    for var in CLEARED {
+        cmd.env_remove(var);
+    }
+    let output = cmd
+        .env("OZ_ADMIN_KEY", "test-admin-key")
+        .env("OZ_API_PORT", "0")
+        .arg("--validate-config")
+        .output()
+        .expect("spawn");
+    assert!(!output.status.success(), "bad port must fail validation");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("OZ_API_PORT"),
+        "expected port error, got: {stderr}"
+    );
+}
+
+/// `--validate-config` with a clean environment exits 0.
+#[test]
+fn validate_config_flag_accepts_clean_env() {
+    let mut cmd = Command::new(bin_path());
+    for var in CLEARED {
+        cmd.env_remove(var);
+    }
+    let output = cmd
+        .env("OZ_ADMIN_KEY", "test-admin-key")
+        .env("OZ_API_PORT", "3099")
+        .arg("--validate-config")
+        .output()
+        .expect("spawn");
+    assert!(
+        output.status.success(),
+        "clean env must validate; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// An unwritable SQLite path refuses boot with a database error instead
+/// of serving against a fallback.
+#[test]
+fn unwritable_db_path_exits_with_database_error() {
+    let (success, stderr) = run(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_DB_PATH", "/nonexistent-dir-xyz/kasir.db"),
+    ]);
+    assert!(!success, "unwritable DB path must exit non-zero");
+    assert!(
+        stderr.to_lowercase().contains("database"),
+        "expected database error, got: {stderr}"
+    );
+}
+
+/// Full boot door: with an admin key and a writable temp DB the binary
+/// binds, answers /health, and dies when killed — the SQLite serve path
+/// end to end, not just its refusals.
+#[test]
+fn boot_with_admin_key_serves_health() {
+    use std::io::{Read, Write};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("kasir.db");
+    // Reserve-then-release a free port for the child.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind probe")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let mut cmd = Command::new(bin_path());
+    for var in CLEARED {
+        cmd.env_remove(var);
+    }
+    let mut child = cmd
+        .env("OZ_ADMIN_KEY", "test-admin-key")
+        .env("OZ_DB_PATH", &db)
+        .env("OZ_API_PORT", port.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn server");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut body = String::new();
+    while std::time::Instant::now() < deadline {
+        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            let _ = stream
+                .write_all(b"GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+            if stream.read_to_string(&mut body).is_ok() && body.contains("200") {
+                break;
+            }
+            body.clear();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        body.contains("\"status\":\"ok\"") || body.contains("\"status\": \"ok\""),
+        "expected healthy /health body, got: {body}"
+    );
+    assert!(
+        body.contains("posture_ok"),
+        "health must report posture, got: {body}"
+    );
+}
