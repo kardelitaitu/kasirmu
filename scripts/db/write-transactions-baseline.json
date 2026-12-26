@@ -76,17 +76,17 @@
       "note": "Single UPDATE users SET tenant_id - the tenant stamp after the store write, same-row and idempotent. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "UPDATE users SET tenant_id = ?1 WHERE id = ?2"
     },
-    "crates/kasirmu-bridge/src/settings.rs:351:.execute": {
+    "crates/kasirmu-bridge/src/settings.rs:352:.execute": {
       "fn": "fn get_hardware_settings",
       "note": "Step-2 INSERT OR REPLACE INTO hardware_profiles, mutually exclusive with :379 because step 2 returns. The census reads the pair as multi because it counts statements, not paths - the round-68 shape blind direction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, s"
     },
-    "crates/kasirmu-bridge/src/settings.rs:389:.execute": {
+    "crates/kasirmu-bridge/src/settings.rs:390:.execute": {
       "fn": "fn get_hardware_settings",
       "note": "Step-3 fallback of the same insert, mutually exclusive with :344. The DB row is the canonical copy and the JSON file is best-effort with a tracing::warn. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, s"
     },
-    "crates/kasirmu-bridge/src/settings.rs:844:.execute": {
+    "crates/kasirmu-bridge/src/settings.rs:845:.execute": {
       "fn": "fn set_hardware_settings_scoped",
       "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, saved_at) VALUES"
