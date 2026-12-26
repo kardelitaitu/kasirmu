@@ -2023,3 +2023,51 @@ increment), `:147-150`/`:254-258` (module doc blocks are not statements — thes
 `:2396-2398`, `:2109-2112` (payment `onComplete`), and the RetailModals prop bag at `:2463-2493`,
 where five `onClose` props still have zero readers (round 33). `:1042-1045` is the localStorage
 tender-preset parse, observable only through the payment rail.
+
+## Round 36 — the third door into a quantity, and a fresh PaymentModal baseline
+
+### The cart increment
+
+`handleIncreaseQty` (`RetailPosScreen.tsx:977-1000`) carries its **own** stock cap,
+separate from the add path's and from the picker's, and it sums the OTHER rows of the same
+SKU because the cart can hold two of them. The add path and the picker had both been driven;
+the `+` button had not. Case: picker-commit `Aqua 600ml` to 3 (its fixture `stock_qty`), then
+`+` — the refusal toast names the product, and the line stays at 3 because the guard returns
+before the write.
+
+| Metric | Before | After |
+|---|---|---|
+| Statements | 1041/1203 (86.53%) | **1046/1203 (86.95%)** |
+| Functions | 212/268 | 213/268 |
+| Branches | 492/658 | **499/658** |
+
+Commit `c9c886929`. 40/40 in the quick-return suite, typecheck clean, eslint exit 0.
+
+### PaymentModal, measured properly
+
+The last fresh ranking was stale, so this round measured `ui/src/features/sales/PaymentModal.tsx`
+against every suite that actually mounts it — the twelve `PaymentModal*` files plus `PosScreen`
+and `PosScreenCoreFlow`:
+
+**591/691 = 85.53% statements, functions 116/141, branches 630/782**, 100 uncovered statements
+in 46 regions. Adding `PayLaterTender.test.tsx` changes nothing on the statement count but lifts
+branches to 639/782 and closes the pay-later viability block at `:1486-1488` — that suite mounts
+the PANEL, not the modal, so the modal's pay-later cluster is still dark.
+
+The clusters, largest first:
+
+| Statements | Lines | What it is |
+|---|---|---|
+| 11 | 423-439 | the pay-later receivables-summary effect (`getCustomerReceivablesSummaryScoped`, then and catch) |
+| 6 | 1260-1282 | `redeemLoyaltyPoints` after a completed sale, plus its money-leak warning toast |
+| 6 | 1832-1848 | `createReceivableScoped` after a completed pay-later sale, plus its warning |
+| 5 | 2149-2153 | `serialNumberArgsFromState` — the serial-number args rebuilt from props |
+| 4 | 986-988 / 1025-1028 / 1671-1673 | small guards on the tender and settlement paths |
+
+Reaching the pay-later cluster is a harness job, not a test job: no suite mounts PaymentModal
+with the Kasbon tender selected, and `@/api/receivables` has **no test-utils factory at all**
+(`getCustomerReceivablesSummaryScoped`, `createReceivableScoped` are unmocked everywhere outside
+`DebtRemindersCard.test.tsx`, which declares its own inline mock). The next PaymentModal round
+should start by adding that factory and closing its ledger, exactly as rounds 34 and 35 did for
+the hardware and sales surfaces — otherwise the first call throws and only the catch arm runs,
+which covers the failure branch and lies about the success one.
