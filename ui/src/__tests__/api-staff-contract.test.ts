@@ -22,6 +22,14 @@ import {
   updateStaffScoped,
   getStaffProfileScoped,
   listRolesScoped,
+  checkUsername,
+  hasUsers,
+  bootstrapOwner,
+  createSession,
+  switchOrganization,
+  refreshPickerTicket,
+  destroySession,
+  clearAvatarScoped,
   type AssignmentArgs,
 } from '@/api/staff';
 
@@ -284,6 +292,85 @@ describe('staff.ts scoped IPC contract (ADR #35 D6 profile fields)', () => {
     expect(profile).not.toHaveProperty('tax_id');
     expect(profile).not.toHaveProperty('monthly_take_home_minor');
     expect(profile).toHaveProperty('date_of_birth', '1990-05-14');
+  });
+
+  // ── Auth and session doors ───────────────────────────────────
+  //
+  // These five run before any staff screen exists (login, first-run setup,
+  // workspace switch), so no component test reaches them.
+
+  it('checkUsername → staff_check_username with the args payload', async () => {
+    // STAFF-06: the answer is always { proceed: true }; the wrapper must not
+    // add its own enumeration by branching on the name.
+    mockInvoke.mockResolvedValue({ proceed: true });
+    await expect(checkUsername({ username: 'alice' })).resolves.toEqual({ proceed: true });
+    expect(mockInvoke).toHaveBeenCalledWith('staff_check_username', { args: { username: 'alice' } });
+  });
+
+  it('hasUsers → has_users (no args) and reports the pre-auth flag', async () => {
+    mockInvoke.mockResolvedValue({ hasUsers: true });
+    await expect(hasUsers()).resolves.toEqual({ hasUsers: true });
+    expect(mockInvoke).toHaveBeenCalledWith('has_users', undefined);
+  });
+
+  it('bootstrapOwner → bootstrap_owner with the first-owner args', async () => {
+    const args = { username: 'owner', pin: '9876', display_name: 'Owner', org_name: 'Toko Budi' };
+    mockInvoke.mockResolvedValue({ session: { token: 'tok-1' }, user: { id: 'u-1' } });
+    await bootstrapOwner(args);
+    expect(mockInvoke).toHaveBeenCalledWith('bootstrap_owner', { args });
+  });
+
+  it('createSession → create_session with the seven session claims', async () => {
+    // Every field here is snake_case on the wire, and type_key / terminal_id are
+    // CLAIMS the backend re-validates against the instance row and the terminal
+    // binding — a camelCase payload would arrive as a missing-field error.
+    const args = {
+      user_id: 'u-1',
+      role_id: 'role-owner',
+      store_id: 'store-1',
+      instance_id: 'inst-1',
+      type_key: 'retail-pos',
+      terminal_id: 'term-1',
+      picker_ticket: 'ticket-1',
+    };
+    mockInvoke.mockResolvedValue({ session_token: 'sess-1', context: { user_id: 'u-1' } });
+    const result = await createSession(args);
+    expect(mockInvoke).toHaveBeenCalledWith('create_session', { args });
+    expect(result.session_token).toBe('sess-1');
+  });
+
+  it('switchOrganization → switch_organization with token, org and PIN', async () => {
+    // The PIN is positional here, not inside an args object: a wrong shape
+    // would send the PIN as the org id and re-derive authority for the wrong entity.
+    mockInvoke.mockResolvedValue({ session_token: 'sess-2', context: { user_id: 'u-1' } });
+    await switchOrganization({ sessionToken: 'sess-1', orgId: 'org-2', pin: '1234' });
+    expect(mockInvoke).toHaveBeenCalledWith('switch_organization', {
+      sessionToken: 'sess-1',
+      orgId: 'org-2',
+      pin: '1234',
+    });
+  });
+
+  it('refreshPickerTicket → refresh_picker_ticket with the session token', async () => {
+    mockInvoke.mockResolvedValue({ picker_ticket: 'ticket-2' });
+    const result = await refreshPickerTicket('sess-1');
+    expect(mockInvoke).toHaveBeenCalledWith('refresh_picker_ticket', { sessionToken: 'sess-1' });
+    expect(result.picker_ticket).toBe('ticket-2');
+  });
+
+  it('destroySession → destroy_session and normalises the null answer to void', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await expect(destroySession('sess-1')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenCalledWith('destroy_session', { sessionToken: 'sess-1' });
+  });
+
+  it('clearAvatarScoped → clear_avatar_scoped with token + userId and resolves to void', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await expect(clearAvatarScoped('sess-1', 'u-1')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenCalledWith('clear_avatar_scoped', {
+      sessionToken: 'sess-1',
+      userId: 'u-1',
+    });
   });
 
   it('listStaffScoped resolves a DTO carrying the assignment shape', async () => {
