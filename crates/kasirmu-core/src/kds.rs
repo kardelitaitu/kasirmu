@@ -53,7 +53,7 @@ impl KdsStatus {
 }
 
 /// A KDS order ticket displayed in the kitchen.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct KdsOrder {
     /// Primary key (UUID v7).
     pub id: String,
@@ -111,7 +111,7 @@ pub struct KdsOrder {
 }
 
 /// A modifier choice attached to a line item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct KdsModifier {
     /// Modifier group name (e.g., "Temperature", "Add-ons").
     pub name: String,
@@ -123,7 +123,7 @@ pub struct KdsModifier {
 }
 
 /// A single line item on a KDS order ticket.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct KdsLineItem {
     /// Primary key (UUIDv7).
     pub id: String,
@@ -177,7 +177,7 @@ pub struct CreateKdsOrderInput {
 }
 
 /// Input for creating a KDS line item.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct CreateKdsLineItemInput {
     /// Product SKU.
     pub sku: String,
@@ -195,7 +195,7 @@ pub struct CreateKdsLineItemInput {
 ///
 /// Used when FOH adds items to an order mid-preparation, or when
 /// kitchen staff need to correct the items shown on a ticket.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct UpdateKdsOrderItemsInput {
     /// KDS order ID to update.
     pub id: String,

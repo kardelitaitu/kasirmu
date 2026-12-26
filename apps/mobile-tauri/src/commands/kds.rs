@@ -58,6 +58,7 @@ fn emit_orders_changed(sink: Option<&dyn kasirmu_bridge::ctx::EventSink>) {
 /// calls the same `list_kds_orders_for_instance` in the same order. What stood
 /// here was a byte-identical second copy of that body.
 #[command]
+#[specta::specta]
 pub async fn list_kds_orders_scoped(
     session_token: String,
     status: Option<String>,
@@ -75,6 +76,7 @@ pub async fn list_kds_orders_scoped(
 /// ADR #49: as with `list_kds_orders_scoped`, a pure identity — same
 /// `KDS_VIEW` gate, same scope arguments, same `get_kds_queue_for_instance`.
 #[command]
+#[specta::specta]
 pub async fn get_kds_queue_scoped(
     session_token: String,
     kds_zone: Option<String>,
@@ -98,6 +100,7 @@ pub async fn get_kds_queue_scoped(
 /// this shell already installs (`commands/authz.rs`), with the same event
 /// name and a payload that serialises identically (`Value::Null` for `()`).
 #[command]
+#[specta::specta]
 pub async fn update_kds_status_scoped(
     session_token: String,
     id: String,
@@ -165,6 +168,7 @@ pub async fn update_kds_status_scoped(
 /// so the two agree only in the no-plan case. An owner decision on tablet
 /// topology targeting is required before this door moves.
 #[command]
+#[specta::specta]
 pub async fn create_kds_order_from_sale_scoped(
     session_token: String,
     sale_id: String,
@@ -195,6 +199,7 @@ pub async fn create_kds_order_from_sale_scoped(
 /// same `get_kds_order_for_instance`, so the no-existence-oracle behaviour
 /// is preserved rather than reimplemented.
 #[command]
+#[specta::specta]
 pub async fn get_kds_order_scoped(
     session_token: String,
     id: String,
@@ -208,6 +213,7 @@ pub async fn get_kds_order_scoped(
 
 /// Update the items on a KDS order in the store resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn update_kds_order_items_scoped(
     session_token: String,
     args: kasirmu_core::UpdateKdsOrderItemsInput,
@@ -221,6 +227,7 @@ pub async fn update_kds_order_items_scoped(
 
 /// Print a kitchen chit for a specific KDS order by ID (scoped - ADR #7).
 #[command]
+#[specta::specta]
 pub async fn print_kds_chit_scoped(
     session_token: String,
     order_id: String,
@@ -234,6 +241,7 @@ pub async fn print_kds_chit_scoped(
 
 /// Get all line items for a KDS order (scoped - ADR #7).
 #[command]
+#[specta::specta]
 pub async fn get_kds_order_lines_scoped(
     session_token: String,
     order_id: String,
@@ -247,6 +255,7 @@ pub async fn get_kds_order_lines_scoped(
 
 /// Update the status of a single KDS line item in the store resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn update_kds_line_item_status_scoped(
     session_token: String,
     item_id: String,

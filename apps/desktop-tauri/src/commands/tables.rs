@@ -23,6 +23,7 @@ use kasirmu_bridge::error::BridgeError;
 
 /// List tables for the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_tables_scoped(
     session_token: String,
     section: Option<String>,
@@ -36,6 +37,7 @@ pub async fn list_tables_scoped(
 
 /// Get a table from the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_table_scoped(
     session_token: String,
     id: String,
@@ -49,6 +51,7 @@ pub async fn get_table_scoped(
 
 /// List sections for the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_sections_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -76,6 +79,7 @@ async fn publish_table_sync(state: &AppState, table: &Table) {
 
 /// Create a table in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_table_scoped(
     session_token: String,
     table: Table,
@@ -91,6 +95,7 @@ pub async fn create_table_scoped(
 
 /// Update a table in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_table_scoped(
     session_token: String,
     table: Table,
@@ -106,6 +111,7 @@ pub async fn update_table_scoped(
 
 /// Delete a table in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_table_scoped(
     session_token: String,
     id: String,
@@ -119,6 +125,7 @@ pub async fn delete_table_scoped(
 
 /// Update a table's status in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_table_status_scoped(
     session_token: String,
     id: String,
@@ -136,6 +143,7 @@ pub async fn update_table_status_scoped(
 
 /// Assign an order to a table in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn assign_table_order_scoped(
     session_token: String,
     table_id: String,
@@ -157,6 +165,7 @@ pub async fn assign_table_order_scoped(
 
 /// Release a table in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn release_table_scoped(
     session_token: String,
     table_id: String,
@@ -213,6 +222,7 @@ async fn publish_table_lease_event(state: &AppState, event: &kasirmu_lan::TableS
 /// A lease already held by another terminal and still valid is a conflict and
 /// the claim is refused without publishing a competing lease.
 #[tauri::command]
+#[specta::specta]
 pub async fn claim_table_lease_scoped(
     session_token: String,
     tab_id: String,
@@ -268,6 +278,7 @@ pub async fn claim_table_lease_scoped(
 
 /// Release the cross-terminal edit lease for an open bill / tab. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn release_table_lease_scoped(
     session_token: String,
     tab_id: String,

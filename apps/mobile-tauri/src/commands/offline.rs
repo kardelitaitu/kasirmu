@@ -170,6 +170,7 @@ fn run_list_remote_failures(
 /// ledger row it pays.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn enqueue_offline_scoped(
     session_token: String,
     args: EnqueueOfflineArgs,
@@ -217,6 +218,7 @@ pub async fn enqueue_offline_scoped(
 /// extraction.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn list_pending_offline_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -239,6 +241,7 @@ pub async fn list_pending_offline_scoped(
 /// names a permission it is already `Gated`, which is what makes the delegation
 /// ledger-neutral — the only door in this module where both filters agree.
 #[command]
+#[specta::specta]
 pub async fn list_all_offline_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -260,6 +263,7 @@ pub async fn list_all_offline_scoped(
 /// ledger row instead of paying it (§1).
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn pending_offline_count_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -284,6 +288,7 @@ pub async fn pending_offline_count_scoped(
 /// neighbours here: it resolves the session through `resolve_scope` and
 /// reads the STORE database.
 #[command]
+#[specta::specta]
 pub async fn offline_queue_status_summary_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -342,6 +347,7 @@ pub async fn offline_queue_status_summary_scoped(
 /// `sync_run_scoped` uses and the bridge twin uses.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn retry_offline_sync_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -459,6 +465,7 @@ pub async fn retry_offline_sync_scoped(
 /// one side and the door becomes a whole-body move with nothing left to rewrite.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn delete_offline_item_scoped(
     session_token: String,
     id: String,
@@ -493,6 +500,7 @@ pub async fn delete_offline_item_scoped(
 /// (`crates/kasirmu-bridge/src/offline.rs:439`). §4 pins log text byte-identical.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn requeue_remote_failure_scoped(
     session_token: String,
     args: RequeueRemoteFailureArgs,
@@ -524,6 +532,7 @@ pub async fn requeue_remote_failure_scoped(
 /// debt-ledger row rather than erasing it (§1): the door's body already
 /// matches its bridge twin, so adding the gate is the narrowest repair.
 #[command]
+#[specta::specta]
 pub async fn list_remote_failures_scoped(
     session_token: String,
     state: State<'_, AppState>,

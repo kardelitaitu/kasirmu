@@ -8,6 +8,7 @@
 // void + browser + scale + avatars + regional + bundles + features
 // products-images + receipt-format + kds-routing + subscription + setup + product-variants
 // gift-cards + tax + history + branding + refunds
+// tables + inventory-counts + kds + offline + desktop-link
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -1507,6 +1508,166 @@ export const commands = {
 	 *  Requires `SALES_PROCESS` permission.
 	 */
 	listRefundsScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<Refund[]>("list_refunds_scoped", { sessionToken, saleId }),
+	/**  List tables for the store resolved from a session token. ADR #7. */
+	listTablesScoped: (sessionToken: string, section: string | null) => __TAURI_INVOKE<Table_Serialize[]>("list_tables_scoped", { sessionToken, section }),
+	/**  Get a table from the store resolved from a session token. ADR #7. */
+	getTableScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<Table_Serialize | null>("get_table_scoped", { sessionToken, id }),
+	/**  List sections for the store resolved from a session token. ADR #7. */
+	listSectionsScoped: (sessionToken: string) => __TAURI_INVOKE<string[]>("list_sections_scoped", { sessionToken }),
+	/**  Create a table in the store resolved from a session token. ADR #7. */
+	createTableScoped: (sessionToken: string, table: Table_Deserialize) => __TAURI_INVOKE<Table_Serialize>("create_table_scoped", { sessionToken, table }),
+	/**  Update a table in the store resolved from a session token. ADR #7. */
+	updateTableScoped: (sessionToken: string, table: Table_Deserialize) => __TAURI_INVOKE<Table_Serialize>("update_table_scoped", { sessionToken, table }),
+	/**  Delete a table in the store resolved from a session token. ADR #7. */
+	deleteTableScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_table_scoped", { sessionToken, id }),
+	/**  Update a table's status in the store resolved from a session token. ADR #7. */
+	updateTableStatusScoped: (sessionToken: string, id: string, status: string) => __TAURI_INVOKE<Table_Serialize>("update_table_status_scoped", { sessionToken, id, status }),
+	/**  Assign an order to a table in the store resolved from a session token. ADR #7. */
+	assignTableOrderScoped: (sessionToken: string, tableId: string, saleId: string) => __TAURI_INVOKE<Table_Serialize>("assign_table_order_scoped", { sessionToken, tableId, saleId }),
+	/**  Release a table in the store resolved from a session token. ADR #7. */
+	releaseTableScoped: (sessionToken: string, tableId: string) => __TAURI_INVOKE<Table_Serialize>("release_table_scoped", { sessionToken, tableId }),
+	/**
+	 *  Claim the cross-terminal edit lease for an open bill / tab. ADR #7.
+	 * 
+	 *  The LAN bridge forwards the `LockAcquired` event to every peer terminal,
+	 *  which raises its tab-conflict warning before it can overwrite the same tab.
+	 *  A lease already held by another terminal and still valid is a conflict and
+	 *  the claim is refused without publishing a competing lease.
+	 */
+	claimTableLeaseScoped: (sessionToken: string, tabId: string, tableNumber: string | null) => __TAURI_INVOKE<null>("claim_table_lease_scoped", { sessionToken, tabId, tableNumber }),
+	/**  Release the cross-terminal edit lease for an open bill / tab. ADR #7. */
+	releaseTableLeaseScoped: (sessionToken: string, tabId: string) => __TAURI_INVOKE<null>("release_table_lease_scoped", { sessionToken, tabId }),
+	/**  Create a stock count in the session's store and attribute it to the session user. */
+	createStockCountScoped: (sessionToken: string, args: CreateStockCountArgs) => __TAURI_INVOKE<StockCountDto_Serialize>("create_stock_count_scoped", { sessionToken, args }),
+	/**  Fetch one stock count from the session's store. */
+	getStockCountScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<StockCountDto_Serialize | null>("get_stock_count_scoped", { sessionToken, id }),
+	/**  List stock counts from the session's store. */
+	listStockCountsScoped: (sessionToken: string) => __TAURI_INVOKE<StockCountDto_Serialize[]>("list_stock_counts_scoped", { sessionToken }),
+	/**  Fetch lines from a count in the session's store. */
+	getCountLinesScoped: (sessionToken: string, countId: string) => __TAURI_INVOKE<StockCountLineDto_Serialize[]>("get_count_lines_scoped", { sessionToken, countId }),
+	/**  Add a line to an editable count in the session's store. */
+	addCountLineScoped: (sessionToken: string, args: AddCountLineArgs) => __TAURI_INVOKE<StockCountLineDto_Serialize>("add_count_line_scoped", { sessionToken, args }),
+	/**  Update a line belonging to an editable count in the session's store. */
+	updateCountLineScoped: (sessionToken: string, args: UpdateCountLineArgs_Deserialize) => __TAURI_INVOKE<null>("update_count_line_scoped", { sessionToken, args }),
+	/**  Remove a line belonging to an editable count in the session's store. */
+	removeCountLineScoped: (sessionToken: string, args: RemoveCountLineArgs) => __TAURI_INVOKE<null>("remove_count_line_scoped", { sessionToken, args }),
+	/**  Complete a count and attribute generated adjustments to the session user. */
+	completeStockCountScoped: (sessionToken: string, args: CompleteStockCountArgs) => __TAURI_INVOKE<StockAdjustmentDto_Serialize[]>("complete_stock_count_scoped", { sessionToken, args }),
+	/**  Move an editable count to `in_progress` or `cancelled`. */
+	updateStockCountStatusScoped: (sessionToken: string, id: string, status: string) => __TAURI_INVOKE<null>("update_stock_count_status_scoped", { sessionToken, id, status }),
+	/**  List adjustments from the session's store. */
+	listStockAdjustmentsScoped: (sessionToken: string) => __TAURI_INVOKE<StockAdjustmentDto_Serialize[]>("list_stock_adjustments_scoped", { sessionToken }),
+	/**  List KDS orders for the store resolved from a session token. ADR #7. */
+	listKdsOrdersScoped: (sessionToken: string, status: string | null) => __TAURI_INVOKE<KdsOrder_Serialize[]>("list_kds_orders_scoped", { sessionToken, status }),
+	/**  Get the kitchen queue for the store resolved from a session token. ADR #7. */
+	getKdsQueueScoped: (sessionToken: string, kdsZone: string | null) => __TAURI_INVOKE<KdsOrder_Serialize[]>("get_kds_queue_scoped", { sessionToken, kdsZone }),
+	/**  Update the items on a KDS order in the store resolved from a session token. ADR #7. */
+	updateKdsOrderItemsScoped: (sessionToken: string, args: UpdateKdsOrderItemsInput_Deserialize) => __TAURI_INVOKE<KdsOrder_Serialize>("update_kds_order_items_scoped", { sessionToken, args }),
+	/**
+	 *  Update a KDS order's status in the store resolved from a session token. ADR #7.
+	 * 
+	 *  kds-sync: a committed transition to `ready` publishes
+	 *  [`KdsSyncEvent::OrderReady`]; a move back to `preparing`/`pending`
+	 *  publishes [`KdsSyncEvent::Recalled`] (the recall-to status rides in
+	 *  the event). Every other status change is silent but still refreshes
+	 *  the queue cache, since served/cancelled tickets leave the snapshot.
+	 */
+	updateKdsStatusScoped: (sessionToken: string, id: string, status: string) => __TAURI_INVOKE<KdsOrder_Serialize>("update_kds_status_scoped", { sessionToken, id, status }),
+	/**
+	 *  Create KDS orders in the store resolved from a session token. ADR #7.
+	 * 
+	 *  Passes the session's `store_id` so the KDS order carries store identity
+	 *  for defense-in-depth filtering on KDS tablets (ADR #8). Returns one
+	 *  KDS order per kitchen zone; an empty vec when no restaurant items exist.
+	 * 
+	 *  kds-sync: every ticket created by the fan-out publishes its own
+	 *  [`KdsSyncEvent::OrderPlaced`] (stations from `resolve_kds_targets`,
+	 *  line items re-read so peers get the structured rows), then the queue
+	 *  cache is refreshed once for the whole batch.
+	 */
+	createKdsOrderFromSaleScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<KdsOrder_Serialize[]>("create_kds_order_from_sale_scoped", { sessionToken, saleId }),
+	/**  Get a KDS order from the store resolved from a session token. ADR #7. */
+	getKdsOrderScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<KdsOrder_Serialize | null>("get_kds_order_scoped", { sessionToken, id }),
+	/**
+	 *  Print a kitchen chit for a specific KDS order by ID (scoped - ADR #7).
+	 * 
+	 *  Useful for manual re-print from the KDS screen when a chit was lost
+	 *  or damaged. Returns`true` if the chit was printed, `false` if the
+	 *  order was not found or no printer was available.
+	 */
+	printKdsChitScoped: (sessionToken: string, orderId: string) => __TAURI_INVOKE<boolean>("print_kds_chit_scoped", { sessionToken, orderId }),
+	/**
+	 *  Get all line items for a KDS order (scoped - ADR #7).
+	 * 
+	 *  Returns structured line items with course and modifier data,
+	 *  ordered by course priority then line position.
+	 */
+	getKdsOrderLinesScoped: (sessionToken: string, orderId: string) => __TAURI_INVOKE<KdsLineItem_Serialize[]>("get_kds_order_lines_scoped", { sessionToken, orderId }),
+	/**
+	 *  Update the status of a single KDS line item in the store resolved
+	 *  from a session token. ADR #7.
+	 * 
+	 *  Returns the updated line item with the new status and timestamp.
+	 * 
+	 *  kds-sync: publishes [`KdsSyncEvent::LineItemBumped`] for the committed
+	 *  bump. The event carries the parent order's `sale_id`, so when the
+	 *  parent order cannot be resolved the publish is skipped with a warning
+	 *  (never emit a bump the peers cannot attribute) — the cache refresh
+	 *  still runs, and the command itself always reports the update.
+	 */
+	updateKdsLineItemStatusScoped: (sessionToken: string, itemId: string, status: string) => __TAURI_INVOKE<KdsLineItem_Serialize>("update_kds_line_item_status_scoped", { sessionToken, itemId, status }),
+	/**  Enqueue a transaction for later sync (scoped). */
+	enqueueOfflineScoped: (args: EnqueueOfflineArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize>("enqueue_offline_scoped", { args, sessionToken }),
+	/**  List all pending (unsynced) offline queue items (scoped). */
+	listPendingOfflineScoped: (sessionToken: string) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize[]>("list_pending_offline_scoped", { sessionToken }),
+	/**  List all offline queue items (scoped). */
+	listAllOfflineScoped: (sessionToken: string) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize[]>("list_all_offline_scoped", { sessionToken }),
+	/**  Get a summary of the offline queue status (scoped). */
+	offlineQueueStatusSummaryScoped: (sessionToken: string) => __TAURI_INVOKE<OfflineQueueSummaryDto_Serialize>("offline_queue_status_summary_scoped", { sessionToken }),
+	/**  Get the count of pending offline items (scoped). */
+	pendingOfflineCountScoped: (sessionToken: string) => __TAURI_INVOKE<number>("pending_offline_count_scoped", { sessionToken }),
+	/**  Attempt to sync all pending offline items (scoped). */
+	retryOfflineSyncScoped: (sessionToken: string) => __TAURI_INVOKE<SyncResult_Serialize>("retry_offline_sync_scoped", { sessionToken }),
+	/**  Delete a processed offline queue item (scoped). */
+	deleteOfflineItemScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_offline_item_scoped", { id, sessionToken }),
+	/**  Requeue a dead-lettered remote item (scoped). */
+	requeueRemoteFailureScoped: (args: RequeueRemoteFailureArgs, sessionToken: string) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { args, sessionToken }),
+	/**
+	 *  List retained remote-application failures (dead-letter discovery) resolved from a session token. ADR #7.
+	 * 
+	 *  Requires `SYNC_MANAGE` — a manager-only view. The bridge twin is ungated
+	 *  (`ungated-ok: documented split`), so the gate is enforced here rather than
+	 *  via delegation.
+	 */
+	listRemoteFailuresScoped: (sessionToken: string) => __TAURI_INVOKE<RemoteSyncFailureDto[]>("list_remote_failures_scoped", { sessionToken }),
+	/**
+	 *  Link this device to the account that signs in with Google.
+	 * 
+	 *  Opens the system browser at Google's consent screen and waits on a loopback port for the
+	 *  licence server's one-time code, then exchanges it for the account. Returns the account the
+	 *  identity was bound to.
+	 */
+	linkDeviceGoogle: () => __TAURI_INVOKE<LinkedAccount_Serialize>("link_device_google"),
+	/**  Emails a 6-digit sign-in code to an address (register-or-login). */
+	requestEmailLoginCode: (email: string) => __TAURI_INVOKE<null>("request_email_login_code", { email }),
+	/**  Spends an emailed sign-in code, returning the session it proved. */
+	verifyEmailLoginCode: (email: string, code: string) => __TAURI_INVOKE<WebSession>("verify_email_login_code", { email, code }),
+	/**  Signs in with an email address and the account's password. */
+	loginWithEmailPassword: (email: string, password: string) => __TAURI_INVOKE<WebSession>("login_with_email_password", { email, password }),
+	/**
+	 *  Email a link code to this device's account address (ADR #54 §2.6).
+	 * 
+	 *  The no-browser route: the tablet cannot use Google's browser flows, and an account that is
+	 *  not a Google one needs a way to prove itself. The address is confirmed against the tenant the
+	 *  device already holds, so it can never aim a code at somebody else's mailbox.
+	 */
+	linkDeviceEmailRequest: (email: string) => __TAURI_INVOKE<null>("link_device_email_request", { email }),
+	/**  Spend the emailed code and return the account it proved. */
+	linkDeviceEmailConsume: (code: string) => __TAURI_INVOKE<VerifiedAccount_Serialize>("link_device_email_consume", { code }),
+	/**  Starts a device-code pairing session (ADR #56 §2.5 / §5 Q1). */
+	startDevicePairing: (deviceName: string | null) => __TAURI_INVOKE<PairingSessionStart>("start_device_pairing", { deviceName }),
+	/**  Polls an active device-code pairing session (ADR #56 §2.5 / §5 Q1). */
+	pollDevicePairing: (pollToken: string) => __TAURI_INVOKE<PairingPollResponse_Serialize>("poll_device_pairing", { pollToken }),
 };
 
 /** Events */
@@ -1549,6 +1710,18 @@ export type ActiveMarketProfile = {
 	 *  where `is_enabled = 1`, entity rows first then location overrides.
 	 */
 	enabled_payment_rails: string[],
+};
+
+/**  Arguments for adding a stock-count line. */
+export type AddCountLineArgs = {
+	/**  Parent stock-count identifier. */
+	countId: string,
+	/**  Stock-keeping unit. */
+	sku: string,
+	/**  Product display name. */
+	productName: string,
+	/**  Expected quantity. */
+	expectedQty: number,
 };
 
 /**  Addlineargs. */
@@ -2865,6 +3038,12 @@ export type CompleteSaleWithResolvedShortfallsArgs_Serialize = {
 	attemptId: string | null,
 };
 
+/**  Arguments for completing a stock count. The actor is session-derived. */
+export type CompleteStockCountArgs = {
+	/**  Parent stock-count identifier. */
+	countId: string,
+};
+
 /**
  *  The hierarchy level that supplied a resolved regional value.
  * 
@@ -3147,6 +3326,37 @@ export type CreateInstanceRequest_Serialize = {
 	description: string | null,
 	/**  Colour. */
 	colour: string | null,
+};
+
+/**  Input for creating a KDS line item. */
+export type CreateKdsLineItemInput = CreateKdsLineItemInput_Serialize | CreateKdsLineItemInput_Deserialize;
+
+/**  Input for creating a KDS line item. */
+export type CreateKdsLineItemInput_Deserialize = {
+	/**  Product SKU. */
+	sku: string,
+	/**  Product display name. */
+	display_name: string,
+	/**  Quantity (≥ 1). */
+	qty: number,
+	/**  Course assignment. */
+	course?: string | null,
+	/**  Modifier choices. */
+	modifiers: KdsModifier_Deserialize[],
+};
+
+/**  Input for creating a KDS line item. */
+export type CreateKdsLineItemInput_Serialize = {
+	/**  Product SKU. */
+	sku: string,
+	/**  Product display name. */
+	display_name: string,
+	/**  Quantity (≥ 1). */
+	qty: number,
+	/**  Course assignment. */
+	course: string | null,
+	/**  Modifier choices. */
+	modifiers: KdsModifier_Serialize[],
 };
 
 /**  Arguments for creating an Organization/Tenant Legal Entity. */
@@ -3691,6 +3901,14 @@ export type CreateStaffScopedArgs_Serialize = {
 	 *  created with this scope instead of the default global all/all.
 	 */
 	assignment: AssignmentArgs_Serialize | null,
+};
+
+/**  Arguments for creating a stock count. The actor is session-derived. */
+export type CreateStockCountArgs = {
+	/**  Count type (`full`, `cyclic`, or `spot`). */
+	countType: string,
+	/**  Operator notes. */
+	notes: string,
 };
 
 /**  Createsupplierargs. */
@@ -4592,6 +4810,39 @@ export type EffectiveReceiptFormat_Serialize = {
 export type EnabledFeaturesResult = {
 	/**  Kebab-case feature keys (e.g. `"cash-payment"`, `"barcode-scanning"`). */
 	features: string[],
+};
+
+/**  Arguments for enqueuing an offline transaction. */
+export type EnqueueOfflineArgs = EnqueueOfflineArgs_Serialize | EnqueueOfflineArgs_Deserialize;
+
+/**  Arguments for enqueuing an offline transaction. */
+export type EnqueueOfflineArgs_Deserialize = {
+	/**  The action to perform (e.g. "complete_sale", "void_sale"). */
+	action: string,
+	/**  JSON-serialized payload for the action. */
+	payload: string,
+	/**
+	 *  Optional tenant / store ID (OFF-09). Defaults to "default" for
+	 *  single-store deployments.
+	 */
+	tenantId?: string | null,
+	/**  Optional sync priority tier (OFF-09): "critical" | "normal" | "low". */
+	priority?: string | null,
+};
+
+/**  Arguments for enqueuing an offline transaction. */
+export type EnqueueOfflineArgs_Serialize = {
+	/**  The action to perform (e.g. "complete_sale", "void_sale"). */
+	action: string,
+	/**  JSON-serialized payload for the action. */
+	payload: string,
+	/**
+	 *  Optional tenant / store ID (OFF-09). Defaults to "default" for
+	 *  single-store deployments.
+	 */
+	tenantId: string | null,
+	/**  Optional sync priority tier (OFF-09): "critical" | "normal" | "low". */
+	priority: string | null,
 };
 
 /**  One currency's slice of an end-of-day report. */
@@ -5825,6 +6076,229 @@ export type KdsCourseFired_Serialize = {
 	display_number: number | null,
 };
 
+/**  A single line item on a KDS order ticket. */
+export type KdsLineItem = KdsLineItem_Serialize | KdsLineItem_Deserialize;
+
+/**  A single line item on a KDS order ticket. */
+export type KdsLineItem_Deserialize = {
+	/**  Primary key (UUIDv7). */
+	id: string,
+	/**  FK to the parent KDS order. */
+	kds_order_id: string,
+	/**  Product SKU. */
+	sku: string,
+	/**  Product display name (resolved at creation time). */
+	display_name: string,
+	/**  Quantity (≥ 1). */
+	qty: number,
+	/**  Course assignment ("appetizer", "main", "dessert", "beverage", or NULL). */
+	course?: string | null,
+	/**  Modifier choices (empty vec when no modifiers). */
+	modifiers?: KdsModifier_Deserialize[],
+	/**  Display order within the ticket. */
+	line_position: number,
+	/**  Per-item status. */
+	item_status?: string,
+	/**  ISO-8601 timestamp of when preparation started. */
+	started_at?: string | null,
+	/**  ISO-8601 timestamp of when preparation finished. */
+	ready_at?: string | null,
+	/**  ISO-8601 timestamp of when the item was served. */
+	served_at?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  A single line item on a KDS order ticket. */
+export type KdsLineItem_Serialize = {
+	/**  Primary key (UUIDv7). */
+	id: string,
+	/**  FK to the parent KDS order. */
+	kds_order_id: string,
+	/**  Product SKU. */
+	sku: string,
+	/**  Product display name (resolved at creation time). */
+	display_name: string,
+	/**  Quantity (≥ 1). */
+	qty: number,
+	/**  Course assignment ("appetizer", "main", "dessert", "beverage", or NULL). */
+	course: string | null,
+	/**  Modifier choices (empty vec when no modifiers). */
+	modifiers: KdsModifier_Serialize[],
+	/**  Display order within the ticket. */
+	line_position: number,
+	/**  Per-item status. */
+	item_status: string,
+	/**  ISO-8601 timestamp of when preparation started. */
+	started_at: string | null,
+	/**  ISO-8601 timestamp of when preparation finished. */
+	ready_at: string | null,
+	/**  ISO-8601 timestamp of when the item was served. */
+	served_at: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  A modifier choice attached to a line item. */
+export type KdsModifier = KdsModifier_Serialize | KdsModifier_Deserialize;
+
+/**  A modifier choice attached to a line item. */
+export type KdsModifier_Deserialize = {
+	/**  Modifier group name (e.g., "Temperature", "Add-ons"). */
+	name: string,
+	/**  Selected option (e.g., "Medium Rare", "Extra Cheese"). */
+	choice: string,
+	/**  Price impact in minor units (0 when included). */
+	price_minor?: number,
+};
+
+/**  A modifier choice attached to a line item. */
+export type KdsModifier_Serialize = {
+	/**  Modifier group name (e.g., "Temperature", "Add-ons"). */
+	name: string,
+	/**  Selected option (e.g., "Medium Rare", "Extra Cheese"). */
+	choice: string,
+	/**  Price impact in minor units (0 when included). */
+	price_minor: number,
+};
+
+/**  A KDS order ticket displayed in the kitchen. */
+export type KdsOrder = KdsOrder_Serialize | KdsOrder_Deserialize;
+
+/**  A KDS order ticket displayed in the kitchen. */
+export type KdsOrder_Deserialize = {
+	/**  Primary key (UUID v7). */
+	id: string,
+	/**  FK to the originating sale. */
+	sale_id: string,
+	/**
+	 *  The store where the order belongs (ADR #8).
+	 * 
+	 *  Populated from the sale's store context. Used by KDS tablets
+	 *  to filter orders for defense-in-depth in multi-store deployments.
+	 */
+	store_id?: string | null,
+	/**
+	 *  Topology-selected KDS workspace instance for this ticket.
+	 * 
+	 *  `None` is retained for tickets created before runtime route
+	 *  compilation or by legacy unscoped callers.
+	 */
+	target_instance_id?: string | null,
+	/**  Current kitchen status ("pending", "preparing", "ready", "served", "cancelled"). */
+	status: string,
+	/**  Comma-separated item names for display. */
+	items_summary: string,
+	/**  Total number of items in the order. */
+	item_count: number,
+	/**  Human-readable display number (auto-increment per day). */
+	display_number?: number | null,
+	/**
+	 *  Ticket prefix frozen onto the row at insert time from the location's
+	 *  config (D16) — the chit renders it as `#{prefix}{n}` when non-empty.
+	 *  Empty for legacy rows (no backfill) and prefix-less locations.
+	 */
+	ticket_prefix?: string,
+	/**  ISO-8601 timestamp of when the order was received. */
+	received_at: string,
+	/**  ISO-8601 timestamp of when preparation started. */
+	started_at?: string | null,
+	/**  ISO-8601 timestamp of when preparation finished. */
+	ready_at?: string | null,
+	/**  ISO-8601 timestamp of when the order was served. */
+	served_at?: string | null,
+	/**  Estimated preparation time in seconds. */
+	prep_time_seconds: number,
+	/**
+	 *  Kitchen zone this order belongs to (e.g., "front", "back").
+	 * 
+	 *  Populated from the product's `kitchen_zone` at sale completion time.
+	 *  Used by KDS devices to filter their queue to only their assigned zone.
+	 */
+	kitchen_zone?: string | null,
+	/**  Special notes from the POS (e.g., "no onions"). */
+	notes: string,
+	/**
+	 *  Table number assigned to this order (e.g., "T5").
+	 * 
+	 *  Populated from the `tables` table at order-creation time via
+	 *  the sale's `active_sale_id` link. `None` for takeaway orders.
+	 */
+	table_number?: string | null,
+	/**
+	 *  Priority/rush flag: when true the ticket visually escalates above normal SLA.
+	 *  Set by FOH to signal an urgent order (e.g., VIP, long wait, special request).
+	 */
+	priority: boolean,
+};
+
+/**  A KDS order ticket displayed in the kitchen. */
+export type KdsOrder_Serialize = {
+	/**  Primary key (UUID v7). */
+	id: string,
+	/**  FK to the originating sale. */
+	sale_id: string,
+	/**
+	 *  The store where the order belongs (ADR #8).
+	 * 
+	 *  Populated from the sale's store context. Used by KDS tablets
+	 *  to filter orders for defense-in-depth in multi-store deployments.
+	 */
+	store_id: string | null,
+	/**
+	 *  Topology-selected KDS workspace instance for this ticket.
+	 * 
+	 *  `None` is retained for tickets created before runtime route
+	 *  compilation or by legacy unscoped callers.
+	 */
+	target_instance_id: string | null,
+	/**  Current kitchen status ("pending", "preparing", "ready", "served", "cancelled"). */
+	status: string,
+	/**  Comma-separated item names for display. */
+	items_summary: string,
+	/**  Total number of items in the order. */
+	item_count: number,
+	/**  Human-readable display number (auto-increment per day). */
+	display_number: number | null,
+	/**
+	 *  Ticket prefix frozen onto the row at insert time from the location's
+	 *  config (D16) — the chit renders it as `#{prefix}{n}` when non-empty.
+	 *  Empty for legacy rows (no backfill) and prefix-less locations.
+	 */
+	ticket_prefix: string,
+	/**  ISO-8601 timestamp of when the order was received. */
+	received_at: string,
+	/**  ISO-8601 timestamp of when preparation started. */
+	started_at: string | null,
+	/**  ISO-8601 timestamp of when preparation finished. */
+	ready_at: string | null,
+	/**  ISO-8601 timestamp of when the order was served. */
+	served_at: string | null,
+	/**  Estimated preparation time in seconds. */
+	prep_time_seconds: number,
+	/**
+	 *  Kitchen zone this order belongs to (e.g., "front", "back").
+	 * 
+	 *  Populated from the product's `kitchen_zone` at sale completion time.
+	 *  Used by KDS devices to filter their queue to only their assigned zone.
+	 */
+	kitchen_zone: string | null,
+	/**  Special notes from the POS (e.g., "no onions"). */
+	notes: string,
+	/**
+	 *  Table number assigned to this order (e.g., "T5").
+	 * 
+	 *  Populated from the `tables` table at order-creation time via
+	 *  the sale's `active_sale_id` link. `None` for takeaway orders.
+	 */
+	table_number: string | null,
+	/**
+	 *  Priority/rush flag: when true the ticket visually escalates above normal SLA.
+	 *  Set by FOH to signal an urgent order (e.g., VIP, long wait, special request).
+	 */
+	priority: boolean,
+};
+
 /**
  *  Payload of the `kds:orders-changed` UI event: a bare refetch signal.
  *  Transparent over `()` so it serializes as JSON `null`, byte-identical
@@ -5958,6 +6432,33 @@ export type LegalEntityDto = {
 	createdAt: string,
 	/**  ISO-8601 last-update timestamp. */
 	updatedAt: string,
+};
+
+/**  The account a device was linked to, as the licence server reports it. */
+export type LinkedAccount = LinkedAccount_Serialize | LinkedAccount_Deserialize;
+
+/**  The account a device was linked to, as the licence server reports it. */
+export type LinkedAccount_Deserialize = {
+	/**  Tenant record id the identity was bound to. */
+	tenantId: string,
+	/**  Provider key, e.g. `google`. */
+	provider: string,
+	/**  The address the provider verified. */
+	email: string,
+	/**  The sync credential this link earned, when the server issued one. */
+	terminal?: TerminalCredential_Deserialize | null,
+};
+
+/**  The account a device was linked to, as the licence server reports it. */
+export type LinkedAccount_Serialize = {
+	/**  Tenant record id the identity was bound to. */
+	tenantId: string,
+	/**  Provider key, e.g. `google`. */
+	provider: string,
+	/**  The address the provider verified. */
+	email: string,
+	/**  The sync credential this link earned, when the server issued one. */
+	terminal: TerminalCredential_Serialize | null,
 };
 
 /**  Response from `list_all_features`. */
@@ -6554,6 +7055,92 @@ export type MonthlyRevenueRow = {
 	net_revenue_minor: number,
 };
 
+/**  Offline queue item DTO for the front-end. */
+export type OfflineQueueItemDto = OfflineQueueItemDto_Serialize | OfflineQueueItemDto_Deserialize;
+
+/**  Offline queue item DTO for the front-end. */
+export type OfflineQueueItemDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Action. */
+	action: string,
+	/**  Payload. */
+	payload: string,
+	/**  Current status. */
+	status: string,
+	/**  Retry Count. */
+	retryCount: number,
+	/**  Last Error. */
+	lastError?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  Synced At. */
+	syncedAt?: string | null,
+	/**  Tenant / store ID for multi-store isolation (OFF-09). */
+	tenantId: string,
+	/**  Sync priority tier: "critical" | "normal" | "low" (OFF-09). */
+	priority: string,
+};
+
+/**  Offline queue item DTO for the front-end. */
+export type OfflineQueueItemDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Action. */
+	action: string,
+	/**  Payload. */
+	payload: string,
+	/**  Current status. */
+	status: string,
+	/**  Retry Count. */
+	retryCount: number,
+	/**  Last Error. */
+	lastError: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  Synced At. */
+	syncedAt: string | null,
+	/**  Tenant / store ID for multi-store isolation (OFF-09). */
+	tenantId: string,
+	/**  Sync priority tier: "critical" | "normal" | "low" (OFF-09). */
+	priority: string,
+};
+
+/**  Summary of offline queue status — counts by status and sync timing. */
+export type OfflineQueueSummaryDto = OfflineQueueSummaryDto_Serialize | OfflineQueueSummaryDto_Deserialize;
+
+/**  Summary of offline queue status — counts by status and sync timing. */
+export type OfflineQueueSummaryDto_Deserialize = {
+	/**  Number of pending (unsynced) items. */
+	pendingCount: number,
+	/**  Number of successfully synced items. */
+	syncedCount: number,
+	/**  Number of failed items. */
+	failedCount: number,
+	/**  Number of items resolved via conflict (P1-3). */
+	conflictCount: number,
+	/**  ISO-8601 timestamp of the most recently synced item, if any. */
+	lastSyncedAt?: string | null,
+	/**  ISO-8601 timestamp of the oldest pending item, if any. */
+	oldestPendingAt?: string | null,
+};
+
+/**  Summary of offline queue status — counts by status and sync timing. */
+export type OfflineQueueSummaryDto_Serialize = {
+	/**  Number of pending (unsynced) items. */
+	pendingCount: number,
+	/**  Number of successfully synced items. */
+	syncedCount: number,
+	/**  Number of failed items. */
+	failedCount: number,
+	/**  Number of items resolved via conflict (P1-3). */
+	conflictCount: number,
+	/**  ISO-8601 timestamp of the most recently synced item, if any. */
+	lastSyncedAt: string | null,
+	/**  ISO-8601 timestamp of the oldest pending item, if any. */
+	oldestPendingAt: string | null,
+};
+
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs = OpenShiftScopedArgs_Serialize | OpenShiftScopedArgs_Deserialize;
 
@@ -6708,6 +7295,45 @@ export type OverrideLinePriceScopedArgs = {
 	lineId: string,
 	/**  New Price Minor. */
 	newPriceMinor: number,
+};
+
+/**  Response from polling an active device-code pairing session. */
+export type PairingPollResponse = PairingPollResponse_Serialize | PairingPollResponse_Deserialize;
+
+/**  Response from polling an active device-code pairing session. */
+export type PairingPollResponse_Deserialize = {
+	/**  Pairing status: "pending" | "claimed". */
+	status: string,
+	/**  Tenant ID assigned to this device upon claim. */
+	tenant_id?: string | null,
+	/**  Account email that claimed this device. */
+	email?: string | null,
+	/**  Sync terminal credentials issued upon claim. */
+	terminal?: TerminalCredential_Deserialize | null,
+};
+
+/**  Response from polling an active device-code pairing session. */
+export type PairingPollResponse_Serialize = {
+	/**  Pairing status: "pending" | "claimed". */
+	status: string,
+	/**  Tenant ID assigned to this device upon claim. */
+	tenant_id: string | null,
+	/**  Account email that claimed this device. */
+	email: string | null,
+	/**  Sync terminal credentials issued upon claim. */
+	terminal: TerminalCredential_Serialize | null,
+};
+
+/**  Response from starting a device-code pairing session (ADR #56 §2.5). */
+export type PairingSessionStart = {
+	/**  8-character Crockford Base32 human-friendly code (e.g. ABCD-1234). */
+	code: string,
+	/**  Secure random token the terminal presents when polling. */
+	poll_token: string,
+	/**  When this pairing session expires (RFC 3339). */
+	expires_at: string,
+	/**  Direct QR URL that operators can scan on their phone. */
+	qr_url: string,
 };
 
 /**  Paymentbreakdown. */
@@ -8809,6 +9435,41 @@ export type RegionalValue = {
 };
 
 /**
+ *  Retained remote-application failure DTO for the front-end.
+ * 
+ *  Exposes everything an operator needs to decide whether to requeue a
+ *  dead-lettered item (via `requeue_remote_failure`): the remote item id,
+ *  action, retained payload for inspection, attempt count, the latest
+ *  error, and the dead-letter flag.
+ */
+export type RemoteSyncFailureDto = {
+	/**  Remote item identifier. */
+	itemId: string,
+	/**  Remote action name. */
+	action: string,
+	/**  Original payload retained for operator inspection. */
+	payload: string,
+	/**  Number of failed application attempts. */
+	attempts: number,
+	/**  Most recent application error. */
+	lastError: string,
+	/**  Whether retry is exhausted and the item is quarantined. */
+	deadLettered: boolean,
+};
+
+/**  Arguments for removing a stock-count line. */
+export type RemoveCountLineArgs = {
+	/**  Line identifier. */
+	lineId: string,
+};
+
+/**  Arguments for `requeue_remote_failure`. */
+export type RequeueRemoteFailureArgs = {
+	/**  Remote item id currently quarantined in `sync_remote_failures`. */
+	itemId: string,
+};
+
+/**
  *  A cashier's resolution for a single shortfall — which location(s) to
  *  draw from to fulfill the deficit.
  * 
@@ -10466,6 +11127,53 @@ export type StartSaleResult_Serialize = {
 	deductionLocationId: string | null,
 };
 
+/**  A stock adjustment returned to the front end. */
+export type StockAdjustmentDto = StockAdjustmentDto_Serialize | StockAdjustmentDto_Deserialize;
+
+/**  A stock adjustment returned to the front end. */
+export type StockAdjustmentDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Parent stock-count identifier, if applicable. */
+	count_id?: string | null,
+	/**  Stock-keeping unit. */
+	sku: string,
+	/**  Product display name. */
+	product_name: string,
+	/**  Quantity before the adjustment. */
+	previous_qty: number,
+	/**  Quantity after the adjustment. */
+	adjusted_qty: number,
+	/**  Audit reason. */
+	reason: string,
+	/**  Authenticated actor who applied the adjustment. */
+	created_by?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  A stock adjustment returned to the front end. */
+export type StockAdjustmentDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Parent stock-count identifier, if applicable. */
+	count_id: string | null,
+	/**  Stock-keeping unit. */
+	sku: string,
+	/**  Product display name. */
+	product_name: string,
+	/**  Quantity before the adjustment. */
+	previous_qty: number,
+	/**  Quantity after the adjustment. */
+	adjusted_qty: number,
+	/**  Audit reason. */
+	reason: string,
+	/**  Authenticated actor who applied the adjustment. */
+	created_by: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
 /**  A row from the `stock_alert_events` table (ADR-18 §9e). */
 export type StockAlertEvent = StockAlertEvent_Serialize | StockAlertEvent_Deserialize;
 
@@ -10527,6 +11235,96 @@ export type StockAlertEvent_Serialize = {
 	product_sku: string,
 	/**  Product display name (empty string if product deleted). */
 	product_name: string,
+};
+
+/**  A stock-count record returned to the front end. */
+export type StockCountDto = StockCountDto_Serialize | StockCountDto_Deserialize;
+
+/**  A stock-count record returned to the front end. */
+export type StockCountDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Human-readable count number. */
+	count_number: string,
+	/**  Current lifecycle status. */
+	status: string,
+	/**  Count type. */
+	count_type: string,
+	/**  Operator notes. */
+	notes: string,
+	/**  Authenticated actor who started the count. */
+	counted_by?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 completion timestamp. */
+	completed_at?: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**  A stock-count record returned to the front end. */
+export type StockCountDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Human-readable count number. */
+	count_number: string,
+	/**  Current lifecycle status. */
+	status: string,
+	/**  Count type. */
+	count_type: string,
+	/**  Operator notes. */
+	notes: string,
+	/**  Authenticated actor who started the count. */
+	counted_by: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 completion timestamp. */
+	completed_at: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**  A stock-count line returned to the front end. */
+export type StockCountLineDto = StockCountLineDto_Serialize | StockCountLineDto_Deserialize;
+
+/**  A stock-count line returned to the front end. */
+export type StockCountLineDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Parent stock-count identifier. */
+	count_id: string,
+	/**  Stock-keeping unit. */
+	sku: string,
+	/**  Product display name. */
+	product_name: string,
+	/**  Expected quantity. */
+	expected_qty: number,
+	/**  Physical quantity observed so far. */
+	counted_qty?: number | null,
+	/**  Counted minus expected quantity. */
+	difference: number,
+	/**  Operator notes. */
+	notes: string,
+};
+
+/**  A stock-count line returned to the front end. */
+export type StockCountLineDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Parent stock-count identifier. */
+	count_id: string,
+	/**  Stock-keeping unit. */
+	sku: string,
+	/**  Product display name. */
+	product_name: string,
+	/**  Expected quantity. */
+	expected_qty: number,
+	/**  Physical quantity observed so far. */
+	counted_qty: number | null,
+	/**  Counted minus expected quantity. */
+	difference: number,
+	/**  Operator notes. */
+	notes: string,
 };
 
 /**  A stock threshold config for a product at a location. */
@@ -10985,12 +11783,118 @@ export type SupplierDto = {
 	updated_at: string,
 };
 
+/**  Result of a sync retry attempt. */
+export type SyncResult = SyncResult_Serialize | SyncResult_Deserialize;
+
+/**  Result of a sync retry attempt. */
+export type SyncResult_Deserialize = {
+	/**  Number of items successfully synced. */
+	syncedCount: number,
+	/**  Number of items that failed to sync. */
+	failedCount: number,
+	/**  Total number of items that were attempted. */
+	totalCount: number,
+	/**
+	 *  The server rejected the attempt because this tenant is on the
+	 *  `free` plan (ADR sync-plan-gating). Items stay `pending` and sync
+	 *  automatically after an upgrade.
+	 */
+	planRequired?: boolean,
+};
+
+/**  Result of a sync retry attempt. */
+export type SyncResult_Serialize = {
+	/**  Number of items successfully synced. */
+	syncedCount: number,
+	/**  Number of items that failed to sync. */
+	failedCount: number,
+	/**  Total number of items that were attempted. */
+	totalCount: number,
+	/**
+	 *  The server rejected the attempt because this tenant is on the
+	 *  `free` plan (ADR sync-plan-gating). Items stay `pending` and sync
+	 *  automatically after an upgrade.
+	 */
+	planRequired: boolean,
+};
+
+/**  A restaurant table with position on the floor plan and current status. */
+export type Table = Table_Serialize | Table_Deserialize;
+
 /**  Completed table-bound orders per day (restaurant table-turnover source). */
 export type TableTurnoverRow = {
 	/**  ISO date `YYYY-MM-DD`. */
 	date: string,
 	/**  Completed sales linked to a KDS order carrying a table number. */
 	table_orders: number,
+};
+
+/**  A restaurant table with position on the floor plan and current status. */
+export type Table_Deserialize = {
+	/**  Unique identifier (UUID v7). */
+	id?: string,
+	/**  Human-readable name (e.g. "Table 1", "Patio A"). */
+	name: string,
+	/**  Maximum number of guests. */
+	capacity: number,
+	/**  X position on the floor plan (0-100 percentage). */
+	pos_x: number | null,
+	/**  Y position on the floor plan (0-100 percentage). */
+	pos_y: number | null,
+	/**  Shape: 'circle' or 'rectangle'. */
+	shape: string,
+	/**  Width in percentage (for rectangle tables). */
+	width: number | null,
+	/**  Height in percentage (for rectangle tables). */
+	height: number | null,
+	/**  Current status: 'available', 'occupied', 'reserved', 'cleaning'. */
+	status: string,
+	/**  Active sale ID when the table is occupied. */
+	active_sale_id?: string | null,
+	/**  Section/area (e.g. "Indoor", "Patio", "Bar"). */
+	section: string,
+	/**  Whether the table is active (soft-delete flag). */
+	active: boolean,
+	/**  Ordinal position for sorted display. */
+	sort_order: number,
+	/**  RFC-3339 creation timestamp. */
+	created_at?: string,
+	/**  RFC-3339 last-update timestamp. */
+	updated_at?: string,
+};
+
+/**  A restaurant table with position on the floor plan and current status. */
+export type Table_Serialize = {
+	/**  Unique identifier (UUID v7). */
+	id: string,
+	/**  Human-readable name (e.g. "Table 1", "Patio A"). */
+	name: string,
+	/**  Maximum number of guests. */
+	capacity: number,
+	/**  X position on the floor plan (0-100 percentage). */
+	pos_x: number | null,
+	/**  Y position on the floor plan (0-100 percentage). */
+	pos_y: number | null,
+	/**  Shape: 'circle' or 'rectangle'. */
+	shape: string,
+	/**  Width in percentage (for rectangle tables). */
+	width: number | null,
+	/**  Height in percentage (for rectangle tables). */
+	height: number | null,
+	/**  Current status: 'available', 'occupied', 'reserved', 'cleaning'. */
+	status: string,
+	/**  Active sale ID when the table is occupied. */
+	active_sale_id: string | null,
+	/**  Section/area (e.g. "Indoor", "Patio", "Bar"). */
+	section: string,
+	/**  Whether the table is active (soft-delete flag). */
+	active: boolean,
+	/**  Ordinal position for sorted display. */
+	sort_order: number,
+	/**  RFC-3339 creation timestamp. */
+	created_at: string,
+	/**  RFC-3339 last-update timestamp. */
+	updated_at: string,
 };
 
 /**
@@ -11124,6 +12028,51 @@ export type TaxRateWindowDto_Serialize = {
 	effectiveFrom: string | null,
 	/**  EXCLUSIVE last business date, `YYYY-MM-DD`. `None` = never expires. */
 	effectiveTo: string | null,
+};
+
+/**
+ *  The sync credential a completed link earned (ADR #54 §2.5 step 6).
+ * 
+ *  `issued` is always present, so a caller can tell a device that was linked but holds no
+ *  credential — the sync service was unconfigured, unreachable, or refused the key — from one
+ *  that got everything. A missing field parses as `None`, so an older server is still readable.
+ */
+export type TerminalCredential = TerminalCredential_Serialize | TerminalCredential_Deserialize;
+
+/**
+ *  The sync credential a completed link earned (ADR #54 §2.5 step 6).
+ * 
+ *  `issued` is always present, so a caller can tell a device that was linked but holds no
+ *  credential — the sync service was unconfigured, unreachable, or refused the key — from one
+ *  that got everything. A missing field parses as `None`, so an older server is still readable.
+ */
+export type TerminalCredential_Deserialize = {
+	/**  Whether the sync service issued a credential. */
+	issued: boolean,
+	/**  The registered terminal id, when one was issued. */
+	terminalId?: string | null,
+	/**  The device secret, shown once, when one was issued. */
+	deviceSecret?: string | null,
+	/**  Why nothing was issued, when `issued` is false. */
+	reason?: string | null,
+};
+
+/**
+ *  The sync credential a completed link earned (ADR #54 §2.5 step 6).
+ * 
+ *  `issued` is always present, so a caller can tell a device that was linked but holds no
+ *  credential — the sync service was unconfigured, unreachable, or refused the key — from one
+ *  that got everything. A missing field parses as `None`, so an older server is still readable.
+ */
+export type TerminalCredential_Serialize = {
+	/**  Whether the sync service issued a credential. */
+	issued: boolean,
+	/**  The registered terminal id, when one was issued. */
+	terminalId: string | null,
+	/**  The device secret, shown once, when one was issued. */
+	deviceSecret: string | null,
+	/**  Why nothing was issued, when `issued` is false. */
+	reason: string | null,
 };
 
 /**  Status of a card-payment terminal, as reported by the device itself. */
@@ -11432,6 +12381,29 @@ export type UpdateCategoryResult = {
 	id: string,
 };
 
+/**  Arguments for updating a stock-count line. */
+export type UpdateCountLineArgs = UpdateCountLineArgs_Serialize | UpdateCountLineArgs_Deserialize;
+
+/**  Arguments for updating a stock-count line. */
+export type UpdateCountLineArgs_Deserialize = {
+	/**  Line identifier. */
+	lineId: string,
+	/**  Observed quantity, or `null` to clear it. */
+	countedQty?: number | null,
+	/**  Operator notes. */
+	notes: string,
+};
+
+/**  Arguments for updating a stock-count line. */
+export type UpdateCountLineArgs_Serialize = {
+	/**  Line identifier. */
+	lineId: string,
+	/**  Observed quantity, or `null` to clear it. */
+	countedQty: number | null,
+	/**  Operator notes. */
+	notes: string,
+};
+
 /**  Arguments for updating a customer in the session's store. */
 export type UpdateCustomerScopedArgs = UpdateCustomerScopedArgs_Serialize | UpdateCustomerScopedArgs_Deserialize;
 
@@ -11527,6 +12499,62 @@ export type UpdateInstanceRequest_Serialize = {
 	name: string,
 	/**  New controlled business purpose, when changed. */
 	purpose_key: string | null,
+};
+
+/**
+ *  Input for updating the items on an existing KDS order.
+ * 
+ *  Used when FOH adds items to an order mid-preparation, or when
+ *  kitchen staff need to correct the items shown on a ticket.
+ */
+export type UpdateKdsOrderItemsInput = UpdateKdsOrderItemsInput_Serialize | UpdateKdsOrderItemsInput_Deserialize;
+
+/**
+ *  Input for updating the items on an existing KDS order.
+ * 
+ *  Used when FOH adds items to an order mid-preparation, or when
+ *  kitchen staff need to correct the items shown on a ticket.
+ */
+export type UpdateKdsOrderItemsInput_Deserialize = {
+	/**  KDS order ID to update. */
+	id: string,
+	/**  Updated comma-separated item display names. */
+	items_summary: string,
+	/**  Updated total item count. */
+	item_count: number,
+	/**
+	 *  Structured line items to replace the existing kds_line_items.
+	 * 
+	 *  When `Some`, the existing line items are deleted and replaced
+	 *  with these. The `items_summary` and `item_count` fields are
+	 *  re-derived from this data (the string/count inputs are ignored).
+	 *  When `None`, only the summary/count are updated (legacy behaviour).
+	 */
+	line_items?: CreateKdsLineItemInput_Deserialize[] | null,
+};
+
+/**
+ *  Input for updating the items on an existing KDS order.
+ * 
+ *  Used when FOH adds items to an order mid-preparation, or when
+ *  kitchen staff need to correct the items shown on a ticket.
+ */
+export type UpdateKdsOrderItemsInput_Serialize = {
+	/**  KDS order ID to update. */
+	id: string,
+	/**  Updated comma-separated item display names. */
+	items_summary: string,
+	/**  Updated total item count. */
+	item_count: number,
+	/**
+	 *  Structured line items to replace the existing kds_line_items.
+	 * 
+	 *  When `Some`, the existing line items are deleted and replaced
+	 *  with these. The `items_summary` and `item_count` fields are
+	 *  re-derived from this data (the string/count inputs are ignored).
+	 *  When `None`, only the summary/count are updated (legacy behaviour).
+	 */
+	line_items: CreateKdsLineItemInput_Serialize[] | null,
 };
 
 /**  Arguments for updating an Organization/Tenant Legal Entity. */
@@ -12060,6 +13088,33 @@ export type VerdictDetail_Serialize = {
 	graceUntil: string | null,
 };
 
+/**  The account an emailed code proved, as the licence server reports it. */
+export type VerifiedAccount = VerifiedAccount_Serialize | VerifiedAccount_Deserialize;
+
+/**  The account an emailed code proved, as the licence server reports it. */
+export type VerifiedAccount_Deserialize = {
+	/**  Tenant record id the account belongs to. */
+	tenantId: string,
+	/**  The address that received the code. */
+	email: string,
+	/**  Whether the account now counts as verified (true on success). */
+	verified: boolean,
+	/**  The sync credential this link earned, when the server issued one. */
+	terminal?: TerminalCredential_Deserialize | null,
+};
+
+/**  The account an emailed code proved, as the licence server reports it. */
+export type VerifiedAccount_Serialize = {
+	/**  Tenant record id the account belongs to. */
+	tenantId: string,
+	/**  The address that received the code. */
+	email: string,
+	/**  Whether the account now counts as verified (true on success). */
+	verified: boolean,
+	/**  The sync credential this link earned, when the server issued one. */
+	terminal: TerminalCredential_Serialize | null,
+};
+
 /**
  *  Args for `void_sale_scoped` — identical to `VoidSaleArgs` but without
  *  `user_id` (read from the session token instead).
@@ -12090,6 +13145,12 @@ export type VoidedSummaryRow = {
 	void_count: number,
 	/**  Sum of the voided sales' totals in minor units. */
 	void_total_minor: number,
+};
+
+/**  The session a completed email sign-in earned. */
+export type WebSession = {
+	/**  Bearer token for the `/web/*` surface. */
+	token: string,
 };
 
 /**  Weekly revenue aggregation. */

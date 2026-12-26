@@ -25,6 +25,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-1',
     display_number: 101,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'pending',
     received_at: new Date(Date.now() - 30000).toISOString(),
     items_summary: '2x Nasi Goreng Spesial, 1x Es Teh Manis',
@@ -38,6 +40,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-2',
     display_number: 102,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'pending',
     received_at: new Date(Date.now() - 90000).toISOString(),
     items_summary: '1x Ayam Bakar Madu, 1x Soto Ayam',
@@ -51,6 +55,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-3',
     display_number: 103,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'preparing',
     received_at: new Date(Date.now() - 240000).toISOString(),
     items_summary: '1x Sate Ayam 10 Tusuk, 2x Es Teh Manis',
@@ -64,6 +70,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-4',
     display_number: 104,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'preparing',
     received_at: new Date(Date.now() - 360000).toISOString(),
     items_summary: '1x Rawon Daging, 1x Gado-Gado',
@@ -77,6 +85,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-5',
     display_number: 105,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'preparing',
     received_at: new Date(Date.now() - 480000).toISOString(),
     items_summary: '3x Mie Goreng Jawa, 2x Kopi Tubruk',
@@ -90,6 +100,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-6',
     display_number: 106,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'ready',
     received_at: new Date(Date.now() - 600000).toISOString(),
     items_summary: '2x Caffè Latte, 1x Cappuccino',
@@ -103,6 +115,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-7',
     display_number: 107,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'ready',
     received_at: new Date(Date.now() - 720000).toISOString(),
     items_summary: '1x Nasi Goreng Spesial, 1x Es Jeruk Peras',
@@ -116,6 +130,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-8',
     display_number: 108,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'pending',
     received_at: new Date(Date.now() - 15000).toISOString(),
     items_summary: '1x Pisang Goreng, 2x Teh Tarik',
@@ -129,6 +145,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-9',
     display_number: 109,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'pending',
     received_at: new Date(Date.now() - 120000).toISOString(),
     items_summary: '1x Ayam Bakar Madu, 1x Tahu Goreng, 1x Tempe Goreng',
@@ -142,6 +160,8 @@ const _initialKdsOrders = [
   {
     id: 'kds-order-10',
     display_number: 110,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'ready',
     received_at: new Date(Date.now() - 840000).toISOString(),
     items_summary: '1x Es Campur, 1x Klepon',
@@ -379,6 +399,8 @@ function generateRandomKdsOrder(): { order: Record<string, unknown>; lines: Arra
   const order: Record<string, unknown> = {
     id: orderId,
     display_number: displayNumber,
+    ticket_prefix: '',
+    target_instance_id: null,
     status: 'pending',
     received_at: now,
     items_summary: itemsSummary,

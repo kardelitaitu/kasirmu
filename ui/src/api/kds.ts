@@ -2,99 +2,70 @@ import { loggedInvoke } from '@/utils/logged-invoke';
 import { commands } from './generated/tablet';
 import { commands as desktopCommands } from './generated/desktop';
 import type {
+  CreateKdsLineItemInput_Deserialize,
+  KdsLineItem_Serialize,
+  KdsModifier_Serialize,
+  KdsOrder_Serialize,
   KdsRoutingRule as GeneratedKdsRoutingRule,
   KdsRoutingRuleInput_Deserialize,
   KdsRuleMatcher as GeneratedKdsRuleMatcher,
   PublishCourseFiredArgs_Deserialize,
   PublishCourseFiredItem as GeneratedPublishCourseFiredItem,
+  UpdateKdsOrderItemsInput_Deserialize,
 } from './generated/tablet';
 
 /** Status of a Kitchen Display System order. */
 export type KdsStatus = 'pending' | 'preparing' | 'ready' | 'served' | 'cancelled';
 
-/** A modifier choice attached to a line item. */
-export interface KdsModifier {
-  name: string;
-  choice: string;
-  price_minor: number;
-}
+// Specta migration: the order/line/modifier DTOs are generated from
+// Rust (generated/tablet.ts; both shells register the same nine
+// doors). Response shapes re-export the generated `_Serialize` type
+// with the status narrowing kept as a documented UI-side
+// intersection; argument shapes are the `_Deserialize` type.
+// Wire truth the hand mirrors got wrong: `ticket_prefix` is always
+// present on an order and `target_instance_id` is required-nullable,
+// not optional.
 
-/** A single line item on a KDS order ticket. */
-export interface KdsLineItem {
-  id: string;
-  kds_order_id: string;
-  sku: string;
-  display_name: string;
-  qty: number;
-  /** Course assignment: "appetizer", "main", "dessert", "beverage", or null. */
-  course: string | null;
-  /** Modifier choices. */
-  modifiers: KdsModifier[];
-  line_position: number;
-  item_status: string;
-  started_at: string | null;
-  ready_at: string | null;
-  served_at: string | null;
-  created_at: string;
-}
+/** A modifier choice attached to a line item (generated). */
+export type KdsModifier = KdsModifier_Serialize;
 
-/** A Kitchen Display System order. */
-export interface KdsOrder {
-  id: string;
-  sale_id: string;
-  /** The store this order belongs to (ADR #8). Used for defense-in-depth filtering. */
-  store_id: string | null;
-  /** Topology-selected KDS workspace instance, or null for legacy tickets. */
-  target_instance_id?: string | null;
-  status: KdsStatus;
-  items_summary: string;
-  item_count: number;
-  display_number: number | null;
-  received_at: string;
-  started_at: string | null;
-  ready_at: string | null;
-  served_at: string | null;
-  prep_time_seconds: number;
-  /** Kitchen zone this order is assigned to (e.g., "front", "back"). */
-  kitchen_zone: string | null;
-  notes: string;
-  /** Table number assigned to this order (e.g., "T5"), or null for takeaway. */
-  table_number: string | null;
-  /** Priority/rush flag: when true the ticket visually escalates above normal SLA. */
-  priority: boolean;
-}
+/** A single line item on a KDS order ticket (generated). */
+export type KdsLineItem = KdsLineItem_Serialize;
+
+/** A Kitchen Display System order (generated, status narrowed). */
+export type KdsOrder = Omit<KdsOrder_Serialize, 'status'> & { status: KdsStatus };
 
 /** List KDS orders, optionally filtered by status (session-scoped — ADR #7). */
 export const listKdsOrders = (sessionToken: string, status?: KdsStatus): Promise<KdsOrder[]> =>
-  loggedInvoke<KdsOrder[]>('list_kds_orders_scoped', { sessionToken, status: status ?? null });
+  commands.listKdsOrdersScoped(sessionToken, status ?? null) as Promise<KdsOrder[]>;
 
 /** List KDS orders (scoped — ADR #7). */
 export const listKdsOrdersScoped = (sessionToken: string, status?: KdsStatus): Promise<KdsOrder[]> =>
-  loggedInvoke<KdsOrder[]>('list_kds_orders_scoped', { sessionToken, status: status ?? null });
+  commands.listKdsOrdersScoped(sessionToken, status ?? null) as Promise<KdsOrder[]>;
 
 /** Get the KDS queue, optionally filtered by kitchen zone (session-scoped — ADR #7). */
 export const getKdsQueue = (sessionToken: string, kdsZone?: string): Promise<KdsOrder[]> =>
-  loggedInvoke<KdsOrder[]>('get_kds_queue_scoped', { sessionToken, kdsZone: kdsZone ?? null });
+  commands.getKdsQueueScoped(sessionToken, kdsZone ?? null) as Promise<KdsOrder[]>;
 
 /** Get the KDS queue (scoped — ADR #7), optionally filtered by kitchen zone. */
 export const getKdsQueueScoped = (sessionToken: string, kdsZone?: string): Promise<KdsOrder[]> =>
-  loggedInvoke<KdsOrder[]>('get_kds_queue_scoped', { sessionToken, kdsZone: kdsZone ?? null });
+  commands.getKdsQueueScoped(sessionToken, kdsZone ?? null) as Promise<KdsOrder[]>;
 
 /** Update a KDS order's status (e.g. preparing, ready, served) (session-scoped — ADR #7). */
 export const updateKdsStatus = (sessionToken: string, id: string, status: KdsStatus): Promise<KdsOrder> =>
-  loggedInvoke<KdsOrder>('update_kds_status_scoped', { sessionToken, id, status });
+  commands.updateKdsStatusScoped(sessionToken, id, status) as Promise<KdsOrder>;
 
 /** Update a KDS order's status (scoped — ADR #7). */
 export const updateKdsStatusScoped = (sessionToken: string, id: string, status: KdsStatus): Promise<KdsOrder> =>
-  loggedInvoke<KdsOrder>('update_kds_status_scoped', { sessionToken, id, status });
+  commands.updateKdsStatusScoped(sessionToken, id, status) as Promise<KdsOrder>;
 
 /** Create KDS orders from a completed sale (session-scoped — ADR #7). Returns one order per kitchen zone. */
 export const createKdsOrderFromSale = (sessionToken: string, saleId: string): Promise<KdsOrder[]> =>
-  loggedInvoke<KdsOrder[]>('create_kds_order_from_sale_scoped', { sessionToken, saleId });
+  commands.createKdsOrderFromSaleScoped(sessionToken, saleId) as Promise<KdsOrder[]>;
 
 /** Create KDS orders from a sale (scoped — ADR #7). */
 export const createKdsOrderFromSaleScoped = (sessionToken: string, saleId: string): Promise<KdsOrder[]> =>
-  loggedInvoke<KdsOrder[]>('create_kds_order_from_sale_scoped', { sessionToken, saleId });
+  commands.createKdsOrderFromSaleScoped(sessionToken, saleId) as Promise<KdsOrder[]>;
 
 /** A single item within a fired course (generated). */
 export type FiredCourseItem = GeneratedPublishCourseFiredItem;
@@ -121,41 +92,29 @@ export const publishCourseFiredScoped = async (
 
 /** Get a single KDS order by its identifier (session-scoped — ADR #7). */
 export const getKdsOrder = (sessionToken: string, id: string): Promise<KdsOrder | null> =>
-  loggedInvoke<KdsOrder | null>('get_kds_order_scoped', { sessionToken, id });
+  commands.getKdsOrderScoped(sessionToken, id) as Promise<KdsOrder | null>;
 
 /** Get a KDS order by id (scoped — ADR #7). */
 export const getKdsOrderScoped = (sessionToken: string, id: string): Promise<KdsOrder | null> =>
-  loggedInvoke<KdsOrder | null>('get_kds_order_scoped', { sessionToken, id });
+  commands.getKdsOrderScoped(sessionToken, id) as Promise<KdsOrder | null>;
 
-/** Input for creating a KDS line item (mirrors Rust CreateKdsLineItemInput). */
-export interface CreateKdsLineItemInput {
-  sku: string;
-  display_name: string;
-  qty: number;
-  course: string | null;
-  modifiers: KdsModifier[];
-}
+/** Input for creating a KDS line item (generated). */
+export type CreateKdsLineItemInput = CreateKdsLineItemInput_Deserialize;
 
-/** Input for updating items on an existing KDS order. */
-export interface UpdateKdsOrderItemsInput {
-  id: string;
-  items_summary: string;
-  item_count: number;
-  /** Structured line items to replace kds_line_items. When provided, summary/count are re-derived. */
-  line_items?: CreateKdsLineItemInput[] | null;
-}
+/** Input for updating items on an existing KDS order (generated). */
+export type UpdateKdsOrderItemsInput = UpdateKdsOrderItemsInput_Deserialize;
 
 /** Update KDS order items (scoped — ADR #7). */
 export const updateKdsOrderItemsScoped = (sessionToken: string, args: UpdateKdsOrderItemsInput): Promise<KdsOrder> =>
-  loggedInvoke<KdsOrder>('update_kds_order_items_scoped', { sessionToken, args });
+  commands.updateKdsOrderItemsScoped(sessionToken, args) as Promise<KdsOrder>;
 
 /** Print a kitchen chit for a KDS order (scoped — ADR #7). */
 export const printKdsChitScoped = (sessionToken: string, orderId: string): Promise<boolean> =>
-  loggedInvoke<boolean>('print_kds_chit_scoped', { sessionToken, orderId });
+  commands.printKdsChitScoped(sessionToken, orderId);
 
 /** Get all line items for a KDS order (scoped — ADR #7). */
 export const getKdsOrderLinesScoped = (sessionToken: string, orderId: string): Promise<KdsLineItem[]> =>
-  loggedInvoke<KdsLineItem[]>('get_kds_order_lines_scoped', { sessionToken, orderId });
+  commands.getKdsOrderLinesScoped(sessionToken, orderId);
 
 /** Update the status of a single KDS line item (scoped — ADR #7). */
 export const updateKdsLineItemStatusScoped = (
@@ -163,7 +122,7 @@ export const updateKdsLineItemStatusScoped = (
   itemId: string,
   status: KdsStatus,
 ): Promise<KdsLineItem> =>
-  loggedInvoke<KdsLineItem>('update_kds_line_item_status_scoped', { sessionToken, itemId, status });
+  commands.updateKdsLineItemStatusScoped(sessionToken, itemId, status);
 
 // ── KDS Device Management ──────────────────────────────────────
 

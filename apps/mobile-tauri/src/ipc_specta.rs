@@ -7,7 +7,8 @@
 //! stock-transfers / purchasing / auth / staff / void / browser / scale /
 //! avatars / regional / bundles / features /
 //! products-images / receipt-format / kds-routing / subscription / setup /
-//! product-variants / gift-cards / tax / history / branding / refunds).
+//! product-variants / gift-cards / tax / history / branding / refunds /
+//! tables / inventory-counts / kds / offline / desktop-link).
 //! Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
@@ -349,6 +350,53 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "process_refund_scoped",
     "lookup_sale_by_receipt_barcode_scoped",
     "list_refunds_scoped",
+    "list_tables_scoped",
+    "get_table_scoped",
+    "list_sections_scoped",
+    "create_table_scoped",
+    "update_table_scoped",
+    "delete_table_scoped",
+    "update_table_status_scoped",
+    "assign_table_order_scoped",
+    "release_table_scoped",
+    "claim_table_lease_scoped",
+    "release_table_lease_scoped",
+    "create_stock_count_scoped",
+    "get_stock_count_scoped",
+    "list_stock_counts_scoped",
+    "get_count_lines_scoped",
+    "add_count_line_scoped",
+    "update_count_line_scoped",
+    "remove_count_line_scoped",
+    "complete_stock_count_scoped",
+    "update_stock_count_status_scoped",
+    "list_stock_adjustments_scoped",
+    "list_kds_orders_scoped",
+    "get_kds_queue_scoped",
+    "update_kds_order_items_scoped",
+    "update_kds_status_scoped",
+    "create_kds_order_from_sale_scoped",
+    "get_kds_order_scoped",
+    "print_kds_chit_scoped",
+    "get_kds_order_lines_scoped",
+    "update_kds_line_item_status_scoped",
+    "enqueue_offline_scoped",
+    "list_pending_offline_scoped",
+    "list_all_offline_scoped",
+    "offline_queue_status_summary_scoped",
+    "pending_offline_count_scoped",
+    "retry_offline_sync_scoped",
+    "delete_offline_item_scoped",
+    "requeue_remote_failure_scoped",
+    "list_remote_failures_scoped",
+    "link_device_google",
+    "request_email_login_code",
+    "verify_email_login_code",
+    "login_with_email_password",
+    "link_device_email_request",
+    "link_device_email_consume",
+    "start_device_pairing",
+    "poll_device_pairing",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -704,6 +752,53 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::refunds::process_refund_scoped,
             commands::refunds::lookup_sale_by_receipt_barcode_scoped,
             commands::refunds::list_refunds_scoped,
+            commands::tables::list_tables_scoped,
+            commands::tables::get_table_scoped,
+            commands::tables::list_sections_scoped,
+            commands::tables::create_table_scoped,
+            commands::tables::update_table_scoped,
+            commands::tables::delete_table_scoped,
+            commands::tables::update_table_status_scoped,
+            commands::tables::assign_table_order_scoped,
+            commands::tables::release_table_scoped,
+            commands::tables::claim_table_lease_scoped,
+            commands::tables::release_table_lease_scoped,
+            commands::inventory_counts::create_stock_count_scoped,
+            commands::inventory_counts::get_stock_count_scoped,
+            commands::inventory_counts::list_stock_counts_scoped,
+            commands::inventory_counts::get_count_lines_scoped,
+            commands::inventory_counts::add_count_line_scoped,
+            commands::inventory_counts::update_count_line_scoped,
+            commands::inventory_counts::remove_count_line_scoped,
+            commands::inventory_counts::complete_stock_count_scoped,
+            commands::inventory_counts::update_stock_count_status_scoped,
+            commands::inventory_counts::list_stock_adjustments_scoped,
+            commands::kds::list_kds_orders_scoped,
+            commands::kds::get_kds_queue_scoped,
+            commands::kds::update_kds_order_items_scoped,
+            commands::kds::update_kds_status_scoped,
+            commands::kds::create_kds_order_from_sale_scoped,
+            commands::kds::get_kds_order_scoped,
+            commands::kds::print_kds_chit_scoped,
+            commands::kds::get_kds_order_lines_scoped,
+            commands::kds::update_kds_line_item_status_scoped,
+            commands::offline::enqueue_offline_scoped,
+            commands::offline::list_pending_offline_scoped,
+            commands::offline::list_all_offline_scoped,
+            commands::offline::offline_queue_status_summary_scoped,
+            commands::offline::pending_offline_count_scoped,
+            commands::offline::retry_offline_sync_scoped,
+            commands::offline::delete_offline_item_scoped,
+            commands::offline::requeue_remote_failure_scoped,
+            commands::offline::list_remote_failures_scoped,
+            commands::desktop_link::link_device_google,
+            commands::desktop_link::request_email_login_code,
+            commands::desktop_link::verify_email_login_code,
+            commands::desktop_link::login_with_email_password,
+            commands::desktop_link::link_device_email_request,
+            commands::desktop_link::link_device_email_consume,
+            commands::desktop_link::start_device_pairing,
+            commands::desktop_link::poll_device_pairing,
         ])
         // ProcessRefundArgs is reachable from no registered command
         // (only the scoped twin is); typ-export it so ui/src/api/sales.ts
@@ -740,6 +835,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // gift-cards + tax + history + branding + refunds\n\
+         // tables + inventory-counts + kds + offline + desktop-link\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

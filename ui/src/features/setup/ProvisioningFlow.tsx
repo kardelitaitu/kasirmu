@@ -322,19 +322,11 @@ export default function ProvisioningFlow({ onProvisioned }: ProvisioningFlowProp
       try {
         const resp = await pollDevicePairing(pairingSession.poll_token);
         if (resp.status === 'claimed') {
-          const terminalDto = resp.terminal
-            ? {
-                ...(resp.terminal.terminalId !== undefined ? { terminalId: resp.terminal.terminalId } : {}),
-                ...(resp.terminal.issued !== undefined ? { issued: resp.terminal.issued } : {}),
-                ...(resp.terminal.reason !== undefined ? { reason: resp.terminal.reason } : {}),
-              }
-            : undefined;
-
           const linked: LinkedAccountDto = {
             tenantId: resp.tenant_id ?? '',
             provider: 'pairing',
             email: resp.email ?? 'Device Paired',
-            ...(terminalDto ? { terminal: terminalDto } : {}),
+            terminal: resp.terminal,
           };
           setLinkedAccount(linked);
           // Re-read entitlements the moment the link claims. Until 2026-10-15 this
@@ -406,7 +398,7 @@ export default function ProvisioningFlow({ onProvisioned }: ProvisioningFlowProp
         tenantId: account.tenantId,
         provider: 'email',
         email: account.email,
-        ...(account.terminal ? { terminal: account.terminal } : {}),
+        terminal: account.terminal,
       };
       setLinkedAccount(linked);
       setEmailState('verified');

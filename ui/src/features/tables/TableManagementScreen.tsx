@@ -541,9 +541,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         const existing = tables.find((t) => t.id === tableModal.id);
         if (!existing) return;
         const width = (shape === 'rectangle' || shape === 'booth') && existing.shape !== 'rectangle' && existing.shape !== 'booth'
-          ? Math.max(existing.width, 18)
-          : existing.width;
-        const height = shape === 'booth' && existing.shape !== 'booth' ? Math.max(existing.height, 14) : existing.height;
+          ? Math.max(existing.width ?? 8, 18)
+          : existing.width ?? 8;
+        const height = shape === 'booth' && existing.shape !== 'booth' ? Math.max(existing.height ?? 8, 14) : existing.height ?? 8;
         const updated = await updateTableScoped(sessionToken, {
           ...existing,
           name: trimmedName,
@@ -1260,12 +1260,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     }
     setArrangeSelectedTableId(t.id);
     setDraggingTableId(t.id);
-    dragOriginPos.current = { pos_x: t.pos_x, pos_y: t.pos_y };
+    dragOriginPos.current = { pos_x: t.pos_x ?? 0, pos_y: t.pos_y ?? 0 };
     dragStartPos.current = {
       pointerX: e.clientX,
       pointerY: e.clientY,
-      tableX: t.pos_x,
-      tableY: t.pos_y,
+      tableX: t.pos_x ?? 0,
+      tableY: t.pos_y ?? 0,
     };
   }, [arrangeMode]);
 
@@ -1281,8 +1281,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const rawX = dragStartPos.current.tableX + deltaXPercent;
     const rawY = dragStartPos.current.tableY + deltaYPercent;
 
-    const w = Math.max(t.width, 2);
-    const h = Math.max(t.height, 2);
+    const w = Math.max(t.width ?? 8, 2);
+    const h = Math.max(t.height ?? 8, 2);
 
     const snappedX = Math.max(0, Math.min(100 - w, Math.round(rawX / 5) * 5));
     const snappedY = Math.max(0, Math.min(100 - h, Math.round(rawY / 5) * 5));
@@ -1343,12 +1343,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // ignore
     }
     setResizingTableId(t.id);
-    resizeOriginDim.current = { width: t.width, height: t.height };
+    resizeOriginDim.current = { width: t.width ?? 8, height: t.height ?? 8 };
     resizeStartPos.current = {
       pointerX: e.clientX,
       pointerY: e.clientY,
-      startW: t.width,
-      startH: t.height,
+      startW: t.width ?? 8,
+      startH: t.height ?? 8,
     };
   }, []);
 
@@ -1412,8 +1412,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    let w = currentTable.width;
-    let h = currentTable.height;
+    let w = currentTable.width ?? 8;
+    let h = currentTable.height ?? 8;
     if (newShape === 'rectangle') {
       w = Math.max(16, w);
       h = Math.min(12, h);
@@ -1439,10 +1439,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    let newW = Math.max(6, Math.min(40, currentTable.width + deltaW));
-    let newH = Math.max(6, Math.min(40, currentTable.height + deltaH));
+    let newW = Math.max(6, Math.min(40, (currentTable.width ?? 8) + deltaW));
+    let newH = Math.max(6, Math.min(40, (currentTable.height ?? 8) + deltaH));
     if (currentTable.shape === 'circle' || currentTable.shape === 'square') {
-      const s = Math.max(6, Math.min(40, currentTable.width + (deltaW !== 0 ? deltaW : deltaH)));
+      const s = Math.max(6, Math.min(40, (currentTable.width ?? 8) + (deltaW !== 0 ? deltaW : deltaH)));
       newW = s;
       newH = s;
     }
@@ -1924,8 +1924,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           const shape = t.shape || 'circle';
           // TBL-08 front-end clamp: old persisted geometry could predate the
           // backend bounds check, so never render a sub-2% interactive control.
-          const w = Math.max(t.width, 2);
-          const h = Math.max(t.height, 2);
+          const w = Math.max(t.width ?? 8, 2);
+          const h = Math.max(t.height ?? 8, 2);
           const bill = getTableBill(t.name);
           const elapsedMinutes = bill?.created_at
             ? Math.max(0, Math.floor((Date.now() - new Date(bill.created_at).getTime()) / 60000))

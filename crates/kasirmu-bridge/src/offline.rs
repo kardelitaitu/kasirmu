@@ -29,7 +29,7 @@ use crate::error::BridgeError;
 // ── DTOs ──────────────────────────────────────────────────────────────
 
 /// Offline queue item DTO for the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OfflineQueueItemDto {
     /// Unique identifier.
@@ -77,7 +77,7 @@ impl From<OfflineQueueItem> for OfflineQueueItemDto {
 /// dead-lettered item (via `requeue_remote_failure`): the remote item id,
 /// action, retained payload for inspection, attempt count, the latest
 /// error, and the dead-letter flag.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSyncFailureDto {
     /// Remote item identifier.
@@ -108,7 +108,7 @@ impl From<RemoteSyncFailure> for RemoteSyncFailureDto {
 }
 
 /// Result of a sync retry attempt.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncResult {
     /// Number of items successfully synced.
@@ -125,7 +125,7 @@ pub struct SyncResult {
 }
 
 /// Arguments for enqueuing an offline transaction.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EnqueueOfflineArgs {
     /// The action to perform (e.g. "complete_sale", "void_sale").
@@ -154,7 +154,7 @@ pub fn run_list_pending_offline(
 }
 
 /// Summary of offline queue status — counts by status and sync timing.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OfflineQueueSummaryDto {
     /// Number of pending (unsynced) items.
@@ -172,7 +172,7 @@ pub struct OfflineQueueSummaryDto {
 }
 
 /// Arguments for `requeue_remote_failure`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RequeueRemoteFailureArgs {
     /// Remote item id currently quarantined in `sync_remote_failures`.

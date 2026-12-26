@@ -1,4 +1,12 @@
 import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/tablet';
+import type {
+  LinkedAccount_Serialize,
+  PairingPollResponse_Serialize,
+  PairingSessionStart as GeneratedPairingSessionStart,
+  VerifiedAccount_Serialize,
+  WebSession as GeneratedWebSession,
+} from './generated/tablet';
 import type { WireHealth } from '@/hooks/connectionHealth';
 
 /** Possible license verification outcomes. */
@@ -61,21 +69,21 @@ export async function getMachineId(): Promise<string> {
   return loggedInvoke('get_machine_id');
 }
 
-/** The account a device was linked to (ADR #54). */
-export interface LinkedAccountDto {
-  /** Tenant record id the identity was bound to. */
-  tenantId: string;
-  /** Provider key — `google` today. */
-  provider: string;
-  /** The address the provider verified. */
-  email: string;
-/** The sync credential earned from linking, when the server issued one. */
-  terminal?: {
-    terminalId?: string;
-    issued?: boolean;
-    reason?: string;
-  };
-}
+// Specta migration (desktop-link): DTOs are generated from Rust
+// (generated/tablet.ts; both shells register the same eight doors).
+// Response shapes re-export the generated `_Serialize` type with the
+// pairing status narrowing kept as a documented UI-side
+// intersection. Generated calls route through loggedInvoke; the
+// Google link door's 300s wait is preserved by the per-command
+// timeout in api/tauri.ts (the shell waits five minutes for the
+// browser round trip, past the 120s liveness bound).
+// Wire truth the hand mirrors got wrong: `terminal` is
+// required-nullable (not optional) and its fields are
+// required-nullable, including `deviceSecret`; the pairing poll
+// tenant_id / email are required-nullable, not optional.
+
+/** The account a device was linked to (ADR #54) (generated). */
+export type LinkedAccountDto = LinkedAccount_Serialize;
 
 /**
  * Link this device to the account that signs in with Google (ADR #54 §2.5).
@@ -86,24 +94,11 @@ export interface LinkedAccountDto {
  * credentials are read by the shell; no secret is passed from here.
  */
 export async function linkDeviceGoogle(): Promise<LinkedAccountDto> {
-  return loggedInvoke('link_device_google', undefined, { timeoutMs: 300_000 });
+  return commands.linkDeviceGoogle();
 }
 
-/** The account an emailed code proved (ADR #54 §2.6). */
-export interface VerifiedAccountDto {
-  /** Tenant record id the account belongs to. */
-  tenantId: string;
-  /** The address that received the code. */
-  email: string;
-  /** Whether the account now counts as verified. */
-  verified: boolean;
-  /** The sync credential earned from linking, when the server issued one. */
-  terminal?: {
-    terminalId?: string;
-    issued?: boolean;
-    reason?: string;
-  };
-}
+/** The account an emailed code proved (ADR #54 §2.6) (generated). */
+export type VerifiedAccountDto = VerifiedAccount_Serialize;
 
 /**
  * Ask the licence server to email a link code to this device's account address.
@@ -113,36 +108,32 @@ export interface VerifiedAccountDto {
  * rather than as an outage.
  */
 export async function requestDeviceLinkCode(email: string): Promise<void> {
-  return loggedInvoke('link_device_email_request', { email });
+  await commands.linkDeviceEmailRequest(email);
 }
 
 /** Spend the emailed code and return the account it proved. */
 export async function consumeDeviceLinkCode(code: string): Promise<VerifiedAccountDto> {
-  return loggedInvoke('link_device_email_consume', { code });
+  return commands.linkDeviceEmailConsume(code);
 }
 
-/** The session a completed email sign-in earned. */
-export interface WebSession {
-  token: string;
-}
+/** The session a completed email sign-in earned (generated). */
+export type WebSession = GeneratedWebSession;
 
 /**
  * Ask the licence server to email a 6-digit sign-in code.
  *
- * Register-or-login: an address with no account yet signs one up, and the reply
- * is identical either way, so this never reveals whether the account existed.
- *
- * Routed through Rust, not `fetch`: `/web/*` enforces an Origin allowlist the
- * Tauri origins are not on, so a WebView call would be refused with 403 — the
- * same status a CORS failure wears.
+ * Register-or-login: an address with no account yet signs one up, and the
+ * reply is identical either way so the call never reveals whether the account
+ * existed. A refusal is a field validation — 429 (too many attempts), 503
+ * (no SMTP configured) — so the wizard can explain it rather than say "retry".
  */
 export async function requestEmailLoginCode(email: string): Promise<void> {
-  return loggedInvoke('request_email_login_code', { email });
+  await commands.requestEmailLoginCode(email);
 }
 
 /** Spend an emailed sign-in code and return the session it proved. */
 export async function verifyEmailLoginCode(email: string, code: string): Promise<WebSession> {
-  return loggedInvoke('verify_email_login_code', { email, code });
+  return commands.verifyEmailLoginCode(email, code);
 }
 
 /**
@@ -153,38 +144,25 @@ export async function verifyEmailLoginCode(email: string, code: string): Promise
  * forward rather than being read as "wrong password".
  */
 export async function loginWithEmailPassword(email: string, password: string): Promise<WebSession> {
-  return loggedInvoke('login_with_email_password', { email, password });
+  return commands.loginWithEmailPassword(email, password);
 }
 
-/** Response from starting a device-code pairing session (ADR #56 §2.5 / §5 Q1). */
-export interface PairingSessionStart {
-  code: string;
-  poll_token: string;
-  expires_at: string;
-  qr_url: string;
-}
+/** Response from starting a device-code pairing session (ADR #56 §2.5 / §5 Q1) (generated). */
+export type PairingSessionStart = GeneratedPairingSessionStart;
 
-/** Response from polling an active device-code pairing session. */
-export interface PairingPollResponse {
+/** Response from polling an active device-code pairing session (generated, status narrowed). */
+export type PairingPollResponse = Omit<PairingPollResponse_Serialize, 'status'> & {
   status: 'pending' | 'claimed';
-  tenant_id?: string;
-  email?: string;
-  terminal?: {
-    issued?: boolean;
-    terminalId?: string;
-    deviceSecret?: string;
-    reason?: string;
-  };
-}
+};
 
 /** Start a device-code pairing session on the licence server. */
 export async function startDevicePairing(deviceName?: string): Promise<PairingSessionStart> {
-  return loggedInvoke('start_device_pairing', { deviceName });
+  return commands.startDevicePairing(deviceName ?? null);
 }
 
 /** Poll the device-code pairing session. */
 export async function pollDevicePairing(pollToken: string): Promise<PairingPollResponse> {
-  return loggedInvoke('poll_device_pairing', { pollToken });
+  return commands.pollDevicePairing(pollToken) as Promise<PairingPollResponse>;
 }
 
 

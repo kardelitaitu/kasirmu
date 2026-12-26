@@ -37,7 +37,7 @@ pub const PAIRING_POLL_PATH: &str = "/api/v1/pairing/poll";
 const LINK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Response from starting a device-code pairing session (ADR #56 §2.5).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct PairingSessionStart {
     /// 8-character Crockford Base32 human-friendly code (e.g. ABCD-1234).
     pub code: String,
@@ -50,7 +50,7 @@ pub struct PairingSessionStart {
 }
 
 /// Response from polling an active device-code pairing session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct PairingPollResponse {
     /// Pairing status: "pending" | "claimed".
     pub status: String,
@@ -107,7 +107,7 @@ pub fn generate_pkce() -> Pkce {
 /// `issued` is always present, so a caller can tell a device that was linked but holds no
 /// credential — the sync service was unconfigured, unreachable, or refused the key — from one
 /// that got everything. A missing field parses as `None`, so an older server is still readable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalCredential {
     /// Whether the sync service issued a credential.
@@ -121,7 +121,7 @@ pub struct TerminalCredential {
 }
 
 /// The account a device was linked to, as the licence server reports it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkedAccount {
     /// Tenant record id the identity was bound to.
@@ -135,7 +135,7 @@ pub struct LinkedAccount {
 }
 
 /// The account an emailed code proved, as the licence server reports it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifiedAccount {
     /// Tenant record id the account belongs to.
@@ -422,7 +422,7 @@ pub const WEB_OTP_VERIFY_PATH: &str = "/api/v1/web/verify-otp";
 pub const WEB_LOGIN_PASSWORD_PATH: &str = "/api/v1/web/login";
 
 /// The session a completed email sign-in earned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct WebSession {
     /// Bearer token for the `/web/*` surface.
     pub token: String,

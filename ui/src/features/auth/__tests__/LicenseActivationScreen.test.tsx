@@ -875,11 +875,12 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
         qr_url: 'https://kasir.mu/pair?code=WXYZ7890',
       });
       vi.mocked(pollDevicePairing)
-        .mockResolvedValueOnce({ status: 'pending' })
+        .mockResolvedValueOnce({ status: 'pending', tenant_id: null, email: null, terminal: null })
         .mockResolvedValueOnce({
           status: 'claimed',
           tenant_id: 'tenant-paired',
           email: 'paired@kasir.mu',
+          terminal: null,
         });
 
       renderOnForm();
@@ -925,6 +926,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
         tenantId: 't1',
         provider: 'google',
         email: 'owner@example.com',
+        terminal: null,
       });
       render(<LicenseActivationScreen onActivated={mockOnActivated} />);
 

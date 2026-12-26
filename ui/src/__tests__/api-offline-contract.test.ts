@@ -96,17 +96,17 @@ describe('offline.ts IPC contract', () => {
   // ── SYNC-04: retry delegates to the real sync pipeline ──────
 
   it('retryOfflineSyncScoped invokes "retry_offline_sync_scoped"', async () => {
-    const attempt: SyncResult = { syncedCount: 2, failedCount: 1, totalCount: 3 };
+    const attempt: SyncResult = { syncedCount: 2, failedCount: 1, totalCount: 3, planRequired: false };
     mockInvoke.mockResolvedValue(attempt);
     await retryOfflineSyncScoped('tok');
     expect(mockInvoke).toHaveBeenCalledWith('retry_offline_sync_scoped', { sessionToken: 'tok' });
   });
 
   it('retryOfflineSyncScoped returns the camelCase SyncResult DTO shape', async () => {
-    const attempt: SyncResult = { syncedCount: 2, failedCount: 1, totalCount: 3 };
+    const attempt: SyncResult = { syncedCount: 2, failedCount: 1, totalCount: 3, planRequired: false };
     mockInvoke.mockResolvedValue(attempt);
     const result: SyncResult = await retryOfflineSyncScoped('tok');
-    expect(result).toEqual({ syncedCount: 2, failedCount: 1, totalCount: 3 });
+    expect(result).toEqual({ syncedCount: 2, failedCount: 1, totalCount: 3, planRequired: false });
   });
 
   // ── sync_run / settings / connection helpers ─────────────────

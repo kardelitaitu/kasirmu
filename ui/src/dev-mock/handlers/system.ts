@@ -891,18 +891,21 @@ export const systemHandlers: Record<string, MockHandler> = {
   //
   // Shapes mirror the Rust structs (`kasirmu-core/src/desktop_link.rs`),
   // `LinkedAccount` at :123 and `VerifiedAccount` at :137, both camelCase on the
-  // wire. `terminal` is Option<TerminalCredential> there and is omitted rather
-  // than sent as null — matching serde's skip-if-none for an absent credential.
+  // wire. `terminal` is Option<TerminalCredential> with no
+  // skip_serializing_if, so an absent credential is sent as null
+  // (generated LinkedAccount_Serialize pins it required-nullable).
   'link_device_google': () => ({
     tenantId: 'tenant-linked-google',
     provider: 'google',
     email: 'merchant@gmail.com',
+    terminal: null,
   }),
   'link_device_email_request': () => undefined,
   'link_device_email_consume': () => ({
     tenantId: 'tenant-linked-email',
     email: 'merchant@example.com',
     verified: true,
+    terminal: null,
   }),
 
   // Field-for-field the Rust `PairingSessionStart`
@@ -929,6 +932,9 @@ export const systemHandlers: Record<string, MockHandler> = {
   }),
   'poll_device_pairing': () => ({
     status: 'pending',
+    tenant_id: null,
+    email: null,
+    terminal: null,
   }),
   // Pause/resume report the SELECTED tier: a paused subscription keeps its
   // tier rather than dropping to a literal, so pausing while on Enterprise
@@ -1277,7 +1283,7 @@ export const systemHandlers: Record<string, MockHandler> = {
   'list_all_offline_scoped': () => [],
   'pending_offline_count_scoped': () => 0,
   'delete_offline_item_scoped': () => null,
-  'offline_queue_status_summary_scoped': () => ({ pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0 }),
+  'offline_queue_status_summary_scoped': () => ({ pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0, lastSyncedAt: null, oldestPendingAt: null }),
   // The sync-plan probe (DEV-MOCK-OFFLINE-REMOTE-SCOPED-NULL-01, round 10).
   // `list_remote_failures_scoped` and
   // `requeue_remote_failure_scoped` already live in handlers/sync.ts next to

@@ -19,6 +19,7 @@ const LINK_WAIT: Duration = Duration::from_secs(300);
 
 /// Link this device to the account that signs in with Google.
 #[tauri::command]
+#[specta::specta]
 pub async fn link_device_google(
     state: State<'_, AppState>,
 ) -> Result<kasirmu_core::desktop_link::LinkedAccount, AppError> {
@@ -81,6 +82,7 @@ pub async fn link_device_google(
 /// not a Google one needs a way to prove itself. The address is confirmed against the tenant the
 /// device already holds, so it can never aim a code at somebody else's mailbox.
 #[tauri::command]
+#[specta::specta]
 pub async fn link_device_email_request(
     email: String,
     state: State<'_, AppState>,
@@ -97,6 +99,7 @@ pub async fn link_device_email_request(
 
 /// Spend the emailed code and return the account it proved.
 #[tauri::command]
+#[specta::specta]
 pub async fn link_device_email_consume(
     code: String,
     state: State<'_, AppState>,
@@ -122,6 +125,7 @@ pub async fn link_device_email_consume(
 /// Goes through Rust rather than the WebView: `/web/*` enforces an Origin
 /// allowlist the Tauri origins are not on (see `kasirmu_core::desktop_link`).
 #[tauri::command]
+#[specta::specta]
 pub async fn request_email_login_code(email: String) -> Result<(), AppError> {
     let base_url = kasirmu_core::attestation::resolved_origin().url;
     kasirmu_core::desktop_link::request_web_login_code(&base_url, &email)
@@ -131,6 +135,7 @@ pub async fn request_email_login_code(email: String) -> Result<(), AppError> {
 
 /// Spends an emailed sign-in code, returning the session it proved.
 #[tauri::command]
+#[specta::specta]
 pub async fn verify_email_login_code(
     email: String,
     code: String,
@@ -143,6 +148,7 @@ pub async fn verify_email_login_code(
 
 /// Signs in with an email address and the account's password.
 #[tauri::command]
+#[specta::specta]
 pub async fn login_with_email_password(
     email: String,
     password: String,
@@ -176,6 +182,7 @@ async fn store_earned_credential(
 
 /// Starts a tablet device-code pairing session (ADR #56 §2.5 / §5 Q1).
 #[tauri::command]
+#[specta::specta]
 pub async fn start_device_pairing(
     device_name: Option<String>,
     state: State<'_, AppState>,
@@ -191,6 +198,7 @@ pub async fn start_device_pairing(
 
 /// Polls an active tablet device-code pairing session (ADR #56 §2.5 / §5 Q1).
 #[tauri::command]
+#[specta::specta]
 pub async fn poll_device_pairing(
     poll_token: String,
     state: State<'_, AppState>,
