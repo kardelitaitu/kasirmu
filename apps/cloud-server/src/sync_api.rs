@@ -396,8 +396,18 @@ pub fn sync_router_with_floor(
     let store = state.store();
     let plan_cache = plan_cache.unwrap_or_default();
     Router::new()
-        .route("/api/sync/push", post(push_handler))
-        .route("/api/sync/pull", post(pull_handler))
+        .route(
+            "/api/sync/push",
+            post(push_handler).layer(axum::extract::DefaultBodyLimit::max(
+                MAX_SYNC_PUSH_BODY_BYTES,
+            )),
+        )
+        .route(
+            "/api/sync/pull",
+            post(pull_handler).layer(axum::extract::DefaultBodyLimit::max(
+                MAX_SYNC_PULL_BODY_BYTES,
+            )),
+        )
         .route("/api/sync/status", get(status_handler))
         .route("/api/sync/snapshot", get(snapshot_handler))
         .route("/api/sync/conflicts", get(list_conflicts_handler))
@@ -416,6 +426,92 @@ pub fn sync_router_with_floor(
         .layer(axum::Extension(plan_cache))
         .layer(axum::Extension(enforce_plans))
         .layer(axum::Extension(MinAppVersion(min_app_version)))
+}
+
+// ── Push/pull size contract (parser hardening) ──────────────────────
+//
+// Derived from the client batching contract, not invented here: both
+// push paths send at most `DEFAULT_MAX_OUTBOX_BATCH_ITEMS` (100)
+// items, and the daemon additionally batches to at most 64 KiB
+// estimated (`platform_sync::MAX_BATCH_BYTES`). The legacy immediate
+// path sends its at most 100 items without byte batching, and
+// `build_batches` always emits a single oversized item alone, so the
+// server ceilings carry headroom over the daemon batch instead of
+// mirroring it exactly — enforcing 64 KiB here would break legitimate
+// legacy pushes and single-item overshoot. What the caps refuse is
+// parser abuse: a body limit alone admits thousands of tiny items or
+// one giant payload/action/id, each of which then lives in the queue,
+// the pull pages, and every peer's apply path.
+/// Route body limit for `POST /api/sync/push`: 16x the 64 KiB daemon
+/// batch. Admits a 100-item legacy push averaging ~10 KiB an item and
+/// a single max-payload item with JSON escaping; refuses more at the
+/// extractor, before parse. Route-level so the sync contract holds
+/// however this router is mounted (the cloud mount's global door cap
+/// is looser).
+pub const MAX_SYNC_PUSH_BODY_BYTES: usize = 1024 * 1024;
+/// Route body limit for `POST /api/sync/pull`: the request is a
+/// timestamp plus an opaque cursor — kilobytes, never megabytes.
+pub const MAX_SYNC_PULL_BODY_BYTES: usize = 64 * 1024;
+/// Max items per push: the client batch contract itself.
+pub const MAX_SYNC_PUSH_ITEMS: usize = kasirmu_core::offline::DEFAULT_MAX_OUTBOX_BATCH_ITEMS;
+/// Max payload bytes per item: 8x a whole daemon batch. A single
+/// mutation (sale, stock adjustment, settings) is orders of magnitude
+/// smaller; past this the item can never be a legitimate queue entry.
+pub const MAX_SYNC_ITEM_PAYLOAD_BYTES: usize = 512 * 1024;
+/// Max action bytes per item: actions are short constant names
+/// (`complete_sale`); 256 is >10x the longest producer name.
+pub const MAX_SYNC_ITEM_ACTION_BYTES: usize = 256;
+/// Max id bytes per item: ids are UUIDs (36 chars); 128 also admits
+/// the non-UUID ids the skip-validation deployment shape allows.
+pub const MAX_SYNC_ITEM_ID_BYTES: usize = 128;
+/// Pull page byte budget, charged with the client's own conservative
+/// `estimate_item_bytes` (payload x6 escape bound + envelope): a page
+/// trims to this estimate and continues by cursor, always keeping at
+/// least one item so a single large row cannot stall the pull. Well
+/// under the client's 64 MiB pull-page response cap.
+pub const MAX_SYNC_PULL_PAGE_ESTIMATED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Why an item is refused by the semantic caps, if it is. The reason
+/// names the field and the sizes, never echoes the oversized value —
+/// echoing it would put the abuse straight back into the ack.
+fn push_item_cap_violation(item: &kasirmu_core::offline::OfflineQueueItem) -> Option<String> {
+    if item.id.len() > MAX_SYNC_ITEM_ID_BYTES {
+        return Some(format!(
+            "id too long: {} bytes exceeds {MAX_SYNC_ITEM_ID_BYTES} byte cap",
+            item.id.len()
+        ));
+    }
+    if item.action.len() > MAX_SYNC_ITEM_ACTION_BYTES {
+        return Some(format!(
+            "action too long: {} bytes exceeds {MAX_SYNC_ITEM_ACTION_BYTES} byte cap",
+            item.action.len()
+        ));
+    }
+    if item.payload.len() > MAX_SYNC_ITEM_PAYLOAD_BYTES {
+        return Some(format!(
+            "payload too large: {} bytes exceeds {MAX_SYNC_ITEM_PAYLOAD_BYTES} byte cap",
+            item.payload.len()
+        ));
+    }
+    None
+}
+
+/// Trim a fetched pull page to the byte budget. Returns the kept
+/// prefix length; at least one item is always kept (progress over
+/// budget — the client's response cap is the backstop for a single
+/// pathological row).
+fn pull_page_kept_len(items: &[kasirmu_core::offline::OfflineQueueItem]) -> usize {
+    let mut kept = 0usize;
+    let mut estimated = 0usize;
+    for item in items {
+        let cost = platform_sync::estimate_item_bytes(item);
+        if kept > 0 && estimated + cost > MAX_SYNC_PULL_PAGE_ESTIMATED_BYTES {
+            break;
+        }
+        estimated += cost;
+        kept += 1;
+    }
+    kept
 }
 
 /// G3.5 floor value carried as a router extension.
@@ -654,6 +750,21 @@ async fn push_handler(
     // has it, and a body that fails to parse never had a count to report.
     tracing::Span::current().record("item_count", items.len());
 
+    // Semantic cap: the batch contract is at most 100 items. Past it
+    // the whole request is refused (413) rather than partially
+    // applied — a conforming client never sends this, and silently
+    // truncating would ack a prefix the client zips against its
+    // full batch.
+    if items.len() > MAX_SYNC_PUSH_ITEMS {
+        return Err((
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "push batch of {} items exceeds {MAX_SYNC_PUSH_ITEMS} item cap",
+                items.len()
+            ),
+        ));
+    }
+
     // Phase 1.2: INSERT goes through the sync store in a single transaction
     // (previously one transaction per item). `db_start` measures backend
     // access for the whole batch (mutex lock / pool acquisition).
@@ -667,11 +778,24 @@ async fn push_handler(
     let mut valid_items: Vec<kasirmu_core::offline::OfflineQueueItem> =
         Vec::with_capacity(items.len());
     let mut valid_indexes: Vec<usize> = Vec::with_capacity(items.len());
+    // Per-item refusal reasons by original index (cap violations and
+    // invalid ids): the reassembly below must report the actual
+    // reason, and a cap reason must not echo the oversized value.
+    let mut rejection_reasons: std::collections::HashMap<usize, String> =
+        std::collections::HashMap::new();
     for (idx, item) in items.iter().enumerate() {
-        if !state.skip_push_validation && uuid::Uuid::parse_str(&item.id).is_err() {
+        // Semantic caps bind even when UUID validation is skipped:
+        // that flag is a measured perf lever on id parsing, not a
+        // licence for unbounded payloads.
+        let refusal = push_item_cap_violation(item).or_else(|| {
+            (!state.skip_push_validation && uuid::Uuid::parse_str(&item.id).is_err())
+                .then(|| format!("invalid id: {}", item.id))
+        });
+        if let Some(reason) = refusal {
             metrics::SYNC_PUSHES_TOTAL
                 .with_label_values(&["rejected"])
                 .inc();
+            rejection_reasons.insert(idx, reason);
         } else {
             valid_items.push(item.clone());
             valid_indexes.push(idx);
@@ -745,7 +869,10 @@ async fn push_handler(
             // Not a valid index: the invalid id keeps its Rejected here, at its
             // original position in the request.
             PushOutcome::Rejected {
-                reason: format!("invalid id: {}", item.id),
+                reason: rejection_reasons
+                    .get(&idx)
+                    .cloned()
+                    .unwrap_or_else(|| format!("invalid id: {}", item.id)),
             }
         };
         metrics::SYNC_PUSHES_TOTAL
@@ -864,8 +991,14 @@ async fn pull_handler(
     // RUST-07: the pagination cursor is derived from the last *kept* row.
     // `get` (not `last().unwrap()`) so an empty slice yields `None` instead
     // of panicking.
-    let next_cursor = if items.len() > 500 {
-        items.truncate(500);
+    // Page bound is BOTH count (500) and bytes: 500 max-payload rows
+    // would otherwise serialise to hundreds of megabytes for one
+    // pull. Trim to the byte budget; the cursor resumes exactly
+    // after the last kept row, so trimmed rows are the next page.
+    let fetched = items.len();
+    let kept = pull_page_kept_len(&items).min(500);
+    let next_cursor = if fetched > kept {
+        items.truncate(kept);
         items
             .last()
             .map(|last| format!("{}|{}", last.created_at, last.id))

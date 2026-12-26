@@ -3495,3 +3495,195 @@ fn parse_app_version_shapes() {
     assert_eq!(parse_app_version("1..2"), None);
     assert_eq!(parse_app_version("v1.2.3"), None);
 }
+
+// ── Push semantic caps + pull page byte budget (parser hardening) ───
+//
+// Client contract: at most 100 items per push
+// (DEFAULT_MAX_OUTBOX_BATCH_ITEMS on both the daemon and legacy
+// paths), daemon batches at most 64 KiB estimated. The server must
+// enforce semantic caps itself — a body limit alone admits thousands
+// of tiny items or one giant payload, and the pull page (500 items)
+// had no byte bound at all.
+
+fn capped_push_item(id: &str, action: &str, payload: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","action":"{action}","payload":"{payload}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:00:00Z","synced_at":null}}"#
+    )
+}
+
+#[tokio::test]
+async fn push_over_item_count_cap_is_413() {
+    let app = test_router();
+    let items: Vec<String> = (0..101)
+        .map(|_| capped_push_item(&uuid::Uuid::now_v7().to_string(), "create", "{}"))
+        .collect();
+    let body = format!("[{}]", items.join(","));
+    let resp = app
+        .oneshot(authed_post("/api/sync/push", &body, Some("default")))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "101 items exceeds the 100-item client batch contract"
+    );
+}
+
+#[tokio::test]
+async fn push_at_item_count_cap_is_accepted() {
+    let app = test_router();
+    let items: Vec<String> = (0..100)
+        .map(|_| capped_push_item(&uuid::Uuid::now_v7().to_string(), "create", "{}"))
+        .collect();
+    let body = format!("[{}]", items.join(","));
+    let resp = app
+        .oneshot(authed_post("/api/sync/push", &body, Some("default")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "100 items is the contract");
+}
+
+#[tokio::test]
+async fn push_body_over_route_limit_is_413() {
+    let app = test_router();
+    // One item, payload past the 1 MiB route body limit (16x the
+    // 64 KiB daemon batch): refused at the extractor, before parse.
+    let payload = "x".repeat(1024 * 1024 + 100);
+    let body = format!(
+        "[{}]",
+        capped_push_item(&uuid::Uuid::now_v7().to_string(), "create", &payload)
+    );
+    let resp = app
+        .oneshot(authed_post("/api/sync/push", &body, Some("default")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn push_item_over_payload_cap_rejected_per_item_sibling_accepted() {
+    let app = test_router();
+    // 600 KiB payload: inside the 1 MiB body limit, past the 512 KiB
+    // per-payload cap (8x a whole daemon batch — no legitimate single
+    // mutation approaches it). Per-item rejection, not a batch 413:
+    // the sibling must still land, and the poison item gets a verdict
+    // instead of blocking the queue behind it forever.
+    let big = capped_push_item(
+        &uuid::Uuid::now_v7().to_string(),
+        "create",
+        &"x".repeat(600 * 1024),
+    );
+    let small = capped_push_item(&uuid::Uuid::now_v7().to_string(), "create", "{}");
+    let body = format!("[{big},{small}]");
+    let resp = app
+        .oneshot(authed_post("/api/sync/push", &body, Some("default")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let push_resp: PushResponse = serde_json::from_slice(&bytes).unwrap();
+    match &push_resp.results[0] {
+        PushOutcome::Rejected { reason } => {
+            assert!(reason.contains("payload"), "reason names the cap: {reason}")
+        }
+        other => panic!("oversized payload must be rejected, got {other:?}"),
+    }
+    assert!(matches!(push_resp.results[1], PushOutcome::Accepted));
+}
+
+#[tokio::test]
+async fn push_item_over_action_and_id_caps_rejected_without_echoing_them() {
+    let app = test_router();
+    let long_action = capped_push_item(&uuid::Uuid::now_v7().to_string(), &"a".repeat(300), "{}");
+    let long_id = capped_push_item(&"i".repeat(200), "create", "{}");
+    let body = format!("[{long_action},{long_id}]");
+    let resp = app
+        .oneshot(authed_post("/api/sync/push", &body, Some("default")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let push_resp: PushResponse = serde_json::from_slice(&bytes).unwrap();
+    for (idx, needle) in [(0, "action"), (1, "id")] {
+        match &push_resp.results[idx] {
+            PushOutcome::Rejected { reason } => {
+                assert!(reason.contains(needle), "reason names {needle}: {reason}");
+                assert!(
+                    reason.len() < 200,
+                    "reason must not echo the oversized value: {} bytes",
+                    reason.len()
+                );
+            }
+            other => panic!("item {idx} must be rejected, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn pull_page_byte_budget_trims_and_cursor_continues() {
+    let state = SyncState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        snapshot_cache: SnapshotCache::new(),
+        rate_limiter: RateLimiterState::new(),
+        pg: None,
+        skip_push_validation: false,
+        tenant_count_cache: TenantCountCache::default(),
+    };
+    let app = test_router_with_state(state.clone());
+    // 20 rows x 100 KiB payload: under the 500-item page count, far
+    // over any sane page byte budget once envelope/escaping is charged.
+    {
+        let conn = state.db.lock().await;
+        let payload = "x".repeat(100 * 1024);
+        for i in 0..20 {
+            conn.execute(
+                "INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id)
+                 VALUES (?1, 'act', ?2, 'pending', ?3, 'tenant-a')",
+                rusqlite::params![
+                    format!("big-{i:02}"),
+                    payload,
+                    format!("2026-01-01T00:{i:02}:00Z")
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let resp = app
+        .clone()
+        .oneshot(authed_post(
+            "/api/sync/pull",
+            r#"{"since":null}"#,
+            Some("tenant-a"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let page: PullResponse = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        !page.items.is_empty() && page.items.len() < 20,
+        "page must trim to the byte budget but always progress, got {}",
+        page.items.len()
+    );
+    let cursor = page
+        .next_cursor
+        .clone()
+        .expect("trimmed page must carry a continuation cursor");
+    let body = serde_json::json!({ "since": null, "cursor": cursor }).to_string();
+    let resp = app
+        .oneshot(authed_post("/api/sync/pull", &body, Some("tenant-a")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let rest: PullResponse = serde_json::from_slice(&bytes).unwrap();
+    let mut ids: Vec<&str> = page
+        .items
+        .iter()
+        .chain(rest.items.iter())
+        .map(|i| i.id.as_str())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 20, "cursor continuation returns every row once");
+}
