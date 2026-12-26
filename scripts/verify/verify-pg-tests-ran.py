@@ -171,7 +171,10 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # the census already walks (apps/cloud-server, crates/kasirmu-api), so
 # membership is unchanged -- population size, not scope -- and the floor
 # stays put.
-ARM_BASELINE = 157  # measured 2026-12-26 -- see the census history above for the +5, the +1, the +1s, the +16, the +6 and the +23
+# +1 measured 2026-12-26 (PR #160 round 5): b093c6b4b added one loud
+# eprintln! skip arm in email_pg_tests.rs (15 -> 16) with the renamed-SKU
+# popularity PG test; membership unchanged, floor stays put.
+ARM_BASELINE = 158  # measured 2026-12-26 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.

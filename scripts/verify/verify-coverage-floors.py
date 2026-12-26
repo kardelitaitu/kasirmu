@@ -644,15 +644,23 @@ def _self_test_shim_cases(expect) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _shell_case(run, argv, want_rc, needles, label) -> bool:
+    rc, text = run(*argv)
+    if rc != want_rc or any(n not in text for n in needles):
+        print(f"  x {label} (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
 def _self_test_shell_cases() -> int | None:
     """main() through argv+root; case count, or None on first refusal."""
-    shell = 0
-    FLOORS_DOC = json.dumps({
+    floors_doc = json.dumps({
         "floors": {"foundation": 97.0, "platform-sync": 66.0},
         "_exemptions": {},
     })
-    HEALTHY = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (700, 1000)})
-    REGRESSED = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (600, 1000)})
+    healthy = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (700, 1000)})
+    regressed = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (600, 1000)})
+
     def write_workspace(b, pkgs):
         b.mkdir(parents=True, exist_ok=True)
         members = ", ".join(f'"{d}"' for d in pkgs)
@@ -662,8 +670,10 @@ def _self_test_shell_cases() -> int | None:
             (b / d).mkdir(parents=True, exist_ok=True)
             (b / d / "Cargo.toml").write_text(
                 f'[package]\nname = "{n}"\n', encoding="utf-8")
+
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
+
         def run(*extra):
             out, err = io.StringIO(), io.StringIO()
             try:
@@ -672,56 +682,39 @@ def _self_test_shell_cases() -> int | None:
             except SystemExit as se:
                 return se.code, out.getvalue() + err.getvalue()
             return rc, out.getvalue() + err.getvalue()
-        # (S1) the DEFAULT paths resolve under the root: no argv paths at all
-        shell += 1
+
         (base / "scripts").mkdir(parents=True, exist_ok=True)
-        (base / "scripts" / "coverage-floors.json").write_text(FLOORS_DOC, encoding="utf-8")
-        (base / "coverage-probe.json").write_text(json.dumps(HEALTHY), encoding="utf-8")
+        (base / "scripts" / "coverage-floors.json").write_text(floors_doc, encoding="utf-8")
+        (base / "coverage-probe.json").write_text(json.dumps(healthy), encoding="utf-8")
         write_workspace(base, {"foundation": "foundation", "platform/sync": "platform-sync"})
-        rc, text = run()
-        if rc != 0 or "coverage floors: OK." not in text:
-            print("  x default report+floors under the root must grade OK (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return None
-        # (S2) RELATIVE argv paths follow the root too, and a regression fails
-        shell += 1
-        (base / "probe-bad.json").write_text(json.dumps(REGRESSED), encoding="utf-8")
-        rc, text = run("--json", "probe-bad.json", "--floors", "scripts/coverage-floors.json")
-        if rc != 1 or "FAIL  platform-sync" not in text or "coverage floors: FAIL" not in text:
-            print("  x a relative regression report must fail naming the crate (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return None
-        # (S3) a missing report is a named refusal, not a crash
-        shell += 1
-        rc, text = run("--json", "absent.json")
-        if rc != 1 or "cannot read the coverage report" not in text:
-            print("  x a missing report must be refused with the regen command (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return None
-        # (S4) an empty report reads as a broken run, not 0% everywhere
-        shell += 1
+        (base / "probe-bad.json").write_text(json.dumps(regressed), encoding="utf-8")
         (base / "probe-empty.json").write_text(json.dumps({"data": []}), encoding="utf-8")
-        rc, text = run("--json", "probe-empty.json")
-        if rc != 1 or "contains no measured files" not in text:
-            print("  x an empty report must fail as a broken run (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return None
-        # (S5) a missing floors manifest refuses with the manifest path
-        shell += 1
-        rc, text = run("--floors", "no-floors.json")
-        if rc != 1 or "cannot read the floors manifest" not in text:
-            print("  x a missing floors manifest must be refused (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return None
-        # (S6) a manifest declaring no floors is the same refusal
-        shell += 1
         (base / "shallow.json").write_text(json.dumps({"floors": {}}), encoding="utf-8")
-        rc, text = run("--floors", "shallow.json")
-        if rc != 1 or "cannot read the floors manifest" not in text:
-            print("  x a floor-less manifest must be refused (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return None
-        return shell
+        cases = [
+            # (S1) the DEFAULT paths resolve under the root: no argv paths at all
+            ((), 0, ["coverage floors: OK."],
+             "default report+floors under the root must grade OK"),
+            # (S2) RELATIVE argv paths follow the root too, and a regression fails
+            (("--json", "probe-bad.json", "--floors", "scripts/coverage-floors.json"),
+             1, ["FAIL  platform-sync", "coverage floors: FAIL"],
+             "a relative regression report must fail naming the crate"),
+            # (S3) a missing report is a named refusal, not a crash
+            (("--json", "absent.json"), 1, ["cannot read the coverage report"],
+             "a missing report must be refused with the regen command"),
+            # (S4) an empty report reads as a broken run, not 0% everywhere
+            (("--json", "probe-empty.json"), 1, ["contains no measured files"],
+             "an empty report must fail as a broken run"),
+            # (S5) a missing floors manifest refuses with the manifest path
+            (("--floors", "no-floors.json"), 1, ["cannot read the floors manifest"],
+             "a missing floors manifest must be refused"),
+            # (S6) a manifest declaring no floors is the same refusal
+            (("--floors", "shallow.json"), 1, ["cannot read the floors manifest"],
+             "a floor-less manifest must be refused"),
+        ]
+        for argv, want_rc, needles, label in cases:
+            if not _shell_case(run, argv, want_rc, needles, label):
+                return None
+        return len(cases)
 
 
 def self_test(*, _ladder_owner=None) -> int:
@@ -837,9 +830,9 @@ def shell_ladder() -> int:
 
 
 def _ladder_rungs_1_3(ctx) -> bool:
-    base, build, grade = ctx.base, ctx.build, ctx.grade
+    base, build, run_main = ctx.base, ctx.build, ctx.grade
     floors_doc, ws_standard = ctx.floors_doc, ctx.ws_standard
-    DEFAULT_REPORT, BAD_REPORT = ctx.DEFAULT_REPORT, ctx.BAD_REPORT
+    default_report, BAD_REPORT = ctx.DEFAULT_REPORT, ctx.BAD_REPORT
     # rung 1 -- the KILLING rung, and it must die on a VERDICT.
     #
     # The first draft of this rung passed a HEALTHY fixture report and asked
@@ -857,19 +850,18 @@ def _ladder_rungs_1_3(ctx) -> bool:
     # root produces the named verdict. A refusal is explicitly NOT a pass.
     one = ctx.one = build(base / "one", {
         **floors_doc, **ws_standard(),
-        DEFAULT_REPORT: json.dumps(_report({
+        default_report: json.dumps(_report({
             "foundation/src/a.rs": (980, 1000),
             "platform/sync/src/b.rs": (600, 1000)})),
     })
-    rc, said = grade(one)
+    rc, said = run_main(one)
     if (rc != 1
             or "FAIL  platform-sync" not in said
             or "coverage floors: FAIL" not in said
             or "cannot read" in said):
-        print("  x rung 1: the FIXTURE's own regressed default report must be "
+        print(f"  x rung 1: the FIXTURE's own regressed default report must be "
               "VERDICTED rc 1 naming platform-sync -- a root-blind main reads "
-              "this checkout instead and refuses (rc=%r said=%r)"
-              % (rc, said[-400:]), file=sys.stderr)
+              f"this checkout instead and refuses (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
         return False
 
     # rung 2 -- the POSITIVE floor: the same default paths holding a HEALTHY
@@ -877,18 +869,17 @@ def _ladder_rungs_1_3(ctx) -> bool:
     # simply always answers rc 1 passes rung 1 and dies here.
     two = build(base / "two", {
         **floors_doc, **ws_standard(),
-        DEFAULT_REPORT: json.dumps(_report({
+        default_report: json.dumps(_report({
             "foundation/src/a.rs": (980, 1000),
             "platform/sync/src/b.rs": (700, 1000)})),
     })
-    rc, said = grade(two)
+    rc, said = run_main(two)
     if (rc != 0
             or "coverage floors: OK." not in said
             or "ok    platform-sync" not in said
             or "FAIL" in said):
-        print("  x rung 2: a healthy report at the default path under the "
-              "fixture root must grade OK (rc=%r said=%r)"
-              % (rc, said[-400:]), file=sys.stderr)
+        print(f"  x rung 2: a healthy report at the default path under the "
+              f"fixture root must grade OK (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
         return False
 
     # rung 3 -- RELATIVE argv paths follow the root.
@@ -898,24 +889,23 @@ def _ladder_rungs_1_3(ctx) -> bool:
             "foundation/src/a.rs": (980, 1000),
             "platform/sync/src/b.rs": (600, 1000)})),
     })
-    rc, said = grade(three, ("--json", BAD_REPORT,
+    rc, said = run_main(three, ("--json", BAD_REPORT,
                              "--floors", "scripts/coverage-floors.json"))
     if (rc != 1
             or "FAIL  platform-sync" not in said
             or "cannot read" in said):
-        print("  x rung 3: a relative --json/--floors must resolve under the "
-              "fixture root and verdict the crate (rc=%r said=%r)"
-              % (rc, said[-400:]), file=sys.stderr)
+        print(f"  x rung 3: a relative --json/--floors must resolve under the "
+              f"fixture root and verdict the crate (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
         return False
     return True
 
 
 def _ladder_rungs_4_6(ctx) -> bool:
-    base, build, grade = ctx.base, ctx.build, ctx.grade
+    base, build, run_main = ctx.base, ctx.build, ctx.grade
     floors_doc, ws_standard = ctx.floors_doc, ctx.ws_standard
     workspace_files = ctx.workspace_files
     one = ctx.one
-    DEFAULT_REPORT = ctx.DEFAULT_REPORT
+    default_report = ctx.DEFAULT_REPORT
     ABS_REPORT, GONE = ctx.ABS_REPORT, ctx.GONE
     # rung 4 -- an ABSOLUTE report outside the root still wins.
     four = build(base / "four", {
@@ -924,21 +914,21 @@ def _ladder_rungs_4_6(ctx) -> bool:
             "foundation/src/a.rs": (980, 1000),
             "platform/sync/src/b.rs": (600, 1000)})),
     })
-    rc, said = grade(four, ("--json", str(four / ABS_REPORT)))
+    rc, said = run_main(four, ("--json", str(four / ABS_REPORT)))
     if rc != 1 or "FAIL  platform-sync" not in said:
-        print("  x rung 4: an absolute --json must be honoured over the root "
-              "(rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+        print(f"  x rung 4: an absolute --json must be honoured over the root "
+              f"(rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
         return False
 
     # rung 4b -- a report absent from the root is a named refusal that repeats
     # the ROOT-derived path, so the refusal itself proves which tree was read.
-    rc, said = grade(one, ("--json", GONE))
+    rc, said = run_main(one, ("--json", GONE))
     if (rc != 1
             or "cannot read the coverage report" not in said
             or GONE.replace("/", os.sep) not in said.replace("/", os.sep)
             or str(one) not in said):
-        print("  x rung 4b: a missing report must be refused naming a path "
-              "under the FIXTURE root (rc=%r said=%r)" % (rc, said[-400:]),
+        print(f"  x rung 4b: a missing report must be refused naming a path "
+              f"under the FIXTURE root (rc={rc!r} said={said[-400:]!r})",
               file=sys.stderr)
         return False
 
@@ -951,15 +941,15 @@ def _ladder_rungs_4_6(ctx) -> bool:
     # inline case passing and no traceback, plus the nested ladder returning
     # WITHOUT its own success line -- which is what "guard took the hand-back"
     # looks like from outside. A second, UNGUARDED ladder would print one.
-    rc, said = grade(one, ("--self-test",))
+    rc, said = run_main(one, ("--self-test",))
     if (rc != 0
             or "self-test: all cases passed" not in said
             or "FAIL  " in said
             or "Traceback" in said
             or "LADDER OK" in said):
-        print("  x rung 5: --self-test through argv must exit 0, pass every "
+        print(f"  x rung 5: --self-test through argv must exit 0, pass every "
               "inline case and let the guard take the nested ladder's hand-back "
-              "(rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+              f"(rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
         return False
 
     # rung 6 -- a floored shell crate grades with its generated shims
@@ -970,40 +960,39 @@ def _ladder_rungs_4_6(ctx) -> bool:
         "scripts/coverage-floors.json": json.dumps({
             "floors": {"kasirmu-app": 80.0}, "_exemptions": {}}),
         "scripts/shell-shims/manifest.json": json.dumps({"domains": [{"module": "alpha"}]}),
-        DEFAULT_REPORT: json.dumps(_report({
+        default_report: json.dumps(_report({
             "apps/desktop-tauri/src/commands/alpha.rs": (0, 100),
             "apps/desktop-tauri/src/commands/reg.generated.rs": (0, 50),
             "apps/desktop-tauri/src/main.rs": (90, 100),
         })),
     })
-    rc, said = grade(six)
+    rc, said = run_main(six)
     if rc != 0 or "ok    kasirmu-app: 90.0% >= 80.0%" not in said:
-        print("  x rung 6: a floored shell must grade over its handwritten "
-              "lines with generated shims excluded (rc=%r said=%r)"
-              % (rc, said[-400:]), file=sys.stderr)
+        print(f"  x rung 6: a floored shell must grade over its handwritten "
+              f"lines with generated shims excluded (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
         return False
     return True
 
 
 def _ladder_rungs_7_9(ctx) -> bool:
-    base, build, grade = ctx.base, ctx.build, ctx.grade
+    base, build, run_main = ctx.base, ctx.build, ctx.grade
     floors_doc, ws_standard = ctx.floors_doc, ctx.ws_standard
     workspace_files = ctx.workspace_files
-    DEFAULT_REPORT = ctx.DEFAULT_REPORT
+    default_report = ctx.DEFAULT_REPORT
     # rung 7 -- a floored shell whose shim manifest is missing is a named
     # refusal, never a silent pass or a crash.
     seven = build(base / "seven", {
         **workspace_files({"apps/mobile-tauri": "kasirmu-mobile"}),
         "scripts/coverage-floors.json": json.dumps({
             "floors": {"kasirmu-mobile": 80.0}, "_exemptions": {}}),
-        DEFAULT_REPORT: json.dumps(_report({
+        default_report: json.dumps(_report({
             "apps/mobile-tauri/src/main.rs": (90, 100),
         })),
     })
-    rc, said = grade(seven)
+    rc, said = run_main(seven)
     if rc != 1 or "cannot read the shell shim manifest" not in said:
-        print("  x rung 7: a shell floor with no shim manifest must be "
-              "refused by name (rc=%r said=%r)" % (rc, said[-400:]),
+        print(f"  x rung 7: a shell floor with no shim manifest must be "
+              f"refused by name (rc={rc!r} said={said[-400:]!r})",
               file=sys.stderr)
         return False
 
@@ -1016,19 +1005,18 @@ def _ladder_rungs_7_9(ctx) -> bool:
             "platform/sync": "platform-sync",
             "crates/newbie": "newbie",
         }),
-        DEFAULT_REPORT: json.dumps(_report({
+        default_report: json.dumps(_report({
             "foundation/src/a.rs": (980, 1000),
             "platform/sync/src/b.rs": (700, 1000),
         })),
     })
-    rc, said = grade(eight)
+    rc, said = run_main(eight)
     if (rc != 1
             or "FAIL  newbie: workspace package has no floor and no "
                "_exemptions entry" not in said
             or "coverage floors: FAIL" not in said):
-        print("  x rung 8: a workspace member with no floor and no exemption "
-              "must fail naming the package (rc=%r said=%r)"
-              % (rc, said[-400:]), file=sys.stderr)
+        print(f"  x rung 8: a workspace member with no floor and no exemption "
+              f"must fail naming the package (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
         return False
 
     # rung 9 -- the same workspace passes once the member carries a
@@ -1043,15 +1031,15 @@ def _ladder_rungs_7_9(ctx) -> bool:
             "floors": {"foundation": 97.0, "platform-sync": 66.0},
             "_exemptions": {"newbie": "lifecycle stub"},
         }),
-        DEFAULT_REPORT: json.dumps(_report({
+        default_report: json.dumps(_report({
             "foundation/src/a.rs": (980, 1000),
             "platform/sync/src/b.rs": (700, 1000),
         })),
     })
-    rc, said = grade(nine)
+    rc, said = run_main(nine)
     if rc != 0 or "coverage floors: OK." not in said:
-        print("  x rung 9: the same workspace with a reasoned exemption must "
-              "grade OK (rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+        print(f"  x rung 9: the same workspace with a reasoned exemption must "
+              f"grade OK (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
         return False
     return True
 
@@ -1112,7 +1100,7 @@ def _shell_ladder_body() -> int:
     })
     # Fixture-relative names nothing in this repository has, so a verdict that
     # NAMES one cannot have come from a scan of the real tree.
-    DEFAULT_REPORT = "coverage-probe.json"
+    default_report = "coverage-probe.json"
     BAD_REPORT = "zz-fixprobe/regressed.json"
     ABS_REPORT = "zz-fixprobe/absolute.json"
     GONE = "zz-fixprobe/absent.json"
@@ -1158,7 +1146,7 @@ def _shell_ladder_body() -> int:
         ctx = SimpleNamespace(
             base=base, build=build, grade=grade, floors_doc=floors_doc,
             ws_standard=ws_standard, workspace_files=workspace_files,
-            DEFAULT_REPORT=DEFAULT_REPORT,
+            DEFAULT_REPORT=default_report,
             BAD_REPORT=BAD_REPORT, ABS_REPORT=ABS_REPORT, GONE=GONE,
         )
         shell = 0
