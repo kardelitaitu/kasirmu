@@ -349,4 +349,59 @@ describe('PurchaseOrdersScreen', () => {
     expect(screen.queryByText(/no purchase orders yet/i)).toBeNull();
     expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
   });
+
+  // ── The two status handlers no case had driven ──────────────────────────
+  //
+  // The suite proved Submit (draft → pending) but only asserted that Approve and Cancel
+  // RENDER; neither onClick had ever run, so an approve that sent the wrong status, or a
+  // cancel that skipped the re-read, was invisible. The failure arm was unexecuted too:
+  // a refused status write only surfaced as a toast.
+  it('approves a pending order and re-reads the list', async () => {
+    const user = userEvent.setup();
+    mockListPOs.mockResolvedValue([sampleOrders[1]!]);
+    mockUpdateStatus.mockResolvedValue({});
+    renderWithFluentSync(<ToastProvider><PurchaseOrdersScreen /></ToastProvider>, purchasingFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getByText('PO-002')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+
+    await waitFor(() => {
+      expect(mockUpdateStatus).toHaveBeenCalledWith('tok-test', { id: 'po-2', status: 'approved' });
+    });
+    // A status change moves the order between filters, so the list must be re-read.
+    await waitFor(() => expect(mockListPOs).toHaveBeenCalledTimes(2));
+  });
+
+  it('cancels a draft order and re-reads the list', async () => {
+    const user = userEvent.setup();
+    mockListPOs.mockResolvedValue([sampleOrders[0]!]);
+    mockUpdateStatus.mockResolvedValue({});
+    renderWithFluentSync(<ToastProvider><PurchaseOrdersScreen /></ToastProvider>, purchasingFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getByText('PO-001')).toBeInTheDocument());
+    // The draft row offers Submit and Cancel; both are exact-name queries because the
+    // filter chips above carry 'Draft'/'Cancelled'.
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => {
+      expect(mockUpdateStatus).toHaveBeenCalledWith('tok-test', { id: 'po-1', status: 'cancelled' });
+    });
+    await waitFor(() => expect(mockListPOs).toHaveBeenCalledTimes(2));
+  });
+
+  it('reports a refused status change without pretending the order moved', async () => {
+    const user = userEvent.setup();
+    mockListPOs.mockResolvedValue([sampleOrders[1]!]);
+    mockUpdateStatus.mockRejectedValue(new Error('po status transition refused'));
+    renderWithFluentSync(<ToastProvider><PurchaseOrdersScreen /></ToastProvider>, purchasingFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getByText('PO-002')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+
+    // The toast is the only surface for this failure; the row keeps its pending actions.
+    await waitFor(() => expect(screen.getByText(/Failed to update purchase order/i)).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+    // A refused write must not trigger the reload that would paper over it.
+    expect(mockListPOs).toHaveBeenCalledTimes(1);
+  });
 });
