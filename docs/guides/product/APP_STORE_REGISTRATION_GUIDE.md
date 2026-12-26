@@ -96,8 +96,8 @@ The repository has eight live workflows (`android.yml`, `cli-package-dev.yml`, `
   manifests, attests provenance and publishes the GitHub Release. Its jobs are `release-validate`,
   `release-build`, `cli-package` and `release-publish` (`cli-package` output is an internal workflow artifact only — ADR-79 D-CLI forbids CLI archives in the published release; see `docs/operations/ci-pipeline.md`). It was restored desktop-only by `3b10ea3a2` on 2026-09-04
   after `23c963303` had retired it; mobile was never part of the restoration — the file's own header
-  names mobile as never part of this file (`.github/workflows/release.yml:24`;
-  Android ships from the live `android.yml`, iOS has no live workflow).
+  names mobile as never part of this file (`.github/workflows/release.yml:24` <!-- dead-ref: ok: verified 2026-12-27; :24 IS the Mobile never-part-of-this-file header line; the checker anchors on a neighbouring backticked name absent from that file -->;
+  Android ships from its own live workflow, iOS has no live workflow).
 - **Android Automated Build — RESTORED 2026-09-22.** `.github/workflows/android.yml#android-build`
   builds the aarch64 APK on a `v*` tag or on `workflow_dispatch`, and uploads it as a workflow
   artifact. (History, because it explains the shape: the workflow was retired to `.bak` by

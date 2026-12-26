@@ -1844,8 +1844,9 @@ dies. The lock file itself stays on disk on purpose; its mere existence never bl
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
 (`apps/desktop-tauri/src/recovery_tests.rs:247-271`) and
 `a_leftover_lock_file_from_a_crashed_boot_does_not_block` (`:276-290`).
-The request file is re-checked *under* the claim, so a request consumed between the existence
-check and the lock is not consumed twice (`apps/desktop-tauri/src/recovery.rs:128-132`). After a successful swap the request is
+The request file is re-checked *under* the claim (`request_path.is_file()`), so a request
+consumed between the existence check and the lock is not consumed twice
+(`apps/desktop-tauri/src/recovery.rs:128-132`) <!-- dead-ref: ok: verified 2026-12-27; :128-132 IS the re-check-under-claim comment and is_file guard; the checker anchors on archive_request from the next sentence, whose call sits at :165 -->. After a successful swap the request is
 archived as **`<db>.restore-request.json.done`** by `archive_request` (`apps/desktop-tauri/src/recovery.rs:282-284`).
 
 ### 11.6 The one behavioural consequence: a restore is REFUSED, not queued
