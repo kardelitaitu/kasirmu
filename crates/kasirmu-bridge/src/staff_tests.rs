@@ -116,7 +116,8 @@ mod desktop_shaped {
     }
 }
 use desktop_shaped::{
-    create_staff_scoped, list_roles_scoped, list_staff_scoped, update_staff_scoped,
+    create_role_scoped, create_staff_scoped, list_roles_scoped, list_staff_scoped,
+    update_role_scoped, update_staff_scoped,
 };
 
 /// A complete ADR #35 D6 profile for create/update fixtures.
@@ -2298,5 +2299,298 @@ async fn a_failed_roster_read_refuses_instead_of_listing_blanks() {
     assert!(
         matches!(err, BridgeError::Core { .. }),
         "expected the read failure to surface, got {err:?}"
+    );
+}
+
+// ── M5 — an authored role may only grant what its author holds ───────
+//
+// The defect: `staff:manage_roles` gates "may author roles", and nothing
+// compared the ROLE'S grants to the AUTHOR'S. A branch manager holding that one
+// key could mint a role carrying `sales:refund` (or `staff:manage_roles`
+// itself) and hand it to an accomplice. `sales:refund` is the registered,
+// sensitive stand-in for the defect's refunds permission: it is in the registry
+// (`platform-core/src/permission_registry.rs`) and refused under a family
+// wildcard, so it must be named exactly.
+
+/// A registered, sensitive permission key the narrow author role below lacks.
+const REFUND_KEY: &str = "sales:refund";
+
+fn role_grant_keys(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|key| (*key).to_string()).collect()
+}
+
+fn role_create_args(name: &str, keys: &[&str]) -> CreateRoleArgs {
+    CreateRoleArgs {
+        name: name.into(),
+        description: "authored in a test".into(),
+        permissions: role_grant_keys(keys),
+    }
+}
+
+fn role_update_args(id: &str, name: &str, keys: &[&str]) -> UpdateRoleArgs {
+    UpdateRoleArgs {
+        id: id.into(),
+        name: name.into(),
+        description: "authored in a test".into(),
+        permissions: role_grant_keys(keys),
+    }
+}
+
+/// Seed the presets plus a narrow custom authoring role and its user, and
+/// install that user's session.
+///
+/// The caller's grants are EXACTLY `caller_grants`: a preset is too broad for
+/// this (Manager already holds `sales:refund`), and the whole point is a caller
+/// who may author roles but not grant this key.
+fn role_author_bridge(caller_grants: &[&str], extra_sql: &str) -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    let grants = serde_json::to_string(caller_grants).unwrap();
+    conn.execute(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-author', 'Author', 'Role authoring manager', ?1,
+                 '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z')",
+        rusqlite::params![grants],
+    )
+    .unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-author', 'author', 'hash', 'Author', 'role-author', 1, '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z');
+         {extra_sql}"
+    ))
+    .unwrap();
+    scoped_state_with_token(
+        conn,
+        "author-token",
+        "user-author",
+        "role-author",
+        "store-a",
+    )
+}
+
+/// The stored grant set of a role, read through the same parser enforcement
+/// uses.
+async fn stored_role_keys(ctx: &crate::ctx::BridgeCtx<'_>, id: &str) -> Vec<String> {
+    let db = ctx.lock_global().await;
+    Store::new(&db)
+        .get_role(id)
+        .unwrap()
+        .expect("role row must exist")
+        .permission_keys()
+}
+
+/// Audit rows matching an action, optionally narrowed to one target id.
+fn audit_rows(conn: &Connection, action: &str, target_id: Option<&str>) -> Vec<AuditEntry> {
+    Store::new(conn)
+        .list_audit_entries(200, 0)
+        .expect("reading the audit log")
+        .into_iter()
+        .filter(|entry| {
+            entry.action == action
+                && target_id.is_none_or(|id| entry.target_id.as_deref() == Some(id))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn role_create_refuses_a_grant_the_caller_lacks_and_writes_nothing() {
+    let bridge = role_author_bridge(&["staff:read", "staff:manage_roles", "sales:view"], "");
+    let ctx = bridge.ctx();
+    let result = create_role_scoped(
+        "author-token".into(),
+        role_create_args(
+            "Refund approver",
+            &["sales:view", REFUND_KEY, "settings:edit"],
+        ),
+        &ctx,
+    )
+    .await;
+
+    match result {
+        Err(BridgeError::PermissionDenied(msg)) => {
+            assert!(
+                msg.contains(REFUND_KEY),
+                "the refusal must name the key the caller asked for: {msg}"
+            );
+            assert!(
+                !msg.contains("settings:edit"),
+                "the refusal names ONE missing key, not the whole missing set: {msg}"
+            );
+            assert!(
+                !msg.contains("staff:manage_roles"),
+                "the refusal must not enumerate the caller's own grants: {msg}"
+            );
+        }
+        other => panic!("expected the grant-ceiling refusal, got {other:?}"),
+    }
+
+    let db = ctx.lock_global().await;
+    assert!(
+        Store::new(&db)
+            .list_roles()
+            .unwrap()
+            .iter()
+            .all(|role| role.name != "Refund approver"),
+        "a refused authoring must write no role row"
+    );
+    assert!(
+        audit_rows(&db, ROLE_AUDIT_CREATE, None).is_empty(),
+        "a refused authoring must write no audit row"
+    );
+}
+
+#[tokio::test]
+async fn role_create_allows_a_grant_the_caller_holds_and_audits_the_delta() {
+    // The caller holds the very key it asks to grant: allowed, and audited.
+    let bridge = role_author_bridge(
+        &["staff:read", "staff:manage_roles", "sales:view", REFUND_KEY],
+        "",
+    );
+    let ctx = bridge.ctx();
+    let dto = create_role_scoped(
+        "author-token".into(),
+        role_create_args("Refund approver", &["sales:view", REFUND_KEY]),
+        &ctx,
+    )
+    .await
+    .expect("the author holds every requested key");
+
+    let db = ctx.lock_global().await;
+    let rows = audit_rows(&db, ROLE_AUDIT_CREATE, Some(&dto.id));
+    assert_eq!(rows.len(), 1, "exactly one role.create row");
+    let row = &rows[0];
+    assert_eq!(row.user_id, "user-author", "the actor is recorded");
+    assert_eq!(row.target_type.as_deref(), Some("role"));
+    assert_eq!(row.outcome, "success");
+    assert!(
+        row.details.contains(REFUND_KEY),
+        "the delta names the granted key: {}",
+        row.details
+    );
+}
+
+#[tokio::test]
+async fn role_update_refuses_adding_a_grant_the_caller_lacks() {
+    let bridge = role_author_bridge(
+        &["staff:read", "staff:manage_roles", "sales:view"],
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-funded', 'Funded', 'Existing role', '[\"sales:view\"]',
+             '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    let result = update_role_scoped(
+        "author-token".into(),
+        role_update_args("role-funded", "Funded", &["sales:view", REFUND_KEY]),
+        &ctx,
+    )
+    .await;
+
+    match result {
+        Err(BridgeError::PermissionDenied(msg)) => assert!(
+            msg.contains(REFUND_KEY),
+            "the refusal must name the key the caller asked to add: {msg}"
+        ),
+        other => panic!("expected the grant-ceiling refusal, got {other:?}"),
+    }
+
+    assert_eq!(
+        stored_role_keys(&ctx, "role-funded").await,
+        role_grant_keys(&["sales:view"]),
+        "the refused update must not reach the role row"
+    );
+    let db = ctx.lock_global().await;
+    assert!(
+        audit_rows(&db, ROLE_AUDIT_UPDATE, Some("role-funded")).is_empty(),
+        "a refused update must write no audit row"
+    );
+}
+
+#[tokio::test]
+async fn role_update_allows_removing_a_grant_the_caller_lacks() {
+    // The comparison is the REQUESTED final set, not the role's current one:
+    // taking away a key the author does not hold shrinks the role and must pass.
+    let bridge = role_author_bridge(
+        &["staff:read", "staff:manage_roles", "sales:view"],
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-funded', 'Funded', 'Existing role', '[\"sales:view\",\"sales:refund\"]',
+             '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    update_role_scoped(
+        "author-token".into(),
+        role_update_args("role-funded", "Funded", &["sales:view"]),
+        &ctx,
+    )
+    .await
+    .expect("removing a grant must always be allowed");
+
+    assert_eq!(
+        stored_role_keys(&ctx, "role-funded").await,
+        role_grant_keys(&["sales:view"])
+    );
+    let db = ctx.lock_global().await;
+    let rows = audit_rows(&db, ROLE_AUDIT_UPDATE, Some("role-funded"));
+    assert_eq!(rows.len(), 1, "a successful update is audited once");
+    assert!(
+        rows[0].details.contains(REFUND_KEY),
+        "the delta names the removed key: {}",
+        rows[0].details
+    );
+}
+
+#[tokio::test]
+async fn role_update_allows_adding_a_grant_the_caller_holds() {
+    let bridge = role_author_bridge(
+        &["staff:read", "staff:manage_roles", "sales:view", REFUND_KEY],
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-funded', 'Funded', 'Existing role', '[\"sales:view\"]',
+             '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    update_role_scoped(
+        "author-token".into(),
+        role_update_args("role-funded", "Funded", &["sales:view", REFUND_KEY]),
+        &ctx,
+    )
+    .await
+    .expect("the author holds the key it adds");
+
+    assert_eq!(
+        stored_role_keys(&ctx, "role-funded").await,
+        role_grant_keys(&["sales:view", REFUND_KEY])
+    );
+    let db = ctx.lock_global().await;
+    assert_eq!(
+        audit_rows(&db, ROLE_AUDIT_UPDATE, Some("role-funded")).len(),
+        1,
+        "adding a held key is audited"
+    );
+}
+
+#[tokio::test]
+async fn role_create_owner_is_exempt_from_the_grant_ceiling() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    let bridge =
+        scoped_state_with_token(conn, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = bridge.ctx();
+
+    let dto = create_role_scoped(
+        "owner-token".into(),
+        role_create_args("Refund approver", &[REFUND_KEY]),
+        &ctx,
+    )
+    .await
+    .expect("the builtin Owner authors any registered key");
+
+    assert_eq!(
+        stored_role_keys(&ctx, &dto.id).await,
+        role_grant_keys(&[REFUND_KEY])
+    );
+    let db = ctx.lock_global().await;
+    assert_eq!(
+        audit_rows(&db, ROLE_AUDIT_CREATE, Some(&dto.id)).len(),
+        1,
+        "the Owner's write is audited like any other"
     );
 }

@@ -33,7 +33,7 @@ use kasirmu_core::db::profile::{SensitiveWritePolicy, UserProfile, mask_last4};
 use kasirmu_core::entitlements::Entitlements;
 use kasirmu_core::permissions;
 use kasirmu_core::subscription::TenantSubscription;
-use kasirmu_core::{CoreError, Role, User};
+use kasirmu_core::{AuditEntry, CoreError, Role, User};
 use kasirmu_security::mask::mask_token;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -288,6 +288,89 @@ fn role_grants_subset_of_caller(
         Some(caller) => grants.iter().all(|grant| caller.has_permission(grant)),
         None => grants.is_empty(),
     })
+}
+
+/// The refusal for an authored role whose grant set is wider than its author's
+/// (M5).
+///
+/// One message covers every missing key, and it names at most the FIRST one the
+/// caller asked for — a key the caller typed, so naming it discloses nothing.
+/// It never enumerates the caller's own grants: that list is their authorization
+/// surface, not a hint.
+pub const ROLE_GRANT_REFUSAL: &str = "a role may only grant permissions its author holds";
+
+/// The requested grant keys, parsed the way [`Role::permission_keys`] parses a
+/// stored policy.
+///
+/// Malformed JSON yields an empty list — a list, never "everything". The write
+/// itself re-validates the same string core-side (`validate_permission_grants`)
+/// and refuses it, so a broken body cannot slip a grant past the subset check;
+/// at worst it reaches that validator with nothing to add.
+fn requested_role_grants(grants_json: &str) -> Vec<String> {
+    serde_json::from_str(grants_json).unwrap_or_default()
+}
+
+/// The caller's effective role, resolved exactly as authorization resolves it:
+/// the assignment row first, `users.role_id` as the legacy fallback (see
+/// [`effective_role_id`]).
+fn effective_caller_role(
+    store: &Store<'_>,
+    caller_user_id: &str,
+) -> Result<Option<Role>, BridgeError> {
+    let Some(user) = store.get_user(caller_user_id)? else {
+        return Ok(None);
+    };
+    let role_id = effective_role_id(store, &user)?;
+    Ok(store.get_role(&role_id)?)
+}
+
+/// Enforce the role-authoring grant ceiling (M5).
+///
+/// `staff:manage_roles` answers "may this caller author roles at all". It never
+/// answered "may this caller author a role that outranks the caller" — so before
+/// this check a branch manager holding that one key could mint a role carrying
+/// `sales:refund` (or `staff:manage_roles` itself) and hand it to an accomplice:
+/// a privilege escalation one write deep. The rule below is the one the
+/// assignment gate already applies to the role a USER may be given
+/// ([`role_grants_subset_of_caller`]): write only what you hold.
+///
+/// The comparison is against the REQUESTED final set, never against what the
+/// role currently carries, so removing a key is always allowed — including a key
+/// the author does not hold. Adding one the author lacks refuses the whole
+/// write: the grant set is stored and replaced wholesale, so there is no partial
+/// save to make.
+///
+/// The builtin Owner is exempt: it is the one org-global role whose seed is `*`,
+/// derived from `builtin_roles::OWNER` — the same constant the last-owner guard
+/// and [`is_org_global_caller`] already read, never a new name list. Admin is
+/// deliberately NOT exempt: its grant list is finite, and the ceiling is
+/// "what the author holds", not "what an org-global caller is". An unresolvable
+/// caller holds nothing, so every non-empty request is refused (fail closed).
+///
+/// # Errors
+///
+/// [`BridgeError::PermissionDenied`] carrying [`ROLE_GRANT_REFUSAL`] and the
+/// first missing key; [`BridgeError::Core`] on store errors.
+pub fn enforce_role_authoring_grants(
+    store: &Store<'_>,
+    caller_user_id: &str,
+    requested: &[String],
+) -> Result<(), BridgeError> {
+    let caller = effective_caller_role(store, caller_user_id)?;
+    if caller
+        .as_ref()
+        .is_some_and(|role| role.id == kasirmu_core::builtin_roles::OWNER)
+    {
+        return Ok(());
+    }
+    for key in requested {
+        if !caller.as_ref().is_some_and(|role| role.has_permission(key)) {
+            return Err(BridgeError::PermissionDenied(format!(
+                "{ROLE_GRANT_REFUSAL}; missing '{key}'"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Enforce role-assignment policy (STAFF-02).
@@ -755,6 +838,71 @@ pub async fn list_permission_keys_scoped(
         .collect())
 }
 
+/// Audit action recorded when an authored role is created (M5).
+pub const ROLE_AUDIT_CREATE: &str = "role.create";
+
+/// Audit action recorded when an authored role is rewritten (M5).
+pub const ROLE_AUDIT_UPDATE: &str = "role.update";
+
+/// The `details` payload for a role-authoring audit row: the role's name, the
+/// permission delta this write applied, and the resulting grant set.
+fn role_authoring_details(role: &Role, previous: &[String], requested: &[String]) -> String {
+    let added: Vec<&String> = requested
+        .iter()
+        .filter(|key| !previous.contains(*key))
+        .collect();
+    let removed: Vec<&String> = previous
+        .iter()
+        .filter(|key| !requested.contains(*key))
+        .collect();
+    serde_json::json!({
+        "role": role.name,
+        "added": added,
+        "removed": removed,
+        "permissions": role.permission_keys(),
+    })
+    .to_string()
+}
+
+/// Record one successful role-authoring write on the existing audit trail.
+///
+/// The actor lands in `user_id`, the role in `target_id` (`target_type` =
+/// "role"), and the delta in `details` — role writes had no audit row AT ALL
+/// before M5, so a role that appeared or changed could not be traced to who
+/// wrote it. This rides [`Store::log_audit`], the same append-only path every
+/// other admin write uses; it introduces no new event class or subsystem, and
+/// deliberately leaves the security-event action allow-list untouched.
+///
+/// A failed audit INSERT is logged and swallowed, matching
+/// [`crate::auth::record_security_event`]: the role write has already committed
+/// its own transaction, so returning an error here would tell the caller the
+/// opposite of what happened to the role.
+fn record_role_authoring_audit(
+    store: &Store<'_>,
+    actor_user_id: &str,
+    action: &str,
+    role: &Role,
+    previous: &[String],
+    requested: &[String],
+) {
+    let entry = AuditEntry::new(
+        actor_user_id.to_string(),
+        action,
+        Some("role"),
+        Some(role.id.clone()),
+        Some(role_authoring_details(role, previous, requested)),
+        "success",
+    );
+    if let Err(e) = store.log_audit(&entry) {
+        tracing::warn!(
+            error = %e,
+            action,
+            role_id = %role.id,
+            "role authoring audit write failed — the role change stands"
+        );
+    }
+}
+
 /// Create a custom role: a named key-set row in the same vocabulary
 /// enforcement already speaks (ADR #47 ruling 4).
 ///
@@ -768,10 +916,18 @@ pub async fn list_permission_keys_scoped(
 /// module header: the encoder stays in the shell because `serde_json` is not
 /// an `kasirmu-bridge` dependency).
 ///
+/// M5: the requested key set must be a SUBSET of the caller's own effective
+/// grants ([`enforce_role_authoring_grants`]); the builtin Owner is exempt.
+/// `staff:manage_roles` alone no longer lets a branch manager mint a role
+/// carrying a permission the manager does not hold. A successful write emits a
+/// `role.create` audit row naming the actor, the role and the delta.
+///
 /// # Errors
 ///
 /// [`BridgeError::InvalidSession`] for an unknown or expired token;
-/// [`BridgeError::PermissionDenied`] without `staff:manage_roles`;
+/// [`BridgeError::PermissionDenied`] without `staff:manage_roles`, or when the
+/// requested grant set is not a subset of the caller's own
+/// ([`ROLE_GRANT_REFUSAL`]);
 /// [`BridgeError::Invalid`] for an empty name; [`BridgeError::Core`] on store
 /// errors.
 pub async fn create_role_scoped(
@@ -784,14 +940,27 @@ pub async fn create_role_scoped(
     ctx.require_session_permission(&session, permissions::STAFF_MANAGE_ROLES)
         .await?;
     validate_not_empty("name", &args.name).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    let requested = requested_role_grants(grants_json);
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
+    // M5: `staff:manage_roles` says the caller may author A role; it never said
+    // the caller may author one that outranks the caller. Refused before the
+    // insert, so a refusal writes no row at all.
+    enforce_role_authoring_grants(&store, &session.user_id, &requested)?;
     let role = store.create_role(
         &format!("role-{}", uuid::Uuid::now_v7()),
         &args.name,
         &args.description,
         grants_json,
     )?;
+    record_role_authoring_audit(
+        &store,
+        &session.user_id,
+        ROLE_AUDIT_CREATE,
+        &role,
+        &[],
+        &requested,
+    );
     role_dto(&store, role)
 }
 
@@ -801,10 +970,19 @@ pub async fn create_role_scoped(
 /// registry core-side and preset ids are refused there too — the rule lives in
 /// one place, so this command cannot become the way around it.
 ///
+/// M5: the comparison is against the REQUESTED final set
+/// ([`enforce_role_authoring_grants`]), so dropping permissions is always
+/// allowed — including a key the caller does not hold — while adding one the
+/// caller lacks refuses the whole write. The builtin Owner is exempt. A
+/// successful write emits a `role.update` audit row naming the actor, the role
+/// and the permission delta (added / removed).
+///
 /// # Errors
 ///
 /// [`BridgeError::InvalidSession`] for an unknown or expired token;
-/// [`BridgeError::PermissionDenied`] without `staff:manage_roles`;
+/// [`BridgeError::PermissionDenied`] without `staff:manage_roles`, or when the
+/// requested grant set adds a key the caller does not hold
+/// ([`ROLE_GRANT_REFUSAL`]);
 /// [`BridgeError::Core`] on store errors.
 pub async fn update_role_scoped(
     ctx: &BridgeCtx<'_>,
@@ -815,9 +993,25 @@ pub async fn update_role_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::STAFF_MANAGE_ROLES)
         .await?;
+    let requested = requested_role_grants(grants_json);
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
+    // M5: judged against the final set, so a removal always passes and an
+    // addition the caller does not hold refuses before the UPDATE runs — no
+    // row is touched, and no audit row is written for a refusal.
+    enforce_role_authoring_grants(&store, &session.user_id, &requested)?;
+    let previous = store
+        .get_role(&args.id)?
+        .map_or_else(Vec::new, |role| role.permission_keys());
     let role = store.update_role(&args.id, &args.name, &args.description, grants_json)?;
+    record_role_authoring_audit(
+        &store,
+        &session.user_id,
+        ROLE_AUDIT_UPDATE,
+        &role,
+        &previous,
+        &requested,
+    );
     role_dto(&store, role)
 }
 
