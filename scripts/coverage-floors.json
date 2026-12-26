@@ -109,7 +109,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 80.1,
+    "kasirmu-bridge": 83.1,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -322,6 +322,16 @@
     "repeatability": "NOT twice identical and suite not green: 1982 passed, 11 failed, 1 ignored under extreme concurrent lane load (load avg ~64, 1441s). Failures can only depress covered lines, so floor from this run minus full 2-point margin is conservative; no second run claimed.",
     "floor": "77.3 -> 80.1 = measured 82.13 minus 2, rounded down. Target stays 85.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Re-measure twice-identical in a quiet window at next slice."
+  },
+  "_measured_bridge_slice16_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol in clean detached worktree at slice16 tip e34807423, isolated CARGO_TARGET_DIR: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only, dev profile; second run after clean --profraw-only. Not a quiet window (load avg 50-68, other lanes running), but isolated target/worktree prevents object-set contamination.",
+    "covered_total": "19981/23476",
+    "line_pct": 85.11,
+    "regions_pct": 80.64,
+    "repeatability": "Twice identical exactly: both runs 19981/23476 lines, 27824/34502 regions, 91 files, identical JSON hash; suite 2046 passed, 11 failed, 1 ignored both runs (10 pre-existing plugin-discount pos failures, 1 subscription server-status). Failures can only depress covered lines, so the figure is conservative.",
+    "floor": "80.1 -> 83.1 = measured 85.11 minus 2, rounded down. Platform/API target 85 reached on this measurement; floor stays the ratchet.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
     "date": "2026-12-26",
