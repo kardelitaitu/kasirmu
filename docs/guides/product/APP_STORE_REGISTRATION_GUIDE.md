@@ -89,7 +89,7 @@ cargo tauri android build --apk --target aarch64
 
 ## 🚀 3. CI/CD Automated Store Build Workflows
 
-The repository has five live workflows (`android.yml`, `dev-ci.yml`, `docker-digest-drift.yml`, `release.yml`, `website.yml`). Only `android.yml` produces a mobile artifact — see the Android section below — and **no workflow produces an iOS artifact**:
+The repository has eight live workflows (`android.yml`, `cli-package-dev.yml`, `dev-ci.yml`, `docker-digest-drift.yml`, `fuzz-nightly.yml`, `release.yml`, `website-visual-baselines.yml`, `website.yml`). Only `android.yml` produces a mobile artifact — see the Android section below — and **no workflow produces an iOS artifact**:
 
 - **Desktop Release Automated Build — LIVE**: `.github/workflows/release.yml` runs on a `v*` tag
   push and compiles the Tauri desktop installers (Linux, Windows MSI, macOS), signs the updater

@@ -3225,7 +3225,7 @@
     "Step 3: Create Play Store Release Submission",
     "🚀 3. CI/CD Automated Store Build Workflows"
    ],
-   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore live main mobile msi name never output policy pos produk push retired runs sideload sideloading tauri toko upload version yml",
+   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore live main mobile msi name never output package pos produk push retired runs sideload sideloading tauri toko upload version yml",
    "audited": "2026-12-08"
   },
   {
