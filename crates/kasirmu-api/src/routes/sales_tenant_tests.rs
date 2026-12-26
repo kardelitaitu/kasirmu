@@ -14,7 +14,7 @@
 //! token could read and transition ANY tenant's sale. Both arms shared one
 //! shape: the POSTGRES twin of each rarely had the right shape already (every
 //! `crate::pg::*` call on this surface passes `tenant_id`); only the sqlite arm
-//! — the arm `AppState::test` selects, and the arm `apps/cloud-server/src/main.rs:354`
+//! — the arm `AppState::test` selects, and the arm `apps/cloud-server/src/main.rs:337`
 //! SELECTS for a cloud server running on the SQLite backend — dropped it.
 //!
 //! WHICH CONFIG THIS IS, AND WHICH IT IS NOT. This file is the "can tenant B
