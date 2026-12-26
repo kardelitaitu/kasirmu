@@ -1591,7 +1591,7 @@ export const commands = {
 	 *  bound does not exist in `kasirmu-core`:
 	 * 
 	 *  * `Store::list_sales_with_history_cap(&self, days: Option<i64>)
-	 *    -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:437`)
+	 *    -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:494`)
 	 *    builds its clause from a `FROM …` fragment and forwards to the private
 	 *    `list_sales_sql` (`:469`), which appends no LIMIT. Its callers are
 	 *    `crates/kasirmu-bridge/src/history.rs:87` (the DESKTOP path), this file
@@ -2001,7 +2001,7 @@ export const commands = {
 	 *  bridge's own helper — and the gate matches, so nothing but the log text
 	 *  differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 	 *  against `"dead-lettered remote item requeued (scoped)"` in the twin
-	 *  (`crates/kasirmu-bridge/src/offline.rs:440`). §4 pins log text byte-identical.
+	 *  (`crates/kasirmu-bridge/src/offline.rs:451`). §4 pins log text byte-identical.
 	 */
 	requeueRemoteFailureScoped: (sessionToken: string, args: RequeueRemoteFailureArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { sessionToken, args }, options),
 	/**
@@ -4782,7 +4782,7 @@ export type CreateTaxRateArgs_Serialize = {
  *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
  *  `settled_at` / `cashier_name` while its only consumer — the retail credit
  *  list — reads the camelCase names its interface declares
- *  (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
+ *  (`ui/src/api/settings.ts:78`; read at the retail credit modals and filtered
  *  in the retail POS screen). Every field but `currency` was
  *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
  *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
@@ -4808,7 +4808,7 @@ export type CreditSaleDto = CreditSaleDto_Serialize | CreditSaleDto_Deserialize;
  *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
  *  `settled_at` / `cashier_name` while its only consumer — the retail credit
  *  list — reads the camelCase names its interface declares
- *  (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
+ *  (`ui/src/api/settings.ts:78`; read at the retail credit modals and filtered
  *  in the retail POS screen). Every field but `currency` was
  *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
  *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
@@ -4849,7 +4849,7 @@ export type CreditSaleDto_Deserialize = {
  *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
  *  `settled_at` / `cashier_name` while its only consumer — the retail credit
  *  list — reads the camelCase names its interface declares
- *  (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
+ *  (`ui/src/api/settings.ts:78`; read at the retail credit modals and filtered
  *  in the retail POS screen). Every field but `currency` was
  *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
  *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
