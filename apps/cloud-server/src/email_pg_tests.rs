@@ -2161,7 +2161,7 @@ async fn pg_popularity_standings_and_forecast_keep_renamed_sku_history() {
         .unwrap();
     }
     tx.commit().await.unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Cached smoothing means for the trend blend (scoped settings row).
     set_setting_scoped_pg(
@@ -2319,7 +2319,7 @@ async fn pg_popularity_standings_and_forecast_keep_renamed_sku_history() {
         "error names the defect: {err}"
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))

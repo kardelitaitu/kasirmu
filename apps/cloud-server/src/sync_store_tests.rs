@@ -4213,8 +4213,8 @@ async fn pg_integration_location_materialize_quota_axis() {
 /// Drop a `throwaway_pool` database (the cleanup every PG test above
 /// inlines), factored out for the tests below.
 async fn pg_drop_throwaway_db(pool: deadpool_postgres::Pool, db_name: &str) {
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -4350,7 +4350,7 @@ async fn pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_option
             .await
             .unwrap();
     }
-    let (products, _, _) = store.snapshot_all(&tenant).await.unwrap();
+    let (products, ..) = store.snapshot_all(&tenant).await.unwrap();
     assert_eq!(products.len(), 2, "snapshot is tenant-scoped");
     let full = products
         .iter()

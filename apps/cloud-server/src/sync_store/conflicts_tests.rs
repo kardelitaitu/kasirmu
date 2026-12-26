@@ -10,6 +10,8 @@
 use super::*;
 use crate::conflict_resolution::Severity;
 
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn vv(json: &str) -> VersionVector {
     serde_json::from_str(json).unwrap()
 }
@@ -1125,7 +1127,7 @@ async fn pg_throwaway_store(
     String,
     deadpool_postgres::Pool,
 )> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection is raw (apply_schema = false): it only sweeps
     // stale throwaways and creates this one, so it must not re-apply
@@ -1185,7 +1187,7 @@ async fn pg_throwaway_store(
         #[cfg(not(feature = "pg-tests"))]
         return None;
     }
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let (base, query) = match url.split_once('?') {
         Some((b, q)) => (b, Some(q)),
         None => (url.as_str(), None),
@@ -1218,8 +1220,8 @@ async fn pg_drop_throwaway(
     db_name: &str,
     admin_pool: deadpool_postgres::Pool,
 ) {
-    drop(store);
-    drop(pool);
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.expect("admin client");
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
