@@ -37,3 +37,5 @@ The floor plan runs in the app on your counter hardware: today that is an Apple 
 ## A Worked Example
 
 Friday, 19:10, fourteen tables, one host. Without shared state, the host seats a party of four at table 9 from memory; table 9's previous guests are at the counter paying, their bill still open, and the new party's first order lands on the old bill. Unwinding that takes a manager, a void, and an apology. With the plan as the single state, table 9 reads occupied with its active sale linked, the host seats the party at table 11 which reads available, and table 9 flips to cleaning only when its bill closes and the table is released. Nothing about the staff changed. The state stopped living in heads.
+
+Groups settling one open bill several ways are covered in our [split payments guide](/en/guides/split-payments-small-shop/).

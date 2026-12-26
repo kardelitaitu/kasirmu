@@ -37,3 +37,5 @@ Denah lantai berjalan di aplikasi pada perangkat meja kasir Anda: hari ini Mac A
 ## Contoh Perhitungan
 
 Jumat, 19.10, empat belas meja, satu penyambut tamu. Tanpa status bersama, penyambut mendudukkan rombongan berempat di meja 9 dari ingatan; tamu meja 9 sebelumnya sedang membayar di kasir, tagihannya masih terbuka, dan pesanan pertama rombongan baru mendarat di tagihan lama. Mengurainya butuh manajer, pembatalan, dan permintaan maaf. Dengan denah sebagai satu-satunya status, meja 9 terbaca terisi dengan penjualan aktifnya terkait, penyambut mendudukkan rombongan di meja 11 yang terbaca tersedia, dan meja 9 berubah ke dibersihkan hanya ketika tagihannya ditutup dan mejanya dilepaskan. Tidak ada yang berubah dari stafnya. Statusnya berhenti hidup di kepala.
+
+Grup yang melunasi satu open bill dengan beberapa cara dibahas di [panduan split payment](/id/panduan/cara-bayar-split-payment-kasir/) kami.

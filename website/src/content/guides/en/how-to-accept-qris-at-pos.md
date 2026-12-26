@@ -99,3 +99,5 @@ Payment speed is one bottleneck among several at a busy counter; the rest
 are covered in [cafe order management during peak rush hours](/en/guides/cafe-order-management-rush-hours/).
 
 > last audited 08-12-26 by docs-auditor
+
+When a bill is part cash and part QRIS, record each tender separately — see our [split payments guide](/en/guides/split-payments-small-shop/).

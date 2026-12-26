@@ -116,3 +116,5 @@ Kecepatan pembayaran hanyalah satu hambatan di konter yang ramai; hambatan
 lainnya dibahas di [cara mengelola pesanan kafe saat jam sibuk](/id/panduan/cara-kasir-kafe-pesanan-jam-sibuk/).
 
 > last audited 08-12-26 by docs-auditor
+
+Saat tagihan sebagian tunai sebagian QRIS, catat tiap pembayaran terpisah — lihat [panduan split payment](/id/panduan/cara-bayar-split-payment-kasir/) kami.
