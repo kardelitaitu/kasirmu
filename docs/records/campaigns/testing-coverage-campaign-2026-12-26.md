@@ -5667,3 +5667,29 @@ The two remaining statements (:65 and :89) are the tablet returns inside onAppro
 ### Verification
 
 11/11 green; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+## Round 98 — the topology right-click menu, shape by shape
+
+| Metric | Before (own-suite) | After |
+| --- | --- | --- |
+| statements | 0/49 (no suite) | 48/49 = 97.96% |
+| functions | 0/20 | 20/20 = 100% |
+| branches | 0/32 | 31/32 = 96.88% |
+| cases (new suite) | 0 | 15 |
+
+ui/src/features/locations/topologyContextMenu.tsx is the right-click canvas menu. The editor suites reach it only through whichever right-click a case happens to make, so its three SHAPES were exercised piecemeal and the canvas add-node math (menu coordinates projected through pan and zoom) was never asserted. It has no own suite — this is the first.
+
+NEW ui/src/__tests__/topologyContextMenu.test.tsx (15 cases), every value a prop so each shape is exact.
+
+- **Wire menu**: the wire's own label heads the popup (an operator must know which wire a scoped action applies to), and direction / rename / delete each route to their own handler with onClose fired first.
+- **Node menu**: a branch location offers NO duplicate and NO delete (it is a permanent anchor) and renames only when the parent says it can; a workspace offers duplicate + delete and renames only when allowed; a node that vanished degrades to the canvas menu instead of an empty popup.
+- **Canvas menu**: adding a node projects (menu - pan) / zoom — the case pins the arithmetic, so a node lands where the operator clicked on the CANVAS rather than at viewport coordinates; the branch-location add is hidden unless legacy apply is allowed; an active selection gets a summary + clear row; select-all, fit and reset route.
+- **Keyboard**: ArrowDown/Up cycle the menuitems and wrap at both ends; other keys are ignored and nothing is prevented.
+- **Pointer**: a mousedown inside the menu never reaches the canvas handler (React delegates at the root, so without stopPropagation the press would clear the very selection the menu is acting on), while a press on the canvas does.
+
+### Ceiling, measured
+
+topologyContextMenu.tsx:89 is 'if (items.length === 0) return;'. The menu always renders at least the four add-node rows on canvas and the zoom row on a node, so the guard cannot fire; it stays for a future menu shape that renders no items at all.
+
+### Verification
+
+15/15 green; UI typecheck at the standing 26 production errors; ESLint clean (one jsx-a11y/no-static-element-interactions hit on the test's canvas wrapper was fixed with role="presentation", matching the app's own backdrops). Nothing pushed.
