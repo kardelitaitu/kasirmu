@@ -1930,6 +1930,8 @@ Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).
 - Coverage: §50's brief (13 floored / 21 unfloored, bridge floor 63.5) is
   overtaken — `scripts/coverage-floors.json` now carries 36 floor entries
   including kasirmu-bridge at 91.6 (ratcheted 2026-12-26), kasirmu-cloud
-  at 76.3 (canonical measurement recorded in the floors file) and
-  kasirmu-security at 90.0, with kasirmu-test-support exempt by tier
-  ruling. Read §50 as the decision brief it was, not current state.
+  at 88.1 (phase-4 ratchet `59b958af1`, measured 90.13; the same commit
+  raised kasirmu-core to 88.3, modules-inventory to 90.5 and
+  platform-sync to 88.5) and kasirmu-security at 90.0, with
+  kasirmu-test-support exempt by tier ruling. Read §50 as the decision
+  brief it was, not current state.
