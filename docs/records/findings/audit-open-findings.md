@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 23 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=23 h2-closed=556 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 23 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=23 h2-closed=558 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -86,6 +86,11 @@
   also rose in `068d9674f` (UUIDv7, ~62 random bits, to two v4 UUIDs,
   244 bits).
 
+- **LAN twin closed 2026-12-26** (`7d1791db0`): gate caught
+  `LanClientConfig.noise_static_secret_hex` (and `psk`) still
+  derived-Debug after the LAN lane landed; redacted Debug impl,
+  gate green.
+
 ## `PIN-LOCKOUT-BACKOFF-01` — CLOSED (2026-12-26, High)
 
 - **CLOSED 2026-12-26** (`8f63b8541`): PIN lockout backoff was
@@ -127,14 +132,46 @@
   doors, LAN uplink rate limit (was none), CRL signed cache (was
   unauthenticated RSA per hit), pairing-limiter sweep (map grew
   forever), desktop-link slow-connection starvation.
-- **Residue, ranked:** standalone/prod compose publishing licence
-  and cloud ports all-interfaces; LAN loopback plain mode is
-  full-trust for any local process; Noise v1 SHA-256 PSK allows fast
-  offline dictionary attack from a captured handshake; desktop-link
-  callback has no `state` echo/verify; CRL publishes revoked licence
-  keys cleartext; no Caddy edge timeouts/body cap/rate limit.
-  Owner rulings on the first five were accepted 2026-12-26 and are
-  landing in sibling lanes; this entry closes when they verify.
+- **Owner rulings closed 2026-12-26:** standalone/prod compose
+  publishes licence/cloud on loopback only (`11d638ffa`); LAN
+  loopback requires PSK and Noise v1 serving dropped, v2 only
+  (`1bfb66c10`, ADR-85 `717612873`); desktop-link `state`
+  echo/verify (`87d4e926e`); CRL publishes key hashes only, never
+  cleartext (`674a56cef`); uniform register response, no account
+  enumeration (`e09d1f1f4`, website `1828935cd`).
+- **Residue:** no Caddy edge timeouts/body cap/rate limit
+  (validate with the caddy binary first); distributed LAN
+  slowloris fairness; admin guessing relies on key entropy. Entry
+  stays PARTIAL on the Caddy edge item only.
+
+## `IPC-CENSUS-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26:** every desktop/tablet Tauri command
+  classified (session+permission / session / justified
+  unauthenticated) with a registration gate failing unclassified
+  additions (`76fb6e717`, `04f6124ec`, `5b744d91e`, `2bf140ef2`).
+  Closing residuals: tablet `get_hardware_settings` sole
+  unjustified door retired scoped-only, desktop dead twin deleted
+  (`f5e8fc31d`); `create_session` derives `type_key` from the
+  instance row and validates terminal binding (`8783a4eb1`);
+  bridge `customers::*_global` latent caller-`user_id` trust
+  deleted as unreachable (`383710819`); workspace-instance
+  membership target staff-reach-checked (`cb989362d`, full
+  workspaces suite 66/66). No unjustified unauthenticated door
+  remains in the census.
+
+## `PARSER-BOUNDS-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26:** kasirpkg JSON deserialisation bounded
+  (`ffa5cb599`), legacy sync response bodies capped per endpoint
+  (`f910a95fb`), fuzz targets with seed corpora for sync_conflict,
+  kasirpkg_import and lan_parse (`a53bc33cb`). Quick-win residuals:
+  bridge settings-import distinct-key preflight O(n) mirror
+  (`0955b893b`), UI CSV escapers neutralise leading-padded formula
+  cells (`13eab1ea9`), tablet image download connect/read/total
+  timeouts (`db839945d`), QRIS total payload cap 4096B before
+  parse (`94c3837ba`), barcode oversize refused whole, never
+  split/clamped (`4b3486db6`).
 
 ## `RESTORE-CANDIDATE-SCHEMA-AUDIT-01` — CLOSED (2026-12-26)
 
