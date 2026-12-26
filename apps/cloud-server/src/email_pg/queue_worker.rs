@@ -489,11 +489,16 @@ pub async fn active_tenants_pg(pool: &Pool) -> Result<Vec<String>, String> {
         )
         .await
         .map_err(|e| format!("DB error: {e}"))?;
-    let mut tenants: Vec<String> = rows
-        .iter()
-        .map(|r| r.get::<_, String>(0))
-        .filter(|t| !t.is_empty())
-        .collect();
+    let tenants: Vec<String> = rows.iter().map(|r| r.get::<_, String>(0)).collect();
+    Ok(order_active_tenants(tenants))
+}
+
+/// Order the enumerated tenants for a cycle: empty ids dropped,
+/// `default` always present and first (a fresh deployment whose config
+/// lives in bare keys still sends), the rest alphabetical and deduped
+/// for deterministic log output.
+pub fn order_active_tenants(mut tenants: Vec<String>) -> Vec<String> {
+    tenants.retain(|t| !t.is_empty());
     if !tenants.iter().any(|t| t == "default") {
         tenants.push("default".into());
     }
@@ -503,7 +508,7 @@ pub async fn active_tenants_pg(pool: &Pool) -> Result<Vec<String>, String> {
             .then_with(|| a.cmp(b))
     });
     tenants.dedup();
-    Ok(tenants)
+    tenants
 }
 
 // ── Send dedup (sent_reports) ─────────────────────────────────────
