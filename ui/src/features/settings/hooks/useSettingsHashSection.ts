@@ -9,8 +9,9 @@
  *
  * SEAM: this hook OWNS activeSection (nothing outside it writes that state
  * any more) and receives exactly one value - setMobileSidebarOpen. Hook
- * order: the useState that sat at SettingsPage.tsx:228 moves down to this
- * call site, ahead of the drawer and search useStates. Neither reads the
+ * order: the activeSection useState that sat where the drawer and search
+ * useStates now sit (the drawer's is SettingsPage.tsx:230) moves down to this
+ * call site, ahead of them. Neither reads the
  * other, and the effect still runs on the same mount in the same position
  * relative to them, so the move is inert.
  *
