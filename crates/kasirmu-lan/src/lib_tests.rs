@@ -587,7 +587,7 @@ async fn offline_buffer_caps_are_per_peer_not_global() {
     assert_eq!(buffer.queue_count().await, 2);
 }
 
-// ── noise-psk-v1 transport (DC-1 full fix) ──────────────────────────
+// ── noise-psk-v2 transport (v1 removed 2026-12-26) ─────────────────
 
 /// Spawn `handle_peer` in PSK (external-bind) mode and connect a client.
 async fn spawn_psk_peer(
@@ -602,14 +602,17 @@ async fn spawn_psk_peer(
     let addr = listener.local_addr().unwrap();
     let buffer = OfflineReplayBuffer::new();
     let expected = Some(Arc::new(psk.to_string()));
+    let (v2_cfg, _) = PskV2Config::generate(psk).unwrap();
     let server_handle = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        handle_peer(
+        handle_peer_with_auth(
             stream,
             "noise-test-peer".into(),
             rx,
             buffer,
             expected,
+            Some(Arc::new(v2_cfg)),
+            true,
             None,
             None,
             None,
@@ -627,30 +630,12 @@ async fn spawn_psk_peer(
 /// `-> s es psk3`, then switch to transport mode. This is the
 /// reference sequence the module doc points at.
 async fn noise_initiator(client: &mut TcpStream, psk: &str) -> snow::TransportState {
-    // Transport selector: `handle_peer` reads this first byte to pick
-    // noise-psk-v1, the only PSK transport since G2.
-    tokio::io::AsyncWriteExt::write_all(client, &[NOISE_MAGIC_BYTE])
-        .await
-        .unwrap();
-    let params: snow::params::NoiseParams = NOISE_PATTERN.parse().unwrap();
-    let static_secret = noise_static_secret(psk);
-    let psk_bytes = noise_psk_bytes(psk);
-    let mut hs = snow::Builder::new(params)
-        .local_private_key(&static_secret)
-        .unwrap()
-        .psk(3, &psk_bytes)
-        .unwrap()
-        .build_initiator()
-        .unwrap();
-    let mut buf = vec![0u8; NOISE_MAX_FRAME];
-    let n = hs.write_message(&[], &mut buf).unwrap();
-    write_frame(client, &buf[..n]).await.unwrap();
-    let msg2 = read_frame(client).await.unwrap();
-    let mut pt = vec![0u8; msg2.len()];
-    hs.read_message(&msg2, &mut pt).unwrap();
-    let n = hs.write_message(&[], &mut buf).unwrap();
-    write_frame(client, &buf[..n]).await.unwrap();
-    hs.into_transport_mode().unwrap()
+    let secret = PskV2Config::fresh_static_secret_hex().unwrap();
+    let (transport, _remote, _cfg) =
+        noise_handshake_initiator_v2_passphrase(client, psk, &secret, None)
+            .await
+            .unwrap();
+    transport
 }
 
 /// Send one JSON text as an encrypted transport frame.
@@ -750,6 +735,67 @@ async fn cleartext_hello_with_wrong_psk_is_dropped() {
     server_handle.await.unwrap();
 }
 
+#[tokio::test]
+async fn v1_selector_peer_is_refused_and_receives_nothing() {
+    // Owner ruling 2026-12-26: v1 serving dropped (SHA-256 PSK
+    // derivation is offline-brute-forceable). A genuine old peer
+    // presenting 0x01 gets dropped, not a session.
+    let (server_handle, mut client, tx) = spawn_psk_peer("s3cret").await;
+    tokio::io::AsyncWriteExt::write_all(&mut client, &[NOISE_MAGIC_BYTE])
+        .await
+        .unwrap();
+    tx.send("{\"event\":\"must-not-arrive\"}".into()).unwrap();
+    drop(tx);
+    let mut buf = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
+        .await
+        .unwrap();
+    assert!(buf.is_empty(), "v1 peer must receive nothing");
+    server_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn plain_peer_refused_when_psk_required_even_without_material() {
+    // Loopback ruling: require_psk with no provisioned material fails
+    // closed — a plain discover line gets no session, no events.
+    let (tx, rx) = broadcast::channel(16);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let buffer = OfflineReplayBuffer::new();
+    let server_handle = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "plain-loopback-peer".into(),
+            rx,
+            buffer,
+            None,
+            None,
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(
+        &mut client,
+        b"{\"op\":\"discover\",\"device_id\":\"local-proc\"}\n",
+    )
+    .await
+    .unwrap();
+    tx.send("{\"event\":\"must-not-arrive\"}".into()).unwrap();
+    drop(tx);
+    let mut buf = Vec::new();
+    // EOF or reset are both refusal shapes; bytes are not.
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf).await;
+    assert!(buf.is_empty(), "plain peer must receive nothing");
+    server_handle.await.unwrap();
+}
+
 // ── kds-sync: multi-terminal station filtering & snapshots ─────────────
 
 /// Spawn `handle_peer` with the full option set (PSK, discovery
@@ -767,15 +813,19 @@ async fn spawn_peer_with(
     let buffer = OfflineReplayBuffer::new();
     seed_addr(&buffer, "kds-sync-peer", initial_events).await;
     let expected = psk.map(|p| Arc::new(p.to_string()));
+    let v2_cfg = psk.map(|p| Arc::new(PskV2Config::generate(p).unwrap().0));
+    let require_psk = psk.is_some();
     let payload = discovery.map(|p| Arc::new(p.to_string()));
     let server_handle = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        handle_peer(
+        handle_peer_with_auth(
             stream,
             "kds-sync-peer".into(),
             rx,
             buffer,
             expected,
+            v2_cfg,
+            require_psk,
             payload,
             kds_queue,
             None,
@@ -1025,19 +1075,18 @@ async fn discover_frame_pipelined_with_noise_handshake_is_answered() {
 
     // Initiator handshake, but msg3 + discover frame go out in a
     // single write (noise_initiator writes msg3 on its own).
-    tokio::io::AsyncWriteExt::write_all(&mut client, &[NOISE_MAGIC_BYTE])
+    tokio::io::AsyncWriteExt::write_all(&mut client, &[NOISE_V2_MAGIC_BYTE])
         .await
         .unwrap();
-    let params: snow::params::NoiseParams = NOISE_PATTERN.parse().unwrap();
-    let static_secret = noise_static_secret("s3cret");
-    let psk_bytes = noise_psk_bytes("s3cret");
-    let mut hs = snow::Builder::new(params)
-        .local_private_key(&static_secret)
-        .unwrap()
-        .psk(3, &psk_bytes)
-        .unwrap()
-        .build_initiator()
-        .unwrap();
+    // Responder announces the public salt before message 1.
+    let salt = read_frame(&mut client).await.unwrap();
+    let cfg = PskV2Config::from_stored(
+        "s3cret",
+        &hex::encode(&salt),
+        &PskV2Config::fresh_static_secret_hex().unwrap(),
+    )
+    .unwrap();
+    let mut hs = v2_initiator_state(&cfg).unwrap();
     let mut buf = vec![0u8; NOISE_MAX_FRAME];
     let n = hs.write_message(&[], &mut buf).unwrap();
     write_frame(&mut client, &buf[..n]).await.unwrap();
@@ -1249,6 +1298,8 @@ async fn rp_spawn() -> (LanEventForwarder, std::net::SocketAddr) {
         drop(probe);
         let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let fwd = LanEventForwarder::new(addr.to_string(), Some(RP_PSK.to_string()))
+            .with_psk_v2(PskV2Config::generate(RP_PSK).unwrap().0)
+            .with_require_psk(true)
             .with_discovery(DISCOVERY_BASE.to_string());
         let hub = fwd.clone();
         tokio::spawn(fwd.run());

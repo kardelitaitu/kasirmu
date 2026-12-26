@@ -14,7 +14,10 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::KdsDiscoverResponse;
 use crate::crdt_sync::{CRDT_EVENT_TAG_PREFIX, CrdtSyncEvent};
 use crate::kds_sync::{KDS_EVENT_TAG_PREFIX, KdsSyncEvent};
-use crate::noise::{noise_handshake_initiator, read_bounded_line, read_frame, write_frame};
+use crate::noise::{
+    PskV2Config, noise_handshake_initiator_v2_passphrase, read_bounded_line, read_frame,
+    write_frame,
+};
 use crate::table_sync::{TABLE_EVENT_TAG_PREFIX, TableSyncEvent};
 
 /// Bound on dialling the forwarder. Without it a firewalled or
@@ -49,8 +52,14 @@ async fn timed<T>(
 pub struct LanClientConfig {
     /// Server address to dial (e.g. `"192.168.1.50:9180"` or `"127.0.0.1:9180"`).
     pub server_addr: String,
-    /// Pre-shared key for Noise_XXpsk3 transport. `None` connects using cleartext.
+    /// Passphrase for the noise-psk-v2 transport. `None` connects
+    /// cleartext (only usable against a forwarder that does not
+    /// require a PSK; the desktop shell always requires one).
     pub psk: Option<String>,
+    /// This device's Noise static secret (hex), persisted sealed by
+    /// the shell so its identity is stable enough to pin. `None`
+    /// generates an ephemeral identity per client start.
+    pub noise_static_secret_hex: Option<String>,
     /// Unique identifier of this tablet/terminal for device-keyed replay on reconnect.
     pub device_id: Option<String>,
     /// Kitchen stations this terminal is interested in (empty = receive all).
@@ -149,6 +158,20 @@ async fn run_client_loop(
     let mut backoff = Duration::from_millis(200);
     const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
+    // Derived v2 material cached across reconnects (keyed by the
+    // announced salt inside the handshake), plus this device's static
+    // secret: Argon2id runs once, not per reconnect.
+    let mut v2_cache: Option<Arc<PskV2Config>> = None;
+    let static_secret_hex = match &config.noise_static_secret_hex {
+        Some(hex) => hex.clone(),
+        None => match PskV2Config::fresh_static_secret_hex() {
+            Ok(hex) => hex,
+            Err(e) => {
+                tracing::error!(error = %e, "LAN client could not generate a noise static key; not dialing");
+                return;
+            }
+        },
+    };
     while !*shutdown_rx.borrow() {
         tracing::debug!(server = %config.server_addr, "dialing LAN forwarder");
 
@@ -173,6 +196,8 @@ async fn run_client_loop(
                     &mut shutdown_rx,
                     &mut uplink_rx,
                     &mut established,
+                    &static_secret_hex,
+                    &mut v2_cache,
                 )
                 .await;
                 if established {
@@ -216,6 +241,8 @@ async fn handle_connection(
     shutdown_rx: &mut watch::Receiver<bool>,
     uplink_rx: &mut mpsc::Receiver<String>,
     established: &mut bool,
+    static_secret_hex: &str,
+    v2_cache: &mut Option<Arc<PskV2Config>>,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
 
@@ -230,8 +257,15 @@ async fn handle_connection(
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
     if let Some(psk) = &config.psk {
-        // ── Noise transport ──
-        let mut transport = noise_handshake_initiator(&mut reader, psk).await?;
+        // ── Noise transport (v2 only; v1 serving was removed) ──
+        let (mut transport, _remote, cfg) = noise_handshake_initiator_v2_passphrase(
+            &mut reader,
+            psk,
+            static_secret_hex,
+            v2_cache.clone(),
+        )
+        .await?;
+        *v2_cache = Some(cfg);
 
         // Send discovery request frame
         let mut out = vec![0u8; discover_str.len() + 32];

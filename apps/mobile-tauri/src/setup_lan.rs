@@ -82,6 +82,12 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 // disagree about whether a key exists.
                 let psk = platform_core::settings::Settings::lan_psk_state(&db);
                 let terminal_id = state.terminal_id.lock().await.clone();
+                // Stable Noise identity for noise-psk-v2 (the only LAN
+                // transport since v1 removal): generated once, sealed
+                // at rest, presented on every handshake so the desktop
+                // can pin this tablet. The store salt is announced by
+                // the responder, so no pairing step provisions it.
+                let noise_static_secret_hex = load_or_create_noise_static(&db);
                 drop(db);
                 match psk {
                     // MOBILE-LAN-PSK-CLEARTEXT-01: refuse the pass. Dialling
@@ -109,6 +115,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 LanPskState::Set(v) => Some(v),
                                 _ => None,
                             },
+                            noise_static_secret_hex: noise_static_secret_hex.clone(),
                             device_id: terminal_id,
                             station_ids: vec![],
                             want_queue: true,
@@ -388,4 +395,36 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         }
     });
     Ok(())
+}
+
+/// Sealed per-device Noise static secret for the LAN client identity.
+const NOISE_STATIC_SETTING: &str = "lan_client.noise_static";
+
+/// Load the persisted static secret, generating and sealing one on
+/// first use. `None` (unreadable/unpersistable) falls back to an
+/// ephemeral identity in the client — connectivity over pinnability,
+/// logged loudly.
+fn load_or_create_noise_static(db: &rusqlite::Connection) -> Option<String> {
+    match kasirmu_core::Settings::get(db, NOISE_STATIC_SETTING) {
+        Ok(Some(sealed)) => match kasirmu_core::crypto::decrypt_lan_psk(&sealed) {
+            Ok(secret) if !secret.trim().is_empty() => Some(secret),
+            _ => {
+                tracing::error!(
+                    "sealed LAN noise static secret could not be opened; using an ephemeral LAN identity this session"
+                );
+                None
+            }
+        },
+        Ok(None) => {
+            let secret = kasirmu_lan::PskV2Config::fresh_static_secret_hex().ok()?;
+            let sealed = kasirmu_core::crypto::encrypt_lan_psk(&secret).ok()?;
+            kasirmu_core::Settings::set(db, NOISE_STATIC_SETTING, &sealed).ok()?;
+            tracing::info!("generated LAN noise static identity (sealed)");
+            Some(secret)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "could not read LAN noise static secret; using an ephemeral LAN identity");
+            None
+        }
+    }
 }

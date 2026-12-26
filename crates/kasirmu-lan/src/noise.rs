@@ -17,11 +17,13 @@
 //!   Noise prologue ([`v2_prologue`]), so a peer that is told a different
 //!   version or salt fails the handshake rather than completing on weaker
 //!   terms.
-//! * **noise-psk-v1** (selector `0x01`, read-only for one release): the
-//!   original transport — SHA-256 of the passphrase as PSK and a static
-//!   key derived from that same passphrase. Kept only so an un-upgraded
-//!   peer still connects while it is being rolled forward; every accepted
-//!   v1 handshake is logged as deprecated by `peer.rs`.
+//! * **noise-psk-v1** (selector `0x01`, REMOVED 2026-12-26 by owner
+//!   ruling): the original transport — SHA-256 of the passphrase as PSK
+//!   and a static key derived from that same passphrase. A captured v1
+//!   handshake is offline-brute-forceable at SHA-256 speed, so the
+//!   selector is now refused outright; an un-upgraded peer must update
+//!   and re-pair. The v1 handshake code remains only under `cfg(test)`
+//!   so refusal tests can drive a genuine old peer.
 //!
 //! No handshake ever silently converts a v2 attempt into v1: the responder
 //! routes on the selector byte ([`negotiate_version`]) and refuses a v2
@@ -36,12 +38,12 @@ use tokio::net::TcpStream;
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand::RngCore;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
-/// Noise-PSK-v1 protocol selector byte. A peer whose first stream byte
-/// is this value negotiates the encrypted transport; any other byte —
-/// including the '{' that opened the removed legacy cleartext hello —
-/// is refused.
+/// Noise-PSK-v1 protocol selector byte, retained only so the refusal
+/// path (and its tests) can name it. Serving v1 was dropped 2026-12-26;
+/// a peer presenting this byte is refused with an upgrade message.
 pub(crate) const NOISE_MAGIC_BYTE: u8 = 0x01;
 
 /// Noise handshake pattern for the `noise-psk-v1` LAN transport.
@@ -152,6 +154,7 @@ pub(crate) async fn read_bounded_line(
 /// snow requires exactly 32 bytes; SHA-256 expands the human-chosen
 /// `lan_server.psk` setting deterministically so both ends derive the
 /// same key from the shared secret without ever transmitting it.
+#[cfg(test)]
 pub(crate) fn noise_psk_bytes(psk: &str) -> [u8; 32] {
     Sha256::digest(psk.as_bytes()).into()
 }
@@ -163,6 +166,7 @@ pub(crate) fn noise_psk_bytes(psk: &str) -> [u8; 32] {
 /// [`noise_psk_bytes`] so the two 32-byte keys can never collide —
 /// avoids persisting a key file for a LAN-only transport while still
 /// binding each peer's advertised identity to the shared secret.
+#[cfg(test)]
 pub(crate) fn noise_static_secret(psk: &str) -> [u8; 32] {
     Sha256::digest(format!("oz-pos-lan-static|{psk}").as_bytes()).into()
 }
@@ -349,6 +353,20 @@ impl PskV2Config {
         })
     }
 
+    /// Generate a fresh per-device static secret (hex) for a client
+    /// that persists it sealed and presents it on every handshake, so
+    /// its identity is stable enough to pin.
+    ///
+    /// # Errors
+    ///
+    /// [PskV2Error::Keygen] when the keypair generator fails.
+    pub fn fresh_static_secret_hex() -> Result<String, PskV2Error> {
+        let keypair = snow::Builder::new(noise_params()?)
+            .generate_keypair()
+            .map_err(|e| PskV2Error::Keygen(e.to_string()))?;
+        Ok(hex::encode(&keypair.private))
+    }
+
     /// The per-store salt, as lowercase hex (public material; printed in
     /// the startup log so an operator can verify both terminals agree).
     pub fn salt_hex(&self) -> String {
@@ -495,23 +513,21 @@ impl PskV2Config {
 /// The Noise transport version a peer's selector byte negotiates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PskVersion {
-    /// Read-only legacy transport (selector 0x01).
-    V1,
-    /// Argon2id PSK + per-device static keys (selector 0x02).
+    /// Argon2id PSK + per-device static keys (selector 0x02). The only
+    /// transport served; v1 (0x01) was removed 2026-12-26.
     V2,
 }
 
 /// Route a peer's selector byte to a transport version.
 ///
 /// None means refuse. The v2 selector on a server with no v2 material is
-/// refused rather than served as v1: that refusal is the anti-downgrade
-/// rule, and it is why a v2 peer can never be talked down to the weak
-/// transport. The v1 selector is still accepted while v1 is read-only for
-/// this release, on a v2-capable server too.
+/// refused rather than served as anything weaker: that refusal is the
+/// anti-downgrade rule. The v1 selector (0x01) is refused always —
+/// serving it was dropped 2026-12-26 because its SHA-256 PSK derivation
+/// is offline-brute-forceable from one captured handshake.
 pub(crate) fn negotiate_version(selector: u8, v2_capable: bool) -> Option<PskVersion> {
     match selector {
         NOISE_V2_MAGIC_BYTE if v2_capable => Some(PskVersion::V2),
-        NOISE_MAGIC_BYTE => Some(PskVersion::V1),
         _ => None,
     }
 }
@@ -650,6 +666,7 @@ fn handshake_failed(step: &str, reason: impl std::fmt::Display) -> std::io::Erro
 /// message 1 (and everything after it) into that reader, so bypassing it
 /// with raw socket reads would reorder the stream. The initiator in
 /// `lib_tests.rs` passes the raw socket instead.
+#[cfg(test)]
 pub(crate) async fn noise_handshake_responder<S>(
     stream: &mut S,
     psk: &str,
@@ -714,6 +731,7 @@ where
 /// Sends the selector byte `0x01`, then message 1 (`-> e`), reads message 2
 /// (`<- e ee s es`), then sends message 3 (`-> s es psk3`) where the PSK
 /// authenticates the initiator. Every step is bounded by `PSK_HANDSHAKE_TIMEOUT_SECS`.
+#[cfg(test)]
 pub(crate) async fn noise_handshake_initiator<S>(
     stream: &mut S,
     psk: &str,
@@ -818,10 +836,7 @@ fn v2_responder_state(cfg: &PskV2Config) -> std::io::Result<snow::HandshakeState
 ///
 /// Mirror of v2_responder_state: own static key, Argon2id PSK, both the
 /// version tag and the salt in the prologue.
-// Reached only from the v2 initiator below, which the in-tree client does not
-// use yet (the tablet stays on v1 read-only for one release).
-#[allow(dead_code)]
-fn v2_initiator_state(cfg: &PskV2Config) -> std::io::Result<snow::HandshakeState> {
+pub(crate) fn v2_initiator_state(cfg: &PskV2Config) -> std::io::Result<snow::HandshakeState> {
     let params: snow::params::NoiseParams = NOISE_PATTERN
         .parse()
         .map_err(|e| handshake_failed("v2 pattern", e))?;
@@ -858,6 +873,19 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let dur = std::time::Duration::from_secs(crate::PSK_HANDSHAKE_TIMEOUT_SECS);
+    // Salt announcement: the per-store salt is public material (it is
+    // printed in the startup log), and a client that was never
+    // provisioned with it — the tablet holds only the passphrase —
+    // cannot derive the Argon2id PSK without it. Announcing it here is
+    // what lets own terminals auto-provision v2 with no pairing step.
+    // A man in the middle substituting another salt only breaks the
+    // handshake: the PSK and prologue both bind the salt, and deriving
+    // a matching PSK still requires the passphrase.
+    match tokio::time::timeout(dur, write_frame(stream, &cfg.material.salt)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err(handshake_timeout("v2 salt write")),
+    }
     let mut hs = v2_responder_state(cfg)?;
     let mut buf = vec![0u8; NOISE_MAX_FRAME];
 
@@ -909,7 +937,7 @@ where
 /// This initiator never falls back to v1: if the responder answers with a v1
 /// handshake, the prologue and PSK differ and the handshake fails. That is
 /// deliberate - an automatic retry is exactly what a downgrade attack needs.
-#[allow(dead_code)] // the in-tree client moves to v2 next release; tests drive it now
+#[cfg(test)]
 pub(crate) async fn noise_handshake_initiator_v2<S>(
     stream: &mut S,
     cfg: &PskV2Config,
@@ -927,7 +955,93 @@ where
         Ok(result) => result?,
         Err(_) => return Err(handshake_timeout("v2 selector write")),
     }
+    // The responder announces its public per-store salt before message 1
+    // (see noise_handshake_responder_v2). A config built for a different
+    // salt refuses here instead of failing obscurely in message 2.
+    let announced = read_salt_announcement(stream).await?;
+    if announced != cfg.material.salt {
+        return Err(handshake_failed(
+            "v2 salt announcement",
+            "responder salt does not match this device's provisioned salt",
+        ));
+    }
+    v2_initiator_messages(stream, cfg).await
+}
 
+/// Read the responder's salt announcement frame (exactly
+/// [`LAN_PSK_SALT_LEN`] bytes), bounded by the handshake timeout.
+async fn read_salt_announcement<S>(stream: &mut S) -> std::io::Result<[u8; LAN_PSK_SALT_LEN]>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let dur = std::time::Duration::from_secs(crate::PSK_HANDSHAKE_TIMEOUT_SECS);
+    let frame = match tokio::time::timeout(dur, read_frame(stream)).await {
+        Ok(Ok(f)) => f,
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err(handshake_timeout("v2 salt read")),
+    };
+    frame.as_slice().try_into().map_err(|_| {
+        handshake_failed(
+            "v2 salt announcement",
+            format!(
+                "expected {LAN_PSK_SALT_LEN} salt bytes, got {}",
+                frame.len()
+            ),
+        )
+    })
+}
+
+/// Initiator handshake for a client that holds only the passphrase and
+/// its own static secret — the tablet shape. The responder announces
+/// the public store salt; this derives the Argon2id PSK from it (once;
+/// the caller caches the returned config across reconnects and passes
+/// it back as `cached` when the announced salt still matches, so
+/// Argon2id never runs per reconnect). No v1 fallback exists.
+pub(crate) async fn noise_handshake_initiator_v2_passphrase<S>(
+    stream: &mut S,
+    passphrase: &str,
+    static_secret_hex: &str,
+    cached: Option<std::sync::Arc<PskV2Config>>,
+) -> std::io::Result<(
+    snow::TransportState,
+    Option<[u8; 32]>,
+    std::sync::Arc<PskV2Config>,
+)>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let dur = std::time::Duration::from_secs(crate::PSK_HANDSHAKE_TIMEOUT_SECS);
+    match tokio::time::timeout(
+        dur,
+        tokio::io::AsyncWriteExt::write_all(stream, &[NOISE_V2_MAGIC_BYTE]),
+    )
+    .await
+    {
+        Ok(result) => result?,
+        Err(_) => return Err(handshake_timeout("v2 selector write")),
+    }
+    let announced = read_salt_announcement(stream).await?;
+    let cfg = match cached {
+        Some(cfg) if cfg.material.salt == announced => cfg,
+        _ => std::sync::Arc::new(
+            PskV2Config::from_stored(passphrase, &hex::encode(announced), static_secret_hex)
+                .map_err(|e| handshake_failed("v2 client material", e))?,
+        ),
+    };
+    let (state, remote) = v2_initiator_messages(stream, &cfg).await?;
+    Ok((state, remote, cfg))
+}
+
+/// Messages 1-3 of the v2 initiator handshake, after the selector and
+/// salt announcement have been exchanged.
+async fn v2_initiator_messages<S>(
+    stream: &mut S,
+    cfg: &PskV2Config,
+) -> std::io::Result<(snow::TransportState, Option<[u8; 32]>)>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let dur = std::time::Duration::from_secs(crate::PSK_HANDSHAKE_TIMEOUT_SECS);
     let mut hs = v2_initiator_state(cfg)?;
     let mut buf = vec![0u8; NOISE_MAX_FRAME];
 

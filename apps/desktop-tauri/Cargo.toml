@@ -35,6 +35,7 @@ rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 snow = { workspace = true }
+argon2 = { workspace = true }
 tempfile = { workspace = true }
 
 [dependencies]

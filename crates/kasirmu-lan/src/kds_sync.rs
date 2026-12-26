@@ -32,7 +32,7 @@
 //!   and yields no subscription, no queue request, and therefore
 //!   byte-identical responses and full event traffic — exactly the
 //!   pre-kds-sync behaviour. (The legacy cleartext hello was removed
-//!   in G2; PSK peers authenticate via noise-psk-v1.)
+//!   in G2; PSK peers authenticate via noise-psk-v2.)
 //! - `KdsSyncEvent` is a *new* `"type"` namespace (`kds.*`); legacy
 //!   `sale.completed` / `order.course_fired` lines never carry station
 //!   scope and are delivered to every peer as before.

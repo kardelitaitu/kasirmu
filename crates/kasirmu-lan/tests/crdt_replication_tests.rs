@@ -43,6 +43,8 @@ async fn crdt_delta_broadcast_replicates_to_peer_terminals() {
     })
     .to_string();
     let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.into()))
+        .with_psk_v2(kasirmu_lan::PskV2Config::generate(psk).unwrap().0)
+        .with_require_psk(true)
         .with_discovery(discovery)
         .with_uplink_handler(Arc::new(move |raw| {
             let _ = uplink_tx.try_send(raw);
@@ -56,6 +58,7 @@ async fn crdt_delta_broadcast_replicates_to_peer_terminals() {
     let config_a = LanClientConfig {
         server_addr: bind_addr.clone(),
         psk: Some(psk.into()),
+        noise_static_secret_hex: None,
         device_id: Some("tablet-a".into()),
         station_ids: vec![],
         want_queue: false,
@@ -67,6 +70,7 @@ async fn crdt_delta_broadcast_replicates_to_peer_terminals() {
     let config_b = LanClientConfig {
         server_addr: bind_addr.clone(),
         psk: Some(psk.into()),
+        noise_static_secret_hex: None,
         device_id: Some("pos-counter".into()),
         station_ids: vec![],
         want_queue: false,

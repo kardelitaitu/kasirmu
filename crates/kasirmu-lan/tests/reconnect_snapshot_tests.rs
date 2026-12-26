@@ -119,6 +119,8 @@ async fn reconnect_fetches_fresh_table_snapshot_and_reconciles() {
     let discover_json = serde_json::to_string(&base_discover).unwrap();
 
     let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.into()))
+        .with_psk_v2(kasirmu_lan::PskV2Config::generate(psk).unwrap().0)
+        .with_require_psk(true)
         .with_discovery(discover_json)
         .with_kds_queue(kds_provider)
         .with_table_provider(table_provider);
@@ -131,6 +133,7 @@ async fn reconnect_fetches_fresh_table_snapshot_and_reconciles() {
     let config = LanClientConfig {
         server_addr: bind_addr.clone(),
         psk: Some(psk.into()),
+        noise_static_secret_hex: None,
         device_id: Some("tablet-waiter".into()),
         station_ids: vec![],
         want_queue: true,

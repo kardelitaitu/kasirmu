@@ -3413,6 +3413,7 @@ name = "kasirmu-app"
 version = "0.0.43"
 dependencies = [
  "anyhow",
+ "argon2",
  "chrono",
  "foundation",
  "hex",

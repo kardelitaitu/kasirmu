@@ -853,16 +853,11 @@ fn v2_argon2_parameters_meet_the_documented_owasp_floor() {
 }
 
 #[test]
-fn negotiation_keeps_v1_read_only_and_refuses_to_serve_v2_as_v1() {
-    // v1 is still accepted, with or without v2 material (read-only window).
-    assert_eq!(
-        negotiate_version(NOISE_MAGIC_BYTE, false),
-        Some(PskVersion::V1)
-    );
-    assert_eq!(
-        negotiate_version(NOISE_MAGIC_BYTE, true),
-        Some(PskVersion::V1)
-    );
+fn negotiation_refuses_v1_and_refuses_to_serve_v2_as_v1() {
+    // v1 serving is dropped (owner ruling 2026-12-26): the SHA-256 PSK
+    // derivation is offline-brute-forceable from a captured handshake.
+    assert_eq!(negotiate_version(NOISE_MAGIC_BYTE, false), None);
+    assert_eq!(negotiate_version(NOISE_MAGIC_BYTE, true), None);
     // v2 only when this server holds v2 material.
     assert_eq!(
         negotiate_version(NOISE_V2_MAGIC_BYTE, true),
@@ -876,21 +871,23 @@ fn negotiation_keeps_v1_read_only_and_refuses_to_serve_v2_as_v1() {
 }
 
 #[tokio::test]
-async fn v1_peer_still_completes_a_handshake_on_a_v2_capable_server() {
+async fn v1_selector_is_refused_even_on_a_v2_capable_server() {
     let (client, mut server) = tokio::io::duplex(8192);
     let srv = tokio::spawn(async move {
         let mut sel = [0u8; 1];
         server.read_exact(&mut sel).await.expect("selector");
-        assert_eq!(negotiate_version(sel[0], true), Some(PskVersion::V1));
-        noise_handshake_responder(&mut server, PSK).await
+        assert_eq!(negotiate_version(sel[0], true), None);
+        Err::<(), _>(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "noise-psk-v1 removed",
+        ))
     });
     let mut client = client;
-    let state = noise_handshake_initiator(&mut client, PSK)
-        .await
-        .expect("a v1 peer must still complete");
-    let server_state = srv.await.expect("join").expect("v1 responder");
-    drop(state);
-    drop(server_state);
+    // The old peer gets no session: the responder refuses the selector
+    // and drops the connection (its handshake then fails on EOF).
+    let outcome = noise_handshake_initiator(&mut client, PSK).await;
+    assert!(outcome.is_err(), "a v1 peer must not complete");
+    assert!(srv.await.expect("join").is_err());
 }
 
 #[tokio::test]

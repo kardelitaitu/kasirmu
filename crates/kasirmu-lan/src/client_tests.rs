@@ -67,8 +67,10 @@ async fn lan_client_noise_connects_and_receives_table_event() {
     };
     let discover_json = serde_json::to_string(&discover).unwrap();
 
-    let forwarder =
-        LanEventForwarder::new(bind_addr.clone(), Some(psk.into())).with_discovery(discover_json);
+    let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.into()))
+        .with_psk_v2(PskV2Config::generate(psk).unwrap().0)
+        .with_require_psk(true)
+        .with_discovery(discover_json);
     let handle = forwarder.handle();
     tokio::spawn(forwarder.run());
 
@@ -78,6 +80,7 @@ async fn lan_client_noise_connects_and_receives_table_event() {
     let config = LanClientConfig {
         server_addr: bind_addr,
         psk: Some(psk.into()),
+        noise_static_secret_hex: None,
         device_id: Some("tablet-a".into()),
         station_ids: vec![],
         want_queue: false,
@@ -138,6 +141,7 @@ async fn lan_client_plain_connects_and_receives_event() {
     let config = LanClientConfig {
         server_addr: bind_addr,
         psk: None,
+        noise_static_secret_hex: None,
         device_id: Some("tablet-b".into()),
         station_ids: vec![],
         want_queue: false,
@@ -191,6 +195,8 @@ async fn lan_client_sends_uplink_and_triggers_server_handler() {
     let discover_json = serde_json::to_string(&discover).unwrap();
 
     let forwarder = LanEventForwarder::new(bind_addr.clone(), Some("secret-uplink".into()))
+        .with_psk_v2(PskV2Config::generate("secret-uplink").unwrap().0)
+        .with_require_psk(true)
         .with_discovery(discover_json)
         .with_uplink_handler(Arc::new(move |msg| {
             let _ = uplink_received_tx.try_send(msg);
@@ -202,6 +208,7 @@ async fn lan_client_sends_uplink_and_triggers_server_handler() {
     let config = LanClientConfig {
         server_addr: bind_addr,
         psk: Some("secret-uplink".into()),
+        noise_static_secret_hex: None,
         device_id: Some("tablet-kds".into()),
         station_ids: vec!["grill".into()],
         want_queue: false,
@@ -250,6 +257,7 @@ async fn lan_client_reconnects_when_discovery_is_never_answered() {
     let config = LanClientConfig {
         server_addr: addr,
         psk: None,
+        noise_static_secret_hex: None,
         device_id: Some("tablet-slow".into()),
         station_ids: vec![],
         want_queue: false,

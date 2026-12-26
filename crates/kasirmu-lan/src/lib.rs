@@ -98,22 +98,22 @@ G2 LAN HARDENING 25-12-26 — legacy-psk-v1 cleartext hello REMOVED (in-tree cli
 //!
 //! # Transports
 //!
-//! When a PSK is configured (external bind), the first stream byte
-//! must be `0x01` — **noise-psk-v1**: a
-//! `Noise_XXpsk3_25519_ChaChaPoly_SHA256` handshake in which the PSK
-//! is mixed into message 3 and never crosses the wire; a peer without
-//! the correct PSK cannot complete the handshake. Every message —
+//! The first stream byte must be `0x02` — **noise-psk-v2**: a
+//! `Noise_XXpsk3_25519_ChaChaPoly_SHA256` handshake whose PSK is
+//! Argon2id over the passphrase with a per-store salt (announced by
+//! the responder before message 1; the salt is public, the passphrase
+//! never crosses the wire). noise-psk-v1 (`0x01`, SHA-256 derivation)
+//! serving was removed 2026-12-26 and is refused with an upgrade
+//! message, as is the legacy cleartext hello (`'{'`). Every message —
 //! handshake and transport — is framed as a 4-byte big-endian length
 //! followed by the payload; in transport mode each frame carries
 //! exactly one JSON event (the frame boundary replaces the newline),
 //! including discovery requests/responses and heartbeats.
 //!
-//! The legacy-psk-v1 cleartext hello (`{"op":"hello","psk":"..."}`,
-//! first byte `'{'`) was removed in G2 (2026-12-25): it put the shop
-//! PSK on the wire in cleartext for any LAN observer to harvest, and
-//! the in-tree client already speaks noise-psk-v1. A `'{'` selector
-//! is now refused even with the correct PSK. Loopback binds without
-//! a PSK keep plain newline-delimited JSON (no secret to protect).
+//! Plain newline-delimited JSON exists only when the caller leaves
+//! `require_psk` off (library tests). The desktop shell always
+//! requires v2, auto-provisioning a sealed random loopback passphrase
+//! when no operator PSK is set, so loopback is not a plain door.
 //!
 //! # Trusted-shop boundary
 //!
@@ -170,14 +170,15 @@ pub mod table_sync;
 use replay::{OfflineReplayBuffer, ReplayKey};
 
 pub(crate) use noise::{
-    PeerTx, PskVersion, negotiate_version, noise_handshake_responder, noise_handshake_responder_v2,
+    NOISE_MAGIC_BYTE, PeerTx, PskVersion, negotiate_version, noise_handshake_responder_v2,
     read_frame, write_frame,
 };
 // Re-exported only for the reference noise initiator sequence in
 // `lib_tests.rs` (the module doc points at it).
 #[cfg(test)]
 pub(crate) use noise::{
-    NOISE_MAGIC_BYTE, NOISE_MAX_FRAME, NOISE_PATTERN, noise_psk_bytes, noise_static_secret,
+    NOISE_MAX_FRAME, NOISE_V2_MAGIC_BYTE, noise_handshake_initiator_v2_passphrase,
+    v2_initiator_state,
 };
 
 // Re-exported for the accept loop in `run()` and for the reference peer
@@ -398,16 +399,19 @@ pub struct LanEventForwarder {
     /// Optional pre-shared key for external bind mode.
     /// A blank (`""`/whitespace) PSK is not usable: `run()` refuses a
     /// non-loopback bind behind one (see `bind_must_be_refused`).
-    /// When `Some`, peers must authenticate on connect via the
-    /// noise-psk-v1 handshake (first byte `0x01`) or the connection
-    /// is dropped; the legacy cleartext JSON hello is refused (G2).
-    /// The PSK never crosses the wire.
+    /// Operator passphrase, retained for bind policy. Peers authenticate
+    /// via noise-psk-v2 only (v1 removed 2026-12-26); the passphrase
+    /// itself never crosses the wire.
     psk: Option<Arc<String>>,
-    /// Optional noise-psk-v2 material: the Argon2id key (derived once from the
+    /// noise-psk-v2 material: the Argon2id key (derived once from the
     /// passphrase and the store's persisted salt) plus this device's own
-    /// static key. When Some, a peer may negotiate v2 with the 0x02 selector;
-    /// v1 stays available read-only for one release.
+    /// static key. Required to serve any peer when `require_psk` is set.
     psk_v2: Option<Arc<PskV2Config>>,
+    /// Refuse plain sessions: every peer must complete noise-psk-v2,
+    /// on loopback too, and missing material fails closed. The desktop
+    /// shell always sets this (auto-provisioning loopback material);
+    /// library tests may leave it off for plain-transport coverage.
+    require_psk: bool,
     /// Discovery payload returned when a peer sends `{"op":"discover"}`.
     /// Set at construction time; `None` disables discovery responses.
     discovery_payload: Option<Arc<String>>,
@@ -446,6 +450,7 @@ impl LanEventForwarder {
             bind_addr,
             psk: psk.map(Arc::new),
             psk_v2: None,
+            require_psk: false,
             discovery_payload: None,
             kds_queue: None,
             table_provider: None,
@@ -512,14 +517,16 @@ impl LanEventForwarder {
     }
 
     /// Attach noise-psk-v2 material (Argon2id PSK from the store's salt plus
-    /// this device's own static key).
-    ///
-    /// Adds the v2 selector (0x02) to what phase 0 accepts. v1 peers keep
-    /// working read-only for one release and are logged as deprecated. The
-    /// config is derived once by the caller and shared behind an Arc, so the
-    /// Argon2id key is never re-derived per handshake or per packet.
+    /// this device's own static key) — the only transport served.
     pub fn with_psk_v2(mut self, config: PskV2Config) -> Self {
         self.psk_v2 = Some(Arc::new(config));
+        self
+    }
+
+    /// Require noise-psk-v2 from every peer, loopback included; plain
+    /// sessions are refused and missing material fails closed.
+    pub fn with_require_psk(mut self, require: bool) -> Self {
+        self.require_psk = require;
         self
     }
 
@@ -573,6 +580,7 @@ impl LanEventForwarder {
 
         let psk = self.psk.clone();
         let psk_v2 = self.psk_v2.clone();
+        let require_psk = self.require_psk;
         let kds_queue = self.kds_queue.clone();
         let table_provider = self.table_provider.clone();
         let lease_provider = self.lease_provider.clone();
@@ -620,6 +628,7 @@ impl LanEventForwarder {
                             buffer,
                             psk_clone,
                             psk_v2_clone,
+                            require_psk,
                             discovery,
                             kds_queue_clone,
                             table_provider_clone,
@@ -695,10 +704,8 @@ pub struct KdsDiscoverResponse {
     pub devices: Vec<kasirmu_core::kds::KdsDevice>,
     /// Application version.
     pub version: String,
-    /// LAN transports this POS accepts, in preference order. Since G2
-    /// that is only `"noise-psk-v1"` (encrypted, PSK never crosses the
-    /// wire); the legacy cleartext hello is refused. Clients should
-    /// use the first transport they support.
+    /// LAN transports this POS accepts, in preference order: only
+    /// `"noise-psk-v2"` (v1 and the cleartext hello are refused).
     pub transports: Vec<String>,
     /// Reconnect reconciliation (kds-sync): the live active-queue
     /// snapshot, present only when the peer's discovery request opted

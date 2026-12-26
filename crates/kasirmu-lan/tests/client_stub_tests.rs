@@ -11,7 +11,6 @@
 use std::time::Duration;
 
 use kasirmu_lan::{CrdtSyncEvent, KdsSyncEvent, LanClientConfig, LanEvent, start_lan_client};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -24,7 +23,7 @@ const CRDT_EMPTY: &str = r#"{"type":"crdt.delta_broadcast","batch":[],"origin_te
 
 fn discovery_json(pos_id: &str) -> String {
     format!(
-        r#"{{"restaurant_pos_id":"{pos_id}","devices":[],"version":"0.0.43","transports":["noise-psk-v1"]}}"#
+        r#"{{"restaurant_pos_id":"{pos_id}","devices":[],"version":"0.0.43","transports":["noise-psk-v2"]}}"#
     )
 }
 
@@ -32,6 +31,7 @@ fn config(addr: String, psk: Option<&str>) -> LanClientConfig {
     LanClientConfig {
         server_addr: addr,
         psk: psk.map(str::to_string),
+        noise_static_secret_hex: None,
         device_id: Some("tablet-a".into()),
         station_ids: vec!["grill".into()],
         want_queue: true,
@@ -498,12 +498,14 @@ async fn write_frame(stream: &mut TcpStream, payload: &[u8]) {
 }
 
 /// Read the selector byte + handshake message 1 from a dialling client.
+/// v2: the responder announces the public salt before message 1.
 async fn read_selector_and_msg1(stream: &mut TcpStream) -> u8 {
     let mut selector = [0u8; 1];
     timeout(WAIT, stream.read_exact(&mut selector))
         .await
         .expect("selector read timed out")
         .expect("selector read failed");
+    write_frame(stream, &[0x2a; 16]).await;
     let msg1 = timeout(WAIT, read_frame(stream))
         .await
         .expect("msg1 read timed out")
@@ -519,20 +521,37 @@ async fn noise_handshake(listener: &TcpListener, psk: &str) -> (TcpStream, snow:
         .expect("accept failed");
     let mut selector = [0u8; 1];
     stream.read_exact(&mut selector).await.expect("selector");
-    assert_eq!(selector[0], 0x01, "noise selector byte");
+    assert_eq!(selector[0], 0x02, "noise-psk-v2 selector byte");
+    // Announce the public store salt, then derive like the real responder.
+    let salt = [0x2a; 16];
+    write_frame(&mut stream, &salt).await;
     let msg1 = read_frame(&mut stream).await.expect("msg1 frame");
 
     let params: snow::params::NoiseParams = "Noise_XXpsk3_25519_ChaChaPoly_SHA256"
         .parse()
         .expect("noise params");
-    let static_secret: [u8; 32] =
-        Sha256::digest(format!("oz-pos-lan-static|{psk}").as_bytes()).into();
-    let psk_bytes: [u8; 32] = Sha256::digest(psk.as_bytes()).into();
+    let argon_params = argon2::Params::new(19 * 1024, 2, 1, Some(32)).expect("argon params");
+    let argon = argon2::Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        argon_params,
+    );
+    let mut psk_bytes = [0u8; 32];
+    argon
+        .hash_password_into(psk.as_bytes(), &salt, &mut psk_bytes)
+        .expect("argon2id derive");
+    let keypair = snow::Builder::new(params.clone())
+        .generate_keypair()
+        .expect("static keypair");
+    let mut prologue = b"kasirmu-lan noise-psk-v2|".to_vec();
+    prologue.extend_from_slice(&salt);
     let mut hs = snow::Builder::new(params)
-        .local_private_key(&static_secret)
+        .local_private_key(&keypair.private)
         .expect("static key")
         .psk(3, &psk_bytes)
         .expect("psk")
+        .prologue(&prologue)
+        .expect("prologue")
         .build_responder()
         .expect("responder");
     let mut buf = vec![0u8; 65535];
@@ -578,7 +597,7 @@ where
             .unwrap_or_else(|_| panic!("timed out waiting for noise attempt {attempt}"))
             .expect("accept failed");
         let selector = read_selector_and_msg1(&mut stream).await;
-        assert_eq!(selector, 0x01, "attempt {attempt}: noise selector byte");
+        assert_eq!(selector, 0x02, "attempt {attempt}: noise selector byte");
         refuse(stream).await;
     }
     expect_no_event(&mut rx, Duration::from_millis(200)).await;

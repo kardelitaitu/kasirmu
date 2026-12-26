@@ -68,9 +68,21 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // store's persisted salt and hold this device's own static key. Both
         // live in one sealed setting (see load_or_create_psk_v2), never as
         // plaintext, and the Argon2id key is never re-derived per handshake.
-        let psk_v2 = psk
-            .as_deref()
-            .and_then(|passphrase| load_or_create_psk_v2(&db, passphrase));
+        // PSK required even on loopback (owner ruling 2026-12-26): a
+        // plain loopback session gave any local process full read of
+        // events/snapshots plus uplink under a self-asserted device_id.
+        // No own terminal dials loopback (the tablet is a LAN peer and
+        // already needs the operator PSK for an external bind), so when
+        // no operator PSK is set we auto-provision a random loopback
+        // passphrase sealed in its own setting — no UX step, and it
+        // never enables an external bind (the bind guard above already
+        // fell back to 127.0.0.1 without an operator PSK). If material
+        // cannot be provisioned the forwarder fails closed
+        // (with_require_psk), never plain.
+        let psk_v2 = match psk.as_deref() {
+            Some(passphrase) => load_or_create_psk_v2(&db, passphrase),
+            None => load_or_create_loopback_psk_v2(&db),
+        };
         (format!("{bind}:9180"), psk, psk_v2)
     };
     // ── kds-sync: discovery payload + live queue provider ──────
@@ -96,13 +108,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             restaurant_pos_id,
             devices: Vec::new(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            // Advertise v2 when this terminal holds v2 material; v1 stays
-            // listed because it is still served read-only this release.
-            transports: if lan_psk_v2.is_some() {
-                vec!["noise-psk-v2".into(), "noise-psk-v1".into()]
-            } else {
-                vec!["noise-psk-v1".into()]
-            },
+            // v2 only: v1 serving was removed 2026-12-26.
+            transports: vec!["noise-psk-v2".into()],
             active_queue: None,
             table_states: None,
             active_leases: None,
@@ -152,6 +159,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         (json, provider, table_provider, table_lease_provider)
     };
     let mut forwarder = crate::lan_server::LanEventForwarder::new(lan_bind_addr, lan_psk)
+        .with_require_psk(true)
         .with_discovery(kds_discovery_json)
         .with_kds_queue(kds_queue_provider)
         .with_table_provider(table_provider)
@@ -486,16 +494,59 @@ const NOISE_V2_SETTING: &str = "lan_server.noise_v2";
 /// it is never written in plaintext.
 ///
 /// Returns None instead of a half-working identity: if the material cannot be
-/// generated, sealed, persisted or opened, this terminal serves noise-psk-v1
-/// read-only for this release and the operator sees an error line. A v2
+/// generated, sealed, persisted or opened, this terminal refuses LAN
+/// peers (fail closed) and the operator sees an error line. A v2
 /// identity that is not persisted is worse than no v2 at all, because it would
 /// look healthy until the next restart.
 fn load_or_create_psk_v2(
     db: &rusqlite::Connection,
     passphrase: &str,
 ) -> Option<kasirmu_lan::PskV2Config> {
-    let config = load_or_create_psk_v2_material(db, passphrase)?;
+    let config = load_or_create_psk_v2_material(db, passphrase, NOISE_V2_SETTING)?;
     Some(apply_pinned_peers(db, config))
+}
+
+/// Sealed random passphrase protecting the loopback listener when no
+/// operator PSK is configured. Separate from `lan_server.psk` so
+/// auto-provisioning can never silently enable an external bind or
+/// masquerade as an operator-set credential.
+const LOOPBACK_PSK_SETTING: &str = "lan_server.loopback_psk";
+/// Sealed v2 material for the loopback passphrase (own slot: setting an
+/// operator PSK later must not reuse a salt paired under a different
+/// passphrase).
+const LOOPBACK_NOISE_V2_SETTING: &str = "lan_server.loopback_noise_v2";
+
+/// Auto-provision loopback v2 material: load the sealed random
+/// passphrase, or mint and persist one. Any failure returns None and
+/// the forwarder fails closed.
+fn load_or_create_loopback_psk_v2(db: &rusqlite::Connection) -> Option<kasirmu_lan::PskV2Config> {
+    let passphrase = match kasirmu_core::Settings::get(db, LOOPBACK_PSK_SETTING) {
+        Ok(Some(sealed)) => match kasirmu_core::crypto::decrypt_lan_psk(&sealed) {
+            Ok(passphrase) if !passphrase.trim().is_empty() => passphrase,
+            _ => {
+                tracing::error!(
+                    "sealed loopback LAN passphrase could not be opened; refusing LAN peers"
+                );
+                return None;
+            }
+        },
+        Ok(None) => {
+            // 32 random bytes as hex: a passphrase no human types, so
+            // entropy is the whole credential.
+            let passphrase = kasirmu_lan::PskV2Config::fresh_static_secret_hex().ok()?;
+            let sealed = kasirmu_core::crypto::encrypt_lan_psk(&passphrase).ok()?;
+            kasirmu_core::Settings::set(db, LOOPBACK_PSK_SETTING, &sealed).ok()?;
+            tracing::info!(
+                "auto-provisioned loopback LAN passphrase (sealed); plain loopback sessions are refused"
+            );
+            passphrase
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "could not read loopback LAN passphrase; refusing LAN peers");
+            return None;
+        }
+    };
+    load_or_create_psk_v2_material(db, &passphrase, LOOPBACK_NOISE_V2_SETTING)
 }
 
 /// Adopt the operator's peer pin list
@@ -552,8 +603,9 @@ fn apply_pinned_peers(
 fn load_or_create_psk_v2_material(
     db: &rusqlite::Connection,
     passphrase: &str,
+    setting: &str,
 ) -> Option<kasirmu_lan::PskV2Config> {
-    match kasirmu_core::Settings::get(db, NOISE_V2_SETTING) {
+    match kasirmu_core::Settings::get(db, setting) {
         Ok(Some(sealed)) => match kasirmu_lan::PskV2Config::unseal(passphrase, &sealed) {
             Ok(config) => {
                 tracing::info!(
@@ -565,7 +617,7 @@ fn load_or_create_psk_v2_material(
             Err(e) => {
                 tracing::error!(
                     error = %e,
-                    "sealed LAN noise-psk-v2 material could not be opened; this terminal will                      serve noise-psk-v1 read-only until it is re-provisioned"
+                    "sealed LAN noise-psk-v2 material could not be opened; this terminal will                      refuse LAN peers (fail closed, no plain/v1 fallback) until it is re-provisioned"
                 );
                 None
             }
@@ -577,12 +629,12 @@ fn load_or_create_psk_v2_material(
                     Err(e) => {
                         tracing::error!(
                             error = %e,
-                            "could not seal LAN noise-psk-v2 material; staying on noise-psk-v1"
+                            "could not seal LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
                         );
                         return None;
                     }
                 };
-                match kasirmu_core::Settings::set(db, NOISE_V2_SETTING, &sealed) {
+                match kasirmu_core::Settings::set(db, setting, &sealed) {
                     Ok(()) => {
                         tracing::info!(
                             salt = %config.salt_hex(),
@@ -596,7 +648,7 @@ fn load_or_create_psk_v2_material(
                         // would mint a new salt and every paired peer would fail.
                         tracing::error!(
                             error = %e,
-                            "could not persist LAN noise-psk-v2 material; staying on noise-psk-v1"
+                            "could not persist LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
                         );
                         None
                     }
@@ -605,7 +657,7 @@ fn load_or_create_psk_v2_material(
             Err(e) => {
                 tracing::error!(
                     error = %e,
-                    "could not generate LAN noise-psk-v2 material; staying on noise-psk-v1"
+                    "could not generate LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
                 );
                 None
             }
@@ -613,7 +665,7 @@ fn load_or_create_psk_v2_material(
         Err(e) => {
             tracing::error!(
                 error = %e,
-                "could not read LAN noise-psk-v2 material; staying on noise-psk-v1"
+                "could not read LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
             );
             None
         }
