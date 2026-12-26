@@ -6549,3 +6549,303 @@ async fn slice22c_complete_sale_tax_estimated_claim_stamps_the_note() {
     );
     assert_eq!(note(&plain.sale_id), None, "no claim, no stamp");
 }
+
+// ── Slice 23c: checkout doors (guard scan, empty splits, route, collision) ──
+
+#[tokio::test]
+async fn slice23c_shortfall_blank_sku_after_off_catalog_line_refuses_not_panics() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // The override scan used to `break` on the first off-catalog line,
+    // so every later line skipped the blank-SKU guard and reached
+    // `Sku::new`, which panics on empty input. A caller's bad line must
+    // be an Invalid refusal wherever it sits in the basket.
+    let mut off_catalog = slice19c_line(1, None);
+    off_catalog.unit_price_minor = 300;
+    let args = slice19c_shortfall_args(
+        vec![
+            off_catalog,
+            CartLineData {
+                sku: "   ".into(),
+                qty: 1,
+                unit_price_minor: 100,
+                unit_price_currency: None,
+                course: None,
+                modifiers_json: None,
+                note: None,
+            },
+        ],
+        "USD",
+    );
+    let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.to_lowercase().contains("sku")),
+        "blank SKU after an off-catalog line must refuse as Invalid, got {err:?}"
+    );
+    assert_eq!(slice22c_sales_count(&bridge), 0);
+}
+
+#[tokio::test]
+async fn slice23c_shortfall_negative_price_after_off_catalog_line_refuses() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // Same scan, money side: a negative-priced ghost line after an
+    // off-catalog line skipped the unit-price guard and reached core
+    // as a -300 line total, instead of refusing as Invalid at the
+    // door like the same line in first position.
+    let mut off_catalog = slice19c_line(1, None);
+    off_catalog.unit_price_minor = 300;
+    let args = slice19c_shortfall_args(
+        vec![
+            off_catalog,
+            CartLineData {
+                sku: "GHOST-CREDIT".into(),
+                qty: 1,
+                unit_price_minor: -300,
+                unit_price_currency: None,
+                course: None,
+                modifiers_json: None,
+                note: None,
+            },
+        ],
+        "USD",
+    );
+    let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.to_lowercase().contains("unit price")),
+        "negative price after an off-catalog line must refuse as Invalid, got {err:?}"
+    );
+    assert_eq!(slice22c_sales_count(&bridge), 0);
+}
+
+#[tokio::test]
+async fn slice23c_empty_payment_splits_settle_as_single_tender_at_both_doors() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // `PaymentKind::stamped_method` documents `None`/empty splits as a
+    // single tender whose leg the caller synthesizes from the header,
+    // but both doors only synthesized on `None`: an explicit empty
+    // list reached core as zero tenders and refused a sale the header
+    // had already stamped as a single cash tender.
+    let main = complete_sale_scoped(
+        &ctx,
+        "replay-tok",
+        CompleteSaleScopedArgs {
+            cart_id: bridge_cart_350(&bridge).await,
+            payment_method: "CASH".into(),
+            tendered_minor: Some(5000),
+            customer_id: None,
+            payment_splits: Some(vec![]),
+            customer_name: Some("Walk-in".into()),
+            serial_numbers: None,
+            base_currency: None,
+            base_total_minor: None,
+            tender_rate_millionths: None,
+            tip_minor: None,
+            service_charge_minor: None,
+            promotion_ids: None,
+            attempt_id: None,
+            tax_estimated: None,
+            document_kind: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(main.total.map(|m| m.minor_units), Some(350));
+
+    let mut shortfall_args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    shortfall_args.payment_splits = Some(vec![]);
+    shortfall_args.customer_name = Some("Walk-in".into());
+    let shortfall =
+        complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", shortfall_args)
+            .await
+            .unwrap();
+    assert_eq!(shortfall.total.map(|m| m.minor_units), Some(350));
+
+    // Each sale carries exactly the synthesized header leg, stamped as
+    // a single tender — never the split marker, never zero payments.
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    for sale_id in [&main.sale_id, &shortfall.sale_id] {
+        let header: Option<String> = db
+            .query_row(
+                "SELECT payment_method FROM sales WHERE id = ?1",
+                rusqlite::params![sale_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(header.as_deref(), Some("cash"), "single-tender stamp");
+        let payments: Vec<(String, i64, Option<String>)> = db
+            .prepare(
+                "SELECT method, amount_minor, gateway_reference FROM payments \
+                 WHERE sale_id = ?1",
+            )
+            .unwrap()
+            .query_map(rusqlite::params![sale_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            payments,
+            vec![("cash".to_string(), 350, Some("Walk-in".to_string()))],
+            "the synthesized leg carries the header method, total and customer name"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice23c_shortfall_retry_allocates_across_the_topology_route() {
+    // The main door's route deduction is pinned by
+    // `scoped_sale_deducts_from_topology_warehouse_not_pos_location`;
+    // the shortfall door resolves the same route into stock locations,
+    // but no test ever gave it a plan, so its allocation loop never
+    // ran. Route head holds 1 of 3, the second warehouse the rest,
+    // and a third instance bound to the head's location must not
+    // double-count it.
+    let store_id = "store-s23c-route";
+    let global = crate::testing::temp_conn();
+    let runtime_key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{store_id}");
+    let route = |target: &str| {
+        serde_json::json!({
+            "source_instance_id": "pos-s23c",
+            "target_instance_id": target,
+            "from_port_id": "stock-out",
+            "to_port_id": "stock-in",
+            "relationship_type": "stock-routing"
+        })
+    };
+    let runtime_plan = serde_json::json!({
+        "routes": [route("wh-s23c-a"), route("wh-s23c-b"), route("wh-s23c-a2")]
+    });
+    kasirmu_core::Settings::set(&global, &runtime_key, &runtime_plan.to_string()).unwrap();
+    {
+        let identity_store = Store::new(&global);
+        identity_store.seed_default_roles().unwrap();
+        global
+            .execute(
+                "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+                 VALUES ('s23c-user', 's23c-user', 'hash', 'S23c User', 'role-owner', 1, '2026-08-09T00:00:00Z', '2026-08-09T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+    }
+    let bridge = crate::testing::TestBridge::new().with_conn(global);
+    {
+        let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES ('store-s23c-route', 'S23c Route', 0);
+             INSERT INTO inventory_locations (id, name, type) VALUES
+                ('loc-s23c-pos', 'S23c POS', 'store'),
+                ('loc-s23c-a', 'S23c Warehouse A', 'warehouse'),
+                ('loc-s23c-b', 'S23c Warehouse B', 'warehouse');
+             INSERT INTO workspace_instances (id, type_key, location_id, name, bound_location_id) VALUES
+                ('pos-s23c', 'restaurant-pos', 'store-s23c-route', 'S23c POS', 'loc-s23c-pos'),
+                ('wh-s23c-a', 'warehouse', 'store-s23c-route', 'S23c WH A', 'loc-s23c-a'),
+                ('wh-s23c-b', 'warehouse', 'store-s23c-route', 'S23c WH B', 'loc-s23c-b'),
+                ('wh-s23c-a2', 'warehouse', 'store-s23c-route', 'S23c WH A2', 'loc-s23c-a');
+             INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+                VALUES ('s23c-product', 'S23C-COFFEE', 'S23c Coffee', 1000, 'USD', 'retail');
+             INSERT INTO stock_summary (item_id, location_id, qty) VALUES
+                ('s23c-product', 'loc-s23c-pos', 20),
+                ('s23c-product', 'loc-s23c-a', 1),
+                ('s23c-product', 'loc-s23c-b', 20);",
+        )
+        .unwrap();
+    }
+    bridge.sessions().write().unwrap().insert(
+        "s23c-tok".into(),
+        SessionContext::new(
+            "s23c-user".into(),
+            "role-owner".into(),
+            "s23c-terminal".into(),
+            store_id.into(),
+            "pos-s23c".into(),
+            "restaurant-pos".into(),
+            None,
+            0,
+        ),
+    );
+
+    let mut args = slice19c_shortfall_args(
+        vec![CartLineData {
+            sku: "S23C-COFFEE".into(),
+            qty: 3,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        }],
+        "USD",
+    );
+    args.total_minor = 3000;
+    let settled =
+        complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "s23c-tok", args).await;
+    if !seeded_row_loads() {
+        assert_signature_denial(&bridge, settled, "free").await;
+        return;
+    }
+    let settled = settled.unwrap();
+    assert_eq!(settled.total.map(|m| m.minor_units), Some(3000));
+
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    let qty_at = |location: &str| -> i64 {
+        db.query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 's23c-product' AND location_id = ?1",
+            rusqlite::params![location],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(qty_at("loc-s23c-pos"), 20, "POS stock is off-route");
+    assert_eq!(qty_at("loc-s23c-a"), 0, "route head funds 1 of 3");
+    assert_eq!(qty_at("loc-s23c-b"), 18, "second warehouse funds the rest");
+}
+
+#[tokio::test]
+async fn slice23c_shortfall_caller_split_key_collision_refuses_without_a_second_sale() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // With no attempt id the door stamps nothing, so a caller-supplied
+    // split key that already settled must collide on the UNIQUE index
+    // and refuse through the collision arm — never settle a second
+    // sale under a key another sale owns, and never hand back the
+    // first sale's receipt for an attempt this submission cannot name.
+    let mut first_args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    first_args.attempt_id = Some("att-23c-collision".into());
+    complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", first_args)
+        .await
+        .unwrap();
+
+    let mut split = tender_split("cash", 350);
+    split.idempotency_key = Some("att-23c-collision:0".into());
+    let mut second_args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    second_args.payment_splits = Some(vec![split]);
+    let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", second_args)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("idempotency_key"),
+        "the collision must surface as the key conflict, got {err:?}"
+    );
+    assert_eq!(
+        slice22c_sales_count(&bridge),
+        1,
+        "the collided retry writes no second sale"
+    );
+}

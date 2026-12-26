@@ -600,8 +600,11 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
                 && (catalog.currency != unit_price.currency
                     || catalog.minor_units != unit_price.minor_units)
             {
+                // No break: the scan is also the line-guard pass
+                // above, so stopping at the first off-catalog line
+                // would let a later blank SKU panic in Sku::new and
+                // a later negative price reach core unrefused.
                 needs_override = true;
-                break;
             }
         }
         needs_override
@@ -766,7 +769,11 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
             chrono::Utc::now(),
         )?;
 
-        let mut splits = if let Some(ref splits) = args.payment_splits {
+        let mut splits = if let Some(splits) = args
+            .payment_splits
+            .as_ref()
+            .filter(|splits| !splits.is_empty())
+        {
             splits.clone()
         } else {
             vec![PaymentSplitArg {
@@ -1114,7 +1121,11 @@ pub async fn complete_sale_scoped(
             chrono::Utc::now(),
         )?;
 
-        let mut splits = if let Some(ref splits) = args.payment_splits {
+        let mut splits = if let Some(splits) = args
+            .payment_splits
+            .as_ref()
+            .filter(|splits| !splits.is_empty())
+        {
             let mut s = splits.clone();
             for split in &mut s {
                 split.method = split.method.to_ascii_lowercase();
