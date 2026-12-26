@@ -68,3 +68,5 @@ In kasir.mu, opening a shift records the opening balance against the cashier and
 What the system cannot do is count the drawer. The blind count, the recount, and the honest note are still human habits — the software just makes sure the number you compare against was never a guess. See [features](/en/features/) for the shift and reporting tools, or start with the [daily sales report guide](/en/guides/how-to-create-daily-store-sales-report/) for the end-of-day rhythm these handovers feed, and the [returns and refunds guide](/en/guides/customer-returns-refunds-small-shop/) for the mid-shift refunds that move the drawer.
 
 Who may approve what during a shift? See our [staff roles guide](/en/guides/staff-roles-permissions-pos/).
+
+Cash leaving the drawer mid-shift? See our [safe drops guide](/en/guides/cash-drawer-safe-drops-shift-reconciliation/).

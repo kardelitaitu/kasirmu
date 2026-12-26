@@ -68,3 +68,5 @@ Di kasir.mu, membuka shift mencatat saldo awal atas nama kasir dan terminalnya, 
 Yang tidak bisa dilakukan sistem adalah menghitung laci. Hitungan buta, hitung ulang, dan catatan yang jujur tetap kebiasaan manusia — perangkat lunak hanya memastikan angka pembandingnya tidak pernah berupa tebakan. Lihat [fitur](/id/features/) untuk alat shift dan laporannya, atau mulai dari [panduan laporan penjualan harian](/id/panduan/cara-membuat-laporan-penjualan-toko/) untuk ritme akhir hari yang diisi serah terima ini, dan [panduan retur dan refund pelanggan](/id/panduan/cara-retur-refund-pelanggan-toko/) untuk refund di tengah shift yang menggerakkan laci.
 
 Siapa boleh menyetujui apa selama shift? Lihat [panduan role staf](/id/panduan/cara-atur-role-izin-staf-kasir/).
+
+Kas keluar dari laci di tengah shift? Lihat [panduan safe drop](/id/panduan/cara-setoran-kasir-safe-drop/) kami.
