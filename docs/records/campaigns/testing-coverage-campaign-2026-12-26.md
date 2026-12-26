@@ -5341,3 +5341,39 @@ Ceilings: the toast's `...(detail ? { detail } : {})` alternate arm still report
 
 61 tests in the workspace suite; 77 across the six chart suites; UI typecheck back at the standing 26 production errors after one fix commit (a first commit read seven payload fields through their index signature and moved the count to 33 — the COUNT is the gate, and the follow-up commit 7 key reads); ESLint exit 0; guard suites 359/359. Commits: 3ee6e538f (charts), 669eb3478 and dd7b5f929 (workspace). Nothing pushed.
 
+## Round 88 — the card-layout hook, and five storage spies that never intercepted anything
+
+### useCardLayout
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 52/68 = 76.47% | 68/68 = 100% |
+| functions | 12/12 | 12/12 |
+| branches | 15/28 = 53.57% | 28/28 = 100% |
+| cases | 0 own | 14 |
+
+The analytics dashboard's card-layout hook was only ever reached through the screen suite's one drag and one reset, so its storage contract had never been exercised: a saved order must MERGE cards added since it was written (new cards append; they do not take their default index), ids that no longer exist are dropped, a corrupt value or a refusing store falls back to the default order silently, a refused WRITE keeps the in-memory order so the drag does not snap back, and the four move directions each have an edge case that must be a no-op without a toast. All of that now has a case; the hook has no production logic left dark.
+
+A direct `renderHook` suite is the right seam here: the hook takes its card list, id function and toast callback as arguments, so nothing about the dashboard has to be mounted to test the layout contract.
+
+### Five storage spies that were silently vacuous
+
+While writing the storage-failure case the first version used `vi.spyOn(Storage.prototype, 'setItem')` and asserted the spy had been called. It had not — the case failed for the right reason and exposed a pattern repeated across the suite:
+
+| Suite | Site | Problem |
+| --- | --- | --- |
+| ui/src/__tests__/useCardLayout.test.ts | three spies | prototype spy never fires |
+| ui/src/__tests__/interaction-real.test.ts | getItem | the 'storage refuses' case passed without a single read refused |
+| ui/src/__tests__/RestaurantMenu.test.tsx | setItem | the quota-exceeded case passed with the real write in place |
+| ui/src/__tests__/useKdsOffline.test.ts | setItem, getItem | two of the three storage cases, same shape |
+
+Measured on this host: `Object.prototype.hasOwnProperty.call(localStorage, 'setItem')` is TRUE and `Object.getPrototypeOf(localStorage) === Storage.prototype` is FALSE, so a prototype spy intercepts nothing; an instance spy intercepts the call. The KDS suite already documents the split (its OFF-08 case spies BOTH, with a comment about Node 24 vs 25/26), and its other two cases had not been brought along.
+
+All five now spy the object the code actually calls, and the two KDS cases carry the same dual spy as OFF-08 so they stay honest on a host where `localStorage` IS a `Storage`. Every suite stays green: interaction 10, RestaurantMenu 66, useKdsOffline 46, useCardLayout 14.
+
+The lesson is the one round 51 recorded in a different form: a green case proves the suite ran, not that the seam it names was reached. A storage-failure case that asserts only 'the component survived' passes just as happily when nothing failed.
+
+### Verification
+
+UI typecheck at the standing 26 production errors (one round-trip: the suite first keyed its cases on a made-up 'overview' workspace view, which is not a member of `WorkspaceView = 'retail' | 'restaurant'` and moved the count to 27); ESLint exit 0. Commits: 3f69e53f2, e21fb4459 (the suite and its view-key fix), e932e0350 (the five spy repairs). Nothing pushed.
+

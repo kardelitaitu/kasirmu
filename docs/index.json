@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 5344,
+   "lines": 5380,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16530,7 +16530,8 @@
     "Round 84 — the heatmap value labels and the colour ladder",
     "Round 85 — the kiosk cart steppers, sheet dismissals and the success countdown",
     "Round 86 — the dev toolbar's gestures and the two sound helpers",
-    "Round 87 — the chart policy, the chart formatters and the workspace provider"
+    "Round 87 — the chart policy, the chart formatters and the workspace provider",
+    "Round 88 — the card-layout hook, and five storage spies that never intercepted anything"
    ],
    "keywords": "bindings both cabang case file functions harga jeda kuota lanjutkan lines lokasi outlet pause pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src struk toko v8"
   },
