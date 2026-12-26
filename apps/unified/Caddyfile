@@ -58,7 +58,7 @@
 #
 # OPERATORS still reach the admin UI, just not through :80: exec or
 # port-forward into the container and open http://127.0.0.1:8080/_/
-# (supervisord runs `pocketbase serve --http=0.0.0.0:8080`, while the
+# (supervisord runs `pocketbase serve --http=127.0.0.1:8080`, while the
 # image publishes only :80 — ops/docker/Dockerfile.unified:260). The same
 # tunnel serves superuser tooling, e.g. the schema import.
 #

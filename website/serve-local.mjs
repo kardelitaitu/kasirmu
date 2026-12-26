@@ -62,7 +62,13 @@ const server = http.createServer((req, res) => {
       urlPath = '/en/';
     }
     
-    let filePath = path.join(DIST, urlPath);
+    // Containment: urlPath is decoded after URL parsing, so an encoded
+    // ../ (%2e%2e%2f) survives into this join and would read files
+    // outside dist/. Resolve and refuse anything that escapes.
+    let filePath = path.resolve(DIST, '.' + urlPath);
+    if (filePath !== DIST && !filePath.startsWith(DIST + path.sep)) {
+      filePath = path.join(DIST, '404.html');
+    }
     if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
       filePath = path.join(filePath, 'index.html');
     }
@@ -91,6 +97,8 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+// Loopback only: this is a local preview server; binding 0.0.0.0
+// exposed dist/ (and, pre-containment, the whole disk) to the LAN.
+server.listen(PORT, '127.0.0.1', () => {
   console.log(`Local server listening on http://localhost:${PORT} and http://127.0.0.1:${PORT}`);
 });

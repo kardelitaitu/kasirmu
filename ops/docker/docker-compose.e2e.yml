@@ -108,7 +108,9 @@ services:
       # stack already publishing 6379 would otherwise fail the whole E2E setup.
       # Nothing host-side dials redis (the services reach it as e2e-redis:6379 on
       # the compose network), so there is no URL to keep in step.
-      - "${E2E_REDIS_PORT:-6379}:6379"
+      # Loopback only, like the base stack: unauthenticated redis is
+      # never a LAN service.
+      - "127.0.0.1:${E2E_REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s

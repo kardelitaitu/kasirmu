@@ -33,7 +33,52 @@ api.example.com {
 }
 
 license.example.com {
-	reverse_proxy license-server:8080
+	# PocketBase administration surface — DENIED at this edge, mirroring
+	# apps/unified/Caddyfile. No shipped client calls the admin SPA, the
+	# generic record/collection API (which also carries superuser auth),
+	# backups, settings, request logs, record files, realtime, or the
+	# superuser batch/SQL/cron APIs; operators reach them through a
+	# tunnel to the container's loopback instead. 404, not 403: these
+	# routes do not exist on this listener.
+	handle /_ {
+		respond 404
+	}
+	handle /_/* {
+		respond 404
+	}
+	handle /api/collections* {
+		respond 404
+	}
+	handle /api/backups* {
+		respond 404
+	}
+	handle /api/settings* {
+		respond 404
+	}
+	handle /api/logs* {
+		respond 404
+	}
+	handle /api/files* {
+		respond 404
+	}
+	handle /api/realtime* {
+		respond 404
+	}
+	handle /api/batch* {
+		respond 404
+	}
+	handle /api/sql* {
+		respond 404
+	}
+	handle /api/crons* {
+		respond 404
+	}
+	handle /api/admins* {
+		respond 404
+	}
+	handle {
+		reverse_proxy license-server:8080
+	}
 	encode gzip
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
