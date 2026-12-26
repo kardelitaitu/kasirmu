@@ -198,7 +198,7 @@ fn client_stub_parse_matrix_typed_and_malformed_fallback() {
     // Valid CRDT delta demuxes typed; surrounding whitespace is trimmed.
     match LanEvent::parse(&format!("  {CRDT_EMPTY}\n")) {
         LanEvent::Crdt(CrdtSyncEvent::DeltaBroadcast(ev)) => {
-            assert!(ev.batch.is_empty());
+            assert_eq!(ev.batch, [] as [foundation::offline::OfflineQueueItem; 0]);
             assert_eq!(ev.origin_terminal_id, "tablet-a");
         }
         other => panic!("expected Crdt delta, got {other:?}"),

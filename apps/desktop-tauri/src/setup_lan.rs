@@ -836,7 +836,7 @@ mod tests {
         )
         .unwrap();
         record_pending_lan_peer(&db, &key_hex(2), "192.168.1.41:51000", 1_800_000_000);
-        assert!(pending_keys(&db).is_empty());
+        assert_eq!(pending_keys(&db), [] as [std::string::String; 0]);
     }
 
     #[test]

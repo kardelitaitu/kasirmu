@@ -55,8 +55,8 @@ fn stock_count_status_serde_roundtrip() {
 
 #[test]
 fn stock_count_status_debug() {
-    assert!(!format!("{:?}", StockCountStatus::Draft).is_empty());
-    assert!(!format!("{:?}", StockCountStatus::InProgress).is_empty());
+    assert_ne!(format!("{:?}", StockCountStatus::Draft), "");
+    assert_ne!(format!("{:?}", StockCountStatus::InProgress), "");
 }
 
 // ── CountType ────────────────────────────────────────────────
@@ -103,8 +103,8 @@ fn count_type_serde_roundtrip() {
 
 #[test]
 fn count_type_debug() {
-    assert!(!format!("{:?}", CountType::Full).is_empty());
-    assert!(!format!("{:?}", CountType::Spot).is_empty());
+    assert_ne!(format!("{:?}", CountType::Full), "");
+    assert_ne!(format!("{:?}", CountType::Spot), "");
 }
 
 // ── StockCount struct ────────────────────────────────────────

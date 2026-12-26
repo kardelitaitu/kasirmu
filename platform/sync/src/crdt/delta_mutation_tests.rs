@@ -113,8 +113,8 @@ fn total_quantity_saturates_rather_than_wrapping() {
 #[test]
 fn empty_inputs_produce_an_empty_merge() {
     let outcome = merge_deltas(&[], &[]);
-    assert!(outcome.applied.is_empty());
-    assert!(outcome.duplicates.is_empty());
+    assert_eq!(outcome.applied, [] as [super::DeltaMutation; 0]);
+    assert_eq!(outcome.duplicates, [] as [std::string::String; 0]);
     assert_eq!(outcome.total_quantity, 0);
     assert!(!outcome.had_replays());
 }
@@ -240,7 +240,7 @@ fn empty_movement_id_is_not_an_identity() {
         &[delta("", "SKU-A", 7, 2, "t1")],
     );
     assert_eq!(outcome.applied.len(), 2, "distinct movements, both apply");
-    assert!(outcome.duplicates.is_empty());
+    assert_eq!(outcome.duplicates, [] as [std::string::String; 0]);
     assert_eq!(outcome.total_quantity, 12);
 }
 

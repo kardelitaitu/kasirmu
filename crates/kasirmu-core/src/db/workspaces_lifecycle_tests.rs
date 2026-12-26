@@ -322,8 +322,8 @@ fn create_workspace_instance_success() {
     assert_eq!(row.colour, Some("#FF0000".to_string()));
     assert_eq!(row.purpose_key, "general");
     assert_eq!(row.status, "active");
-    assert!(!row.created_at.is_empty());
-    assert!(!row.updated_at.is_empty());
+    assert_ne!(row.created_at, "");
+    assert_ne!(row.updated_at, "");
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn touch_instance_access_updates_timestamp() {
         )
         .unwrap();
     assert!(row.is_some());
-    assert!(!row.unwrap().is_empty());
+    assert_ne!(row.unwrap(), "");
 }
 
 #[test]

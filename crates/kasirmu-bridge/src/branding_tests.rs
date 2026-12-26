@@ -61,7 +61,7 @@ fn brand_settings_deserialize_no_logo() {
 #[test]
 fn validate_logo_empty_path_is_allowed() {
     // Empty path means "clear the logo" — always allowed.
-    assert!(validate_logo_path_inner("").unwrap().is_empty());
+    assert_eq!(validate_logo_path_inner("").unwrap(), "");
 }
 
 /// Inline helper that bypasses the AppHandle requirement for unit tests.
@@ -298,7 +298,7 @@ fn validate_logo_path_extension_rules_hold_through_the_real_function() {
 fn validate_logo_path_allows_the_empty_clear_path() {
     let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-empty");
     let ok = validate_logo_path(&Ok(app_data.path().to_path_buf()), "").expect("empty clears");
-    assert!(ok.is_empty());
+    assert_eq!(ok, "");
 }
 
 // ── BR-S2: no AppHandle, no unvalidated write ───────────────────────────────

@@ -50,7 +50,7 @@ fn enqueue_inserts_pending_entry() {
     assert_eq!(entry.attempts, 0);
     assert_eq!(entry.max_attempts, 5);
     assert!(entry.last_error.is_none());
-    assert!(!entry.next_attempt_at.is_empty());
+    assert_ne!(entry.next_attempt_at, "");
 }
 
 #[test]

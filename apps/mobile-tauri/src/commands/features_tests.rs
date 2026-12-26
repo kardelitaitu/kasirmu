@@ -81,7 +81,7 @@ fn set_features_bulk_args_deserialize_disable() {
 fn set_features_bulk_args_empty_keys() {
     let json = r#"{"keys": [], "enabled": true}"#;
     let args: SetFeaturesBulkArgs = serde_json::from_str(json).unwrap();
-    assert!(args.keys.is_empty());
+    assert_eq!(args.keys, [] as [std::string::String; 0]);
     assert!(args.enabled);
 }
 
@@ -111,13 +111,16 @@ fn set_feature_result_debug() {
 fn list_all_features_result_serialize() {
     let result = ListAllFeaturesResult { features: vec![] };
     let json = serde_json::to_value(&result).unwrap();
-    assert!(json["features"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["features"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[test]
 fn all_feature_metadata_non_empty() {
     let meta = all_feature_metadata();
-    assert!(!meta.is_empty());
+    assert_ne!(meta, []);
 }
 
 #[test]

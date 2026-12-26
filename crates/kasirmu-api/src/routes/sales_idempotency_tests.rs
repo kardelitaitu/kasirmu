@@ -428,5 +428,5 @@ async fn overflowing_cart_total_is_422_before_any_write() {
     let json = json_of(resp).await;
     assert_eq!(json["error"], "cart total overflow");
     assert_eq!(sales(&c).await, 0);
-    assert!(receipts(&c).await.is_empty());
+    assert_eq!(receipts(&c).await, []);
 }

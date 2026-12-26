@@ -440,7 +440,7 @@ async fn pin_reset_outside_the_callers_reach_is_refused_and_inside_it_succeeds()
         .unwrap()
         .unwrap()
         .pin_hash;
-    assert!(!after.is_empty());
+    assert_ne!(after, "");
     assert_ne!(after, "hash", "the PIN must have been re-hashed");
 }
 

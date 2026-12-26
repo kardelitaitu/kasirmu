@@ -58,7 +58,7 @@ fn create_supplier_with_all_fields() {
     assert_eq!(sup.payment_terms, "Net 30");
     assert_eq!(sup.notes, "Preferred supplier");
     assert_eq!(sup.status, "active");
-    assert!(!sup.id.is_empty());
+    assert_ne!(sup.id, "");
     assert!(sup.created_at.contains('T'));
 }
 
@@ -74,7 +74,7 @@ fn create_supplier_minimal_fields() {
     assert_eq!(sup.code, "SUP-MIN");
     assert_eq!(sup.name, "Minimal Co");
     assert_eq!(sup.status, "active");
-    assert!(sup.contact_person.is_empty());
+    assert_eq!(sup.contact_person, "");
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn list_suppliers_alphabetical() {
 fn list_empty_returns_empty_vec() {
     let conn = setup();
     let list = store(&conn).list_suppliers().unwrap();
-    assert!(list.is_empty());
+    assert_eq!(list, [] as [kasirmu_core::Supplier; 0]);
 }
 
 #[test]

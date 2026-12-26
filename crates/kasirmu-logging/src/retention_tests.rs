@@ -334,7 +334,10 @@ fn sweep_skips_files_with_a_different_prefix() {
 
     let report = retainer.run_now();
     assert_eq!(report.removed, 1);
-    assert!(report.failed.is_empty());
+    assert_eq!(
+        report.failed,
+        [] as [(std::path::PathBuf, std::string::String); 0]
+    );
     assert!(other.exists(), "another app's files are not ours to delete");
     assert!(!mine.exists());
 }
@@ -867,7 +870,7 @@ fn sweep_reports_a_directory_that_became_unreadable() {
         "an unreadable log dir must be reported, not silent: {report:?}"
     );
     assert_eq!(report.failed[0].0, dir);
-    assert!(!report.failed[0].1.is_empty());
+    assert_ne!(report.failed[0].1, "");
 }
 
 /// The continuous path reports the first failure, then rate-limits:

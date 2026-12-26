@@ -158,7 +158,10 @@ fn set_feature_result_empty_auto_enabled() {
 fn list_all_features_result_serialize_empty() {
     let result = ListAllFeaturesResult { features: vec![] };
     let json = serde_json::to_value(&result).unwrap();
-    assert!(json["features"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["features"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 // ── feature_to_module_id ────────────────────────────────────
@@ -320,7 +323,7 @@ fn set_features_bulk_args_deserialize_disable() {
 fn set_features_bulk_args_empty_keys() {
     let json = r#"{"keys": [], "enabled": true}"#;
     let args: SetFeaturesBulkArgs = serde_json::from_str(json).unwrap();
-    assert!(args.keys.is_empty());
+    assert_eq!(args.keys, [] as [std::string::String; 0]);
     assert!(args.enabled);
 }
 
@@ -509,7 +512,7 @@ async fn bulk_toggle_with_unknown_key_is_atomic() {
     )
     .await
     .unwrap();
-    assert!(!noop.features.is_empty());
+    assert_ne!(noop.features, []);
     let applied = set_features_bulk(
         &ctx,
         &token,
@@ -846,7 +849,7 @@ async fn off15_multi_terminal_couples_cloud_sync_and_registers_terminal() {
     assert_eq!(auto, vec!["cloud-sync".to_string(), "multi-store".into()]);
 
     let device_id = device_hostname();
-    assert!(!device_id.is_empty());
+    assert_ne!(device_id, "");
     let first_id = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
@@ -959,7 +962,7 @@ async fn off15_bulk_disable_and_dependency_cascade() {
         off15_is_enabled(&off.features, "restaurant"),
         "disabling must leave the auto-enabled dependency on"
     );
-    assert!(off.auto_enabled.is_empty());
+    assert_eq!(off.auto_enabled, [] as [std::string::String; 0]);
 }
 
 /// Session refusals on the bulk door and an unknown key on the

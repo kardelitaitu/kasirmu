@@ -46,9 +46,15 @@ fn minimal_manifest_only_name_and_version() {
     assert!(manifest.plugin.description.is_none());
     assert!(manifest.plugin.author.is_none());
     assert!(manifest.plugin.license.is_none());
-    assert!(manifest.capabilities.scripts.is_empty());
-    assert!(manifest.capabilities.drivers.is_empty());
-    assert!(manifest.capabilities.hooks.is_empty());
+    assert_eq!(
+        manifest.capabilities.scripts,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        manifest.capabilities.drivers,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(manifest.capabilities.hooks, [] as [std::string::String; 0]);
     assert!(!manifest.permissions.allow_network);
     assert!(!manifest.permissions.allow_filesystem);
     assert!(!manifest.permissions.allow_http);
@@ -161,9 +167,15 @@ fn manifest_capabilities_default_to_empty() {
     let path = dir.path().join("plugin.toml");
     std::fs::write(&path, toml).unwrap();
     let manifest = PluginManifest::load(&path).unwrap();
-    assert!(manifest.capabilities.scripts.is_empty());
-    assert!(manifest.capabilities.drivers.is_empty());
-    assert!(manifest.capabilities.hooks.is_empty());
+    assert_eq!(
+        manifest.capabilities.scripts,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        manifest.capabilities.drivers,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(manifest.capabilities.hooks, [] as [std::string::String; 0]);
 }
 
 #[test]

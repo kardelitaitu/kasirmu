@@ -358,7 +358,7 @@ fn default_direction_is_consistent() {
 fn topology_key_is_correct_format() {
     assert!(TOPOLOGY_SETTING_KEY.starts_with("oz-pos/"));
     assert!(TOPOLOGY_SETTING_KEY.contains("topology"));
-    assert!(!TOPOLOGY_SETTING_KEY.is_empty());
+    assert_ne!(TOPOLOGY_SETTING_KEY, "");
 }
 
 // ── Partial / incremental save patterns ────────────────────────
@@ -777,7 +777,10 @@ fn template_list_does_not_see_the_diagram_or_runtime_plan() {
     let runtime_key = topology_runtime_setting_key(&topo).unwrap();
     kasirmu_core::Settings::set(&conn, &runtime_key, "{}").unwrap();
 
-    assert!(template_list(&conn, &topo).unwrap().is_empty());
+    assert_eq!(
+        template_list(&conn, &topo).unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -801,7 +804,10 @@ fn deleting_a_template_removes_it_and_reports_whether_it_existed() {
 
     assert!(template_delete(&conn, &topo, "Temp").unwrap());
     assert_eq!(template_load(&conn, &topo, "Temp").unwrap(), None);
-    assert!(template_list(&conn, &topo).unwrap().is_empty());
+    assert_eq!(
+        template_list(&conn, &topo).unwrap(),
+        [] as [std::string::String; 0]
+    );
     // A second delete reports "there was nothing to delete" rather than erroring,
     // so a double-click in the panel cannot surface a stack trace.
     assert!(!template_delete(&conn, &topo, "Temp").unwrap());
@@ -833,7 +839,10 @@ fn invalid_template_names_are_rejected_at_the_boundary() {
             "name {bad:?} must not be storable"
         );
     }
-    assert!(template_list(&conn, &topo).unwrap().is_empty());
+    assert_eq!(
+        template_list(&conn, &topo).unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]

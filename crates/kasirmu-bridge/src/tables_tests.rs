@@ -145,7 +145,7 @@ async fn owner_can_create_table() {
     assert!(result.is_ok(), "owner should create a table");
     let t = result.unwrap();
     assert_eq!(t.name, "T1");
-    assert!(!t.id.is_empty());
+    assert_ne!(t.id, "");
 }
 
 #[tokio::test]

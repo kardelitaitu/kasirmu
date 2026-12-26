@@ -1657,7 +1657,7 @@ async fn slice17_child_sequence() {
         );
     } else {
         let message = slice17_internal(activated);
-        assert!(!message.is_empty());
+        assert_ne!(message, "");
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),

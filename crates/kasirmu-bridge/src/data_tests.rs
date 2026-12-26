@@ -494,7 +494,10 @@ fn export_data_result_serialize() {
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["size_bytes"], 256);
-    assert!(json["types"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["types"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 // ── ImportPreviewArgs ───────────────────────────────────────────────
@@ -4902,7 +4905,7 @@ async fn export_selection_carries_only_named_arms_and_blanks_pin_hashes() {
         payload.products.is_empty(),
         "an unnamed arm carries no rows"
     );
-    assert!(payload.categories.is_empty());
+    assert_eq!(payload.categories, [] as [serde_json::Value; 0]);
     assert!(
         payload.sales.is_none(),
         "an unnamed optional arm is absent, not empty"
@@ -5240,7 +5243,7 @@ fn import_role_authority_snapshot_arms() {
     let authority = import_role_authority(&store, "user-gone").unwrap();
     assert!(!authority.is_owner);
     assert!(!authority.can_manage_roles);
-    assert!(authority.grants.is_empty());
+    assert_eq!(authority.grants, [] as [std::string::String; 0]);
 
     // The assignment, not the displayed role_id, supplies the grants:
     // displayed Staff, assigned Manager — the snapshot must carry the

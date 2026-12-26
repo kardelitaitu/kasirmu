@@ -557,7 +557,7 @@ fn create_po_empty_lines() {
     let po = store(&conn)
         .create_purchase_order("PO-EMPTY", "sup-po", "", "no items", None, &[])
         .unwrap();
-    assert!(po.lines.is_empty());
+    assert_eq!(po.lines, []);
     assert_eq!(po.order.subtotal_minor, 0);
     assert_eq!(po.order.status, "draft");
 }

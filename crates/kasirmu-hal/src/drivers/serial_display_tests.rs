@@ -30,7 +30,7 @@ fn discover_does_not_panic() {
     for display in SerialCustomerDisplay::discover_all() {
         assert_eq!(display.baud_rate, DISPLAY_DEFAULT_BAUD);
         assert_eq!(display.device_info().vendor, "SerialDisplay");
-        assert!(!display.port_name.is_empty());
+        assert_ne!(display.port_name, "");
         assert!(display.port.blocking_lock().is_none());
     }
 }

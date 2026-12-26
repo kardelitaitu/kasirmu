@@ -292,11 +292,11 @@ fn pagination_large_offsets_return_empty() {
 
     // Offset beyond total.
     let entries = s.list_audit_entries(10, 100).unwrap();
-    assert!(entries.is_empty());
+    assert_eq!(entries, [] as [kasirmu_core::AuditEntry; 0]);
 
     // Offset exactly at boundary.
     let entries = s.list_audit_entries(10, 5).unwrap();
-    assert!(entries.is_empty());
+    assert_eq!(entries, [] as [kasirmu_core::AuditEntry; 0]);
 }
 
 #[test]

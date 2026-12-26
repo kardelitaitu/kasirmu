@@ -161,11 +161,9 @@ fn image_refs_present_matches_image_ref_exists_for_a_mixed_list() {
 fn image_refs_present_empty_list_is_empty() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    assert!(
-        store
-            .image_refs_present("tenant-a", &[])
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.image_refs_present("tenant-a", &[]).unwrap(),
+        [] as [bool; 0]
     );
 }
 
@@ -264,7 +262,7 @@ fn mark_push_success_deletes_row() {
     store.enqueue_image_push("7777777777777777", 500).unwrap();
     store.mark_push_attempt("7777777777777777", true).unwrap();
     let batch = store.peek_push_batch(10).unwrap();
-    assert!(batch.is_empty());
+    assert_eq!(batch, []);
 }
 
 #[test]
@@ -350,7 +348,7 @@ fn clear_push_entry_removes_row() {
     store.enqueue_image_push("7777777777777777", 500).unwrap();
     store.clear_push_entry("7777777777777777").unwrap();
     let batch = store.peek_push_batch(10).unwrap();
-    assert!(batch.is_empty());
+    assert_eq!(batch, []);
 }
 
 // `── Dynamic `IN (…)` chunking ────────────────────────

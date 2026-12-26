@@ -91,7 +91,7 @@ fn unique_entities_keeps_first_appearance_and_both_key_halves() {
         ],
         "first-appearance order is the statement order the queue sorts on"
     );
-    assert!(unique_entities(&[]).is_empty());
+    assert_eq!(unique_entities(&[]), []);
     assert_eq!(key_of("a", "b"), ("a".to_string(), "b".to_string()));
 }
 
@@ -939,12 +939,12 @@ async fn sqlite_insert_list_filters_order_and_resolve_refusals() {
         vec!["mid"],
         "both filters apply together"
     );
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("tenant-a", Some("open"), Some("low"))
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     assert_eq!(
         ids(store.list_conflicts("tenant-b", None, None).await.unwrap()),
@@ -1005,12 +1005,9 @@ async fn sqlite_detect_empty_page_and_single_item_identical_then_stale() {
         .await
         .unwrap();
     assert_eq!(again, Some(Decision::Identical));
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 
     let flagged = store
@@ -1314,12 +1311,12 @@ async fn pg_insert_list_filters_order_and_resolve_refusals() {
         vec!["mid"],
         "both filters apply together"
     );
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("tenant-a", Some("open"), Some("low"))
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     assert_eq!(
         ids(store.list_conflicts("tenant-b", None, None).await.unwrap()),
@@ -1432,12 +1429,9 @@ async fn pg_detect_single_item_apply_identical_flag_stale_tenant_scoped() {
         .await
         .unwrap();
     assert_eq!(again, Some(Decision::Identical));
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 
     let flagged = store

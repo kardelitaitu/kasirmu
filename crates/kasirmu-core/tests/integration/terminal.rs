@@ -46,7 +46,7 @@ fn seed_terminals(conn: &Connection) {
 fn list_terminals_empty_db() {
     let conn = setup();
     let terminals = store(&conn).list_terminals().unwrap();
-    assert!(terminals.is_empty());
+    assert_eq!(terminals, [] as [kasirmu_core::Terminal; 0]);
 }
 
 #[test]
@@ -354,8 +354,8 @@ fn terminal_timestamps_on_create() {
     store(&conn).create_terminal(&t).unwrap();
 
     let loaded = store(&conn).get_terminal("term-ts").unwrap().unwrap();
-    assert!(!loaded.created_at.is_empty());
-    assert!(!loaded.updated_at.is_empty());
+    assert_ne!(loaded.created_at, "");
+    assert_ne!(loaded.updated_at, "");
 }
 
 #[test]

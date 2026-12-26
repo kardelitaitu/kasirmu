@@ -1167,7 +1167,10 @@ fn parse_cors_origins_star_means_allow_all() {
 
 #[test]
 fn parse_cors_origins_blank_denies_all() {
-    assert!(parse_cors_origins(Some(" ".into())).is_empty());
+    assert_eq!(
+        parse_cors_origins(Some(" ".into())),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]

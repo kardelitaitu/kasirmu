@@ -140,7 +140,7 @@ fn refund_zero_amount() {
     let refunds = s.list_refunds_for_sale("zero-sale").unwrap();
     assert_eq!(refunds.len(), 1);
     assert_eq!(refunds[0].total.minor_units, 0);
-    assert!(refunds[0].lines.is_empty());
+    assert_eq!(refunds[0].lines, [] as [kasirmu_core::RefundLine; 0]);
     assert_eq!(refunds[0].reason, "courtesy");
     assert_eq!(refunds[0].note, "no charge");
 }
@@ -480,7 +480,7 @@ fn clearing_category_tax_rates_removes_all() {
 
     s.set_category_tax_rates("cat-clear", &[]).unwrap();
     let ids = s.get_category_tax_rates("cat-clear").unwrap();
-    assert!(ids.is_empty());
+    assert_eq!(ids, [] as [std::string::String; 0]);
 }
 
 #[test]

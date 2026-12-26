@@ -32,7 +32,7 @@ fn trims_uniform_borders() {
     // The 10px white border is trimmed: 100→80.
     assert_eq!(dims.width, 80);
     assert_eq!(dims.height, 80);
-    assert!(!out.is_empty());
+    assert_ne!(out, [] as [u8; 0]);
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn centre_crop_to_square_keeps_dimensions() {
     // 100×100 → square crop of 1:1 → still 100×100.
     assert_eq!(dims.width, 100);
     assert_eq!(dims.height, 100);
-    assert!(!out.is_empty());
+    assert_ne!(out, [] as [u8; 0]);
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn trim_borders_solid_image_returns_original() {
     let (out, dims) = auto_crop(&buf, CropMode::TrimBorders, None).unwrap();
     assert_eq!(dims.width, 50);
     assert_eq!(dims.height, 50);
-    assert!(!out.is_empty());
+    assert_ne!(out, [] as [u8; 0]);
 }
 
 #[test]

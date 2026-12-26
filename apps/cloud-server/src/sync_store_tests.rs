@@ -1278,12 +1278,9 @@ async fn sqlite_concurrent_gift_card_redemption_is_flagged_end_to_end() {
     assert!(row.remote_payload.contains("7500"));
 
     // Tenant scoping survives the whole path.
-    assert!(
-        store
-            .list_conflicts("tenant-b", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-b", None, None).await.unwrap(),
+        []
     );
 }
 
@@ -1634,12 +1631,9 @@ async fn sqlite_stale_push_is_dropped_without_flagging() {
         .await
         .unwrap();
 
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 }
 
@@ -1744,12 +1738,9 @@ async fn sqlite_unstamped_payload_is_skipped_not_flagged() {
         .await
         .unwrap();
 
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 }
 
@@ -1829,12 +1820,12 @@ async fn pg_integration_conflict_detection_end_to_end() {
             .unwrap(),
         "resolve must reach the row under RLS"
     );
-    assert!(
+    assert_eq!(
         store
             .list_conflicts(&tenant, Some("open"), None)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     assert_eq!(
         store
@@ -1846,12 +1837,12 @@ async fn pg_integration_conflict_detection_end_to_end() {
     );
 
     // Another tenant sees nothing.
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("pg-other-tenant", None, None)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -1911,13 +1902,7 @@ async fn pg_integration_causally_ordered_pushes_never_flag() {
             .unwrap();
     }
 
-    assert!(
-        store
-            .list_conflicts(&tenant, None, None)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(store.list_conflicts(&tenant, None, None).await.unwrap(), []);
 
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
@@ -2121,12 +2106,12 @@ async fn sqlite_resolve_conflict_records_the_decision_once() {
     );
 
     // The open list is now empty…
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("tenant-a", Some("open"), None)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 
     // …and a second resolve must not overwrite the first decision. The audit
@@ -3422,7 +3407,7 @@ async fn sqlite_anchor_and_high_water_decode_failures_are_errors() {
         .newest_created_at("tenant-a")
         .await
         .expect_err("a decode failure on the high-water read must not look like an empty queue");
-    assert!(!err.is_empty());
+    assert_ne!(err, "");
 }
 
 /// The same contract against Postgres: a decode failure on `newest_created_at`
@@ -3462,7 +3447,7 @@ async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
     let err = store.newest_created_at("tenant-a").await.expect_err(
         "a Postgres decode failure on the high-water read must not look like an empty queue",
     );
-    assert!(!err.is_empty());
+    assert_ne!(err, "");
 
     // Cleanup: drop the throwaway database (same pattern as the sibling PG tests).
     drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing

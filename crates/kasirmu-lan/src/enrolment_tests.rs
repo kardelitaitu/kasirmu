@@ -28,8 +28,8 @@ fn pending_list_round_trips_through_the_setting_json_shape() {
     assert_eq!(value[0]["last_seen"], NOW + 60);
     assert_eq!(value[0]["addr"], "192.168.1.40:51000");
     assert_eq!(parse_pending_peers(Some(&raw)).unwrap(), peers);
-    assert!(parse_pending_peers(None).unwrap().is_empty());
-    assert!(parse_pending_peers(Some("  ")).unwrap().is_empty());
+    assert_eq!(parse_pending_peers(None).unwrap(), []);
+    assert_eq!(parse_pending_peers(Some("  ")).unwrap(), []);
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn record_refuses_invalid_keys_and_caps_the_list() {
     let mut peers = Vec::new();
     assert!(record_pending_peer(&mut peers, &[], "zz", "a", NOW).is_err());
     assert!(record_pending_peer(&mut peers, &[], "0011", "a", NOW).is_err());
-    assert!(peers.is_empty());
+    assert_eq!(peers, []);
 
     for i in 0..MAX_PENDING_LAN_PEERS {
         let key = hex::encode({
@@ -151,7 +151,7 @@ fn approve_moves_pending_to_pinned_exactly_once() {
     let mut pinned = vec![key_hex(7)];
     let outcome = approve_pending_peer(&mut peers, &mut pinned, &key_hex(6), NOW + 60).unwrap();
     assert_eq!(outcome, ApproveOutcome::Approved);
-    assert!(peers.is_empty());
+    assert_eq!(peers, []);
     assert_eq!(pinned, vec![key_hex(7), key_hex(6)]);
 
     // Double-approve is idempotent, not an error and not a duplicate pin.
@@ -200,7 +200,7 @@ fn reject_removes_the_entry_and_unknown_reject_refuses() {
         addr: "a".into(),
     }];
     reject_pending_peer(&mut peers, &key_hex(10), NOW + 60).unwrap();
-    assert!(peers.is_empty());
+    assert_eq!(peers, []);
     let err = reject_pending_peer(&mut peers, &key_hex(10), NOW + 120)
         .expect_err("rejecting a key that is not pending must refuse");
     assert_eq!(err, EnrolmentError::NotPending);

@@ -379,7 +379,7 @@ fn rederive_canonicalizes_currency_and_handles_zero_line_sale() {
     let derived = rederive_sale_totals(&payload_from(fixture)).unwrap();
     assert_eq!(derived.currency.to_string(), "IDR");
     assert_eq!(derived.gross_minor, 0);
-    assert!(derived.line_totals_minor.is_empty());
+    assert_eq!(derived.line_totals_minor, [] as [i64; 0]);
 }
 
 #[test]

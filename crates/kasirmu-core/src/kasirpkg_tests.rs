@@ -33,8 +33,8 @@ fn roundtrip_minimal() {
     assert_eq!(header.app_version, "0.0.1");
     assert_eq!(header.data_types, vec!["products"]);
     assert_eq!(header.features, features);
-    assert!(imported.products.is_empty());
-    assert!(imported.categories.is_empty());
+    assert_eq!(imported.products, [] as [serde_json::Value; 0]);
+    assert_eq!(imported.categories, [] as [serde_json::Value; 0]);
     assert!(imported.sales.is_none());
 }
 
@@ -196,9 +196,9 @@ fn header_metadata_preserved() {
     assert_eq!(header.app_version, "0.1.0");
     assert_eq!(header.data_types, vec!["products", "settings"]);
     assert_eq!(header.features, features);
-    assert!(!header.created_at.is_empty());
-    assert!(!header.salt.is_empty());
-    assert!(!header.nonce.is_empty());
+    assert_ne!(header.created_at, "");
+    assert_ne!(header.salt, "");
+    assert_ne!(header.nonce, "");
 }
 
 #[test]
@@ -799,7 +799,7 @@ fn kasirpkg_header_debug_and_clone() {
 fn kasirpkg_payload_debug_and_clone() {
     let payload = empty_payload();
     let cloned = payload.clone();
-    assert!(cloned.products.is_empty());
+    assert_eq!(cloned.products, [] as [serde_json::Value; 0]);
 
     let debug = format!("{payload:?}");
     assert!(debug.contains("KasirpkgPayload"));
@@ -931,7 +931,7 @@ fn empty_data_types_roundtrip() {
     .unwrap();
 
     let (header, _) = import_kasirpkg(&exported, "password").unwrap();
-    assert!(header.data_types.is_empty());
+    assert_eq!(header.data_types, [] as [std::string::String; 0]);
 }
 
 #[test]

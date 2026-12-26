@@ -579,7 +579,7 @@ fn db_error_migration_display() {
 #[test]
 fn db_error_debug() {
     let err = DbError::Config("test".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

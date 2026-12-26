@@ -306,7 +306,7 @@ fn keyboard_mode_offers_no_scanner_at_all() {
 fn a_disabled_scanner_offers_nothing() {
     // "none" is the explicit off switch added alongside the mode select.
     let got = crate::hardware::ids_for_mode(ids_of(&["scanner:usb:1"]), "none");
-    assert!(got.is_empty());
+    assert_eq!(got, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -2025,7 +2025,7 @@ async fn stopping_a_scanner_during_connect_backoff_cancels_the_retry() {
         1,
         "a stopped scanner must not retry its connect"
     );
-    assert!(sink.events("barcode:scanned").is_empty());
+    assert_eq!(sink.events("barcode:scanned"), [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test]

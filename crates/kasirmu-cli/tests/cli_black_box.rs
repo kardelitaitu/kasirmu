@@ -954,7 +954,7 @@ fn migrate_check_never_creates_the_file_it_inspects() {
         &["--db", missing.to_str().unwrap(), "migrate", "--check"],
     );
     assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
     assert!(
         stderr(&out).contains("no database"),
         "stderr: {}",

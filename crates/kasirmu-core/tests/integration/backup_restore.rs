@@ -114,9 +114,9 @@ fn backup_restore_zero_tables_db() {
         // Verify empty.
         let s = store(&conn);
         let products = s.list_products().unwrap();
-        assert!(products.is_empty());
+        assert_eq!(products, [] as [kasirmu_core::ProductWithDetails; 0]);
         let sales = s.list_sales().unwrap();
-        assert!(sales.is_empty());
+        assert_eq!(sales, [] as [kasirmu_core::Sale; 0]);
     }
 
     // Restore.
@@ -134,7 +134,7 @@ fn backup_restore_zero_tables_db() {
         let products = s.list_products().unwrap();
         assert!(products.is_empty(), "zero-data backup should restore empty");
         let sales = s.list_sales().unwrap();
-        assert!(sales.is_empty());
+        assert_eq!(sales, [] as [kasirmu_core::Sale; 0]);
     }
 
     fs::remove_file(&db_path).ok();

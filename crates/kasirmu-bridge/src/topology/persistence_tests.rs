@@ -814,7 +814,7 @@ async fn topo15_snapshot_rows_dedups_updates_and_archives() {
     let kds = snapshots.iter().find(|s| s.id == "default-kds").unwrap();
     assert_eq!(kds.name, "Kitchen Display");
     assert_eq!(kds.status, "active");
-    assert!(!kds.purpose_key.is_empty());
+    assert_ne!(kds.purpose_key, "");
 
     // Empty diff snapshots nothing.
     assert!(

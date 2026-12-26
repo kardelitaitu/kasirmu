@@ -314,7 +314,7 @@ async fn an_unconfigured_profile_registers_nothing_and_reports_no_failure() {
     let report = register_hardware(&registry, &profile("{}")).await;
     assert!(report.ok());
     assert!(configured(&report.registered).is_empty(), "{report}");
-    assert!(registry.printer_ids().await.is_empty());
+    assert_eq!(registry.printer_ids().await, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -488,7 +488,10 @@ async fn a_blank_address_never_becomes_a_terminal() {
     let registry = DriverRegistry::default();
     let report = register_card_terminals(&registry, &[row("t-1", "wired", "serial", "   ")]).await;
     assert!(!report.ok(), "an address of nothing is not a terminal");
-    assert!(registry.terminal_ids().await.is_empty());
+    assert_eq!(
+        registry.terminal_ids().await,
+        [] as [std::string::String; 0]
+    );
 }
 
 #[tokio::test]
@@ -688,7 +691,10 @@ async fn the_rejected_entry_names_the_terminal_and_the_exact_pairing() {
             "no HAL terminal driver for wireless + serial".to_string(),
         )]
     );
-    assert!(registry.terminal_ids().await.is_empty());
+    assert_eq!(
+        registry.terminal_ids().await,
+        [] as [std::string::String; 0]
+    );
 }
 
 #[allow(dead_code)]

@@ -35,11 +35,11 @@ fn minimal_bundle() -> AnalyticsBundle {
 #[test]
 fn smtp_config_defaults() {
     let cfg = SmtpConfig::default();
-    assert!(cfg.host.is_empty());
+    assert_eq!(cfg.host, "");
     assert_eq!(cfg.port, 587);
     assert!(cfg.username.is_none());
     assert!(cfg.password.is_none());
-    assert!(cfg.from.is_empty());
+    assert_eq!(cfg.from, "");
     assert!(cfg.use_tls);
 }
 

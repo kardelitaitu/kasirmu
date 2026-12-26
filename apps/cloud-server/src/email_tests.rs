@@ -262,7 +262,7 @@ async fn send_email_refuses_empty_recipient_list() {
         .await
         .expect_err("empty recipients must fail on the shared-transport path too");
     assert!(err.contains("No recipients"), "{err}");
-    assert!(transport.messages().await.is_empty());
+    assert_eq!(transport.messages().await, []);
 }
 
 #[tokio::test]
@@ -307,7 +307,7 @@ async fn send_email_refuses_invalid_smtp_config_before_sending() {
     .await
     .expect_err("invalid config must fail before sending");
     assert!(err.contains("Invalid SMTP config"), "{err}");
-    assert!(transport.messages().await.is_empty());
+    assert_eq!(transport.messages().await, []);
 }
 
 #[tokio::test]
@@ -327,7 +327,7 @@ async fn send_email_with_transport_refuses_unparseable_from_address() {
     .await
     .expect_err("unparseable from must fail");
     assert!(err.contains("Invalid from address"), "{err}");
-    assert!(transport.messages().await.is_empty());
+    assert_eq!(transport.messages().await, []);
 }
 
 // -- Scheduled-send gates: nothing enqueued when not due ---------------

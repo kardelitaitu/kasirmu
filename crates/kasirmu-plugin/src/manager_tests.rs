@@ -767,7 +767,7 @@ fn validate_order_returns_empty_when_no_hook() {
         PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
             .unwrap();
     let errors = mgr.validate_order(&[], 0, "USD").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -798,7 +798,7 @@ fn validate_order_with_non_empty_lines_no_hook() {
             .unwrap();
     let lines = [line("A", 1, 500, "IDR"), line("B", 2, 250, "IDR")];
     let errors = mgr.validate_order(&lines, 1000, "IDR").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -1472,7 +1472,10 @@ fn failed_plugin_load_fails_validation_closed() {
         SigningPolicy::AllowUnsignedDevMode,
     );
     assert!(mgr.load_error().is_none(), "empty dir is not a failure");
-    assert!(mgr.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        mgr.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]

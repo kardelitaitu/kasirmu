@@ -45,7 +45,7 @@ fn list_promotions_empty() {
     let store_db = migrations::fresh_db();
     let store = setup(&store_db);
     let list = store.list_promotions().unwrap();
-    assert!(list.is_empty());
+    assert_eq!(list, []);
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn get_active_promotions_no_active_promos() {
     store.create_promotion(&p2).unwrap();
 
     let active = store.get_active_promotions().unwrap();
-    assert!(active.is_empty());
+    assert_eq!(active, []);
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn get_promotion_applications_empty_for_sale() {
     let apps = store
         .get_promotion_applications_for_sale("no-apps-sale")
         .unwrap();
-    assert!(apps.is_empty());
+    assert_eq!(apps, []);
 }
 
 // ── Validation tests ────────────────────────────────────────
@@ -698,11 +698,9 @@ fn apply_rejects_completed_sale() {
 
     let updated = store.get_sale(&sale.id).unwrap().unwrap();
     assert_eq!(updated.total.minor_units, 1150);
-    assert!(
-        store
-            .get_promotion_applications_for_sale(&sale.id)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.get_promotion_applications_for_sale(&sale.id).unwrap(),
+        []
     );
 }
 

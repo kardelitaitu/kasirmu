@@ -232,7 +232,7 @@ mod db_backed {
             .expect("granted")
             .query("SELECT total_minor FROM sales", [], |r| r.get(0))
             .expect("query");
-        assert!(rows.is_empty());
+        assert_eq!(rows, [] as [i64; 0]);
     }
 
     /// A stand-in domain error for the query_try tests: it can be built from the
@@ -305,7 +305,7 @@ mod db_backed {
                 Ok(r.get(0)?)
             })
             .expect("own-table read");
-        assert!(rows.is_empty());
+        assert_eq!(rows, [] as [i64; 0]);
     }
 
     #[test]

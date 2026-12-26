@@ -443,7 +443,10 @@ fn run_category_create_empty_id_is_refused() {
         format!("{err:#}").contains("category id must not be empty"),
         "the refusal must name the empty id: {err:#}"
     );
-    assert!(store.list_categories().unwrap().is_empty());
+    assert_eq!(
+        store.list_categories().unwrap(),
+        [] as [kasirmu_core::Category; 0]
+    );
 }
 
 #[test]
@@ -473,7 +476,7 @@ fn run_product_create_and_list() {
         .unwrap();
 
     let products = store.list_products().unwrap();
-    assert!(!products.is_empty());
+    assert_ne!(products, [] as [kasirmu_core::ProductWithDetails; 0]);
     assert!(products.iter().any(|p| p.product.sku.as_str() == "SKU-001"));
 }
 
@@ -770,7 +773,7 @@ fn run_customer_create_and_get() {
     run_customer_create(&store, "Alice", Some("alice@test.com"), None, None).unwrap();
 
     let customers = store.list_customers().unwrap();
-    assert!(!customers.is_empty());
+    assert_ne!(customers, [] as [kasirmu_core::Customer; 0]);
     assert!(customers.iter().any(|c| c.name == "Alice"));
 }
 
@@ -886,7 +889,7 @@ fn run_user_create_and_list() {
     .unwrap();
 
     let users = store.list_users().unwrap();
-    assert!(!users.is_empty());
+    assert_ne!(users, [] as [kasirmu_core::User; 0]);
     assert!(users.iter().any(|u| u.username == "jdoe"));
 }
 

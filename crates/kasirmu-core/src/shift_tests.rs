@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn new_shift_has_generated_id() {
     let s = Shift::new("user-1", Some("term-1"), 100);
-    assert!(!s.id.is_empty());
+    assert_ne!(s.id, "");
     assert_eq!(s.user_id, "user-1");
     assert_eq!(s.terminal_id.as_deref(), Some("term-1"));
     assert_eq!(s.opening_balance_minor, 100);
@@ -170,7 +170,7 @@ fn shift_sales_breakdown_all_methods() {
 #[test]
 fn shift_with_notes() {
     let mut s = Shift::new("user-1", None::<String>, 0);
-    assert!(s.notes.is_empty());
+    assert_eq!(s.notes, "");
     s.notes = "Manager approved overtime".into();
     assert_eq!(s.notes, "Manager approved overtime");
 }

@@ -1262,27 +1262,27 @@ fn addons_parses_json_array() {
 #[test]
 fn addons_empty_payload_returns_empty_vec() {
     let sub = sub_with_payload("");
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
 }
 
 #[test]
 fn addons_no_addons_key_returns_empty_vec() {
     let payload = r#"{"tier":"plus"}"#;
     let sub = sub_with_payload(payload);
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
 }
 
 #[test]
 fn addons_invalid_json_returns_empty_vec() {
     let sub = sub_with_payload("not json at all");
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
 }
 
 #[test]
 fn addons_addons_not_array_returns_empty_vec() {
     let payload = r#"{"addons":"not_an_array"}"#;
     let sub = sub_with_payload(payload);
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -1347,7 +1347,7 @@ fn supports_analytics_with_addons_premium_tier() {
 fn addons_empty_array() {
     let payload = r#"{"addons":[]}"#;
     let sub = sub_with_payload(payload);
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
     assert!(!sub.has_addon("anything"));
 }
 
@@ -1776,9 +1776,9 @@ fn bootstrap_free_has_correct_defaults() {
     assert_eq!(sub.max_pos_instances, 1);
     assert_eq!(sub.signature, BOOTSTRAP_FREE_SIGNATURE);
     assert!(sub.verify_signature().is_ok());
-    assert!(sub.signed_payload.is_empty());
-    assert!(sub.api_key.is_empty());
-    assert!(sub.updated_at.is_empty());
+    assert_eq!(sub.signed_payload, "");
+    assert_eq!(sub.api_key, "");
+    assert_eq!(sub.updated_at, "");
 }
 
 // ── tier_key round-trip with from_db ───────────────────────────────────

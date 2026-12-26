@@ -90,7 +90,7 @@ fn log_audit_multiple_entries() {
 fn list_audit_entries_empty_db() {
     let conn = fresh();
     let entries = store(&conn).list_audit_entries(10, 0).unwrap();
-    assert!(entries.is_empty());
+    assert_eq!(entries, []);
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn list_audit_entries_large_offset() {
     let conn = fresh();
     seed_audit_entries(&conn);
     let entries = store(&conn).list_audit_entries(10, 100).unwrap();
-    assert!(entries.is_empty());
+    assert_eq!(entries, []);
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn audit_log_limit_zero_returns_empty() {
     let conn = fresh();
     seed_audit_entries(&conn);
     let entries = store(&conn).list_audit_entries(0, 0).unwrap();
-    assert!(entries.is_empty());
+    assert_eq!(entries, []);
 }
 
 #[test]
@@ -508,7 +508,7 @@ fn export_entries_with_no_matches_returns_empty() {
     let items = store(&conn)
         .list_audit_entries_export(Some("success"), Some("nonexistent-action"))
         .unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, []);
 }
 
 #[test]
@@ -1211,7 +1211,7 @@ fn filtered_export_actions_allowlist_restricts_rows() {
     let items = store(&conn)
         .list_audit_entries_export_filtered(Some(&[]), None, None, None, None, None)
         .unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, []);
 }
 
 #[test]
@@ -1796,7 +1796,7 @@ fn audit_chain_hash_populates_previous_hash_and_hash_on_write() {
         )
         .unwrap();
     assert!(prev1.is_none());
-    assert!(!hash1.is_empty());
+    assert_ne!(hash1, "");
     assert_eq!(hash1.len(), 64); // SHA-256 hex is 64 chars
 
     // Verify row 2 has previous_hash matching hash 1
@@ -1808,7 +1808,7 @@ fn audit_chain_hash_populates_previous_hash_and_hash_on_write() {
         )
         .unwrap();
     assert_eq!(prev2.as_deref(), Some(hash1.as_str()));
-    assert!(!hash2.is_empty());
+    assert_ne!(hash2, "");
     assert_eq!(hash2.len(), 64);
     assert_ne!(hash1, hash2);
 
@@ -1948,7 +1948,7 @@ fn log_audit_enqueues_offline_sync_item() {
     assert_eq!(payload.action, "sale.create");
     assert_eq!(payload.target_id.as_deref(), Some("sale-42"));
     assert_eq!(payload.outcome, "success");
-    assert!(!payload.hash.is_empty());
+    assert_ne!(payload.hash, "");
 }
 
 #[test]

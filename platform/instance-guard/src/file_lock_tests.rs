@@ -56,7 +56,7 @@ fn creates_the_lock_file_and_preserves_existing_contents() {
     drop(first); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert!(path.exists(), "the lock file stays after release");
     let original = std::fs::read(&path).expect("read empty lock file");
-    assert!(original.is_empty());
+    assert_eq!(original, [] as [u8; 0]);
 
     std::fs::write(&path, b"keep me").expect("write marker");
     let second = try_lock_exclusive(&path).expect("re-lock existing file");

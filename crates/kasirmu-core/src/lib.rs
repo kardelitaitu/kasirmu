@@ -98,6 +98,12 @@ next: none — all open COR findings from the closed campaign resolved | perf: N
 //    against `.sql` / `.pg.sql` on purpose; `Path::extension()` returns only the
 //    last component and cannot express the `.pg.sql` case.
 #![allow(clippy::match_wildcard_for_single_variants)]
+// `deprecated_attributes_without_since` (newer clippy than the pinned
+// 1.98.1, hence `unknown_lints` in the same attribute): the seven
+// `#[deprecated]` items here predate any recorded deprecation version, and
+// inventing a `since` would state a release fact nobody verified. The note
+// on each item names the replacement, which is the actionable half.
+#![allow(unknown_lints, clippy::deprecated_attributes_without_since)]
 #![allow(clippy::case_sensitive_file_extension_comparisons)]
 
 /// Immutable audit log — cash management and data-modification events.

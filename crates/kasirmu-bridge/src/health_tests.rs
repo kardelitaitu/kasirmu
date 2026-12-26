@@ -21,9 +21,9 @@ async fn version_has_populated_fields() {
     )
     .await
     .unwrap();
-    assert!(!v.name.is_empty());
-    assert!(!v.version.is_empty());
-    assert!(!v.target.is_empty());
+    assert_ne!(v.name, "");
+    assert_ne!(v.version, "");
+    assert_ne!(v.target, "");
 }
 
 // ── VersionInfo struct tests ─────────────────────────────────────
@@ -141,7 +141,7 @@ async fn low15_host_probes_degrade_to_usable_values() {
     // "unknown-device"; with one exported it is that name. Either way the
     // terminal-binding id is a non-blank string, never an error.
     let device_id = get_device_id().await.unwrap();
-    assert!(!device_id.trim().is_empty());
+    assert_ne!(device_id.trim(), "");
 
     // The UDP-connect trick either yields the LAN address or degrades to
     // loopback; both parse, neither is the unspecified address.

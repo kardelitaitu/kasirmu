@@ -407,7 +407,10 @@ fn snapshot_with_unknown_store_id_is_rejected_fail_closed() {
     );
 
     // Nothing was imported — the transaction rolled back.
-    assert!(s.list_products_for_store("store-a").unwrap().is_empty());
+    assert_eq!(
+        s.list_products_for_store("store-a").unwrap(),
+        [] as [kasirmu_core::ProductWithDetails; 0]
+    );
     assert!(
         conn.query_row("SELECT COUNT(*) FROM products", [], |r| r.get::<_, i64>(0))
             .unwrap()

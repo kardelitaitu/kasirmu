@@ -483,7 +483,7 @@ fn remove_count_line() {
     assert_eq!(store.get_count_lines(&count_id).unwrap().len(), 1);
 
     store.remove_count_line(&line.id).unwrap();
-    assert!(store.get_count_lines(&count_id).unwrap().is_empty());
+    assert_eq!(store.get_count_lines(&count_id).unwrap(), []);
 }
 
 #[test]
@@ -622,7 +622,7 @@ fn complete_stock_count_skip_zero_difference() {
     store.add_count_line(&line).unwrap();
 
     let adjustments = store.complete_stock_count(&count_id, None).unwrap();
-    assert!(adjustments.is_empty());
+    assert_eq!(adjustments, []);
 }
 
 #[test]
@@ -719,7 +719,7 @@ fn complete_stock_count_no_lines() {
     // Completing a count with no lines (or all zero-diff) should
     // still mark it as completed.
     let adjustments = store.complete_stock_count(&count_id, None).unwrap();
-    assert!(adjustments.is_empty());
+    assert_eq!(adjustments, []);
 
     let updated = store.get_stock_count(&count_id).unwrap().unwrap();
     assert_eq!(updated.status, StockCountStatus::Completed);
@@ -790,7 +790,7 @@ fn get_count_lines_empty() {
     let conn = fresh_conn();
     let store = Store::new(&conn);
     let lines = store.get_count_lines("no-such-count").unwrap();
-    assert!(lines.is_empty());
+    assert_eq!(lines, []);
 }
 
 #[test]
@@ -857,7 +857,7 @@ fn list_stock_adjustments_empty() {
     let conn = fresh_conn();
     let store = Store::new(&conn);
     let adjustments = store.list_stock_adjustments().unwrap();
-    assert!(adjustments.is_empty());
+    assert_eq!(adjustments, []);
 }
 
 // ── C18 P1.10: the write surface joins the caller's transaction ──
