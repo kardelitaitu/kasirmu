@@ -978,3 +978,212 @@ fn crash_report_and_export_result_wire_shapes() {
     let back: DiagnosticExportResult = serde_json::from_value(json).unwrap();
     assert_eq!(back.size_bytes, 42);
 }
+
+// ── off15: malformed secrets, export failure arms, unreadable logs ───
+
+/// A malformed secret occurrence must not shield a later well-formed
+/// one: no-colon, non-string and unterminated values are skipped and
+/// the scan continues past them.
+#[test]
+fn off15_sanitize_malformed_occurrences_do_not_shield_later_secrets() {
+    // No colon after the first key; the second is well-formed.
+    assert_eq!(
+        sanitize_log_text(r#"{"pin" "1234", "pin": "5678"}"#),
+        "{\"pin\" \"1234\", \"pin\": \"[REDACTED]\"}\n"
+    );
+    // Non-string value first, string value second.
+    assert_eq!(
+        sanitize_log_text(r#"{"pin": 1234, "pin": "5678"}"#),
+        "{\"pin\": 1234, \"pin\": \"[REDACTED]\"}\n"
+    );
+    // Unterminated value: left as-is rather than eating the line.
+    assert_eq!(
+        sanitize_log_text(r#"{"password": "hunter2"#),
+        "{\"password\": \"hunter2\n"
+    );
+    // A key mentioned in prose, then a real one.
+    assert_eq!(
+        sanitize_log_text(r#"the "password" field: {"password": "hunter2"}"#),
+        "the \"password\" field: {\"password\": \"[REDACTED]\"}\n"
+    );
+    // Bearer with only punctuation after it still redacts the token,
+    // and a following JSON secret on the same line is also caught.
+    assert_eq!(
+        sanitize_log_text(r#"Bearer <redacted> {"session_token": "tok-9"}"#),
+        "Bearer [REDACTED] {\"session_token\": \"[REDACTED]\"}\n"
+    );
+}
+
+/// The parent-directory creation failure is an Internal refusal, not
+/// a panic or a partial archive: the output parent is occupied by a
+/// regular file.
+#[tokio::test]
+async fn off15_export_refuses_when_parent_cannot_be_created() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-parent");
+    let blocker = scratch.path().join("blocker");
+    std::fs::write(&blocker, b"occupied").unwrap();
+    let out = blocker.join("sub/diagnostics.zip");
+
+    let result = export_to(&bridge, &token, &out, scratch.path(), None).await;
+    assert!(
+        matches!(result, Err(BridgeError::Internal(_))),
+        "uncreatable parent must refuse as Internal, got {result:?}"
+    );
+    assert_eq!(std::fs::read(&blocker).unwrap(), b"occupied");
+}
+
+/// A read-only parent directory passes path validation and parent
+/// creation, then the create-new open fails: Internal, no archive.
+#[cfg(unix)]
+#[tokio::test]
+async fn off15_export_refuses_when_archive_cannot_be_created() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-readonly");
+    let dir = scratch.path().join("locked");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let out = dir.join("diagnostics.zip");
+
+    let result = export_to(&bridge, &token, &out, scratch.path(), None).await;
+    // Restore before asserting so scratch cleanup can remove it.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(result, Err(BridgeError::Internal(_))),
+        "unwritable parent must refuse as Internal, got {result:?}"
+    );
+    assert!(!out.exists());
+}
+
+/// Unreadable log content (invalid UTF-8) is skipped, never packed
+/// raw and never fatal — in the newest-three sweep and in the
+/// always-include crash-log step alike. Upper-case `.LOG` and a
+/// crash-log-named directory are ignored too.
+#[tokio::test]
+async fn off15_export_skips_unreadable_and_lookalike_logs() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-badlogs");
+    let logs = scratch.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("broken.log"), [0xff, 0xfe, 0x00, 0x9f]).unwrap();
+    std::fs::write(logs.join("crash_telemetry.log"), [0xff, 0xfe]).unwrap();
+    write_log(&logs, "app-1.log", "readable Bearer <redacted>", 10);
+    write_log(&logs, "UPPER.LOG", "not a .log file", 5);
+
+    let out = scratch.path().join("diagnostics.zip");
+    let result = export_to(&bridge, &token, &out, scratch.path(), Some(&logs))
+        .await
+        .unwrap();
+    assert_eq!(
+        result.files_included,
+        vec![
+            "system_info.json",
+            "sync_diagnostics.json",
+            "audit_summary.json",
+            "logs/app-1.log",
+        ],
+        "only the readable .log file may be packed"
+    );
+    let entries = read_zip(&out);
+    let packed = &entries
+        .iter()
+        .find(|(n, _)| n == "logs/app-1.log")
+        .unwrap()
+        .1;
+    assert!(!packed.contains("topsecret9"), "secret leaked: {packed}");
+}
+
+/// The system report carries the context's terminal id verbatim when
+/// one is registered (not just the key's presence).
+#[tokio::test]
+async fn off15_export_reports_registered_terminal_id() {
+    let bridge = diagnostics_state().with_terminal_id("term-off15");
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-term");
+    let out = scratch.path().join("diagnostics.zip");
+
+    export_to(&bridge, &token, &out, scratch.path(), None)
+        .await
+        .unwrap();
+    let sys = zip_json(&read_zip(&out), "system_info.json");
+    assert_eq!(sys["terminalId"], "term-off15");
+}
+
+/// A crash-file path occupied by a directory: the open fails, the
+/// door still returns Ok, and the directory is untouched.
+#[test]
+fn off15_crash_report_tolerates_crash_file_being_a_directory() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-crash-isdir");
+    std::fs::create_dir_all(scratch.path().join("crash_telemetry.log")).unwrap();
+
+    let result = write_crash_report_entry(Some(scratch.path()), &report_with_secrets());
+    assert!(result.is_ok(), "got {result:?}");
+    assert!(scratch.path().join("crash_telemetry.log").is_dir());
+}
+
+/// The panic hook writes a sanitized crash entry for a panicking
+/// thread, and re-installing with a new directory retargets later
+/// panics without stacking a second hook. Nextest runs each test in
+/// its own process, so the process-global hook cannot leak into a
+/// neighbouring test; the hook is still removed before returning.
+#[test]
+fn off15_panic_hook_records_sanitized_crash_and_retargets() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-panic-hook");
+    let first = scratch.path().join("first");
+    let second = scratch.path().join("second");
+
+    install_panic_hook(Some(first.clone()));
+    let handle = std::thread::Builder::new()
+        .name("off15-panicker".into())
+        .spawn(|| panic!("off15 boom Bearer <redacted>"))
+        .unwrap();
+    assert!(handle.join().is_err(), "the thread must have panicked");
+
+    let content = std::fs::read_to_string(first.join("crash_telemetry.log"))
+        .expect("panic hook must write a crash entry");
+    assert!(
+        !content.contains("panicsecret"),
+        "panic secret leaked: {content}"
+    );
+    let decoded: CrashReport = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+    assert_eq!(decoded.kind, "panic");
+    assert!(
+        decoded.message.contains("off15-panicker"),
+        "message must name the thread: {}",
+        decoded.message
+    );
+    assert!(decoded.message.contains("Bearer [REDACTED]"));
+    assert!(decoded.location.is_some());
+    assert!(decoded.stack.is_some());
+
+    // Re-install retargets the directory; the next panic lands there
+    // and the first file gains no second line (no stacked hook).
+    install_panic_hook(Some(second.clone()));
+    let handle = std::thread::spawn(|| panic!("off15 second boom"));
+    assert!(handle.join().is_err());
+    let second_content = std::fs::read_to_string(second.join("crash_telemetry.log"))
+        .expect("retargeted hook must write to the new directory");
+    assert!(second_content.contains("off15 second boom"));
+    assert_eq!(
+        std::fs::read_to_string(first.join("crash_telemetry.log"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "re-install must not stack a second hook"
+    );
+
+    // A non-string payload is recorded as the opaque marker, and a
+    // None directory degrades to stderr instead of failing.
+    install_panic_hook(None);
+    let handle = std::thread::spawn(|| std::panic::panic_any(42_i32));
+    assert!(handle.join().is_err());
+
+    // Remove our hook so a shared-process runner is left clean.
+    let _ = std::panic::take_hook();
+}
