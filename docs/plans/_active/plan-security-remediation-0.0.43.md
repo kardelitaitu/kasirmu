@@ -1,8 +1,9 @@
 # Plan - Security remediation for the 2026-12-26 audit
 
 **Status:** COMPLETE 2026-12-26 - all 24 items landed, every acceptance command run by the
-lead at the committed tree. Five residual decisions remain open (section 6); none of them is
-an unfinished fix. The file keeps its plan- prefix on purpose: moving it to _done/ is a
+lead at the committed tree, and every section-6 residual has since been either closed in-tree
+or handed to the owner. Four owner decisions remain open (section 6); none of them is an
+unfinished fix. The file keeps its plan- prefix on purpose: moving it to _done/ is a
 rename in a shared checkout and belongs to the owner, not to the remediation lane.
 **Date:** 2026-12-26
 **Branch:** 0.0.43
@@ -111,8 +112,15 @@ Each row is a decision the owner still has to make, not an oversight.
    transport for tablets (they remain v1-only this release).
 4. **M8 PG image path** - the `image_refs` table is still in `RLS_EXEMPT` until
    `init.pg.sql` is regenerated; the PG GC loop has no end-to-end test.
-5. **M10b UI** - `ui/src/api/data.ts` does not carry `header_authenticated` into the import
-   preview, so the operator sees the CLI's silence rather than the warning.
+5. **M10b UI** - **RESOLVED 2026-12-26 (`609aef223`).** `ImportPreviewResult` now carries
+   `header_authenticated: boolean` (`ui/src/api/data.ts:78`, wire key pinned by
+   `ui/src/__tests__/api-data-contract.test.ts`), and the preview step renders an amber
+   `role="status"` warning directly under the metadata table it disclaims
+   (`ui/src/features/settings/components/ImportSection.tsx:180-197`,
+   `data-testid="import-header-unauthenticated"`) without disabling "Start import". Only a
+   literal `true` clears it (`ui/src/features/settings/hooks/useImportWizard.ts:91`), so a
+   missing key still warns. FTL pair in `shared-ui/locales/settings.ftl:602` +
+   `settings.id.ftl:494`; no Rust change was needed — the bridge DTO was already correct.
 6. **Docs drift left by the fixes** - **RESOLVED 2026-12-26 (`3134d4f8f`).**
    `docs/decisions/2026-08-11-adr38-...md` now carries a dated amendment under D3 naming the
    bare-grant-evaluates-as-DENY discovery and the four-destination allow list;
