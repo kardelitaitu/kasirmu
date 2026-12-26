@@ -109,7 +109,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 77.3,
+    "kasirmu-bridge": 80.1,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 89.6,
@@ -291,6 +291,16 @@
       "kasirmu-logging": { "line_pct": 92.90, "floor": "none -> 90.9 (new floor, Modules/support target 80)" }
     },
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_measured_bridge_slice14_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol in clean detached worktree at slice14 commit 7c8330178: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only, dev profile; report generated from profraw after suite finished.",
+    "covered_total": "19175/23347",
+    "line_pct": 82.13,
+    "regions_pct": 77.70,
+    "repeatability": "NOT twice identical and suite not green: 1982 passed, 11 failed, 1 ignored under extreme concurrent lane load (load avg ~64, 1441s). Failures can only depress covered lines, so floor from this run minus full 2-point margin is conservative; no second run claimed.",
+    "floor": "77.3 -> 80.1 = measured 82.13 minus 2, rounded down. Target stays 85.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Re-measure twice-identical in a quiet window at next slice."
   },
   "_tier_rulings_2026_12_26": {
     "date": "2026-12-26",
