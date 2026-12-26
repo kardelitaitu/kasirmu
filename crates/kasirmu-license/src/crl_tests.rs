@@ -224,3 +224,30 @@ fn crl_hash_only_payload_parses_and_old_cleartext_still_revokes() {
         "old cleartext must not round-trip: {cached_old}"
     );
 }
+
+/// The CRL signature must never print through `Debug` (logs and panic
+/// messages format with `{:?}`/`{:#?}`), while the payload — public,
+/// signed-but-not-secret revocation data — stays visible for diagnosis.
+/// This is the one secret-bearing `Debug` impl the lib.rs redaction pin
+/// does not reach, because it lives in this module.
+#[test]
+fn crl_response_debug_redacts_signature_but_shows_payload() {
+    let response = CrlResponse {
+        payload: "{\"issuer\":\"kasir.mu\"}".into(),
+        signature: "SENTINEL-crl-signature".into(),
+    };
+    for rendered in [format!("{response:?}"), format!("{response:#?}")] {
+        assert!(
+            !rendered.contains("SENTINEL-crl-signature"),
+            "Debug output leaked the CRL signature: {rendered}"
+        );
+        assert!(
+            rendered.contains("<redacted>"),
+            "Debug output shows no redaction marker: {rendered}"
+        );
+        assert!(
+            rendered.contains("kasir.mu"),
+            "Debug output lost the non-secret payload: {rendered}"
+        );
+    }
+}
