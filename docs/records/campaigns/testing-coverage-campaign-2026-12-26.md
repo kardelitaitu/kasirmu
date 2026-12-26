@@ -2566,3 +2566,58 @@ and the onReset arrows need a throwing child.
 **Next by mass:** PaymentModal (65 uncovered at round 39), RestaurantMenu (41),
 TableManagementScreen (70 documented ceilings), then the onReset family as one
 deliberate "boundary actually catches" suite rather than as coverage chasing.
+---
+
+## Round 45 — RestaurantMenu: the display-preference machinery, three tiers and three failure modes
+
+**Commit:** 25886fab3 (test(restaurant): drive the menu's display-preference tiers and their
+failure modes) — one file, +107 lines, five cases in ui/src/__tests__/RestaurantMenu.test.tsx.
+
+**Measured on ui/src/features/restaurant/RestaurantMenu.tsx**, report /tmp/menucov3:
+303 / 344 -> **312 / 344 statements (90.69%)**, branches 175 / 215 (81.39%), functions
+66 / 75 (88.0%), lines 275 / 298 (92.28%). 66 tests green. Typecheck contributes no
+error from the file; ESLint exit 0.
+
+### The block that had never run
+
+The existing suite mounts with sessionToken null, and the preference-hydration effect
+returns at its first line when the token is absent (:481). So the entire backend tier of
+the menu's display preferences — the read, the three mirrors into localStorage, the
+data-font-smoothing attribute — had never executed in any suite. Setting the token for a
+case opens all of it at once.
+
+### The five cases
+
+1. **Adopts the backend preferences** (cardsize 3, fontsize 2, sort a-z, font-smoothing
+   subpixel): all three mirrors land in localStorage and the smoothing attribute reaches
+   the document.
+2. **A late answer does not overwrite a live choice — per key.** The operator bumps the
+   card size while the read is in flight; the answer then tries to set all three. The
+   size stays at the operator's 1 while font size and sort ARE adopted. My first draft
+   asserted that none of the three landed and failed with 'expected 4 to be null', which
+   is the useful part of this case: the guard is per preference key, not a blanket
+   'ignore the payload', and only this shape of assertion distinguishes them.
+3. **A refused preference read is not a reset** — the stored size survives and the grid
+   still paints (:511).
+4. **Corrupt pinned / colour / popularity JSON degrades to empty** (:109, :122, :135): all
+   three loaders have their own catch and the grid stays intact with nothing pinned.
+5. **The two steppers**, which also proved a ceiling (below).
+
+### Ceilings found, and one corrected
+
+* The steppers stop at the cap in the VIEW, not in the handler: MenuPreferencesMenu
+  renders disabled={cardSize >= 4} (:218) and disabled={fontSize >= 4} (:259), so the
+  no-op guards at RestaurantMenu.tsx:466 / :473 are unreachable by click. Six presses
+  were measured to produce the same numbers as five before that was accepted as a
+  ceiling.
+* :400, :404, :408 are the useState getters' catch arms: they need localStorage.getItem
+  itself to throw, since the values go through parseInt and cannot be malformed.
+* :353-354 and :374 are the unavailable-SKU list arms; the suite's settings mock exposes
+  no handle on getSettingScoped (it is an inline vi.fn), so reaching them means changing
+  the mock shape for all 61 existing cases — recorded, not worth it.
+* :442-444 is the catch of the preference RELOAD effect (same getItem-throws shape).
+
+**Remaining on this file (31 statements):** the context-menu arms (:202-286), the
+unavailable-list arms, the getItem-throws guards, the sort comparator's 'All' arms (:619),
+and :316 / :652 / :735 / :804 / :814, which are single failure arms in the tile and
+settings paths.
