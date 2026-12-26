@@ -516,6 +516,24 @@ def _advisory_grade_parts(nums, tlines, anchors, clause_anchors,
                          win, hit))
 
 
+def _advisory_anchors(line, pin_matches, pi, m):
+    """(anchors, clause_anchors) for one pin, scoped to the segment
+    between the neighbouring pins on the line. Whole-line anchors
+    accused exact pins on a sibling pin's symbol (agent-gates:3039,
+    2026-12-25 adjudication)."""
+    seg_lo = pin_matches[pi - 1].end() if pi else 0
+    seg_hi = (pin_matches[pi + 1].start()
+              if pi + 1 < len(pin_matches) else len(line))
+    segment = line[seg_lo:seg_hi]
+    anchors = [(s, d) for s, d in anchors_on(segment, m.group(0))
+               if s not in ADV_STOP]
+    clause_anchors = [
+        (s, d) for s, d in anchors_on(
+            _clause_scope(segment, m.group(0)), m.group(0))
+        if s not in ADV_STOP]
+    return anchors, clause_anchors
+
+
 def advisory(root, docs):
     """Rows: (rel, docline, pin, resolved_rel, verdict, anchor, nearest)."""
     index = _file_index(root)
@@ -552,20 +570,8 @@ def advisory(root, docs):
                     cache[trel] = tp.read_text(
                         encoding="utf-8", errors="replace").split("\n")
                 tlines = cache[trel]
-                # Pin-segment anchor scoping: on a multi-pin line each pin
-                # owns only the anchors between the neighbouring pins.
-                # Whole-line anchors accused exact pins on a sibling pin's
-                # symbol (agent-gates:3039, 2026-12-25 adjudication).
-                seg_lo = pin_matches[pi - 1].end() if pi else 0
-                seg_hi = (pin_matches[pi + 1].start()
-                          if pi + 1 < len(pin_matches) else len(line))
-                segment = line[seg_lo:seg_hi]
-                anchors = [(s, d) for s, d in anchors_on(segment, m.group(0))
-                           if s not in ADV_STOP]
-                clause_anchors = [
-                    (s, d) for s, d in anchors_on(
-                        _clause_scope(segment, m.group(0)), m.group(0))
-                    if s not in ADV_STOP]
+                anchors, clause_anchors = _advisory_anchors(
+                    line, pin_matches, pi, m)
                 _advisory_grade_parts(
                     nums, tlines, anchors, clause_anchors,
                     ancestor_resolved, rel, i + 1, m.group(0), trel,

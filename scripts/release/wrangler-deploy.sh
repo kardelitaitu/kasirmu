@@ -156,7 +156,7 @@ fi
 # either way: the site is already live and verified, and an SEO ping
 # failure must not report the deploy itself as failed.
 echo "IndexNow (dry-run unless INDEXNOW_SUBMIT=1)..."
-if [[ "${INDEXNOW_SUBMIT:-0}" == "1" ]]; then
+if [[ "${INDEXNOW_SUBMIT:-0}" = "1" ]]; then
   node "$WEBSITE_DIR/scripts/indexnow.mjs" --dist "$WEBSITE_DIR/dist" --since-days 7 --submit \
     || echo "WARNING: IndexNow ping failed (deploy itself is live and verified)"
 else

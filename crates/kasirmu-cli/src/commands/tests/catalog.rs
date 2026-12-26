@@ -467,6 +467,45 @@ fn cli3_phc_validation_rejects_shapes_the_verifier_cannot_verify() {
 
 // ── CLI-4: restore removes WAL sidecars before copy ───────────────
 
+/// A restore candidate a real backup could produce: the full migration
+/// chain applied, so the core `settings`/`users` tables candidate
+/// validation requires are present in their real shape, plus a marker row
+/// distinguishing this snapshot's content from the live store's. A
+/// marker-only file is not a store snapshot and validation rightly
+/// refuses it (pinned by
+/// `restore_refuses_a_candidate_missing_the_core_settings_table` below);
+/// the success-path fixtures build real snapshots instead of asking that
+/// gate to weaken for them.
+fn write_store_snapshot(path: &std::path::Path, marker: &str) {
+    let mut conn = Connection::open(path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE marker(x); INSERT INTO marker VALUES ('{marker}');"
+    ))
+    .unwrap();
+}
+
+/// The oldest genuine snapshot: the init migration's store tables
+/// (`settings`/`users` included) with no `schema_migrations` ledger yet.
+/// Validation admits it as older-but-acceptable; restore must then run
+/// the chain forward over it.
+fn write_unmigrated_store_snapshot(path: &std::path::Path, marker: &str) {
+    let conn = Connection::open(path).unwrap();
+    let init = kasirmu_core::migrations::ALL
+        .first()
+        .expect("the migration registry starts with the init migration");
+    assert!(
+        init.id.contains("init"),
+        "ALL[0] must be the init migration, got {}",
+        init.id
+    );
+    conn.execute_batch(init.sql).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE marker(x); INSERT INTO marker VALUES ('{marker}');"
+    ))
+    .unwrap();
+}
+
 #[test]
 fn restore_refuses_a_connection_without_a_file_on_disk() {
     // The retired fallback assumed a cwd `kasir.db` when `conn.path()` was
@@ -475,11 +514,7 @@ fn restore_refuses_a_connection_without_a_file_on_disk() {
     // database that stayed untouched in memory.
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-memory");
     let backup_path = dir.path().join("backup.db");
-    {
-        let conn = Connection::open(&backup_path).unwrap();
-        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
-            .unwrap();
-    }
+    write_store_snapshot(&backup_path, "backup");
     let conn = Connection::open_in_memory().unwrap();
     let err = super::run_restore(conn, backup_path.to_str().unwrap())
         .expect_err("restore must refuse an in-memory database");
@@ -492,31 +527,62 @@ fn restore_refuses_a_connection_without_a_file_on_disk() {
     assert!(!dir.path().join("kasir.db").exists());
 }
 
+/// The other half of the fixture repair: a marker-only file carries no
+/// core `settings` table, so it is not a backup snapshot of any store and
+/// restore must refuse it before touching the live database. (Core pins
+/// the same verdict in
+/// `validate_candidate_refuses_a_candidate_missing_core_tables`; this pins
+/// that the CLI lane leaves the live store in place and takes no
+/// pre-restore snapshot on refusal.)
+#[test]
+fn restore_refuses_a_candidate_missing_the_core_settings_table() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-no-settings");
+    let db_path = dir.path().join("live.db");
+    let backup_path = dir.path().join("backup.db");
+    write_store_snapshot(&db_path, "live");
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    let err = super::run_restore(conn, backup_path.to_str().unwrap())
+        .expect_err("a candidate without the core settings table must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("missing the core table settings"),
+        "the refusal must name the missing core table: {rendered}"
+    );
+    let check = Connection::open(&db_path).unwrap();
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        value, "live",
+        "a refused candidate must not replace the live store"
+    );
+    assert!(
+        !kasirmu_core::db::pre_restore_snapshot_path(&db_path).exists(),
+        "a refused candidate must take no pre-restore snapshot"
+    );
+}
+
 #[test]
 fn restore_removes_wal_sidecars_and_replaces_database() {
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore");
     let db_path = dir.path().join("live.db");
     let backup_path = dir.path().join("backup.db");
 
-    // Seed a live WAL-mode database.
-    {
-        let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');",
-        )
-        .unwrap();
-    }
+    // Seed a live store (`migrations::run` leaves it in WAL mode).
+    write_store_snapshot(&db_path, "live");
     // Simulate a crashed process: hot sidecars left on disk (a clean
     // close would have removed them).
     std::fs::write(db_path.with_extension("db-wal"), b"hot wal frames").unwrap();
     std::fs::write(db_path.with_extension("db-shm"), b"hot shm").unwrap();
 
-    // A backup with different content.
-    {
-        let conn = Connection::open(&backup_path).unwrap();
-        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
-            .unwrap();
-    }
+    // A backup snapshot with different content.
+    write_store_snapshot(&backup_path, "backup");
 
     let conn = Connection::open(&db_path).unwrap();
     super::run_restore(conn, backup_path.to_str().unwrap()).unwrap();
@@ -549,16 +615,22 @@ fn restore_migrates_an_unmigrated_candidate_forward() {
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-unmigrated");
     let db_path = dir.path().join("live.db");
     let backup_path = dir.path().join("pre-migration.bak");
+    write_store_snapshot(&db_path, "live");
+    // The oldest genuine snapshot: init-migration store tables (the core
+    // `settings`/`users` validation requires) but no schema_migrations
+    // ledger — the pre-chain state a marker-only file only pretended to be.
+    write_unmigrated_store_snapshot(&backup_path, "old");
     {
-        let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');")
+        let candidate = Connection::open(&backup_path).unwrap();
+        let ledger: i64 = candidate
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE type = 'table' AND name = 'schema_migrations'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-    }
-    // A snapshot with no schema_migrations: the pre-chain state.
-    {
-        let conn = Connection::open(&backup_path).unwrap();
-        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('old');")
-            .unwrap();
+        assert_eq!(ledger, 0, "precondition: the candidate carries no ledger");
     }
 
     let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
@@ -568,7 +640,11 @@ fn restore_migrates_an_unmigrated_candidate_forward() {
     let applied: i64 = check
         .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
         .expect("the restored database must carry its migration ledger");
-    assert!(applied > 0, "restore must bring the candidate forward");
+    assert_eq!(
+        applied,
+        kasirmu_core::migrations::ALL.len() as i64,
+        "restore must bring the candidate forward to this build's schema"
+    );
     let sales: i64 = check
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sales'",
@@ -643,11 +719,7 @@ fn backup_and_export_create_a_missing_output_parent_directory() {
 fn restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot() {
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-fresh");
     let backup_path = dir.path().join("backup.db");
-    {
-        let conn = Connection::open(&backup_path).unwrap();
-        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
-            .unwrap();
-    }
+    write_store_snapshot(&backup_path, "backup");
     let db_path = dir.path().join("fresh.db");
     assert!(!db_path.exists(), "precondition: destination absent");
     let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
@@ -679,17 +751,9 @@ fn restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot() {
 fn restore_over_a_live_destination_keeps_its_pre_restore_snapshot() {
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-live");
     let backup_path = dir.path().join("backup.db");
-    {
-        let conn = Connection::open(&backup_path).unwrap();
-        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
-            .unwrap();
-    }
+    write_store_snapshot(&backup_path, "backup");
     let db_path = dir.path().join("live.db");
-    {
-        let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');")
-            .unwrap();
-    }
+    write_store_snapshot(&db_path, "live");
 
     let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
     let (_report, destination_was_empty) =

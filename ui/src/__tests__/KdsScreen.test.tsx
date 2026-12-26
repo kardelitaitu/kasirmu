@@ -1091,27 +1091,35 @@ describe('KdsScreen', () => {
 
     const kds = document.querySelector('.kds');
     if (!kds) throw new Error('KDS board region did not render');
+    const selectedIndex = () =>
+      [...document.querySelectorAll('.kds-ticket')].findIndex((ticket) =>
+        ticket.classList.contains('kds-ticket--selected'),
+      );
     // Start at second order. fireEvent, not a raw dispatchEvent: the raw
     // form lands outside act, so React 19 may not flush the selection
-    // update before the next key reads it.
-    fireEvent.keyDown(kds, { key: '2' });
+    // update before the next key reads it. Dispatch inside waitFor like
+    // the number-key cases above: the keydown listener is re-registered
+    // by an effect keyed on filteredOrders, so a single dispatch issued
+    // the moment the ticket text appears can land on the previous
+    // closure (empty list) and select nothing. Number-key selection is
+    // idempotent, so retrying it is safe.
     await waitFor(() => {
-      const tickets = document.querySelectorAll('.kds-ticket');
-      expect(tickets[1]?.classList.contains('kds-ticket--selected')).toBe(true);
+      fireEvent.keyDown(kds, { key: '2' });
+      expect(selectedIndex()).toBe(1);
     });
 
-    // ArrowDown goes to third
-    fireEvent.keyDown(kds, { key: 'ArrowDown' });
+    // ArrowDown goes to third. Arrows are NOT idempotent, so the retry
+    // dispatch is guarded by the current selection: a retry only fires
+    // while the second ticket is still selected, never overshooting.
     await waitFor(() => {
-      const tickets = document.querySelectorAll('.kds-ticket');
-      expect(tickets[2]?.classList.contains('kds-ticket--selected')).toBe(true);
+      if (selectedIndex() === 1) fireEvent.keyDown(kds, { key: 'ArrowDown' });
+      expect(selectedIndex()).toBe(2);
     });
 
-    // ArrowUp goes back to second
-    fireEvent.keyDown(kds, { key: 'ArrowUp' });
+    // ArrowUp goes back to second, with the same guarded retry.
     await waitFor(() => {
-      const tickets = document.querySelectorAll('.kds-ticket');
-      expect(tickets[1]?.classList.contains('kds-ticket--selected')).toBe(true);
+      if (selectedIndex() === 2) fireEvent.keyDown(kds, { key: 'ArrowUp' });
+      expect(selectedIndex()).toBe(1);
     });
   });
 

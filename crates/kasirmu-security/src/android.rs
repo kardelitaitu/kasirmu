@@ -15,7 +15,8 @@
 //! # How the JavaVM arrives here
 //!
 //! The single `JNI_OnLoad` symbol lives in `kasirmu-hal` (Bluetooth
-//! transport); it forwards the captured VM to [`set_java_vm`] here. If that
+//! transport); it forwards the captured VM to `set_java_vm` here (the
+//! Android-only `pub fn` below, cfg'd out on host targets). If that
 //! never ran, every operation errors — it never falls back to a
 //! non-durable store, because a silent fallback is the defect this backend
 //! exists to close.
