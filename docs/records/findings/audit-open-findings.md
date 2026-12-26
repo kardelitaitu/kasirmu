@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 12 open + 20 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=12 h2-partial=20 h2-closed=526 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 20 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=20 h2-partial=22 h2-closed=543 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -131,6 +131,254 @@
   through 2027-01-25); anything new or expired fails. Open half: the
   job is not yet a required ruleset context, so a red leg blocks the
   job, not yet the merge, and the allowlist must empty before expiry.
+
+## `CI-TRIGGER-GATES-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`5315b27f2`, `2b4d86760`, `45f66e21b`,
+  `689c73f74`): credentialed `workflow_dispatch` jobs are pinned to
+  `main` or `v*` tags (checker-enforced), signing workflows refuse a
+  tag whose commit is not on `main` before any signing secret is
+  touched, checkouts in secret-holding jobs do not persist
+  credentials, signing secrets left `GITHUB_ENV` for step env,
+  floating tool installs are pinned, website deploy uses
+  `npm ci --ignore-scripts`, and CODEOWNERS covers credentialed
+  paths. Settings-side residue (tag ruleset, release-environment
+  approvers) is `OPERATOR-LIVE-CHECKS-01` below.
+
+## `SIMULATOR-DOORS-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`d565cc1f9`, `1ae207d91`): the loopback EDC
+  simulator terminal and QRIS notification simulation refuse in
+  release builds on both shells; a simulator row can still be
+  created but never registers, so card tender fails closed as
+  unconfigured.
+
+## `CLOUD-WEBHOOK-FINALIZE-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`a87fb4127`, `19275f8dd`, `2e87cd638`):
+  Stripe/Square finalize only on allowlisted paid/completed events
+  with status, amount and currency cross-checked (Square verifier
+  now implements the documented scheme); cloud Midtrans reads the
+  real `status_code` field and settlement requires signed `200`
+  plus fraud accept, so a mutated unsigned status cannot settle.
+
+## `STAFF-ROLE-SUBSET-01` — CLOSED (2026-12-26, High, residuals below)
+
+- **CLOSED 2026-12-26** (`4dd3beeee`, `3c7aaddfb`): assigning or
+  editing a role whose grants exceed the caller's requires
+  `staff:manage_roles` (Manager-to-Admin and PIN-reset arms), and
+  `.kasirpkg` existing-account role changes require manage_roles
+  plus target grants within the importer's (Manager-to-Owner arm).
+  Residuals: `IMPORT-NEW-USER-OWNER-01` and
+  `ASSIGNMENT-SCOPE-SUBSET-01` below; whether Admin may assign
+  Owner via staff doors remains an owner policy ruling.
+
+## `SHORTFALL-PRICE-DISCOUNT-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`673d23ab5` bridge, `f66c4935a` tablet):
+  shortfall-retry checkout gates off-catalog caller prices on
+  `SALES_OVERRIDE_PRICE` and any discount on `SALES_DISCOUNT`, on
+  both doors; a process-only cashier can no longer settle at one
+  minor unit or 100% discount.
+
+## `DRAWER-PULSE-GATE-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`b72944dcb`): receipt printing pulses the
+  cash drawer only with `PAYMENTS_CASH`; fabricated cash payments
+  in a session-only print no longer open it. Mobile inherits via
+  bridge delegation.
+
+## `SYNC-MIGRATION-CAPTURE-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`d9b9bd013`): `server_migrated` is honoured
+  only on 421, only to a same-domain https target, never as an
+  https-to-http downgrade; cross-domain moves are refused (manual
+  repoint) and both paths are audit-logged. Bearer and
+  terminal-secret refresh can no longer be redirected by an error
+  body.
+
+## `REMOTE-SETTINGS-HAZARD-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`b78f1c4f9`, `6979cdf3c`, `67ab65e6a`):
+  RemoteSync ingest refuses peer-named hazard families (`pg_sync.*`,
+  `device.*`, `crl.*`, `machine.*`, `hardware.*`, `media.*`,
+  `printer.*`, `credit.*`, `report_delivery:*`, `report_schedule`,
+  `cloud_export_config`), so a peer cannot clear revocation,
+  redirect report email, or weaken TLS; `pg_sync.require_tls` is
+  tri-state (garbage refuses the cycle) and bridge partial updates
+  preserve it.
+
+## `PROVISION-SECOND-OWNER-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`9d1c2ce3b`): provisioning a new terminal
+  against an install that already has users requires a live Owner
+  session with `staff:manage_roles`; first-run and replay stay
+  session-free. Adding a terminal to a populated shared-DB install
+  is API-only until a settings-side flow passes the token.
+
+## `CRL-FAIL-CLOSED-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`f72ab0a40`, peer-write arm `b78f1c4f9`):
+  CRL build errors return 5xx and sign nothing instead of signing
+  an empty CRL that un-revokes everyone; `crl.*` keys are refused
+  on peer ingest.
+
+## `LICENCE-MIDTRANS-REPLAY-01` — CLOSED (2026-12-26, High, refund residue below)
+
+- **CLOSED 2026-12-26** (`1023a5d53`): persisted replay dedup by
+  order id (restart/TTL-proof); cancel/expire/deny require a
+  non-200 signed `status_code`, so a captured settlement cannot be
+  mutated into a downgrade. Residue:
+  `MIDTRANS-REFUND-MUTATION-01` below.
+
+## `TABLET-UNSCOPED-TWINS-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`92240ba7e`, `bd9dfee4a`, desktop
+  `1244da16d`): the five unscoped tablet history doors and the
+  caller-named `set_setting` doors are deleted on both shells;
+  scoped session-derived twins remain. Raw `get_setting` secret
+  exposure was already closed and pinned via
+  `is_secret_setting_key`.
+
+## `ADMIN-KEY-AND-SESSION-PROBE-01` — CLOSED (2026-12-26, Medium)
+
+- **CLOSED 2026-12-26** (`03708e8fd`, `ac0ac2725`, `fa30c677d`):
+  admin auth failures are rate-limited per IP and production boot
+  refuses a weak `OZ_ADMIN_KEY`; `GET /web/session` resolves
+  identity without sliding TTL and returns no token material;
+  client-IP attribution through Worker egress is pinned
+  (`LICENSE_TRUSTED_HOPS=3` if the downstream appends).
+
+## `PLUGIN-LOAD-FAIL-CLOSED-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`34c1e61f5`, mobile wiring `29686b8ad`,
+  `59d9415e0`): a failed plugin load is operator-visible and
+  `validate_order` refuses checkout instead of silently disabling
+  all plugins; queued discounts and sale tables are scoped per
+  plugin/sale with callback/log caps.
+
+## `LOCAL-FILE-HARDENING-01` — PARTIAL (2026-12-26, tablet mirror pending)
+
+- **PARTIAL 2026-12-26** (`2b7657b3c`, `bfaa9f7f9`): data dir 0700
+  and DB/sidecar/snapshot files 0600 repaired on open, backups
+  hardened before promotion, legacy bundle-id DB verified-copied
+  then secure-deleted on desktop. Open half: the tablet
+  `state.rs` mirror (diff prepared, blocked by unrelated compile
+  breakage at grading). The DB itself remains plaintext at rest;
+  that is a recorded design boundary, not claimed fixed.
+
+## `ANDROID-KEYSTORE-01` — PARTIAL (2026-12-26, High, native proof pending)
+
+- **PARTIAL 2026-12-26** (`98bfe7cc3`, `b925cc673`, `482564ce9`,
+  `cdc0ae6c7`, `29d43ab04`, `e55a35a3c`): AndroidKeyStore-backed
+  non-exportable wrap key with Rust JNI backend, confidential-write
+  refusal under the public-constant legacy derivation when the
+  keyring fails, loud boot logs, opportunistic legacy rewrap.
+  Open half: Kotlin/JNI runtime is unverified (no Android SDK
+  platforms on the dev Mac) — first Android CI/device build is the
+  proof point, and JSON-blob credential families still rely on
+  `kasir rekey`. Trigger: before any Android pilot build ships.
+
+## `WEBSITE-HEADER-CONTACT-01` — CLOSED (2026-12-26, Medium, BFF residue below)
+
+- **CLOSED 2026-12-26** (`8dab4026a`, `e3b84b537`, `8da77ea7c`):
+  HSTS and narrowed CSP `connect-src` on both hosts, `/api/contact`
+  Origin/rate controls, `/dev` strip asserted by the deploy gate,
+  admin logout revokes server-side. Residue: `WEB-BFF-TOKEN-01`.
+
+## `PADDLE-CLOUD-ABSENCE-01` — CLOSED (2026-12-26, pin)
+
+- **CLOSED 2026-12-26** (`6b65a1481`): cloud-server has no Paddle
+  webhook route; Paddle-shaped payloads 404 and cannot move a
+  tenant plan. Adding one must be a conscious change with
+  signature verification and downgrade lifecycle — see
+  `PADDLE-LICENCE-DOWNGRADE-01`.
+
+## `PG-RLS-OWNER-BYPASS-01` — OPEN (2026-12-26, High, live-confirmed)
+
+- **OPEN 2026-12-26** (Wave 0 live check): the deployed licence
+  health endpoint reports `rls_posture: bypassed_by_owner_role`,
+  31 protected tables, 0 forced — the app connects as table owner,
+  so RLS policies do not constrain it and tenant isolation rests
+  on code predicates/GUC discipline. Fix: non-owner app role
+  and/or `FORCE ROW LEVEL SECURITY`, gated by the RLS Cutover
+  Acceptance job. Trigger: before relying on RLS for any
+  multi-tenant PG surface; direct-PG tenant is client-asserted
+  until then.
+
+## `IMPORT-NEW-USER-OWNER-01` — OPEN (2026-12-26, Medium)
+
+- **OPEN 2026-12-26**: `.kasirpkg` import can still create a new
+  inactive PIN-less `role-owner` account under `SETTINGS_EDIT`;
+  safety rests on the activation/PIN path (Manager holds
+  `staff:update`), and the CLI import twin likely shares the hole.
+  Import also lacks last-owner/self-demotion protections.
+  Trigger: audit the activation chain before package import is
+  exposed to non-owner operators.
+
+## `ASSIGNMENT-SCOPE-SUBSET-01` — OPEN (2026-12-26, Medium)
+
+- **OPEN 2026-12-26**: role grants are subset-checked
+  (`STAFF-ROLE-SUBSET-01`) but assignment scope is not — a
+  branch-scoped Manager can create subset-role accounts with
+  global scope; no subset seam exists in
+  `enforce_role_assignment_policy`. Trigger: before branch-scoped
+  managers are a real deployment shape.
+
+## `PADDLE-LICENCE-DOWNGRADE-01` — OPEN (2026-12-26, Medium, go-live gate)
+
+- **OPEN 2026-12-26**: licence-server Paddle refund/revocation
+  events do not downgrade entitlement. Paddle is disabled for the
+  Indonesia beta, so this is inert today. Trigger: must close
+  before Paddle is enabled anywhere.
+
+## `MIDTRANS-REFUND-MUTATION-01` — OPEN (2026-12-26, Medium)
+
+- **OPEN 2026-12-26**: a genuine Midtrans settlement (signed
+  `status_code` 200) mutated to refund/partial_refund is not
+  bound by the signature; closing it needs Midtrans status-API
+  confirmation before grace/downgrade. First-delivery expiry is
+  still processing-time-based (replay now no-ops).
+
+## `AUDIT-ALLOWLIST-EXPIRY-01` — OPEN (2026-12-26, dated trigger 2027-01-25)
+
+- **OPEN 2026-12-26**: the dependency-scanning allowlist
+  (`DEPENDENCY-SCANNING-BLOCKING-01`) carries 26 npm GHSA and 5
+  symbol-called Go findings expiring 2027-01-25; the gate fails
+  on expiry by design. Trigger: burn down or re-justify each
+  entry before 2027-01-25, and promote `dependency-audit` to a
+  required ruleset context once clean.
+
+## `WEB-BFF-TOKEN-01` — OPEN (2026-12-26, High)
+
+- **OPEN 2026-12-26**: the web bearer token is JS-readable via
+  `/__oz/session` and `sessionStorage`, defeating the httpOnly
+  cookie, and the enforcing CSP still allows script
+  `'unsafe-inline'` (hash policy report-only). Licence-side BFF
+  pieces landed (`ac0ac2725`, `fa30c677d`); client migration,
+  CSP enforcement, and the live two-IP attribution proof remain
+  with the website lane. Trigger: before any XSS-class bug can be
+  tolerated — i.e. before public beta traffic.
+
+## `ERASURE-PURGE-01` — OPEN (2026-12-26, High)
+
+- **OPEN 2026-12-26**: erasure claims exceed code — no sync-DB
+  purge, licence tenant delete leaves trial/identity/revenue/log
+  rows, transacted customers cannot be erased, staff purge runs
+  only when the trash list is opened. Trigger: before privacy
+  copy promises erasure to real customers.
+
+## `OPERATOR-LIVE-CHECKS-01` — OPEN (2026-12-26, operator checklist)
+
+- **OPEN 2026-12-26** (Wave 0): items no repo change can close —
+  PocketBase superuser strength/MFA and unknown auth rows;
+  unverified tenants holding password hashes (audit SQL in licence
+  `DEPLOY.md`); Stripe/Square dashboard event subscriptions;
+  GitHub tag ruleset and release-environment approvers (none
+  exist; 0 required approvals); Cloudflare WAF/HSTS zone settings
+  and CSP report delivery; deployed `OZ_ADMIN_KEY` strength,
+  `OZ_PRODUCTION`, `STRIPE_PRO_PRICE_IDS` before next deploy.
+  Trigger: each item gates its named deploy/release step.
 
 ## `LOCATIONS-QUOTA-AXIS-INERT-01` — CLOSED (2026-12-25, transferred 2026-12-25, manager D10-A discharged)
 
@@ -531,6 +779,8 @@ reports. Pins `an_over_long_lease_ttl_is_clamped_and_still_expires` and
 
 ### `LAN-PEER-NOT-AUTHENTICATED-01` — PARTIAL 2026-12-25 (`be49e7ad3` binds uplink identity to discover-bound device_id, fail-closed unbound; identity still self-declared inside trusted-PSK boundary, LAN-STATIC-KEY untouched)
 
+**Re-verified OPEN/PARTIAL 2026-12-26** (full security audit): identity still self-declared inside the trusted-PSK/trusted-shop boundary; trigger is any deployment where shop LAN trust cannot be assumed.
+
 Any line carrying one of the uplink namespaces — `kds_sync` / `table_sync` / `crdt_sync`
 event tags — is dispatched verbatim: `is_uplink_line` (`crates/kasirmu-lan/src/peer.rs:138-142`)
 is the sole gate on the two dispatch points `:353-355` and `:431-433`, and neither looks at the
@@ -591,6 +841,8 @@ transition still wins; mutation `if false && remote > horizon` fails with
 `got 9999-01-01T00:00:00.000Z`).
 
 ### `LAN-STATIC-KEY-DERIVED-FROM-PSK-01` — OPEN (design)
+
+**Re-verified OPEN 2026-12-26** (full security audit): all PSK holders still share one Noise static identity; per-device keypairs remain a provisioning change, trigger as above.
 
 The Noise static key is `Sha256("oz-pos-lan-static|{psk}")` (`crates/kasirmu-lan/src/noise.rs:98-100`,
 `noise_static_secret`),
@@ -4288,6 +4540,8 @@ cargo test -p kasirmu-cli --lib -- commands::rekey
 **Follow-up:** (1) an install that already ran a pre-fix `oz rekey` has its cloud-export credentials and payment-gateway configs sealed under a DELETED key — they fail to decrypt (`CoreError::Internal("failed to decrypt payment gateway config for …")`, and `unseal_cloud_export_credentials` errors) and there is no repair command; the values must be re-entered. (2) `crates/kasirmu-crypto/src/lib_tests.rs:806` still asserted `seen.len() == 8` and should be raised to the ten families the enum now has — **closed 2026-12-22** (the family tests now cover all ten variants, `seen.len() == 10`). (3) The two machine-bound families named in `OUT_OF_SCOPE_NOTE` are still out of scope by design.
 ## TOP-PIN-01 — The topology step-up PIN is checked for non-blankness, so any bearer token can publish a signed revision (`PARTIAL` 2026-12-25 — ADR-75 enforcement half closed; blankness-only step_up_pin check still inert, filed 2026-12-10 round 26)
 
+**Re-verified PARTIAL 2026-12-26** (full security audit): blankness-only step-up check still inert, reachability narrowed by ADR-75; owner ruling 2026-12-22 (enforce against `users.pin_hash`) stands, post-freeze trigger.
+
 **Was:** `POST /api/v1/topology/publish` accepts `step_up_pin` in the body or `X-Step-Up-PIN` in the header, and the entire validation is a blankness test — `crates/kasirmu-api/src/routes/topology.rs:636-652`:
 
 ```rust
@@ -4704,6 +4958,8 @@ cargo test -p kasirmu-mobile --lib -- only_a_missing_row
 **Follow-up:** the sibling `list_sync_conflicts_scoped` used to decode the body without looking at the status, so a `403 plan_required` there surfaced as "conflict list decode failed" rather than a plan refusal — **closed 2026-12-22** in `e60eebcdd` (CONFLICT-LIST-STATUS below). The same status-collapsing shape was not audited in the other cloud-backed commands.
 
 ## TENANT-UNIQUE-01 — The hub's barcode and staff-identity uniqueness rules are cross-tenant (`OPEN 2026-12-10`, filed 2026-12-10 round 28)
+
+**Re-verified OPEN 2026-12-26** (full security audit, Wave 0): cross-tenant unique indexes unchanged; ruled post-freeze migration, freeze recorded to 2026-12-31 — trigger is the January window. Live RLS posture makes the oracle worse: see `PG-RLS-OWNER-BYPASS-01`.
 
 **Was:** the cloud hub keeps every tenant in ONE Postgres table, scoped by `tenant_id` and protected by RLS (`scripts/rls-cutover.sql:82-85` lists `products` and `users`). Four of its unique indexes carry no tenant column, so they are cross-tenant rules wearing a per-tenant name:
 
@@ -6256,7 +6512,7 @@ pre-existing ones, bounded in the round-16 entry above.
 
 `SettingsRepository::set` (`modules/settings/src/repository.rs:105-113` at filing) ran its `INSERT … ON CONFLICT … DO UPDATE` in autocommit, outside any rusqlite transaction, and read no rows-affected count. It was the second and last write door in `modules/` that was not transaction-scoped.
 
-**CLOSED 2026-12-12 in `a0d7b3e84`** — `fix(modules-settings): write the settings upsert inside a rusqlite transaction`, 2 files, +88/-1. `set` now opens `let tx = self.ns.conn().unchecked_transaction()?;`, rebuilds `NamespacedStore` over `Store::new(&tx)` with this module's own manifest grants, executes the UPSERT against `ns.own()`, treats `rows == 0` as a rolled-back `SettingsError::validation` ("the settings write matched no row"), and commits with `tx.commit()?;`. A source pin `set_writes_inside_a_transaction` (`modules/settings/src/repository_tests.rs:174-196`) refuses the two regressions — dropping the transaction, or dropping the commit (which would silently roll the write back on drop). Verified at the repair: `cargo test -p modules-settings` 23 passed / 0 failed + 1 doctest, and again on 2026-12-17 round: same green. **Two things stay open and are deliberately not closed by this repair:** the MSL-5 hazard that this door writes a deny-listed credential in cleartext (`known_hazard_set_writes_a_deny_listed_credential_in_cleartext` still pins it), and zero production callers of `SettingsRepository`/`SettingsService` — the door is still dormant. The historical body below is preserved as filed.
+**CLOSED 2026-12-12 in `a0d7b3e84`** — `fix(modules-settings): write the settings upsert inside a rusqlite transaction`, 2 files, +88/-1. `set` now opens `let tx = self.ns.conn().unchecked_transaction()?;`, rebuilds `NamespacedStore` over `Store::new(&tx)` with this module's own manifest grants, executes the UPSERT against `ns.own()`, treats `rows == 0` as a rolled-back `SettingsError::validation` ("the settings write matched no row"), and commits with `tx.commit()?;`. A source pin `set_writes_inside_a_transaction` (`modules/settings/src/repository_tests.rs:174-196`) refuses the two regressions — dropping the transaction, or dropping the commit (which would silently roll the write back on drop). Verified at the repair: `cargo test -p modules-settings` 23 passed / 0 failed + 1 doctest, and again on 2026-12-17 round: same green. **Two things stay open and are deliberately not closed by this repair:** the MSL-5 hazard that this door writes a deny-listed credential in cleartext (**correction 2026-12-26: credential arm closed** in `2da4bc17f`/`2196da8a2`/`1a7d15e2f` — credential keys refused on get/set, empty/padded keys refused, Debug redacted; permission/ingest/delta arms remain dormant with zero production callers), and zero production callers of `SettingsRepository`/`SettingsService` — the door is still dormant. The historical body below is preserved as filed.
 
 ### Original body (filed 2026-12-10 round 16) — OBSERVATION
 
@@ -12598,7 +12854,14 @@ selling ANY bundle. Options, in the decision queue (#11):
   `product_bundles.bundle_price_minor` and expands in the bridge, after which `add_line_scoped` can
   demand the catalog price with no exception.
 
-## `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` — OPEN, needs an owner decision (design-level)
+## `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` — CLOSED as duplicate (2026-12-26; gate landed `0630cd906`, interim Staff grant until bundle command 9C-B)
+**Correction 2026-12-26:** this entry is stale as filed — the
+catalog-price guard it asked for landed in `0630cd906`
+(`add_line_scoped` demands `SALES_OVERRIDE_PRICE` off-catalog);
+the live residue is the bundle-expansion cost tracked in
+`BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` above (interim Staff
+grant, server-side bundle command 9C-B is the endgame trigger).
+
 
 `add_line_scoped` (`crates/kasirmu-bridge/src/pos/cart.rs:265`) takes `unit_price_minor` from the
 caller and gates on `SALES_PROCESS` only, while `override_line_price_scoped` (`:349`) requires
