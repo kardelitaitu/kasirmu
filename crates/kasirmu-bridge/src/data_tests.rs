@@ -4108,6 +4108,62 @@ async fn create_backup_scoped_and_status_round_trip_behind_data_export() {
     assert!(status.last_backup_size.is_some());
 }
 
+/// L4: the gate is only half the item. A full plaintext copy of the database is
+/// exfiltration-shaped even when it is legitimate, so a successful gated backup
+/// must say WHO took it - and a refused one must not claim a backup was made.
+/// Asserted on the structured event, never the message.
+#[tokio::test]
+async fn a_gated_backup_records_the_actor_from_the_session() {
+    use crate::testing::TestBridge;
+    let (db, _scratch) = temp_store_path("l4-actor");
+    let bridge = TestBridge::new();
+    let export_token = bridge.token_granting(permissions::DATA_EXPORT).await;
+    let settings_token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let capture = Capture::default();
+    {
+        let _guard = capture.install();
+        let ctx = bridge.ctx();
+        // A neighbouring permission is refused BEFORE the body runs, so no
+        // backup event may be emitted for it.
+        let err = create_backup_scoped(&ctx, &settings_token, &db)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::PermissionDenied(_)), "{err:?}");
+        let refused = capture.drain();
+        assert!(
+            refused
+                .iter()
+                .all(|f| f.get(EVENT_KEY) != Some("backup_created")),
+            "a refused backup must not log one as created; saw {:?}",
+            refused.iter().map(Fields::flat).collect::<Vec<_>>()
+        );
+
+        create_backup_scoped(&ctx, &export_token, &db)
+            .await
+            .unwrap();
+    }
+    let events = capture.drain();
+    let ev = events
+        .iter()
+        .find(|f| f.get(EVENT_KEY) == Some("backup_created"))
+        .unwrap_or_else(|| {
+            panic!(
+                "a successful backup must log its actor; saw {:?}",
+                events.iter().map(Fields::flat).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(
+        ev.get("actor"),
+        Some("user-pin-data:export"),
+        "the actor must be the SESSION's user, not a name the caller supplied"
+    );
+    assert_eq!(
+        ev.get("permission"),
+        Some(permissions::DATA_EXPORT),
+        "the event must name the permission the gate actually enforced"
+    );
+}
+
 #[tokio::test]
 async fn create_backup_to_refuses_traversal_and_symlink_but_overwrites_a_leftover() {
     use crate::testing::TestBridge;

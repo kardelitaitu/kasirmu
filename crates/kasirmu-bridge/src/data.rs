@@ -1410,7 +1410,20 @@ pub async fn create_backup_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::DATA_EXPORT)
         .await?;
-    create_backup_direct(ctx, db_path).await
+    let result = create_backup_direct(ctx, db_path).await?;
+    // L4: a full plaintext copy of the database is exfiltration-shaped even when
+    // it is legitimate, so a successful gated call records WHO took it. The actor
+    // is the resolved session's own id - never a caller-supplied name - and the
+    // path is deliberately absent so the event stays safe to paste into a ticket
+    // (`default_backup_path` already derives that name).
+    tracing::info!(
+        event = "backup_created",
+        actor = %session.user_id,
+        permission = permissions::DATA_EXPORT,
+        size_bytes = result.size_bytes,
+        "a gated backup completed"
+    );
+    Ok(result)
 }
 
 /// Backup to an operator-chosen destination (tablet variant).
@@ -1477,6 +1490,15 @@ pub async fn create_backup_to(
         store.backup(target_path)?;
     }
     let size_bytes = std::fs::metadata(target_path).map(|m| m.len()).unwrap_or(0);
+    // L4, tablet twin: the same full-database snapshot, so the same record of
+    // WHO took it. See `create_backup_scoped` for why the path is not logged.
+    tracing::info!(
+        event = "backup_created",
+        actor = %session.user_id,
+        permission = permissions::DATA_EXPORT,
+        size_bytes,
+        "a gated backup completed to an operator-chosen destination"
+    );
     Ok(BackupResult {
         path: target_path.to_string(),
         size_bytes,
