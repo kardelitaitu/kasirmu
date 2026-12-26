@@ -301,7 +301,7 @@ pub(super) fn handler_list_src() -> String {
              registry was renamed or moved out of this crate, and a sweep that cannot read the \
              list must fail rather than pass"
         ),
-        [one] => fs::read_to_string(Path::new(one))
+        [one] => fs::read_to_string(one)
             .unwrap_or_else(|e| panic!("the handler list lives in {one} and cannot be read ({e})")),
         many => panic!(
             "the handler list appears in {n} files ({many:?}): exactly one file may register \
@@ -397,7 +397,7 @@ fn registered_names(src: &str) -> Vec<(String, String)> {
     };
     let chars: Vec<char> = src[at + KEY.len()..].chars().collect();
     let mut depth = 1usize;
-    let mut body = String::new();
+    let mut body = String::default();
     for c in chars {
         match c {
             '[' => depth += 1,
@@ -821,6 +821,58 @@ fn bridge_bodies<'a>(
 /// `crate::`/`super::`/`self::` qualified calls. Method calls are not
 /// followed — a gate spelled `ctx.require_…` already names a permission
 /// marker in the body itself.
+/// Scan one path at `start`: ident (`::` ident)*. Returns its segments and
+/// the index just past the last segment.
+fn scan_path_segments(chars: &[char], start: usize, end: usize) -> (Vec<String>, usize) {
+    let mut segments = vec![chars[start..end].iter().collect::<String>()];
+    let mut j = end;
+    while j + 2 < chars.len()
+        && chars[j] == ':'
+        && chars[j + 1] == ':'
+        && (chars[j + 2].is_ascii_alphabetic() || chars[j + 2] == '_')
+    {
+        let seg_start = j + 2;
+        let mut k = seg_start;
+        while k < chars.len() && (chars[k].is_ascii_alphanumeric() || chars[k] == '_') {
+            k += 1;
+        }
+        segments.push(chars[seg_start..k].iter().collect());
+        j = k;
+    }
+    (segments, j)
+}
+
+/// Resolve one scanned call path to the (module, function) it names, when
+/// it is a plain, `crate::`, `super::`, or `self::` helper call.
+fn resolve_helper_call(
+    segments: &[String],
+    defining_module: &[String],
+) -> Option<(Vec<String>, String)> {
+    match segments {
+        [only] => defining_module
+            .first()
+            .map(|top| (vec![top.clone()], only.clone())),
+        [head, rest @ ..] if head == "crate" && rest.len() >= 2 => {
+            let (function, module) = rest.split_last()?;
+            Some((module.to_vec(), function.clone()))
+        }
+        [head, rest @ ..] if head == "super" && !rest.is_empty() => {
+            let (function, tail) = rest.split_last()?;
+            let mut module: Vec<String> =
+                defining_module[..defining_module.len().saturating_sub(1)].to_vec();
+            module.extend(tail.iter().cloned());
+            Some((module, function.clone()))
+        }
+        [head, rest @ ..] if head == "self" && !rest.is_empty() => {
+            let (function, tail) = rest.split_last()?;
+            let mut module = defining_module.to_vec();
+            module.extend(tail.iter().cloned());
+            Some((module, function.clone()))
+        }
+        _ => None,
+    }
+}
+
 fn bridge_helper_calls(text: &str, defining_module: &[String]) -> Vec<(Vec<String>, String)> {
     let code = strip_line_comments(text);
     let chars: Vec<char> = code.chars().collect();
@@ -835,22 +887,7 @@ fn bridge_helper_calls(text: &str, defining_module: &[String]) -> Vec<(Vec<Strin
         while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
             i += 1;
         }
-        // A path: ident (:: ident)* — collect every segment.
-        let mut segments = vec![chars[start..i].iter().collect::<String>()];
-        let mut j = i;
-        while j + 2 < chars.len()
-            && chars[j] == ':'
-            && chars[j + 1] == ':'
-            && (chars[j + 2].is_ascii_alphabetic() || chars[j + 2] == '_')
-        {
-            let seg_start = j + 2;
-            let mut k = seg_start;
-            while k < chars.len() && (chars[k].is_ascii_alphanumeric() || chars[k] == '_') {
-                k += 1;
-            }
-            segments.push(chars[seg_start..k].iter().collect());
-            j = k;
-        }
+        let (segments, j) = scan_path_segments(&chars, start, i);
         let mut k = j;
         while k < chars.len() && chars[k].is_whitespace() {
             k += 1;
@@ -859,38 +896,16 @@ fn bridge_helper_calls(text: &str, defining_module: &[String]) -> Vec<(Vec<Strin
         // Not a method call (`.helper(`), not a macro (`helper!(`), and not
         // the tail of a longer path this scan already consumed.
         let preceded_by_dot = start > 0 && chars[start - 1] == '.';
-        if is_call && !preceded_by_dot {
-            match segments.as_slice() {
-                [only] => {
-                    if let Some(top) = defining_module.first() {
-                        out.push((vec![top.clone()], only.clone()));
-                    }
-                }
-                [head, rest @ ..] if head == "crate" && rest.len() >= 2 => {
-                    let (function, module) = rest.split_last().unwrap();
-                    out.push((module.to_vec(), function.clone()));
-                }
-                [head, rest @ ..] if head == "super" && !rest.is_empty() => {
-                    let (function, tail) = rest.split_last().unwrap();
-                    let mut module: Vec<String> =
-                        defining_module[..defining_module.len().saturating_sub(1)].to_vec();
-                    module.extend(tail.iter().cloned());
-                    out.push((module, function.clone()));
-                }
-                [head, rest @ ..] if head == "self" && !rest.is_empty() => {
-                    let (function, tail) = rest.split_last().unwrap();
-                    let mut module = defining_module.to_vec();
-                    module.extend(tail.iter().cloned());
-                    out.push((module, function.clone()));
-                }
-                _ => {}
-            }
+        if is_call
+            && !preceded_by_dot
+            && let Some(call) = resolve_helper_call(&segments, defining_module)
+        {
+            out.push(call);
         }
         i = j.max(i);
     }
     out
 }
-
 /// Does this bridge fn check a permission — in its own body, or in a
 /// same-module helper it calls, transitively (bounded, cycle-safe)? An
 /// fn the index cannot find names no permission: unknown delegation is
@@ -2062,7 +2077,7 @@ fn first_arg(lines: &[&str], line_at: usize, col: usize) -> (char, String) {
         if trimmed.is_empty() {
             continue;
         }
-        let mut token = String::new();
+        let mut token = String::default();
         for ch in trimmed.chars() {
             if ch.is_whitespace() || ch == ',' || ch == ';' {
                 break;
@@ -2075,7 +2090,7 @@ fn first_arg(lines: &[&str], line_at: usize, col: usize) -> (char, String) {
         }
         return (trimmed.chars().next().unwrap_or('x'), token);
     }
-    ('x', String::new())
+    ('x', String::default())
 }
 
 /// Is this file test scaffolding rather than production source? Mirrors
@@ -2369,7 +2384,7 @@ fn drift_pin_no_computed_command_names_in_ui() {
     let prod_literal = prod_total - prod_computed;
     let test_literal = test_total - test_computed;
     test_callees.sort();
-    let mut breakdown = String::new();
+    let mut breakdown = String::default();
     let mut i = 0usize;
     while i < test_callees.len() {
         let mut n = 1usize;

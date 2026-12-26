@@ -76,7 +76,7 @@ pub async fn delete_staff_scoped(
         ),
         ctx.debug_upgrade,
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Keep no token: the point of the eviction is that NOBODY stays logged in
     // as the deleted member.
@@ -127,7 +127,7 @@ pub async fn restore_staff_scoped(
     let assignment = store.assignment_for_user(&user.id)?;
     let mut dto = to_staff_dto(&user, &roles, profile.as_ref(), assignment.as_ref());
     dto.staff_code = store.get_staff_code(&user.id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dto)
 }
 
@@ -173,7 +173,7 @@ pub async fn list_staff_trash_scoped(
         dto.deleted_at = Some(entry.deleted_at.clone());
         dtos.push(dto);
     }
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dtos)
 }
 
@@ -214,7 +214,7 @@ pub async fn restore_role_scoped(
     }
     let role = store.restore_role(id)?;
     let dto = role_dto(&store, role)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dto)
 }
 
@@ -249,6 +249,6 @@ pub async fn list_role_trash_scoped(
             Ok(dto)
         })
         .collect::<Result<Vec<_>, BridgeError>>()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dtos)
 }

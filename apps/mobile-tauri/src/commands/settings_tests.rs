@@ -1164,7 +1164,7 @@ fn swept_literals(source: &str) -> Vec<String> {
         }
         if c == '"' {
             i += 1;
-            let mut lit = String::new();
+            let mut lit = String::default();
             while i < chars.len() && chars[i] != '"' {
                 if chars[i] == '\\' && i + 1 < chars.len() {
                     lit.push(chars[i + 1]);
@@ -1435,7 +1435,7 @@ fn read_door_body(src: &str, signature: &str) -> String {
     let rest = &src[start..];
     let open = rest.find('{').expect("a function body opens with a brace");
     let mut depth = 0usize;
-    let mut body = String::new();
+    let mut body = String::default();
     for ch in rest[open..].chars() {
         body.push(ch);
         match ch {

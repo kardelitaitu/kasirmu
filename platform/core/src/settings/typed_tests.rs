@@ -589,7 +589,7 @@ fn pc2_typed_secret_getters_empty_and_whitespace_asymmetry() {
         let expected = if key == keys::SYNC_TERMINAL_SECRET {
             None
         } else {
-            Some(String::new())
+            Some(String::default())
         };
         assert_eq!(get(&conn).unwrap(), expected, "{key}: empty stored value");
         seed(&conn, key, "   ");

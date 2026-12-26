@@ -279,7 +279,7 @@ pub async fn update_kds_line_item_status_scoped(
             .await
         {
             Ok(Some(parent)) => parent.sale_id,
-            _ => String::new(),
+            _ => String::default(),
         };
     let event = kasirmu_lan::KdsSyncEvent::LineItemBumped(kasirmu_lan::KdsLineItemBumped {
         kds_order_id: item.kds_order_id.clone(),

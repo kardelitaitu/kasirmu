@@ -409,7 +409,7 @@ pub async fn get_sync_settings_scoped(
     let server_url = Settings::get_sync_server_url(&db)?.filter(|s| !s.is_empty());
     let api_key = Settings::get_sync_api_key(&db)?.filter(|k| !k.is_empty());
     let enabled = Settings::is_sync_enabled(&db)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let resolved = kasirmu_core::attestation::resolved_origin();
     Ok(SyncSettingsDto {
         server_url,
@@ -427,7 +427,7 @@ pub async fn update_sync_settings(
 ) -> Result<(), BridgeError> {
     let db = ctx.lock_global().await;
     update_sync_settings_data(&db, &args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -449,7 +449,7 @@ pub async fn update_sync_settings_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     update_sync_settings_data(&db, &args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -488,7 +488,7 @@ pub async fn update_pg_sync_settings_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     update_pg_sync_settings_data(&db, &args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 

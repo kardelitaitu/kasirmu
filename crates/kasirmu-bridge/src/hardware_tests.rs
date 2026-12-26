@@ -1242,7 +1242,7 @@ fn edc_args(currency: Option<&str>, total_amount: Option<i64>) -> PrintEdcSettle
             transaction_count: 7,
             total_amount,
             currency: currency.map(str::to_owned),
-            message: String::new(),
+            message: String::default(),
         },
         date: "2026-12-26".into(),
     }
@@ -1472,7 +1472,7 @@ async fn run_print_receipt_inner_routes_by_document_kind_and_target() {
     let config = || receipt::ReceiptConfig::default();
     let store_info = || receipt::StoreInfo {
         name: "Kopi Senja".into(),
-        address: String::new(),
+        address: String::default(),
         tax_id: None,
         tax_id_label: None,
     };

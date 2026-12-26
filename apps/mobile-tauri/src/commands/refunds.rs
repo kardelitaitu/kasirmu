@@ -179,7 +179,7 @@ pub async fn lookup_sale_by_receipt_barcode_scoped(
         kasirmu_core::permissions::SALES_PROCESS,
     )?;
     let sale = store.lookup_sale_by_receipt_barcode(&barcode)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(sale)
 }
 
@@ -200,7 +200,7 @@ pub async fn list_refunds_scoped(
         kasirmu_core::permissions::SALES_PROCESS,
     )?;
     let refunds = store.list_refunds_for_sale(&sale_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(refunds)
 }
 

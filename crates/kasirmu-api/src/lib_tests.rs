@@ -46,7 +46,7 @@ fn test_app_seeded() -> Router {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -686,7 +686,7 @@ fn test_app_with_roles() -> Router {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -1032,7 +1032,7 @@ async fn memo_sync_refuses_a_terminal_token_when_device_credentials_are_disabled
         pg: None,
         // An admin key IS configured, so `require_admin_write` would demand it.
         admin_key: Some("operator-secret".to_string()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         // The embedder has opted OUT of device credentials.
         allow_terminal_credentials: false,
         multi_tenant: false,
@@ -1843,7 +1843,7 @@ fn resolve_image_dir_defaults_follow_production() {
         std::path::PathBuf::from("/data/images")
     );
     assert_eq!(
-        resolve_image_dir(Some(String::new()), false),
+        resolve_image_dir(Some(String::default()), false),
         std::path::PathBuf::from("./data/images")
     );
 }
@@ -1879,7 +1879,7 @@ fn build_serve_state_opens_migrates_and_creates_image_dir() {
     assert_eq!(state.api_secret, "signing-secret");
     assert_eq!(state.cors_origins, vec!["https://kasir.mu".to_string()]);
     assert!(state.pg.is_none());
-    drop(state);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1938,7 +1938,7 @@ fn build_serve_state_blank_admin_key_is_no_admin_key() {
     .expect("dev state must build");
     assert_eq!(state.admin_key, None);
     assert_eq!(state.api_secret, "");
-    drop(state);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1995,10 +1995,10 @@ async fn bind_and_serve_answers_health_over_a_real_socket() {
     // is the standard ephemeral-port test tradeoff.
     let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let server = tokio::spawn(bind_and_serve(port, AppState::test(fresh_conn())));
-    let mut last_err = String::new();
-    let mut response = String::new();
+    let mut last_err = String::default();
+    let mut response = String::default();
     for _ in 0..50 {
         match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
             Ok(mut stream) => {
@@ -2041,7 +2041,7 @@ async fn bind_and_serve_refuses_an_occupied_port() {
         err.to_string().contains("failed to bind API port"),
         "unexpected error: {err}"
     );
-    drop(holder);
+    drop(holder); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 // ── Postgres-backed router (cloud mount shape) ─────────────────
@@ -2620,7 +2620,7 @@ async fn pg_router_master_data_roundtrip() {
         .unwrap();
     assert_eq!(body_json(resp).await["plan"], "free");
 
-    drop(state);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -2965,7 +2965,7 @@ async fn pg_router_sales_tokens_images_settings_roundtrip() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(body_json(resp).await["store_name"].is_null());
 
-    drop(state);
-    drop(query_pool);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(query_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }

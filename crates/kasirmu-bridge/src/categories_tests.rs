@@ -38,7 +38,7 @@ fn category_dto_serialize() {
         id: "cat2".into(),
         name: "Bakery".into(),
         colour: "#f59e0b".into(),
-        icon: String::new(),
+        icon: String::default(),
     };
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["name"], "Bakery");

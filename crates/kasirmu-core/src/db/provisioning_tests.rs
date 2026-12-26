@@ -40,7 +40,7 @@ fn a_record(terminal_id: &str) -> ProvisioningRecord {
         device_id: None,
         mode: ProvisioningMode::Local,
         home_region: "global".to_owned(),
-        provisioned_at: String::new(),
+        provisioned_at: String::default(),
     }
 }
 
@@ -1192,7 +1192,7 @@ fn empty_required_fields_are_refused_by_name_and_write_nothing() {
     type FieldSpoiler = fn(&mut ProvisionDeviceArgs);
     let cases: [(&str, FieldSpoiler); 5] = [
         ("location_name", |a| a.location_name = "  ".into()),
-        ("owner_username", |a| a.owner_username = String::new()),
+        ("owner_username", |a| a.owner_username = String::default()),
         ("owner_display_name", |a| a.owner_display_name = " ".into()),
         ("owner_pin", |a| a.owner_pin = "123".into()),
         ("terminal_id", |a| a.terminal_id = "  ".into()),

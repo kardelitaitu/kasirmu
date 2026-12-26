@@ -108,7 +108,7 @@ pub async fn list_global(ctx: &BridgeCtx<'_>) -> Result<Vec<CustomerDto>, Bridge
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     let customers = store.list_customers()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(customers.into_iter().map(CustomerDto::from).collect())
 }
 
@@ -124,7 +124,7 @@ pub async fn get_global(ctx: &BridgeCtx<'_>, id: &str) -> Result<Option<Customer
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     let customer = store.get_customer(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(customer.map(CustomerDto::from))
 }
 
@@ -160,7 +160,7 @@ pub async fn create_global(
         args.phone.as_deref(),
         args.notes.as_deref(),
     )?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(CustomerDto::from(customer))
 }
 
@@ -196,7 +196,7 @@ pub async fn update_global(
         args.phone.as_deref(),
         args.notes.as_deref(),
     )?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(CustomerDto::from(customer))
 }
 
@@ -231,7 +231,7 @@ pub async fn delete_global(
 
     let outcome = store.delete_customer(&args.id)?;
     record_customer_deletion_audit(&store, &args.user_id, &args.id, outcome);
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 /// Record a customer delete/erasure on the audit trail.
@@ -304,7 +304,7 @@ pub async fn list_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let customers = store.list_customers()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(customers.into_iter().map(CustomerDto::from).collect())
 }
 
@@ -335,7 +335,7 @@ pub async fn get_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let customer = store.get_customer(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(customer.map(CustomerDto::from))
 }
 

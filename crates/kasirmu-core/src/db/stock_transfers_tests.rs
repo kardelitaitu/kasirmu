@@ -96,8 +96,8 @@ fn add_transfer_line_refuses_a_non_positive_quantity() {
 
 fn make_line(sku: &str, product_name: &str, qty: i64) -> StockTransferLine {
     StockTransferLine {
-        id: String::new(),
-        transfer_id: String::new(),
+        id: String::default(),
+        transfer_id: String::default(),
         sku: sku.to_owned(),
         product_name: product_name.to_owned(),
         qty,

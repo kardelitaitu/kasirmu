@@ -1204,8 +1204,8 @@ fn per_location_rows_emit_at_cap_and_omit_zero_counts() {
             .create_location_profile(&kasirmu_core::LocationProfile {
                 id: sid.clone(),
                 name: "Pro Store".into(),
-                address: String::new(),
-                tax_id: String::new(),
+                address: String::default(),
+                tax_id: String::default(),
                 currency: "IDR".into(),
                 timezone: "UTC".into(),
                 is_primary: true,

@@ -1310,8 +1310,8 @@ impl Store<'_> {
             last_hash = Some(stored_hash);
             total_checked += 1;
         }
-        drop(rows);
-        drop(stmt);
+        drop(rows); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+        drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
         // Head checkpoint: catches tail truncation and whole-chain
         // recompute, which leave an internally consistent chain.

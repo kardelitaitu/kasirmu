@@ -104,8 +104,8 @@ impl TaxRate {
             rate_bps,
             is_default: false,
             is_inclusive: false,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
         }
     }
 

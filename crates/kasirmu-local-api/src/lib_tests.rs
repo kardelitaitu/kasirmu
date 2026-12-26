@@ -603,7 +603,7 @@ async fn api_writes_land_in_the_audit_log_of_the_served_store() {
     // The sink spawns the INSERT — poll until BOTH outcomes are present
     // (the two rows race each other across spawned tasks).
     let ui_conn = manager.open_store("default").unwrap();
-    let mut joined = String::new();
+    let mut joined = String::default();
     let mut count = 0usize;
     for _ in 0..50 {
         // (user_id, details) — the label lives in user_id; `details`
@@ -813,7 +813,7 @@ async fn a_full_channel_delays_events_and_still_loses_nothing() {
             while !*open {
                 open = cvar.wait(open).unwrap();
             }
-            drop(open);
+            drop(open); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
             let conn = Connection::open(&self.dir).map_err(|e| e.to_string())?;
             conn.execute(
                 "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
@@ -1011,7 +1011,7 @@ async fn audit_writes_do_not_hold_the_handlers_connection() {
     );
 
     sink.flush().await;
-    drop(sink);
+    drop(sink); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     await_audit_writers().await;
     let read = handlers.lock().await;
     let count: i64 = read

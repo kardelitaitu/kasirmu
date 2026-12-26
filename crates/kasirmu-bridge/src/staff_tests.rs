@@ -216,7 +216,7 @@ fn role_dto_serialize() {
     let dto = RoleDto {
         id: "r2".into(),
         name: "Viewer".into(),
-        description: String::new(),
+        description: String::default(),
         permissions: vec![],
         deleted_at: None,
         is_builtin: false,
@@ -1632,7 +1632,7 @@ fn bootstrap_owner_result_serialize() {
             role_id: "role-owner".into(),
             permissions: vec!["*".into()],
         },
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["session"]["user_id"], "u1");
@@ -1650,7 +1650,7 @@ fn bootstrap_owner_result_debug() {
             role_id: "role-owner".into(),
             permissions: vec![],
         },
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     };
     let d = format!("{result:?}");
     assert!(d.contains("Alice"));
@@ -2035,7 +2035,7 @@ async fn scoped_update_staff_reactivation_after_restore_is_refused_at_the_cap() 
         .create_user("dana", "hash", "Dana", "role-lite")
         .unwrap();
     assert_eq!(Store::new(&db).count_staff_users().unwrap(), 1);
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let err = update_staff_scoped(
         "owner-token".into(),
@@ -2727,7 +2727,7 @@ fn staff_door_assignment_spec_accepts_org_default_and_location_pair() {
         scope_mode: "global".into(),
         branches_all: true,
         workspaces_all: true,
-        scope_type: Some(String::new()),
+        scope_type: Some(String::default()),
         scope_id: Some("   ".into()),
         ..Default::default()
     })
@@ -2832,7 +2832,7 @@ fn staff_door_assignment_and_member_dto_render_scoped_and_unknown_role() {
         .get_user("user-cashier")
         .unwrap()
         .expect("seeded cashier");
-    user.created_at = String::new();
+    user.created_at = String::default();
     // No matching role row and no profile: blanks, never invented values.
     let member = to_staff_dto(&user, &[], None, Some(&assignment));
     assert_eq!(member.role_name, "");

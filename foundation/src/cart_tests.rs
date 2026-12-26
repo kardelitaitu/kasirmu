@@ -1003,7 +1003,7 @@ fn set_modifiers_stores_verbatim_and_clears_on_blank_or_none() {
     line.set_modifiers(Some("[]".to_owned()));
     line.set_modifiers(None);
     assert_eq!(line.modifiers_json, None);
-    line.set_modifiers(Some(String::new()));
+    line.set_modifiers(Some(String::default()));
     assert_eq!(line.modifiers_json, None);
 }
 
@@ -1031,6 +1031,6 @@ fn set_note_stores_verbatim_and_clears_on_blank_or_none() {
     line.set_note(Some("no sugar".to_owned()));
     line.set_note(None);
     assert_eq!(line.note, None);
-    line.set_note(Some(String::new()));
+    line.set_note(Some(String::default()));
     assert_eq!(line.note, None);
 }

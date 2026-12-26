@@ -333,7 +333,7 @@ fn selection_reports_only_usable_master_values() {
         "unset must report the legacy selection"
     );
     assert!(
-        !selection_from_raw(Some(String::new())),
+        !selection_from_raw(Some(String::default())),
         "empty must not count as set"
     );
     assert!(

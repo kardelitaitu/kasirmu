@@ -427,7 +427,7 @@ impl Store<'_> {
                 .map_err(|e| {
                     CoreError::Internal(format!("online backup to '{dest_str}' failed: {e}"))
                 })?;
-            drop(backup);
+            drop(backup); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
             // Verify the SNAPSHOT, not the live database: a copy that came out
             // truncated must never be promoted over a good generation.
@@ -444,7 +444,7 @@ impl Store<'_> {
             }
             // Close the temporary connection before the rename — Windows keeps
             // an open handle on the file until the connection drops.
-            drop(dst);
+            drop(dst); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
             Ok(())
         })();
 

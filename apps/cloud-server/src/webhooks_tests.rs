@@ -607,7 +607,7 @@ async fn post_stripe_subscription(
     let status = resp.status();
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let json: serde_json::Value =
-        serde_json::from_slice(&body_bytes).unwrap_or(serde_json::json!({}));
+        serde_json::from_slice(&body_bytes).unwrap_or_else(|_| serde_json::json!({}));
     (status, json)
 }
 
@@ -1127,7 +1127,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
             .await
             .unwrap();
     }
-    let (found, found_tenant, _, _) = lookup_sale_by_gateway_reference(&state, &gateway_ref)
+    let (found, found_tenant, ..) = lookup_sale_by_gateway_reference(&state, &gateway_ref)
         .await
         .expect("sale must resolve via gateway reference");
     assert_eq!(found, sale_id);
@@ -1559,10 +1559,10 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
 
     // ── Cleanup: drop every handle, then the throwaway database, and
     //    restore the shared cluster's role state ──
-    drop(state);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(app_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    drop(schema_pool);
+    drop(schema_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))

@@ -213,7 +213,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         let base_dir = state
             .db_path
             .parent()
-            .unwrap_or(std::path::Path::new("."))
+            .unwrap_or_else(|| std::path::Path::new("."))
             .to_path_buf();
         // Same resolution the settings screen uses, so the profile
         // this reads is the one the operator edits.

@@ -237,7 +237,7 @@ pub struct ProfileViewDto {
 impl From<ProfileView> for ProfileViewDto {
     fn from(view: ProfileView) -> Self {
         Self {
-            user_id: String::new(),
+            user_id: String::default(),
             username: view.username,
             display_name: view.display_name,
             date_of_birth: view.date_of_birth,

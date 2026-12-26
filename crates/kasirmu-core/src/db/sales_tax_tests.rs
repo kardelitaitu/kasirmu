@@ -57,7 +57,7 @@ fn make_test_sale_with_line(
         customer_id: None,
         lines: vec![SaleLine {
             id: line_id.to_string(),
-            sale_id: String::new(), // will be set by create_sale
+            sale_id: String::default(), // will be set by create_sale
             sku: sku.to_string(),
             qty: 1,
             unit_price: money(line_total_minor, currency),

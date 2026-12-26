@@ -37,7 +37,7 @@ async fn sync_run_scoped_pushes_critical_before_an_earlier_low_item() {
     let server_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let Ok((mut socket, _)) = listener.accept().await else {
-            return String::new();
+            return String::default();
         };
         let mut buffer = vec![0_u8; 64 * 1024];
         let read = socket.read(&mut buffer).await.unwrap_or(0);
@@ -259,7 +259,7 @@ fn sync_probe_falls_back_to_cloud_url_when_unconfigured() {
     let resolved = resolve_sync_probe_url(None, None, true);
     assert_eq!(resolved.as_deref(), Some("https://license.kasir.mu"));
     assert_eq!(
-        resolve_sync_probe_url(None, Some(String::new()), true).as_deref(),
+        resolve_sync_probe_url(None, Some(String::default()), true).as_deref(),
         Some("https://license.kasir.mu")
     );
     // Explicit allow_local_fallback = false still returns None (production).
@@ -282,7 +282,7 @@ fn sync_probe_does_not_fall_back_to_cloud_url_in_release() {
         "release must not probe a URL the operator did not configure"
     );
     assert_eq!(
-        resolve_sync_probe_url(None, Some(String::new()), true),
+        resolve_sync_probe_url(None, Some(String::default()), true),
         None,
         "an empty saved URL is unconfigured, not a fallback trigger"
     );
@@ -1974,7 +1974,7 @@ fn slice11_sync_probe_and_target_validation_edges() {
         Some("https://saved.example.com")
     );
     assert_eq!(
-        resolve_sync_probe_url(Some(String::new()), Some("  ".into()), false),
+        resolve_sync_probe_url(Some(String::default()), Some("  ".into()), false),
         None
     );
 
@@ -2826,11 +2826,11 @@ fn s17_empty_settings_read_as_unconfigured_and_pg_port_zero_refused() {
         &conn,
         &UpdatePgSyncSettingsArgs {
             enabled: false,
-            host: Some(String::new()),
-            port: Some(String::new()),
-            dbname: Some(String::new()),
-            user: Some(String::new()),
-            password: Some(String::new()),
+            host: Some(String::default()),
+            port: Some(String::default()),
+            dbname: Some(String::default()),
+            user: Some(String::default()),
+            password: Some(String::default()),
             require_tls: Some(false),
         },
     )

@@ -835,7 +835,7 @@ fn stored_cipher_classification_separates_undecryptable_from_empty() {
     // Absent / empty: never protected.
     assert_eq!(StoredCipher::classify(None), StoredCipher::Absent);
     assert_eq!(
-        StoredCipher::classify(Some(String::new())),
+        StoredCipher::classify(Some(String::default())),
         StoredCipher::Absent
     );
     assert_eq!(StoredCipher::Absent.preserve(), None);

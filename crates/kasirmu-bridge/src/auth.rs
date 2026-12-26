@@ -567,7 +567,7 @@ async fn staff_login_with(
         ctx.debug_upgrade,
     );
 
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Mint the short-lived picker ticket bound to this authenticated
     // user. It is only valid for the pre-session workspace picker;

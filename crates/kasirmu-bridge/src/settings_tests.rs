@@ -311,7 +311,7 @@ fn store_settings_dto_debug() {
         tax_id: "T1".into(),
         currency: "IDR".into(),
         branch: "Main".into(),
-        logo: String::new(),
+        logo: String::default(),
         thousands_separator: None,
     };
     let d = format!("{dto:?}");
@@ -968,7 +968,7 @@ fn string_literals(source: &str) -> Vec<String> {
         }
         if c == '"' {
             i += 1;
-            let mut lit = String::new();
+            let mut lit = String::default();
             while i < chars.len() && chars[i] != '"' {
                 if chars[i] == '\\' && i + 1 < chars.len() {
                     lit.push(chars[i + 1]);
@@ -1775,7 +1775,7 @@ fn batch_funnel_runs_inside_the_commands_own_outer_transaction() {
                 .map(|()| written)
                 .map_err(|e| format!("commit failed: {e}")),
             Err(e) => {
-                drop(tx);
+                drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
                 Err(format!("{e:?}"))
             }
         }
@@ -1819,7 +1819,7 @@ fn batch_refusal_inside_the_commands_own_transaction_writes_nothing() {
         );
         // The command propagates the error, so the outer tx is dropped
         // uncommitted — that drop IS the rollback the UI relies on.
-        drop(tx);
+        drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         r
     };
     let err = outcome.expect_err("a manager-owned key must abort the batch");
@@ -1921,7 +1921,7 @@ fn code_lines(source: &str) -> Vec<String> {
     let mut in_block = false;
     for line in source.lines() {
         let chars: Vec<char> = line.chars().collect();
-        let mut code = String::new();
+        let mut code = String::default();
         let mut i = 0usize;
         let mut in_str = false;
         while i < chars.len() {
@@ -2349,7 +2349,7 @@ async fn scoped_settings_writer_denies_a_settings_edit_holder_out_of_scope() {
             show_currency: true,
             decimal_separator: "dot".into(),
             show_tax: true,
-            footer: String::new(),
+            footer: String::default(),
             paper_width: "standard".into(),
             show_table_number: false,
             margin_top: 0,
@@ -3049,7 +3049,7 @@ fn s16_store_dto(name: &str, currency: &str) -> StoreSettingsDto {
         tax_id: "TAX-16".into(),
         currency: currency.into(),
         branch: "S16".into(),
-        logo: String::new(),
+        logo: String::default(),
         thousands_separator: None,
     }
 }
@@ -3062,11 +3062,11 @@ fn s16_hw_dto(device_path: &str) -> HardwareSettingsDto {
         scanner_device_id: "scan-s16".into(),
         scanner_input_mode: "keyboard".into(),
         scale_connection: "none".into(),
-        scale_device_path: String::new(),
+        scale_device_path: String::default(),
         scale_baud_rate: 9600,
         scale_zero_on_boot: false,
         kitchen_printer_connection: "disabled".into(),
-        kitchen_printer_device_path: String::new(),
+        kitchen_printer_device_path: String::default(),
         schema_version: 1,
         sound_volume: 55,
         dark_mode: true,

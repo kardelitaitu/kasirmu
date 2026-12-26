@@ -588,8 +588,8 @@ fn wave2_store_scope_and_empty_catalog_queries() {
         s.create_location_profile(&crate::LocationProfile {
             id: id.to_string(),
             name: name.to_string(),
-            address: String::new(),
-            tax_id: String::new(),
+            address: String::default(),
+            tax_id: String::default(),
             currency: "USD".to_string(),
             timezone: "UTC".to_string(),
             is_primary: false,

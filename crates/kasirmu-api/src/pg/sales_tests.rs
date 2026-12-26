@@ -141,7 +141,7 @@ fn refund_for(sale: &Sale, total: i64) -> Refund {
         sale_id: sale.id.clone(),
         total: idr_money(total),
         reason: "damaged".into(),
-        note: String::new(),
+        note: String::default(),
         processed_by: "staff-1".into(),
         created_at: now.clone(),
         lines: vec![RefundLine {

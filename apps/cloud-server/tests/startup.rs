@@ -17,11 +17,17 @@ use std::process::Command;
 /// Cargo sets `CARGO_BIN_EXE_<name>` at *runtime* for integration tests (not
 /// at compile time, so `env!` cannot see it). The name is the bin target name
 /// exactly as-is, so it keeps the hyphen.
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const CARGO_BIN_EXE_ENV: &str = "CARGO_BIN_EXE_kasirmu-cloud";
+
 fn bin_path() -> String {
-    std::env::var("CARGO_BIN_EXE_kasirmu-cloud").expect(
-        "CARGO_BIN_EXE_kasirmu-cloud must be set; run via `cargo test` so \
-         Cargo injects the binary path",
-    )
+    std::env::var(CARGO_BIN_EXE_ENV).unwrap_or_else(|_| {
+        panic!(
+            "{CARGO_BIN_EXE_ENV} must be set; run via `cargo test` so \
+             Cargo injects the binary path"
+        )
+    })
 }
 
 /// Every startup-affecting variable, cleared before each spawn so the test is

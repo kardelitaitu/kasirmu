@@ -258,7 +258,7 @@ fn a_failed_settings_write_rolls_back_the_new_tier() {
     );
     // The caller propagates the error and the transaction never commits,
     // so the guard drops it and the whole activation unwinds.
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let after = TenantSubscription::load(&conn, "default")
         .expect("load")
@@ -306,7 +306,7 @@ fn a_failed_settings_write_rolls_back_a_renewal_too() {
         Settings::set(&tx, keys::LICENSE_PAYLOAD, payload).is_err(),
         "the settings write must fail against a dropped table"
     );
-    drop(tx); // unwinds, as the caller's `?` would
+    drop(tx); // skipcq: RS-E1011 -- unwinds, as the caller's `?` would
 
     let after = TenantSubscription::load(&conn, "default")
         .expect("load")
@@ -1135,7 +1135,7 @@ async fn slice5_activate_refuses_a_key_sealed_to_another_machine() {
         "KEY-S5".into(),
         "owner@example.com".into(),
         "machine-b".into(),
-        String::new(),
+        String::default(),
         None,
         None,
         None,

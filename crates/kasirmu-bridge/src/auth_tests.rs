@@ -305,7 +305,7 @@ fn staff_login_result_serialize() {
     };
     let result = StaffLoginResult {
         session,
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
         device_id: "dev-serialize".into(),
     };
     let json = serde_json::to_value(&result).unwrap();
@@ -328,7 +328,7 @@ fn staff_login_result_debug() {
     };
     let result = StaffLoginResult {
         session,
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
         device_id: "dev-debug".into(),
     };
     let d = format!("{result:?}");
@@ -348,7 +348,7 @@ fn staff_login_result_empty_display_name() {
     };
     let result = StaffLoginResult {
         session,
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
         device_id: "dev-empty".into(),
     };
     let json = serde_json::to_value(&result).unwrap();
@@ -366,7 +366,7 @@ fn staff_login_result_null_role_id() {
     };
     let result = StaffLoginResult {
         session,
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
         device_id: "dev-nullrole".into(),
     };
     let json = serde_json::to_value(&result).unwrap();
@@ -2867,9 +2867,9 @@ async fn create_session_refuses_empty_ids() {
     for blank in ["store_id", "instance_id", "user_id"] {
         let mut args = slice12b_create_args();
         match blank {
-            "store_id" => args.store_id = String::new(),
-            "instance_id" => args.instance_id = String::new(),
-            _ => args.user_id = String::new(),
+            "store_id" => args.store_id = String::default(),
+            "instance_id" => args.instance_id = String::default(),
+            _ => args.user_id = String::default(),
         }
         let err = create_session(&app.ctx(), &args)
             .await
@@ -2952,7 +2952,7 @@ async fn create_session_empty_org_id_is_no_org_scope() {
     seed_owner(&conn);
     let app = test_app(conn);
     let mut args = slice12b_create_args();
-    args.org_id = Some(String::new());
+    args.org_id = Some(String::default());
     let settled = create_session(&app.ctx(), &args).await;
     if !seeded_row_loads() {
         assert_refused_by_the_seeded_row(&app, settled, "free").await;

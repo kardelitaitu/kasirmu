@@ -45,7 +45,7 @@ fn nr(customer: &str, amount: i64, due: Option<&str>) -> NewReceivable {
         reference: "INV-1".into(),
         amount: money("IDR", amount),
         due_date: due.map(str::to_string),
-        note: String::new(),
+        note: String::default(),
     }
 }
 
@@ -765,7 +765,7 @@ fn a_sale_raises_exactly_one_receivable_however_often_it_is_asked() {
             currency: "IDR".parse().unwrap(),
         },
         due_date: None,
-        note: String::new(),
+        note: String::default(),
     };
     let first = s.create_receivable(&input).unwrap();
     let second = s.create_receivable(&input).unwrap();

@@ -957,7 +957,7 @@ fn breadth_weighting_ranks_spread_over_single_bulk_sale() {
         .unwrap();
     }
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let mut batch = String::new();
+    let mut batch = String::default();
     // BULK: one sale of 10 units.
     batch.push_str(&format!(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at) VALUES

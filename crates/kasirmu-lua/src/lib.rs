@@ -114,7 +114,7 @@ impl Drop for InvocationGuard<'_> {
             state.deadline = None;
             if state.poisoned {
                 state.poisoned = false;
-                drop(state);
+                drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
                 // A failed reinstall leaves the poison hook (or a broken
                 // VM) in place; the next `begin_invocation` retries and
                 // fails closed before any Lua runs.
@@ -409,7 +409,7 @@ impl LuaRuntime {
             state.instructions = 0;
             state.poisoned = false;
             state.deadline = Some(deadline);
-            drop(state);
+            drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
             // INVARIANT: install failure panics (fail closed) rather than
             // running Lua without the budget hook — that is the one outcome
             // this guard exists to prevent, and install failure is a VM-init

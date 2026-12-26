@@ -74,7 +74,7 @@ fn seed_kds_order(s: &Store, sale_id: &str) -> String {
         items_summary: "Burger x1".to_string(),
         item_count: 1,
         kitchen_zone: Some("grill".to_string()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     };

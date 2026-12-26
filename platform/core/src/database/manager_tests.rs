@@ -39,7 +39,7 @@ fn create_store_db(manager: &StoreDatabaseManager, store_id: &str) -> std::path:
         .expect("open_store should create the database");
     // Force the connection out of the cache so a later delete is not testing
     // "the file happened to be closed already".
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     manager.close_store(store_id);
     manager.store_db_path(store_id)
 }
@@ -112,7 +112,7 @@ fn a_deleted_store_can_be_recreated_cleanly() {
     assert!(!path.exists());
 
     let again = manager.open_store("store-recreate").unwrap();
-    drop(again);
+    drop(again); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert!(
         path.exists(),
         "reopening after a delete must create a fresh file"
@@ -164,7 +164,7 @@ fn an_open_connection_does_not_block_the_delete() {
     let (manager, _dir) = setup();
     let conn = manager.open_store("store-open").unwrap();
     let path = manager.store_db_path("store-open");
-    drop(conn); // release OUR handle; the manager still holds its cached one
+    drop(conn); // skipcq: RS-E1011 -- release OUR handle; the manager still holds its cached one
     assert!(path.exists());
     assert!(
         manager.open_store_ids().contains(&"store-open".to_string()),
@@ -320,7 +320,7 @@ fn migrations_recover_from_partial_failure() {
     let conn = Connection::open(&path).unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
     // Don't run migrations — simulate a crash during creation.
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     assert!(path.exists());
 
@@ -555,8 +555,8 @@ fn pc4_close_unknown_store_and_open_store_ids() {
     manager.close_all();
     assert!(manager.open_store_ids().is_empty());
 
-    drop(manager.open_store("store-one").unwrap());
-    drop(manager.open_store("store-two").unwrap());
+    drop(manager.open_store("store-one").unwrap()); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(manager.open_store("store-two").unwrap()); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let mut ids = manager.open_store_ids();
     ids.sort();
     assert_eq!(ids, ["store-one", "store-two"]);

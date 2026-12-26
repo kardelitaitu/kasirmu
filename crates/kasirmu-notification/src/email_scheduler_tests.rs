@@ -113,7 +113,7 @@ async fn render_is_reachable_without_holding_the_db_lock() {
         )
         .expect("analytics bundle loads from a fresh database");
         drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-        drop(conn);
+        drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         bundle
     };
 
@@ -123,7 +123,7 @@ async fn render_is_reachable_without_holding_the_db_lock() {
         free.is_ok(),
         "the DB lock must be released after loading, before rendering"
     );
-    drop(free);
+    drop(free); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Rendering must work with no lock held at all.
     let report =
@@ -526,7 +526,7 @@ fn serve_smtp_conn(
         return;
     }
     let mut current = CapturedMail::default();
-    let mut line = String::new();
+    let mut line = String::default();
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -556,9 +556,9 @@ fn serve_smtp_conn(
             if !reply(&mut writer, "354 End data with <CR><LF>.<CR><LF>\r\n") {
                 return;
             }
-            let mut data = String::new();
+            let mut data = String::default();
             loop {
-                let mut data_line = String::new();
+                let mut data_line = String::default();
                 match reader.read_line(&mut data_line) {
                     Ok(0) | Err(_) => return,
                     Ok(_) => {}

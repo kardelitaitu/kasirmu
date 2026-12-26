@@ -396,7 +396,7 @@ impl<'a> BridgeCtx<'a> {
             return Ok(());
         }
         cache.remove(&key);
-        drop(cache);
+        drop(cache); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
         // Trashed or deactivated: end the session exactly as the TTL path does,
         // so this resolve and every later one fails with the SAME error an

@@ -1223,7 +1223,7 @@ fn read_row(conn: &Connection, sql: &str) -> Vec<String> {
 
 /// Every column of the four import targets, in one comparable tuple per row.
 fn snapshot(conn: &Connection) -> String {
-    let mut out = String::new();
+    let mut out = String::default();
     for (label, sql) in [
         (
             "categories",
@@ -1328,7 +1328,7 @@ fn kasirpkg_fresh_import_writes_every_arm() {
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         )
         .unwrap(),
-        (String::new(), 0),
+        (String::default(), 0),
         "a fresh import must blank the exported verifier and land the user inactive"
     );
     // Cleanup is `_dir`'s Drop, not a trailing remove_file.

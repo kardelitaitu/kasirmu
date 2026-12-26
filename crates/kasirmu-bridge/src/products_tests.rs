@@ -996,7 +996,7 @@ async fn slice6_update_product_scoped_refuses_blank_and_negative() {
 
     let mut cases: Vec<(&str, UpdateProductScopedArgs)> = Vec::new();
     let mut a = update_args("SKU-S6-UPD", None);
-    a.name = String::new();
+    a.name = String::default();
     cases.push(("blank name", a));
     let mut a = update_args("SKU-S6-UPD", None);
     a.price_minor = -100;

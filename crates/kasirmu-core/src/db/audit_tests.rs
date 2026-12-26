@@ -1504,7 +1504,7 @@ fn log_audit_inside_open_tx_does_not_error() {
     );
     // The row is visible INSIDE the transaction, from the same connection.
     assert_eq!(audit_count(&tx), 1, "the row joins the open transaction");
-    drop(tx); // rollback
+    drop(tx); // skipcq: RS-E1011 -- rollback
     assert_eq!(
         audit_count(&conn),
         0,
@@ -1968,7 +1968,7 @@ fn log_audit_in_tx_rolls_back_sync_item_atomically() {
         let tx = conn.unchecked_transaction().unwrap();
         Store::log_audit_in_tx(&tx, &entry).unwrap();
         // Rollback transaction
-        drop(tx);
+        drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     }
 
     let pending = s.list_pending_offline().unwrap();

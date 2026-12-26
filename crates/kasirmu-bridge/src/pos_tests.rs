@@ -169,7 +169,7 @@ async fn assert_signature_denial(
         seeded_row_loads(),
         "the row this fixture settles against must be the row the fork predicate is about"
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = match settled {
         Err(err) => err,
         Ok(_) => panic!(
@@ -1079,7 +1079,7 @@ fn every_held_cart_command_carries_the_workspace_gate() {
     let body_of = |name: &str| -> String {
         let start = match src.find(&format!("pub async fn {name}")) {
             Some(i) => i,
-            None => return String::new(),
+            None => return String::default(),
         };
         // The next `pub async fn` (or the helper, or EOF) ends this one. Sliced on the
         // declaration rather than on braces so a nested block cannot truncate it.
@@ -3623,7 +3623,7 @@ async fn an_empty_requested_currency_uses_the_store_default() {
         &bridge.ctx(),
         "replay-tok",
         StartSaleArgs {
-            currency: String::new(),
+            currency: String::default(),
         },
     )
     .await

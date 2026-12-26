@@ -525,7 +525,7 @@ fn copy_through_wal(db_path: &Path, destination: &Path) -> Result<(), rusqlite::
         let backup = rusqlite::backup::Backup::new(&source, &mut sink)?;
         backup.run_to_completion(512, std::time::Duration::from_millis(10), None)?;
     }
-    drop(sink);
+    drop(sink); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -579,7 +579,7 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
         let parent = p
             .parent()
             .filter(|q| !q.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+            .unwrap_or_else(|| Path::new("."));
         std::fs::canonicalize(parent)
             .ok()
             .map(|d| (d, p.file_name().map(std::ffi::OsStr::to_os_string)))

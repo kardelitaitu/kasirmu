@@ -2039,7 +2039,7 @@ fn assert_location_scoped_merge(store: &Store<'_>, pid: &str) {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    drop(stmt);
+    drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // 1. Each location row moved by its OWN delta (7+10, 3-3).
     assert_eq!(
@@ -6864,7 +6864,7 @@ fn payment_same_id_or_key_different_amount_is_a_conflict() {
     let tender = |id: &str, amount: i64, key: Option<&str>| {
         let key_json = match key {
             Some(k) => format!(r#","idempotency_key":"{k}""#),
-            None => String::new(),
+            None => String::default(),
         };
         OfflineQueueItem::new(
             "payment.recorded",

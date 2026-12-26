@@ -2305,8 +2305,8 @@ async fn pg_create_sale_batches_product_lookup() {
     // Two products: one with a real cost, one whose cost_minor stays 0 (the
     // filter-to-None case). `create_product` writes cost_minor = 0, so the
     // non-zero one is set explicitly.
-    let mut product_id_cost = String::new();
-    let mut product_id_zero = String::new();
+    let mut product_id_cost = String::default();
+    let mut product_id_zero = String::default();
     for (sku, name, stock) in [
         (&sku_cost, "Batch Cost", 10_i64),
         (&sku_zero, "Batch Zero", 5_i64),
@@ -3242,7 +3242,7 @@ fn drain_refund(refund_id: &str, sale: &Sale) -> Refund {
         sale_id: sale.id.clone(),
         total: sale.total,
         reason: "drain harness".into(),
-        note: String::new(),
+        note: String::default(),
         processed_by: "drain-harness".into(),
         created_at: format!("{DRAIN_DAY}T11:00:00.000Z"),
         lines: vec![RefundLine {

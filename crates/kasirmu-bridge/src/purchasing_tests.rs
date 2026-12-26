@@ -12,7 +12,7 @@ fn make_supplier() -> Supplier {
         address: "123 Main St".into(),
         tax_id: "TAX-001".into(),
         payment_terms: "NET30".into(),
-        notes: String::new(),
+        notes: String::default(),
         status: "active".into(),
         created_at: "2025-01-01T00:00:00.000Z".into(),
         updated_at: "2025-01-01T00:00:00.000Z".into(),
@@ -215,7 +215,7 @@ fn purchase_order_dto_debug() {
             subtotal_minor: 50000,
             tax_minor: 5000,
             total_minor: 55000,
-            notes: String::new(),
+            notes: String::default(),
             created_by: Some("admin".into()),
             created_at: "2025-01-01T00:00:00.000Z".into(),
             updated_at: "2025-01-01T00:00:00.000Z".into(),
@@ -525,7 +525,7 @@ async fn purchasing_blank_fields_and_bad_session_refuse() {
         Err(BridgeError::Invalid(_))
     ));
     let mut blank_code = supplier_args();
-    blank_code.code = String::new();
+    blank_code.code = String::default();
     assert!(matches!(
         create_supplier_scoped(&ctx, &blank_code, &manage).await,
         Err(BridgeError::Invalid(_))
@@ -744,7 +744,7 @@ async fn unscoped_supplier_doors_crud_and_status_preservation() {
         Err(BridgeError::Invalid(_))
     ));
     let mut blank = full_supplier_args();
-    blank.code = String::new();
+    blank.code = String::default();
     assert!(matches!(
         create_supplier(&ctx, &blank).await,
         Err(BridgeError::Invalid(_))
@@ -1114,7 +1114,7 @@ async fn scoped_update_supplier_happy_blank_and_preservation() {
         Err(BridgeError::Invalid(_))
     ));
     let mut bad = update_args(&created.id, Some("active"));
-    bad.code = String::new();
+    bad.code = String::default();
     assert!(matches!(
         update_supplier_scoped(&ctx, &bad, &manage).await,
         Err(BridgeError::Invalid(_))
@@ -1300,7 +1300,7 @@ async fn scoped_bad_session_matrix_and_validation_gate_order() {
         Err(BridgeError::Invalid(_))
     ));
     let mut blank_po = po_args("sup");
-    blank_po.po_number = String::new();
+    blank_po.po_number = String::default();
     assert!(matches!(
         create_purchase_order_scoped(&ctx, &blank_po, bad).await,
         Err(BridgeError::Invalid(_))

@@ -197,7 +197,7 @@ pub async fn enqueue_offline_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let item = store.enqueue_offline_scoped(&args.action, &args.payload, tenant_id, priority)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id = %item.id, action = %item.action, tenant_id, "offline transaction enqueued");
     Ok(item.into())
@@ -275,7 +275,7 @@ pub async fn pending_offline_count_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let count = store.pending_offline_count()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(count)
 }
 
@@ -299,7 +299,7 @@ pub async fn offline_queue_status_summary_scoped(
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db_guard);
     let summary = store.offline_queue_status_summary()?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(OfflineQueueSummaryDto {
         pending_count: summary.pending_count,
         synced_count: summary.synced_count,
@@ -482,7 +482,7 @@ pub async fn delete_offline_item_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_offline_item(&id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id, "offline queue item deleted");
     Ok(())
@@ -516,7 +516,7 @@ pub async fn requeue_remote_failure_scoped(
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let db = &*db_guard;
     run_requeue_remote_failure(&db, &args.item_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(item_id = %args.item_id, "dead-lettered remote item requeued for sync retry");
     Ok(())

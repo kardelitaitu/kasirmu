@@ -185,7 +185,7 @@ struct CaptureLayer(Arc<Mutex<String>>);
 
 impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for CaptureLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
-        let mut msg = String::new();
+        let mut msg = String::default();
         let mut visitor = MessageVisitor(&mut msg);
         event.record(&mut visitor);
         let mut guard = self.0.lock().unwrap();
@@ -197,7 +197,7 @@ fn capture_event<F>(f: F) -> String
 where
     F: Fn(),
 {
-    let buf = Arc::new(Mutex::new(String::new()));
+    let buf = Arc::new(Mutex::new(String::default()));
     let layer = CaptureLayer(buf.clone());
 
     let subscriber = tracing_subscriber::registry().with(layer);
@@ -925,7 +925,7 @@ fn global_init_doors_succeed_in_fresh_processes() {
             String::from_utf8_lossy(&output.stderr)
         );
         if mode.contains("file") {
-            let mut contents = String::new();
+            let mut contents = String::default();
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 contents.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
             }

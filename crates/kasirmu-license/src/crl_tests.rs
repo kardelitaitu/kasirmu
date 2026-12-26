@@ -28,13 +28,13 @@ fn payload() -> CrlPayload {
         entries: vec![
             CrlEntry {
                 key: "KEY-REVOKED".into(),
-                key_hash: String::new(),
+                key_hash: String::default(),
                 tenant_id: Some("t9".into()),
                 revoked_at: "2026-01-01T00:00:00Z".into(),
                 reason: None,
             },
             CrlEntry {
-                key: String::new(),
+                key: String::default(),
                 key_hash: hex::encode(<Sha256 as sha2::Digest>::digest(b"KEY-HASHED")),
                 tenant_id: None,
                 revoked_at: "2026-01-01T00:00:00Z".into(),
@@ -171,6 +171,6 @@ async fn fetch_crl_success_error_and_transport() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert!(fetch_license_crl(Some(&dead)).await.is_err());
 }

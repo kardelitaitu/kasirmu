@@ -616,7 +616,7 @@ async fn invalid_session_refused_by_every_scoped_door() {
             UpdateCountLineArgs {
                 line_id: "line-1".into(),
                 counted_qty: Some(1),
-                notes: String::new(),
+                notes: String::default(),
             },
         )
         .await,
@@ -681,7 +681,7 @@ async fn quantity_validation_precedes_session_and_gate() {
             UpdateCountLineArgs {
                 line_id: "line-1".into(),
                 counted_qty: Some(i64::MIN),
-                notes: String::new(),
+                notes: String::default(),
             },
         )
         .await,
@@ -712,7 +712,7 @@ async fn staff_denied_at_every_scoped_door() {
             UpdateCountLineArgs {
                 line_id: "line-1".into(),
                 counted_qty: Some(1),
-                notes: String::new(),
+                notes: String::default(),
             },
         )
         .await,
@@ -786,7 +786,7 @@ async fn line_doors_refuse_unknown_count_and_unknown_line() {
             UpdateCountLineArgs {
                 line_id: "no-such-line".into(),
                 counted_qty: Some(1),
-                notes: String::new(),
+                notes: String::default(),
             },
         )
         .await,
@@ -862,7 +862,7 @@ async fn completed_count_refuses_every_mutation_but_stays_readable() {
             UpdateCountLineArgs {
                 line_id: line_id.clone(),
                 counted_qty: Some(3),
-                notes: String::new(),
+                notes: String::default(),
             },
         )
         .await,
@@ -1034,7 +1034,7 @@ async fn update_line_difference_and_clearing() {
         UpdateCountLineArgs {
             line_id: line_id.clone(),
             counted_qty: Some(0),
-            notes: String::new(),
+            notes: String::default(),
         },
     )
     .await

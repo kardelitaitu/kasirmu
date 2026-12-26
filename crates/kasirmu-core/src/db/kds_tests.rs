@@ -4476,7 +4476,7 @@ fn fanout_input(sale_id: &str) -> CreateKdsOrderInput {
         items_summary: "Burger".into(),
         item_count: 1,
         kitchen_zone: None,
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     }
@@ -4677,7 +4677,7 @@ fn update_kds_order_items_rolls_back_the_whole_replacement_on_failure() {
     let err = s
         .update_kds_order_items(crate::UpdateKdsOrderItemsInput {
             id: order.id.clone(),
-            items_summary: String::new(),
+            items_summary: String::default(),
             item_count: 0,
             line_items: Some(vec![]),
         })

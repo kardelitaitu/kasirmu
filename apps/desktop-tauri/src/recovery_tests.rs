@@ -263,7 +263,7 @@ fn refuses_a_double_boot_holding_the_lock() {
     );
     assert!(request_path_for(&db).is_file());
 
-    drop(holder);
+    drop(holder); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert!(
         matches!(consume_pending_restore(&db), Outcome::Restored { .. }),
         "once the holder releases, the pending request is consumed"

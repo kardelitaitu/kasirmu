@@ -165,7 +165,7 @@ mod jni_backend {
             .map_err(|e| SecurityError::KeyUnavailable(format!("jni attach: {e}")))?;
         f(&mut env).map_err(|e| {
             if env.exception_check().unwrap_or(false) {
-                let mut text = String::new();
+                let mut text = String::default();
                 if let Ok(throwable) = env.exception_occurred() {
                     if let Ok(value) =
                         env.call_method(&throwable, "getMessage", "()Ljava/lang/String;", &[])

@@ -368,7 +368,7 @@ fn history_state() -> (AppState, tempfile::TempDir) {
             ('s-hist-1', 12000, 'USD', 1, 'completed', 'user-full', '2026-07-10T09:00:00Z');"#
     )
     .unwrap();
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     (state, temp_dir)
 }
 
@@ -667,7 +667,7 @@ async fn known_hazard_daily_totals_count_voided_sales_as_revenue() {
             "the surviving row must be the completed one, not the void"
         );
     }
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     mint(&mut state, GRANTED_TOKEN, "user-full", "role-full");
     let app = mock_app(state);
     let report = export_eod_report_scoped(GRANTED_TOKEN.into(), app.state())

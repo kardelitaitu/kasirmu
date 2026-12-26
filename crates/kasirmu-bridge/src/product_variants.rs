@@ -169,7 +169,7 @@ pub async fn list_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let variants = store.list_product_variants(parent_sku)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let dtos: Vec<ProductVariantDto> = variants.into_iter().map(ProductVariantDto::from).collect();
     Ok(dtos)
@@ -203,7 +203,7 @@ pub async fn get_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let variant = store.get_product_variant(sku)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(variant.map(ProductVariantDto::from))
 }
@@ -236,7 +236,7 @@ pub async fn delete_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     store.delete_product_variant(sku)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(sku, "product variant deleted");
     Ok(())
@@ -304,7 +304,7 @@ pub async fn create_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     store.create_product_variant(&variant)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(sku = %variant.sku, parent_sku = %variant.parent_sku, "product variant created (scoped)");
     Ok(CreateProductVariantResult { sku: variant.sku })
@@ -374,7 +374,7 @@ pub async fn update_scoped(
 
     variant.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     store.update_product_variant(&variant)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(sku = %variant.sku, "product variant updated (scoped)");
     Ok(UpdateProductVariantResult { sku: variant.sku })

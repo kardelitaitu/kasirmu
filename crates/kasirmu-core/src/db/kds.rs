@@ -169,7 +169,7 @@ impl Store<'_> {
         // guessing the primary would relabel tickets for another branch.
         let ticket_prefix = match input.store_id.as_deref() {
             Some(store_id) => self.location_ticket_prefix(store_id)?.unwrap_or_default(),
-            None => String::new(),
+            None => String::default(),
         };
         tx.execute(
             "INSERT INTO kds_orders (id, sale_id, store_id, target_instance_id, status, items_summary, item_count,

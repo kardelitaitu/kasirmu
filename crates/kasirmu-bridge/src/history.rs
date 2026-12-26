@@ -111,7 +111,7 @@ pub async fn list_sales_scoped_bounded(
         store.sale_display_codes(&ids)?.into_iter().collect();
     // Phase 6: batch read of 17-digit DJP e-Faktur string for approved sales.
     let fp_map = store.get_faktur_pajak_map(&ids)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(SaleListResponse {
         sales: sales
             .into_iter()
@@ -252,7 +252,7 @@ pub async fn get_sale_scoped(
         Some(s) => store.refunded_qty_by_sale_line(&s.id)?,
         None => std::collections::BTreeMap::new(),
     };
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(sale.map(|s| {
         map_sale_to_detail(
             s,
@@ -368,7 +368,7 @@ pub async fn export_daily_summary_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.export_daily_summary()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(rows)
 }
 
@@ -389,7 +389,7 @@ pub async fn export_sales_by_hour_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.export_sales_by_hour()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(rows)
 }
 

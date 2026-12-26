@@ -354,9 +354,9 @@ pub async fn load_topology_revision(
         TopologyRevisionLookup::NotFound => Ok(TopologyRevisionGraphResult {
             status: "not-found",
             revision,
-            change_note: String::new(),
-            published_at: String::new(),
-            published_by: String::new(),
+            change_note: String::default(),
+            published_at: String::default(),
+            published_by: String::default(),
             contract_schema_version: None,
             diagram: None,
             org_id: None,
@@ -881,7 +881,7 @@ pub async fn apply_topology_diff(
         // The guards and slice drop here with the block.
     };
     if let Err(save_error) = save_result {
-        drop(global_db);
+        drop(global_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         // The durable recovery journal was written before the workspace
         // transaction. Keep it until both databases have been compensated.
         if let Err(compensation_error) = compensate_workspace_diff(
@@ -918,7 +918,7 @@ pub async fn apply_topology_diff(
     // already own. (Latent since the success path was first built; no test
     // exercised the real command end-to-end until round 136.)
     let revision = current_topology_revision(&global_db, &topology_key)?;
-    drop(global_db);
+    drop(global_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = TopologyApplyResult { revision };
     tracing::info!(
         created,

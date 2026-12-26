@@ -25,10 +25,10 @@ fn second_handle_reports_held_until_the_first_drops() {
         "a second handle must not take a lock another handle holds"
     );
 
-    drop(first);
+    drop(first); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let second = try_lock_exclusive(&path).expect("lock after release");
-    drop(second);
+    drop(second); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 /// A lock file left behind with no live holder is inert: the next caller takes
@@ -41,7 +41,7 @@ fn leftover_lock_file_without_a_holder_does_not_block() {
     std::fs::write(&path, b"stale marker from a crashed boot").expect("write stale lock file");
 
     let lock = try_lock_exclusive(&path).expect("a stale file must not hold the lock");
-    drop(lock);
+    drop(lock); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 /// Taking the lock creates the file when it does not exist yet and never
@@ -53,14 +53,14 @@ fn creates_the_lock_file_and_preserves_existing_contents() {
     assert!(!path.exists());
 
     let first = try_lock_exclusive(&path).expect("create and lock");
-    drop(first);
+    drop(first); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert!(path.exists(), "the lock file stays after release");
     let original = std::fs::read(&path).expect("read empty lock file");
     assert!(original.is_empty());
 
     std::fs::write(&path, b"keep me").expect("write marker");
     let second = try_lock_exclusive(&path).expect("re-lock existing file");
-    drop(second);
+    drop(second); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_eq!(std::fs::read(&path).expect("read lock file"), b"keep me");
 }
 
@@ -186,7 +186,7 @@ fn lock_attempt_outcomes_map_to_distinct_verdicts() {
     };
 
     let acquired = finish_lock(&path, open(), Ok(true)).expect("a won attempt acquires");
-    drop(acquired);
+    drop(acquired); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     assert!(
         matches!(

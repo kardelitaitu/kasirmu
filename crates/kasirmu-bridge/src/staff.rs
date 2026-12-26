@@ -758,7 +758,7 @@ pub async fn list_staff_scoped(
         dto.staff_code = staff_codes.remove(&u.id);
         dtos.push(dto);
     }
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dtos)
 }
 
@@ -790,7 +790,7 @@ pub async fn get_staff_profile_scoped(
     let view = store
         .get_user_profile_viewed_by(&session.user_id, user_id)?
         .ok_or_else(|| BridgeError::Invalid(format!("no such user: {user_id}")))?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let mut dto: ProfileViewDto = view.into();
     dto.user_id = user_id.to_string();
     Ok(dto)
@@ -840,7 +840,7 @@ pub async fn list_roles_scoped(
             }
         })
         .collect();
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dtos)
 }
 
@@ -1232,7 +1232,7 @@ pub async fn create_staff_scoped(
         ctx.debug_upgrade,
     );
     let staff_code = store.get_staff_code(&user.id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let mut dto = to_staff_dto(&user, &roles, Some(&profile), assignment.as_ref());
     dto.staff_code = staff_code;
@@ -1474,7 +1474,7 @@ pub async fn update_staff_scoped(
         tx.commit()?;
         (user, roles, pin_rotated)
     };
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     if pin_rotated {
         // STAFF-03: a rotated PIN invalidates every OTHER session issued
@@ -1562,7 +1562,7 @@ pub fn run_bootstrap_owner(
         },
         // The command wrapper attaches the picker ticket after the pure
         // function returns (it needs the per-process secret).
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     })
 }
 
@@ -1583,7 +1583,7 @@ pub async fn bootstrap_owner(
 ) -> Result<BootstrapOwnerResult, BridgeError> {
     let db = ctx.lock_global().await;
     let mut result = run_bootstrap_owner(&db, args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Mint the short-lived picker ticket bound to the new owner. It is
     // only valid for the pre-session workspace picker; `create_session`

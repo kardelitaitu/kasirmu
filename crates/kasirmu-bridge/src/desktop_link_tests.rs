@@ -10,7 +10,7 @@ fn send(port: u16, target: &str) -> String {
     let request =
         format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).expect("write");
-    let mut response = String::new();
+    let mut response = String::default();
     let _ = stream.read_to_string(&mut response);
     response
 }
@@ -307,7 +307,7 @@ fn field(request: &str, name: &str) -> String {
             let rest = &request[at + needle.len()..];
             rest[..rest.find('"').unwrap_or(0)].to_string()
         }
-        None => String::new(),
+        None => String::default(),
     }
 }
 

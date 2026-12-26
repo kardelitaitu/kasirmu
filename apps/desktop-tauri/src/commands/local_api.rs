@@ -144,7 +144,7 @@ async fn run_set_enabled(
         }
         let db = state.db.lock().await;
         persist_setting(&db, local_api::SETTINGS_ENABLED, "0")?;
-        drop(db);
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         return build_status(state).await;
     }
 
@@ -160,7 +160,7 @@ async fn run_set_enabled(
     // to confuse the next boot.
     let db = state.db.lock().await;
     persist_setting(&db, local_api::SETTINGS_ENABLED, "1")?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     build_status(state).await
 }
 
@@ -190,7 +190,7 @@ async fn run_set_port(
         let mut slot = state.local_api.lock().await;
         match slot.take() {
             Some(handle) => {
-                drop(slot); // release the slot before start + re-lock
+                drop(slot); // skipcq: RS-E1011 -- release the slot before start + re-lock
                 handle.stop_async().await;
                 true
             }

@@ -507,7 +507,7 @@ async fn stub_server(responses: Vec<(u16, String)>) -> StubServer {
 async fn dead_base() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    drop(listener);
+    drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     format!("http://{addr}")
 }
 

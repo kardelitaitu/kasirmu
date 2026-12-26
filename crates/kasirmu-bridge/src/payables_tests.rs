@@ -37,7 +37,7 @@ fn payable_dto_uses_camel_case_wire_fields_and_derives_balance() {
         paid: idr(400),
         due_date: Some("2999-01-01".into()),
         status: PayableStatus::Partial,
-        note: String::new(),
+        note: String::default(),
         created_at: "2026-09-01T00:00:00.000Z".into(),
         updated_at: "2026-09-02T00:00:00.000Z".into(),
         settled_at: None,
@@ -67,12 +67,12 @@ fn payable_dto_flags_overdue_past_due_open_payable() {
         supplier_id: "sup-1".into(),
         po_id: None,
         source: "manual".into(),
-        reference: String::new(),
+        reference: String::default(),
         amount: idr(500),
         paid: idr(0),
         due_date: Some("2000-01-01".into()),
         status: PayableStatus::Open,
-        note: String::new(),
+        note: String::default(),
         created_at: "2026-09-01T00:00:00.000Z".into(),
         updated_at: "2026-09-01T00:00:00.000Z".into(),
         settled_at: None,
@@ -262,10 +262,10 @@ async fn auditor_can_view_but_not_write() {
             supplier_id: "sup-1".into(),
             po_id: None,
             source: "manual".into(),
-            reference: String::new(),
+            reference: String::default(),
             amount: idr(300),
             due_date: None,
-            note: String::new(),
+            note: String::default(),
         })
         .unwrap();
     let bridge = TestBridge::new().with_conn(conn);
@@ -302,10 +302,10 @@ async fn manager_cannot_settle_a_payable() {
             supplier_id: "sup-1".into(),
             po_id: None,
             source: "manual".into(),
-            reference: String::new(),
+            reference: String::default(),
             amount: idr(500),
             due_date: None,
-            note: String::new(),
+            note: String::default(),
         })
         .unwrap()
         .id;

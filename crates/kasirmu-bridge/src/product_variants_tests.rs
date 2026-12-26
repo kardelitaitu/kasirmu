@@ -249,7 +249,7 @@ async fn slice7_variant_crud_round_trip() {
         name: Some("Matcha".into()),
         price_minor: Some(2000),
         currency: Some("IDR".into()),
-        barcode: Some(String::new()),
+        barcode: Some(String::default()),
         sort_order: Some(5),
         is_active: Some(false),
     };

@@ -562,7 +562,7 @@ fn truncate(s: &str, max: usize) -> String {
 fn wrap_text(s: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
+    let mut current = String::default();
     for word in s.split_whitespace() {
         loop {
             let candidate_len = if current.is_empty() {

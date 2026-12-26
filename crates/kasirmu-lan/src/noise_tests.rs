@@ -187,7 +187,7 @@ async fn noise_frame_zero_length_is_an_empty_frame_not_eof() {
 #[tokio::test]
 async fn noise_frame_clean_eof_before_header_is_unexpected_eof() {
     let (a, mut b) = tokio::io::duplex(64);
-    drop(a);
+    drop(a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = read_frame(&mut b).await.expect_err("clean EOF");
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "got {err}");
 }
@@ -198,7 +198,7 @@ async fn noise_frame_partial_header_eof_is_truncation_not_clean_eof() {
     // must not read as a clean disconnect.
     let (mut a, mut b) = tokio::io::duplex(64);
     a.write_all(&[0, 0]).await.unwrap();
-    drop(a);
+    drop(a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = read_frame(&mut b).await.expect_err("partial header");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
@@ -209,14 +209,14 @@ async fn noise_frame_truncated_payload_eof_is_truncation_not_clean_eof() {
     let (mut a, mut b) = tokio::io::duplex(64);
     a.write_all(&10u32.to_be_bytes()).await.unwrap();
     a.write_all(&[1, 2, 3, 4]).await.unwrap();
-    drop(a);
+    drop(a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = read_frame(&mut b).await.expect_err("truncated payload");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
     // Header complete, zero payload bytes, then EOF: still truncation —
     // the frame boundary was crossed once the length was read.
     let (mut a, mut b) = tokio::io::duplex(64);
     a.write_all(&10u32.to_be_bytes()).await.unwrap();
-    drop(a);
+    drop(a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = read_frame(&mut b).await.expect_err("missing payload");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
@@ -284,7 +284,7 @@ async fn noise_responder_oversized_msg1_header_is_refused() {
 #[tokio::test]
 async fn noise_responder_eof_before_msg1_is_unexpected_eof() {
     let (a, mut b) = tokio::io::duplex(64);
-    drop(a);
+    drop(a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = noise_handshake_responder(&mut b, PSK)
         .await
         .expect_err("EOF before msg1");
@@ -296,7 +296,7 @@ async fn noise_responder_truncated_msg1_frame_is_invalid_data() {
     let (mut a, mut b) = tokio::io::duplex(64);
     a.write_all(&32u32.to_be_bytes()).await.unwrap();
     a.write_all(&[7u8; 10]).await.unwrap();
-    drop(a);
+    drop(a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = noise_handshake_responder(&mut b, PSK)
         .await
         .expect_err("truncated msg1");
@@ -311,7 +311,7 @@ async fn noise_responder_write_msg2_to_vanished_peer_is_broken_pipe() {
     let mut buf = vec![0u8; NOISE_MAX_FRAME];
     let n = hs.write_message(&[], &mut buf).unwrap();
     write_frame(&mut a, &buf[..n]).await.unwrap();
-    drop(a);
+    drop(a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = responder
         .await
         .unwrap()
@@ -369,7 +369,7 @@ async fn noise_responder_tampered_msg3_is_refused() {
 #[tokio::test]
 async fn noise_responder_eof_before_msg3_is_unexpected_eof() {
     let (a, _hs, responder) = responder_awaiting_msg3().await;
-    drop(a);
+    drop(a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = responder.await.unwrap().expect_err("EOF before msg3");
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "got {err}");
 }
@@ -445,7 +445,7 @@ async fn noise_initiator_oversized_msg2_header_is_refused() {
 #[tokio::test]
 async fn noise_initiator_eof_before_msg2_is_unexpected_eof() {
     let (b, initiator) = initiator_awaiting_msg2().await;
-    drop(b);
+    drop(b); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = initiator.await.unwrap().expect_err("EOF before msg2");
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "got {err}");
 }
@@ -477,7 +477,7 @@ async fn noise_initiator_write_to_vanished_peer_is_broken_pipe() {
     // Peer end dropped before the initiator task runs: the selector
     // byte write itself is refused.
     let (mut a, b) = tokio::io::duplex(64);
-    drop(b);
+    drop(b); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = noise_handshake_initiator(&mut a, PSK)
         .await
         .expect_err("write to a vanished peer");
@@ -497,7 +497,7 @@ async fn noise_initiator_msg3_write_to_vanished_peer_is_broken_pipe() {
     hs.read_message(&msg1, &mut buf).unwrap();
     let n = hs.write_message(&[], &mut buf).unwrap();
     write_frame(&mut b, &buf[..n]).await.unwrap();
-    drop(b);
+    drop(b); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = initiator
         .await
         .unwrap()
@@ -543,7 +543,7 @@ async fn noise_plain_line_one_past_cap_is_refused() {
         .await
         .expect_err("line past the cap");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
-    drop(reader);
+    drop(reader); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     writer.await.unwrap();
 }
 
@@ -895,8 +895,8 @@ async fn v1_peer_still_completes_a_handshake_on_a_v2_capable_server() {
         .await
         .expect("a v1 peer must still complete");
     let server_state = srv.await.expect("join").expect("v1 responder");
-    drop(state);
-    drop(server_state);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(server_state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 #[tokio::test]
@@ -943,9 +943,9 @@ async fn v2_handshake_completes_with_per_device_static_keys() {
         Some(first_learned_tablet),
         "the same device presents the same static key on every handshake"
     );
-    drop(client_state);
-    drop(server_state);
-    drop(client_state2);
+    drop(client_state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(server_state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(client_state2); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 #[tokio::test]

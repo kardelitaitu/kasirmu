@@ -304,7 +304,7 @@ impl Store<'_> {
         for (table, live) in ROLE_REFERRERS {
             // The predicate comes from the table literal above, never from a
             // caller, so the interpolation adds no injection surface.
-            let filter = live.map_or(String::new(), |p| format!(" AND {p}"));
+            let filter = live.map_or(String::default(), |p| format!(" AND {p}"));
             let count: i64 = conn.query_row(
                 &format!("SELECT COUNT(*) FROM {table} WHERE role_id = ?1{filter}"),
                 params![id],
@@ -326,7 +326,7 @@ impl Store<'_> {
             std::collections::HashMap::new();
 
         for (table, live) in ROLE_REFERRERS {
-            let filter = live.map_or(String::new(), |p| format!(" WHERE {p}"));
+            let filter = live.map_or(String::default(), |p| format!(" WHERE {p}"));
             let query = format!("SELECT role_id, COUNT(*) FROM {table}{filter} GROUP BY role_id");
             let mut stmt = self.conn.prepare(&query)?;
             let rows = stmt.query_map([], |row| {

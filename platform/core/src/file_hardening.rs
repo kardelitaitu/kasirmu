@@ -114,7 +114,7 @@ pub fn secure_delete_file(path: &Path) -> std::io::Result<()> {
         remaining -= chunk as u64;
     }
     file.sync_all()?;
-    drop(file);
+    drop(file); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     std::fs::remove_file(path)
 }
 

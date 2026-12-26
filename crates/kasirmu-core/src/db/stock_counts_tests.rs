@@ -81,7 +81,7 @@ fn list_stock_counts_ordered() {
         count_number: "CNT-001".into(),
         status: StockCountStatus::Draft,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: "2025-01-02T00:00:00.000Z".into(),
         completed_at: None,
@@ -92,7 +92,7 @@ fn list_stock_counts_ordered() {
         count_number: "CNT-002".into(),
         status: StockCountStatus::Completed,
         count_type: CountType::Cyclic,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: "2025-01-01T00:00:00.000Z".into(),
         completed_at: Some(now.clone()),
@@ -120,7 +120,7 @@ fn add_and_get_count_lines() {
         count_number: "CNT-LINES".into(),
         status: StockCountStatus::Draft,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -136,7 +136,7 @@ fn add_and_get_count_lines() {
         expected_qty: 10,
         counted_qty: None,
         difference: 0,
-        notes: String::new(),
+        notes: String::default(),
     };
     store.add_count_line(&line).unwrap();
 
@@ -158,7 +158,7 @@ fn update_count_line() {
         count_number: "CNT-UPDATE".into(),
         status: StockCountStatus::InProgress,
         count_type: CountType::Spot,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -174,7 +174,7 @@ fn update_count_line() {
         expected_qty: 10,
         counted_qty: None,
         difference: 0,
-        notes: String::new(),
+        notes: String::default(),
     };
     store.add_count_line(&line).unwrap();
 
@@ -218,7 +218,7 @@ fn complete_stock_count_creates_adjustments() {
         count_number: "CNT-COMPLETE".into(),
         status: StockCountStatus::InProgress,
         count_type: CountType::Cyclic,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -234,7 +234,7 @@ fn complete_stock_count_creates_adjustments() {
         expected_qty: 10,
         counted_qty: Some(8),
         difference: -2,
-        notes: String::new(),
+        notes: String::default(),
     };
     store.add_count_line(&line).unwrap();
 
@@ -292,7 +292,7 @@ fn complete_stock_count_reconciles_a_line_that_matches_its_snapshot() {
         count_number: "CNT-DRIFT".into(),
         status: StockCountStatus::InProgress,
         count_type: CountType::Cyclic,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -308,7 +308,7 @@ fn complete_stock_count_reconciles_a_line_that_matches_its_snapshot() {
             expected_qty: 10,
             counted_qty: Some(10),
             difference: 0,
-            notes: String::new(),
+            notes: String::default(),
         })
         .unwrap();
 
@@ -374,7 +374,7 @@ fn complete_stock_count_leaves_an_uncounted_line_alone() {
             count_number: "CNT-UNCOUNTED".into(),
             status: StockCountStatus::InProgress,
             count_type: CountType::Full,
-            notes: String::new(),
+            notes: String::default(),
             counted_by: None,
             created_at: now.clone(),
             completed_at: None,
@@ -390,7 +390,7 @@ fn complete_stock_count_leaves_an_uncounted_line_alone() {
             expected_qty: 10,
             counted_qty: None,
             difference: 0,
-            notes: String::new(),
+            notes: String::default(),
         })
         .unwrap();
 
@@ -436,7 +436,7 @@ fn next_count_number_generates_sequential() {
         count_number: n1.clone(),
         status: StockCountStatus::Draft,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -461,7 +461,7 @@ fn remove_count_line() {
         count_number: "CNT-REMOVE".into(),
         status: StockCountStatus::Draft,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -477,7 +477,7 @@ fn remove_count_line() {
         expected_qty: 5,
         counted_qty: None,
         difference: 0,
-        notes: String::new(),
+        notes: String::default(),
     };
     store.add_count_line(&line).unwrap();
     assert_eq!(store.get_count_lines(&count_id).unwrap().len(), 1);
@@ -498,7 +498,7 @@ fn complete_already_completed_count_rejected() {
         count_number: "CNT-COMPLETED".into(),
         status: StockCountStatus::Completed,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: Some(now.clone()),
@@ -549,7 +549,7 @@ fn complete_draft_count_allowed() {
         count_number: "CNT-DRAFT-COMPLETE".into(),
         status: StockCountStatus::Draft,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -565,7 +565,7 @@ fn complete_draft_count_allowed() {
         expected_qty: 10,
         counted_qty: Some(12),
         difference: 2,
-        notes: String::new(),
+        notes: String::default(),
     };
     store.add_count_line(&line).unwrap();
 
@@ -600,7 +600,7 @@ fn complete_stock_count_skip_zero_difference() {
         count_number: "CNT-NOCHANGE".into(),
         status: StockCountStatus::InProgress,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -617,7 +617,7 @@ fn complete_stock_count_skip_zero_difference() {
         expected_qty: 10,
         counted_qty: Some(10),
         difference: 0,
-        notes: String::new(),
+        notes: String::default(),
     };
     store.add_count_line(&line).unwrap();
 
@@ -653,7 +653,7 @@ fn complete_stock_count_multiple_lines() {
         count_number: "CNT-MULTI".into(),
         status: StockCountStatus::InProgress,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -670,7 +670,7 @@ fn complete_stock_count_multiple_lines() {
             expected_qty: 10,
             counted_qty: Some(12),
             difference: 2,
-            notes: String::new(),
+            notes: String::default(),
         })
         .unwrap();
     store
@@ -682,7 +682,7 @@ fn complete_stock_count_multiple_lines() {
             expected_qty: 20,
             counted_qty: Some(18),
             difference: -2,
-            notes: String::new(),
+            notes: String::default(),
         })
         .unwrap();
 
@@ -708,7 +708,7 @@ fn complete_stock_count_no_lines() {
         count_number: "CNT-EMPTY".into(),
         status: StockCountStatus::InProgress,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -824,7 +824,7 @@ fn list_stock_adjustments_ordered() {
             count_number: format!("CNT-ADJ-{i}"),
             status: StockCountStatus::InProgress,
             count_type: CountType::Full,
-            notes: String::new(),
+            notes: String::default(),
             counted_by: None,
             created_at: now.clone(),
             completed_at: None,
@@ -840,7 +840,7 @@ fn list_stock_adjustments_ordered() {
                 expected_qty: 10,
                 counted_qty: Some(*counted),
                 difference: *counted - 10,
-                notes: String::new(),
+                notes: String::default(),
             })
             .unwrap();
         store.complete_stock_count(&cid, None).unwrap();
@@ -868,7 +868,7 @@ fn rollback_count(id: &str, number: &str) -> StockCount {
         count_number: number.into(),
         status: StockCountStatus::Draft,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: "2025-01-01T00:00:00.000Z".into(),
         completed_at: None,
@@ -912,7 +912,7 @@ fn add_count_line_joins_a_caller_transaction() {
         expected_qty: 10,
         counted_qty: Some(8),
         difference: -2,
-        notes: String::new(),
+        notes: String::default(),
     };
 
     let tx = conn.unchecked_transaction().unwrap();
@@ -1034,7 +1034,7 @@ fn two_overlapping_count_writes_lose_one_count() {
         count_number: "CNT-RACE".into(),
         status: StockCountStatus::InProgress,
         count_type: CountType::Spot,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -1050,7 +1050,7 @@ fn two_overlapping_count_writes_lose_one_count() {
         expected_qty: 100,
         counted_qty: Some(5),
         difference: -95,
-        notes: String::new(),
+        notes: String::default(),
     };
     store.add_count_line(&line).unwrap();
 
@@ -1086,7 +1086,7 @@ fn wave2_count(id: &str, status: StockCountStatus) -> StockCount {
         count_number: format!("CNT-{id}"),
         status,
         count_type: CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: "2025-01-01T00:00:00.000Z".into(),
         completed_at: None,
@@ -1110,7 +1110,7 @@ fn wave2_line(
         expected_qty: expected,
         counted_qty: counted,
         difference: diff,
-        notes: String::new(),
+        notes: String::default(),
     }
 }
 

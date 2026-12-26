@@ -413,7 +413,7 @@ pub async fn assert_refused_by_the_seeded_row<T>(
         seeded_row_verdict_for_tier(stamped_tier),
         "the row this fixture drives must be the row the fork predicate is about"
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = match settled {
         Err(err) => err,
         Ok(_) => panic!(

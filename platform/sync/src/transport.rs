@@ -147,11 +147,11 @@ fn default_snapshot_is_active() -> bool {
 impl Default for SnapshotProduct {
     fn default() -> Self {
         Self {
-            id: String::new(),
-            sku: String::new(),
-            name: String::new(),
+            id: String::default(),
+            sku: String::default(),
+            name: String::default(),
             price_minor: 0,
-            currency: String::new(),
+            currency: String::default(),
             category_id: None,
             barcode: None,
             created_at: None,

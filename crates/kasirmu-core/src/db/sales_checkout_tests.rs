@@ -1573,7 +1573,7 @@ fn credit_ceiling_reopens_once_the_receivable_is_paid_in_full() {
             reference: "KASBON-1".into(),
             amount: price(3000),
             due_date: None,
-            note: String::new(),
+            note: String::default(),
         })
         .unwrap();
     s.record_receivable_payment(
@@ -1649,7 +1649,7 @@ fn credit_ceiling_ignores_a_receivable_that_was_written_off() {
             reference: "KASBON-W".into(),
             amount: price(3000),
             due_date: None,
-            note: String::new(),
+            note: String::default(),
         })
         .unwrap();
     s.write_off_receivable("default", &receivable.id)

@@ -1173,12 +1173,12 @@ fn manifest_for(id: &str) -> crate::manifest::ModuleManifest {
         id: id.to_string(),
         name: "Test".to_string(),
         version: "1.0.0".to_string(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     }
 }
 
@@ -1214,7 +1214,7 @@ fn register_with_manifest_refuses_an_id_mismatch_and_registers_nothing() {
 fn register_with_manifest_refuses_an_invalid_manifest() {
     let mut kernel = Kernel::new();
     let mut manifest = manifest_for("sales");
-    manifest.name = String::new();
+    manifest.name = String::default();
     let err = kernel
         .register_with_manifest(Box::new(TestModule::new("sales")), &manifest)
         .expect_err("an invalid manifest must refuse");

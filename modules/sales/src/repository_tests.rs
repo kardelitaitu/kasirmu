@@ -650,7 +650,7 @@ fn the_cache_does_not_skip_the_ownership_check_on_a_hit() {
             matches!(err, NamespaceError::Foreign { ref table, .. } if table == "sales"),
             "prepare_cached must refuse a foreign namespace on a warm slot: got {err:?}"
         );
-        drop(_warm);
+        drop(_warm); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         tx.rollback().unwrap();
     }
 

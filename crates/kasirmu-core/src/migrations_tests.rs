@@ -146,7 +146,7 @@ fn fresh_install_and_upgrade_path_produce_identical_schema() {
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
-        drop(stmt);
+        drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         for name in names {
             let mut cols: Vec<String> = Vec::new();
             let mut cstmt = conn
@@ -4422,7 +4422,7 @@ fn fresh_db_cache_holds_no_business_rows() {
     // was dead.
     conn.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get::<_, i64>(0))
         .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let path = crate::migrations::test_db_snapshot::snapshot_cache_path();
     assert!(
@@ -4621,7 +4621,7 @@ fn pg_index_definition(name: &str) -> String {
         .iter()
         .position(|l| l.contains("UNIQUE INDEX") && l.contains(name))
         .unwrap_or_else(|| panic!("{name} is absent from the generated PG schema"));
-    let mut def = String::new();
+    let mut def = String::default();
     for line in &lines[start..] {
         def.push_str(line);
         if line.trim_end().ends_with(';') {

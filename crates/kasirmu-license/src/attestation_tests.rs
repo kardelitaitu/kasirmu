@@ -427,7 +427,7 @@ async fn probe_accepts_only_a_correctly_signed_echoed_nonce() {
     // Transport failure advances; the flattened door keeps the verdict.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = probe_origin_with(&dead, nonce, &pem).await.unwrap_err();
     assert!(matches!(err, AttestError::Transport { .. }) && err.advances());
     assert!(attest_origin_with(&dead, nonce, &pem).await.is_err());

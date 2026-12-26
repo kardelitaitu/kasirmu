@@ -4770,7 +4770,7 @@ fn checkout_promo(id: &str, promo_type: &str, value_minor: i64) -> crate::Promot
     crate::Promotion {
         id: id.into(),
         name: "Checkout Promo".into(),
-        description: String::new(),
+        description: String::default(),
         promo_type: promo_type.into(),
         value_minor,
         min_qty: None,

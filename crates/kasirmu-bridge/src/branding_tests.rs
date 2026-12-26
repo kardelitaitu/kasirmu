@@ -67,7 +67,7 @@ fn validate_logo_empty_path_is_allowed() {
 /// Inline helper that bypasses the AppHandle requirement for unit tests.
 fn validate_logo_path_inner(path: &str) -> Result<String, BridgeError> {
     if path.is_empty() {
-        return Ok(String::new());
+        return Ok(String::default());
     }
     // Check extension even without app_data_dir validation.
     let p = Path::new(path);

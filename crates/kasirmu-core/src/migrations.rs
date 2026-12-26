@@ -889,7 +889,7 @@ pub fn fresh_db() -> rusqlite::Connection {
                 .run_to_completion(100, std::time::Duration::from_millis(0), None)
                 .expect("page copy from the in-memory snapshot cannot fail");
         }
-        drop(snapshot);
+        drop(snapshot); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
         // Write the file for the next process. Best-effort: a read-only scratch
         // root costs speed, never correctness, and the next caller retries.

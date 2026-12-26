@@ -207,7 +207,7 @@ pub async fn set_feature(
         if let Err(reason) = guards.check_feature(feature, &db) {
             return Err(BridgeError::Invalid(reason));
         }
-        drop(db);
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     }
 
     // ── Kernel module lifecycle (before DB persist) ───────────────
@@ -273,7 +273,7 @@ pub async fn set_feature(
             }
         }
         // Release kernel lock before DB lock to avoid nested locking.
-        drop(kernel);
+        drop(kernel); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     }
 
     // Acquire terminal_id BEFORE the db lock so the db MutexGuard
@@ -333,7 +333,7 @@ pub async fn set_feature(
             *tid = Some(existing.id);
         }
     }
-    drop(tid);
+    drop(tid); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let features = build_feature_list(&reg);
 

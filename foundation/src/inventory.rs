@@ -214,9 +214,9 @@ impl Product {
             price,
             category_id: None,
             barcode: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-            price_updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
+            price_updated_at: String::default(),
             track_serial: false,
             product_type: ProductType::Retail,
             version: 1,
@@ -308,11 +308,11 @@ impl Inventory {
         let sku = sku.into();
         assert!(qty >= 0, "quantity must not be negative");
         Self {
-            product_id: String::new(),
+            product_id: String::default(),
             sku,
             qty,
             low_stock_threshold: 5,
-            updated_at: String::new(),
+            updated_at: String::default(),
             location_id: LocationId::default(),
         }
     }

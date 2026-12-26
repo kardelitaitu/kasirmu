@@ -56,7 +56,7 @@ pub fn validate_logo_path(
 ) -> Result<String, BridgeError> {
     // Empty path is allowed — clears the logo.
     if path.is_empty() {
-        return Ok(String::new());
+        return Ok(String::default());
     }
 
     // Resolve the app data directory.

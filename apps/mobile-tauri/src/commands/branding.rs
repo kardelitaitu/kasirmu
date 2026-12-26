@@ -128,7 +128,7 @@ pub async fn set_brand_logo_path_scoped(
     // with no AppHandle (test/headless) a non-empty path is REFUSED rather than written
     // unvalidated -- the same fail-closed rule crates/kasirmu-bridge applies.
     let validated = if path.is_empty() {
-        String::new()
+        String::default()
     } else {
         let app_data = state
             .app

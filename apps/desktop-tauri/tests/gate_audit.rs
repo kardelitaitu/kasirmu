@@ -686,7 +686,7 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
 /// appears (some modules interleave production commands after their tests).
 fn strip_test_blocks(src: &str) -> String {
     const MARKER: &str = "#[cfg(test)]";
-    let mut out = String::new();
+    let mut out = String::default();
     let mut rest = src;
     while let Some(idx) = rest.find(MARKER) {
         out.push_str(&rest[..idx]);

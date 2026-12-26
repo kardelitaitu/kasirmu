@@ -211,7 +211,7 @@ fn dev_mode_env_parsing_fails_closed() {
 #[test]
 fn empty_signing_key_env_is_not_configured() {
     assert_eq!(signing_key_from_env(None), None);
-    assert_eq!(signing_key_from_env(Some(String::new())), None);
+    assert_eq!(signing_key_from_env(Some(String::default())), None);
     assert_eq!(signing_key_from_env(Some("  \n".into())), None);
     assert_eq!(
         signing_key_from_env(Some("-----BEGIN PUBLIC KEY-----".into())).as_deref(),

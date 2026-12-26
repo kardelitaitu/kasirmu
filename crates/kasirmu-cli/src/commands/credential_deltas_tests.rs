@@ -538,7 +538,7 @@ fn a_database_with_no_settings_table_is_refused_naming_the_path() {
         run_err.to_string().contains("ghost.db"),
         "the operator must see which path was refused: {run_err}"
     );
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 /// The two populations stay apart in the text as well as in the code, and the
@@ -676,7 +676,7 @@ fn an_existing_file_with_no_tables_is_refused_by_the_second_guard_not_the_first(
         !msg.contains("would have to create"),
         "the table-guard must not impersonate the path-guard: {msg}"
     );
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 // -- license.api_key is ASKED: the licence reader carries the machine id -----
 

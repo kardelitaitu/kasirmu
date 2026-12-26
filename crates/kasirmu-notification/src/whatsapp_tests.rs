@@ -1011,7 +1011,7 @@ async fn closed_port_is_a_network_error_for_both_send_paths() {
     // never as Api/Config, and must not hang.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    drop(listener);
+    drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let client = stub_client(format!("http://{addr}/v21.0"));
     let err = client
         .send_text("+6281234567890", "hello")

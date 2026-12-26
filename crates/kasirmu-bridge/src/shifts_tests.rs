@@ -38,7 +38,7 @@ fn shift_dto_debug() {
         total_voids_minor: 0,
         total_refunds_minor: 0,
         total_payouts_minor: 0,
-        notes: String::new(),
+        notes: String::default(),
         status: "open".into(),
         created_at: "2025-01-01".into(),
         updated_at: "2025-01-01".into(),

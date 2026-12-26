@@ -373,7 +373,7 @@ fn migrate_still_runs_on_a_store_with_a_ledger() {
     let path = dir.path().join("store.db");
     let conn = Connection::open(&path).unwrap();
     kasirmu_core::migrations::run(&mut Connection::open(&path).unwrap()).unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let before = applied_migration_count(&Connection::open(&path).unwrap()).unwrap();
     let conn = super::open_db(path.to_str().unwrap()).unwrap();
     run_migrate(conn).expect("a migrated store must still run migrate (no-op)");

@@ -413,7 +413,7 @@ pub async fn get_terminal_scoped(
     let terminal = store.get_terminal(&id)?;
     // Propagates, for the same reason as `run_list_terminals` above.
     let code = store.get_terminal_code(&id)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(terminal.map(|t| {
         let mut dto = TerminalDto::from(t);
@@ -470,7 +470,7 @@ pub async fn register_terminal_scoped(
         &Entitlements::from_subscription(&sub, UsageCounts::default()).tier,
     )?;
     store.create_terminal(&terminal)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id = %terminal.id, name = %terminal.name, "terminal registered");
     Ok(RegisterTerminalResult { id: terminal.id })
@@ -526,7 +526,7 @@ pub async fn update_terminal_scoped(
     }
 
     store.update_terminal(&terminal)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id = %terminal.id, "terminal updated");
     Ok(UpdateTerminalResult { id: terminal.id })
@@ -554,7 +554,7 @@ pub async fn ping_terminal_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.ping_terminal(&id)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::debug!(id, "terminal pinged");
     Ok(())
@@ -586,7 +586,7 @@ pub async fn delete_terminal_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_terminal(&id)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id, "terminal deleted");
     Ok(())
@@ -614,7 +614,7 @@ pub async fn list_terminal_overrides_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let overrides = store.list_terminal_overrides(&terminal_id)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(overrides)
 }
@@ -647,7 +647,7 @@ pub async fn set_terminal_override_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.set_terminal_override(&terminal_id, &feature, enabled)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(
         terminal_id,
@@ -682,7 +682,7 @@ pub async fn delete_terminal_override_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_terminal_override(&terminal_id, &feature)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(terminal_id, feature, "terminal feature override deleted");
     Ok(())

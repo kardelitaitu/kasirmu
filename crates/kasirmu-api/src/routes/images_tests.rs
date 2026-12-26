@@ -268,7 +268,7 @@ async fn put_image_hash_mismatch_returns_409_without_storing() {
         .query_row("SELECT COUNT(*) FROM image_refs", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 0, "hash mismatch must not create a refcount");
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     cleanup(&dir);
 }
 
@@ -1074,7 +1074,7 @@ async fn over_quota_upload_is_refused_and_stores_nothing() {
         .query_row("SELECT COUNT(*) FROM image_refs", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 0, "a refused upload must not create a refcount row");
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     cleanup(&dir);
 }
 
@@ -1137,7 +1137,7 @@ async fn within_quota_upload_succeeds_and_is_counted() {
         store.image_bytes_used("tenant-a").unwrap(),
         (img.len() + img2.len()) as i64
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     cleanup(&dir);
 }
 
@@ -1183,7 +1183,7 @@ async fn re_upload_of_a_held_hash_is_not_charged_twice() {
         img.len() as i64,
         "the duplicate must not double-count"
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     cleanup(&dir);
 }
 

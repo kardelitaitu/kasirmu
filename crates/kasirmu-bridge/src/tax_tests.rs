@@ -951,7 +951,7 @@ async fn slice13_tax_crud_round_trip_and_category_assignment() {
     let modes = rounding_modes_scoped(
         &ctx,
         &read,
-        &[a.id.clone(), "ghost".to_string(), String::new()],
+        &[a.id.clone(), "ghost".to_string(), String::default()],
     )
     .await
     .unwrap();
@@ -1064,7 +1064,7 @@ async fn slice13_tax_validation_refusals_preserve_state() {
     }
     for ids in [
         vec!["ghost".to_string()],
-        vec![String::new()],
+        vec![String::default()],
         vec![seed.id.clone(), "ghost".to_string()],
     ] {
         assert!(

@@ -345,7 +345,7 @@ fn customer_dto_debug() {
         name: "Alice".into(),
         email: Some("alice@test.com".into()),
         phone: None,
-        notes: String::new(),
+        notes: String::default(),
         created_at: "2025-01-01".into(),
         updated_at: "2025-01-01".into(),
     };
@@ -879,7 +879,7 @@ async fn slice6_create_customer_scoped_refuses_blank_and_malformed_fields() {
     a.email = Some("not-an-email".into());
     cases.push(("malformed email", a));
     let mut a = create_args("Grace");
-    a.email = Some(String::new());
+    a.email = Some(String::default());
     cases.push(("blank email", a));
     let mut a = create_args("Grace");
     a.phone = Some("not a phone".into());

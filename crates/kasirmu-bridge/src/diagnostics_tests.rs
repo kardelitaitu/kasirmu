@@ -587,7 +587,7 @@ fn read_zip(path: &std::path::Path) -> Vec<(String, String)> {
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).unwrap();
         let name = entry.name().to_string();
-        let mut body = String::new();
+        let mut body = String::default();
         entry.read_to_string(&mut body).unwrap();
         entries.push((name, body));
     }

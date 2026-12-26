@@ -285,7 +285,7 @@ impl AppState {
             db: Arc::new(Mutex::new(conn)),
             pg: None,
             admin_key: None,
-            api_secret: String::new(),
+            api_secret: String::default(),
             allow_terminal_credentials: true,
             // Loopback-equivalent fixture: legacy tokens keep full write,
             // matching the local API mount the existing tests exercise.

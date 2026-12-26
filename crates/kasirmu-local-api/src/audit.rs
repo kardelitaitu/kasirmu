@@ -568,7 +568,7 @@ async fn run_audit_writer(
 ) {
     let target = Arc::new(target);
     let tx_closed = sender.strong_count() == 0;
-    drop(sender);
+    drop(sender); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     PEAK_AUDIT_WRITERS.fetch_max(LIVE_AUDIT_WRITERS.load(Ordering::Acquire), Ordering::AcqRel);
     loop {
         let msg = match rx.try_recv() {

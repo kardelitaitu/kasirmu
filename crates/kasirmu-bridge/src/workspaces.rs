@@ -793,7 +793,7 @@ pub async fn set_user_workspace_instances_scoped(
     if !replicated {
         return Err(BridgeError::Invalid(format!("unknown user: {user_id}")));
     }
-    drop(global);
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let store = Store::new(&db);
     // Validate every instance up front: the core write deletes the prior
     // assignment first, so a ghost id must refuse BEFORE that delete,

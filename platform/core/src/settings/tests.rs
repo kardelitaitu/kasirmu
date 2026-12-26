@@ -2002,7 +2002,7 @@ fn fail_closed_leaves_unset_and_empty_values_reading_back_as_before() {
     seed_bare_row(&conn, keys::LAN_SERVER_PSK, "");
     assert_eq!(
         Settings::get_lan_server_psk(&conn).unwrap(),
-        Some(String::new()),
+        Some(String::default()),
         "an empty LAN PSK is still the empty string, not an error"
     );
 }

@@ -12,7 +12,7 @@ fn state() -> AppState {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -267,7 +267,7 @@ async fn create_rejects_malformed_effective_date() {
 #[tokio::test]
 async fn create_defaults_effective_date_to_today_and_source_to_manual() {
     let mut req = create("USD", "IDR", 149_000_000, None);
-    req.source = String::new();
+    req.source = String::default();
     let resp = create_rate(State(state()), empty_headers(), admin_claims(), Json(req))
         .await
         .into_response();
