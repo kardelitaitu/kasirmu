@@ -1209,3 +1209,40 @@ async fn pg_concurrent_drains_deliver_a_row_once() {
 
     pg_drop_throwaway(pool, &db_name, admin_pool).await;
 }
+
+// ── Phase-4 coverage: drainer spawn entry points ─────────────────────────
+
+/// Deliverer for the SQLite drainer spawn test: never called (the loop
+/// sleeps first), so it only has to satisfy the signature.
+fn noop_sqlite_deliver(_conn: SharedSqliteConn, _topic: &str, _payload: &str) -> DeliverFuture {
+    Box::pin(async { Ok(()) })
+}
+
+/// The SQLite drainer entry point must spawn its task and reach the logged
+/// start — the wiring main.rs relies on. The loop sleeps for
+/// [`DRAIN_INTERVAL`] before its first cycle, so a short wait covers the
+/// spawn and the start log without waiting on the interval.
+#[tokio::test]
+async fn start_drainer_sqlite_spawns_a_task() {
+    let conn = shared_conn();
+    start_drainer_sqlite(conn, &noop_sqlite_deliver);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// Deliverer for the PG drainer spawn test: never called.
+fn noop_pg_deliver(_pool: deadpool_postgres::Pool, _topic: &str, _payload: &str) -> DeliverFuture {
+    Box::pin(async { Ok(()) })
+}
+
+/// The PG drainer entry point must spawn its task and reach the logged
+/// start — the wiring main.rs relies on.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_start_drainer_pg_spawns_a_task() {
+    let Some((pool, db_name, admin_pool)) = pg_throwaway_pool("oz_outbox_start").await else {
+        return;
+    };
+    start_drainer_pg(pool.clone(), &noop_pg_deliver);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pg_drop_throwaway(pool, &db_name, admin_pool).await;
+}

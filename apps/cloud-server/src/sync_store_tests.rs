@@ -4754,3 +4754,228 @@ async fn pg_integration_class42_error_aborts_page_not_terminal_reject() {
 
     pg_drop_throwaway_db(pool, &db_name).await;
 }
+
+// ── Phase-4 coverage: fallback verdict arms + best-effort detection ──────
+
+/// The SQLite per-item fallback must classify a malformed location row as a
+/// per-item Rejected AND remove the queue row it just inserted: the item
+/// earned a terminal verdict, so it must not relay to peers.
+#[tokio::test]
+async fn sqlite_fallback_row_verdict_deletes_queue_row_and_rejects() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    {
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER force_fallback_rv BEFORE INSERT ON offline_queue
+             WHEN NEW.id = 'fb-poison-rv'
+             BEGIN SELECT RAISE(ABORT, 'force fallback'); END;
+             CREATE TRIGGER loc_row_verdict BEFORE INSERT ON locations
+             BEGIN SELECT RAISE(ABORT, 'location constraint refusal'); END;",
+        )
+        .unwrap();
+    }
+    let batch = vec![
+        location_item(
+            "fb-loc-row-verdict",
+            "location.created",
+            location_payload("loc-rv", "Main", "2026-01-02T00:00:00.000Z"),
+        ),
+        sample_item("fb-poison-rv"),
+    ];
+    let outcomes = store.push_batch(&batch, "tenant-fb-rv").await.unwrap();
+    assert!(
+        matches!(&outcomes[0], PushOutcome::Rejected { reason } if reason.contains("location constraint refusal")),
+        "expected the location row verdict to be rejected, got {:?}",
+        outcomes[0]
+    );
+    assert!(matches!(&outcomes[1], PushOutcome::Rejected { .. }));
+    let conn = conn.lock().await;
+    let queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE id = 'fb-loc-row-verdict'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        queued, 0,
+        "a terminally rejected location must not stay queued"
+    );
+}
+
+/// A fallback failure that is NOT a row verdict (the locations table is
+/// gone) must abort the whole page so the handler answers 500 and every item
+/// stays pending for retry.
+#[tokio::test]
+async fn sqlite_fallback_store_failure_aborts_page() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    {
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER force_fallback_sf BEFORE INSERT ON offline_queue
+             WHEN NEW.id = 'fb-poison-sf'
+             BEGIN SELECT RAISE(ABORT, 'force fallback'); END;
+             ALTER TABLE locations RENAME TO locations_unavailable;",
+        )
+        .unwrap();
+    }
+    let batch = vec![
+        location_item(
+            "fb-loc-store-failure",
+            "location.created",
+            location_payload("loc-sf", "Main", "2026-01-02T00:00:00.000Z"),
+        ),
+        sample_item("fb-poison-sf"),
+    ];
+    let err = store
+        .push_batch(&batch, "tenant-fb-sf")
+        .await
+        .expect_err("a dispatch failure that is not a row verdict must abort the page");
+    assert!(err.contains("location materialize aborted"), "got: {err}");
+    let conn = conn.lock().await;
+    let queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE tenant_id = 'tenant-fb-sf'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        queued, 0,
+        "an aborted page rollback must leave no queue row"
+    );
+}
+
+/// A duplicate id reached through the SQLite fallback must be reported with
+/// the duplicate-rejection prefix (not as a generic database error), because
+/// the terminal classifies that prefix differently from a terminal rejection.
+#[tokio::test]
+async fn sqlite_fallback_duplicate_id_reports_duplicate_prefix() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    store
+        .push_item(&sample_item("fb-dup"), "tenant-fb-dup")
+        .await
+        .unwrap();
+    {
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER force_fallback_dup BEFORE INSERT ON offline_queue
+             WHEN NEW.id = 'fb-poison-dup'
+             BEGIN SELECT RAISE(ABORT, 'force fallback'); END;",
+        )
+        .unwrap();
+    }
+    let batch = vec![sample_item("fb-dup"), sample_item("fb-poison-dup")];
+    let outcomes = store.push_batch(&batch, "tenant-fb-dup").await.unwrap();
+    match &outcomes[0] {
+        PushOutcome::Rejected { reason } => assert!(
+            reason.starts_with(kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX),
+            "got: {reason}"
+        ),
+        other => panic!("duplicate in fallback must be Rejected, got {other:?}"),
+    }
+    assert!(matches!(&outcomes[1], PushOutcome::Rejected { .. }));
+}
+
+/// Conflict detection is best-effort: a vector-bearing item must still be
+/// accepted when the vector table is missing — the metadata failure is
+/// logged and swallowed, never turned into a failed push.
+#[tokio::test]
+async fn sqlite_detect_page_failure_is_swallowed_and_push_succeeds() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    {
+        let conn = conn.lock().await;
+        conn.execute_batch("DROP TABLE sync_entity_vectors;")
+            .unwrap();
+    }
+    let mut item = sample_item("fb-detect-error");
+    item.payload = serde_json::json!({
+        "entity_id": "e-1",
+        "_terminal": "t1",
+        "_vector": { "t1": 1 },
+        "total": 100
+    })
+    .to_string();
+    let outcomes = store.push_batch(&[item], "tenant-fb-detect").await.unwrap();
+    assert!(
+        matches!(outcomes[0], PushOutcome::Accepted),
+        "detection failure must not cost the tenant their push"
+    );
+}
+
+/// A page where every item is malformed skips the inner dispatch entirely
+/// (valid stays empty) and reports each item as Rejected.
+#[tokio::test]
+async fn push_batch_all_malformed_skips_inner_and_rejects_each() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn);
+    let batch = vec![location_item(
+        "fb-malformed-only",
+        "location.created",
+        serde_json::json!({ "id": 42 }).to_string(),
+    )];
+    let outcomes = store.push_batch(&batch, "tenant-fb-mal").await.unwrap();
+    assert!(matches!(&outcomes[0], PushOutcome::Rejected { .. }));
+}
+
+/// PG arm of the duplicate-in-fallback contract: multirow fails on the
+/// poison row, then the SAVEPOINT loop finds the duplicate (Ok(None)),
+/// releases its SAVEPOINT, and reports the duplicate prefix.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_fallback_duplicate_id_reports_duplicate_prefix() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG fallback-duplicate test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("pg-fb-dup-{}", uuid::Uuid::now_v7());
+    let dup_id = format!("pg-fb-dup-row-{tenant}");
+    let poison_id = format!("pg-fb-poison-row-{tenant}");
+    let store = SyncStore::postgres(pool.clone());
+    let outcomes = store
+        .push_batch(&[sample_item(&dup_id)], &tenant)
+        .await
+        .unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+
+    let suffix = uuid::Uuid::now_v7().simple().to_string();
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION fb_dup_guard_{suffix}() RETURNS trigger AS $$
+                 BEGIN
+                     IF NEW.id = '{poison_id}' THEN
+                         RAISE EXCEPTION 'poison forces per-item fallback';
+                     END IF;
+                     RETURN NEW;
+                 END; $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER fb_dup_guard_{suffix}_trg BEFORE INSERT ON offline_queue
+                     FOR EACH ROW EXECUTE FUNCTION fb_dup_guard_{suffix}();"
+            ))
+            .await
+            .unwrap();
+    }
+
+    let outcomes = store
+        .push_batch(&[sample_item(&dup_id), sample_item(&poison_id)], &tenant)
+        .await
+        .unwrap();
+    match &outcomes[0] {
+        PushOutcome::Rejected { reason } => assert!(
+            reason.starts_with(kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX),
+            "got: {reason}"
+        ),
+        other => panic!("duplicate in PG fallback must be Rejected, got {other:?}"),
+    }
+    assert!(matches!(&outcomes[1], PushOutcome::Rejected { .. }));
+
+    pg_drop_throwaway_db(pool, &db_name).await;
+}
