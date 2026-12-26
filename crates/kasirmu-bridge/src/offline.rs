@@ -5,7 +5,7 @@
 //! list-all, status summary, count, retry-sync, delete, and the dead-letter
 //! requeue/list pair), the queue DTOs, and the three `run_*` store helpers.
 //!
-//! Ports are verbatim: gate kind and ORDER (`SYNC_MANAGE` on the four gated
+//! Ports are verbatim: gate kind and ORDER (`SYNC_MANAGE` on the gated
 //! paths, still taken after `resolve_scope`), every store handle still comes
 //! from [`BridgeCtx::resolve_scope`](crate::ctx::BridgeCtx::resolve_scope) and never `resolve_store` (the effective
 //! store differs for restaurant-POS sessions), the single global-DB read keeps
@@ -222,8 +222,12 @@ pub async fn enqueue_offline_scoped(
         .map(SyncPriority::from_str_lenient)
         .unwrap_or(SyncPriority::Normal);
 
-    // ungated-ok: gated by enforce_pos_writable (below), not a permission key
-    let (_session, conn) = ctx.resolve_scope(session_token)?;
+    // Wave 5 census: enqueue is a queue WRITE with a caller-chosen action
+    // and payload, so it carries SYNC_MANAGE like the other write paths;
+    // enforce_pos_writable below is a subscription lock, not authorization.
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
+        .await?;
     // §B read-only lock: sync queueing is an order mutation — a register
     // whose grace window has lapsed may not enqueue new offline work. The
     // tier is resolved from the global identity DB. This must run BEFORE
@@ -252,8 +256,12 @@ pub async fn list_pending_offline_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Vec<OfflineQueueItemDto>, BridgeError> {
-    // ungated-ok: documented split (module header) - SYNC_MANAGE guards the four WRITE paths
-    let (_session, conn) = ctx.resolve_scope(session_token)?;
+    // Wave 5 census: pending rows carry their payloads verbatim (sale and
+    // customer data), so this read is SYNC_MANAGE like list_all; only the
+    // count/summary reads stay session-only.
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
+        .await?;
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;

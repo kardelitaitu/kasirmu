@@ -241,6 +241,30 @@ async fn offline_write_paths_refuse_without_sync_manage() {
             .unwrap_err(),
         BridgeError::PermissionDenied(_)
     ));
+    // Wave 5 census: enqueue injects an arbitrary action/payload into the
+    // sync queue and list_pending dumps queued payloads verbatim; both are
+    // SYNC_MANAGE doors like the four write paths below, not session reads.
+    assert!(matches!(
+        enqueue_offline_scoped(
+            &bridge.ctx(),
+            EnqueueOfflineArgs {
+                action: "complete_sale".into(),
+                payload: "{}".into(),
+                tenant_id: None,
+                priority: None,
+            },
+            &token
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        list_pending_offline_scoped(&bridge.ctx(), &token)
+            .await
+            .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
     assert!(matches!(
         retry_offline_sync_scoped(&bridge.ctx(), &token)
             .await
