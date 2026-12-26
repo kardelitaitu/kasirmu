@@ -68,6 +68,8 @@ use midtrans::midtrans_webhook_handler;
 // only from `webhooks_tests.rs` (six assertions), through `use super::*;`; no
 // non-test code in this file names it.
 #[cfg(test)]
+use midtrans::MidtransNotification;
+#[cfg(test)]
 use midtrans::midtrans_gross_to_minor;
 
 /// HMAC-SHA256 type alias for webhook signature verification.
