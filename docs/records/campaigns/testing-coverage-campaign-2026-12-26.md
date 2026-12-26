@@ -2367,3 +2367,63 @@ without re-importing the module graph; `:621`/`:633` the `!canAccess` guards ins
 same `canAccess` already hides; `:688` `getColumns()`'s empty-grid fallback, which the
 effect's earlier `cards.length === 0` return makes unreachable.
 
+
+---
+
+## Round 42 — TableManagementScreen: the event bus, the section settings, and the refused writes
+
+**Target:** ui/src/features/tables/TableManagementScreen.tsx (3,083 lines), measured
+over TableManagementScreen.test.tsx + tableManagementFlows.test.tsx.
+
+| metric | before | after |
+|---|---|---|
+| statements | 877/989 = 88.68% | **919/989 = 92.92%** |
+| functions | 226/250 | **243/250** |
+| branches | 640/844 = 75.84% | **669/844 = 79.27%** |
+
+**The finding that made this round worthwhile:** the screen subscribes to three Tauri
+events (tabs:changed, tables:status-changed, tables:deleted) and reads four settings
+rows, and NONE of the three event handlers had ever executed. They are fire-and-forget
+in production, so no earlier suite had a reason to reach them — and the section list's
+custom-entries JSON branch and both settings failure arms were dark with them.
+
+**Ten cases appended** to ui/src/__tests__/tableManagementFlows.test.tsx (commit
+ac566990a), with the event bus mocked as a controllable registry:
+
+1. a status event patches the plan in place without a reload (the read count does not
+   move), a delete event removes the card, and a tabs:changed event asks for a fresh
+   read;
+2. payloads with no id are ignored on both patch channels (`:417`, `:431`);
+3. unmounting mid-registration releases the screen's three registrations — proven by
+   resolving every listener AFTER the tree is gone, so the cancelled arms call their
+   unlisten immediately (`:410`, `:424`, `:438`);
+4. custom sections read from the settings row keep the strings and drop a number and a
+   blank entry, merged with the DB rows and Main (`:320-334`);
+5. a section read that throws SYNCHRONOUSLY (before returning a promise) reaches the
+   outer catch and falls back to Main (`:337`) — the per-read .catch guards make that
+   the only route;
+6. refused settings reads degrade to "follow the default" and the plan still draws
+   (`:350`, `:353`);
+7. a refused create reports inside the form and keeps the operator's text (`:604`);
+8. a refused delete reports and leaves the table on the plan (`:627`);
+9. a double tap on the status action produces ONE write, because the guard is a ref
+   taken synchronously (`:641`);
+10. a move of a tab whose stored cart is unreadable still moves it — the cart becomes
+    an empty one carrying the destination name — and a refused "occupied" falls back to
+    "available" (`:818-823`, `:857-860`); a merge of two unreadable carts still writes
+    the destination tab and the summed total (`:958-961`).
+
+**Measured detail worth keeping:** the subscription effect registers a fresh trio on
+every run (its loader identity changes as data lands), so a mount produces SEVEN
+listener registrations in this harness, and four of them belong to other components in
+the render tree. That is why the unsubscribe case asserts on the three CHANNELS being
+empty rather than on a literal count — an earlier draft asserted 3 registrations and
+failed for a reason that had nothing to do with the screen.
+
+**Ceilings (70 uncovered statements, mostly singles):** the five no-session guards
+(`:537`, `:614`, `:798`, `:912`, `:1055`) need a workspace token that lapses AFTER
+mount, which this harness cannot express; `:268` is the cancelled arm of the
+reservation re-read; `:554` skips an edit whose row vanished from the list; the long
+tail (`:1136-2032`) is one-statement failure and guard arms in the transfer, seat and
+assign handlers that the sibling suite already reaches from the happy side only.
+
