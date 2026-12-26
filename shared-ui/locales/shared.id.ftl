@@ -367,6 +367,10 @@ security-trail-empty = Tidak ada peristiwa keamanan yang cocok dengan filter ini
 audit-action-logout = Keluar dari sesi
 audit-action-impersonate-start = Impersonasi dimulai
 audit-action-impersonate-stop = Impersonasi dihentikan
+audit-action-lan-peer-first-seen = Perangkat LAN menunggu persetujuan
+audit-action-lan-peer-approved = Perangkat LAN disetujui
+audit-action-lan-peer-rejected = Perangkat LAN ditolak
+audit-action-lan-peer-pin-mismatch = Perangkat LAN tanpa pin ditolak
 audit-log-search-placeholder = Cari tindakan, target, atau pengguna…
 
 audit-log-search-label = Cari log audit

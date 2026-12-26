@@ -17,13 +17,10 @@
 //! approving the FIRST pin closes enrolment for every other device
 //! at that restart, which the UI must say out loud.
 //!
-//! Decisions are structured-logged with the acting user. There is no
-//! `record_security_event` row: that vocabulary is a closed set of
-//! auth/staff actions with no LAN enrolment constructor, and
-//! inventing an action would render as unknown in the audit catalog
-//! and fall outside its read allow-list. The pending/pinned settings
-//! plus these log lines are the record until a catalogued
-//! `lan.peer_*` action family lands.
+//! Decisions are structured-logged with the acting user AND written
+//! as catalogued `lan.peer.*` security events (Wave 7), so an
+//! approval that installs a trusted terminal is on the same
+//! tamper-evident trail as a staff creation.
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +29,12 @@ use kasirmu_lan::enrolment::{
     parse_pending_peers, prune_expired_pending, reject_pending_peer, serialize_pending_peers,
 };
 
+use kasirmu_core::db::Store;
+use kasirmu_core::db::audit_security::{
+    SECURITY_ACTION_LAN_PEER_APPROVED, SECURITY_ACTION_LAN_PEER_REJECTED, SecurityEvent,
+};
+
+use crate::auth::record_security_event;
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
@@ -186,6 +189,19 @@ pub async fn approve_lan_peer_scoped(
                     ),
                 ],
             )?;
+            if outcome != ApproveOutcome::AlreadyPinned {
+                record_security_event(
+                    &Store::new(&db),
+                    &SecurityEvent::lan_peer(
+                        &session.user_id,
+                        SECURITY_ACTION_LAN_PEER_APPROVED,
+                        "success",
+                        args.key.to_lowercase(),
+                        None::<String>,
+                    ),
+                    ctx.debug_upgrade,
+                );
+            }
             tracing::info!(
                 actor = %session.user_id,
                 peer_key = %args.key.to_lowercase(),
@@ -230,6 +246,17 @@ pub async fn reject_lan_peer_scoped(
     match reject_pending_peer(&mut pending, &args.key, now_secs()) {
         Ok(()) => {
             persist_pending(&db, &pending)?;
+            record_security_event(
+                &Store::new(&db),
+                &SecurityEvent::lan_peer(
+                    &session.user_id,
+                    SECURITY_ACTION_LAN_PEER_REJECTED,
+                    "success",
+                    args.key.to_lowercase(),
+                    None::<String>,
+                ),
+                ctx.debug_upgrade,
+            );
             tracing::info!(
                 actor = %session.user_id,
                 peer_key = %args.key.to_lowercase(),

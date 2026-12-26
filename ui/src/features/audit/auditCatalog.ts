@@ -48,6 +48,10 @@ export const ACTION_FLUENT_IDS: Record<string, string> = {
   'staff.identity.read': 'audit-action-staff-identity-read',
   'staff.payroll.read': 'audit-action-staff-payroll-read',
   'api.write': 'audit-action-api-write',
+  'lan.peer.first_seen': 'audit-action-lan-peer-first-seen',
+  'lan.peer.approved': 'audit-action-lan-peer-approved',
+  'lan.peer.rejected': 'audit-action-lan-peer-rejected',
+  'lan.peer.pin_mismatch': 'audit-action-lan-peer-pin-mismatch',
 };
 
 /** Safe localized label used when an action is not in the catalog. */
@@ -70,6 +74,7 @@ export const CRITICAL_ACTIONS = new Set([
   'login.failed', 'user.create', 'user.update',
   'staff.identity.read', 'staff.payroll.read', 'api.write',
   'setting.change', 'setting.update', 'settings.updated',
-  'system.backup', 'system.restore',
+  'system.backup', 'system.restore', 'lan.peer.approved',
+  'lan.peer.pin_mismatch',
   'system.export', 'system.import', 'bulk.import', 'product.delete',
 ]);

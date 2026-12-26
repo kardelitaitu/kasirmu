@@ -701,10 +701,11 @@ fn unix_now_secs() -> i64 {
 
 /// Persist one first-seen unpinned device key as pending enrolment.
 ///
-/// The pending setting plus this structured log line are the
-/// enrolment record: `record_security_event` has no LAN enrolment
-/// action in its closed vocabulary, so inventing one here would
-/// write rows the audit catalog cannot render or list. A malformed
+/// The pending setting, this structured log line, and a catalogued
+/// `lan.peer.*` security event (Wave 7) are the enrolment record:
+/// `lan.peer.first_seen` while enrolment is open, and
+/// `lan.peer.pin_mismatch` (failure) when a pin list is in force
+/// and this key was refused. A malformed
 /// pending value is left untouched (evidence, and the bridge doors
 /// refuse until an operator fixes it); a malformed pin list records
 /// anyway, because that state already leaves enrolment open.
@@ -748,6 +749,34 @@ fn record_pending_lan_peer(db: &rusqlite::Connection, key_hex: &str, peer_addr: 
             ) {
                 tracing::error!(error = %e, peer = %peer_addr, "could not persist pending LAN peer");
                 return;
+            }
+            if outcome == PendingRecordOutcome::Added {
+                let (action, outcome_str) = if pinned.is_empty() {
+                    (
+                        kasirmu_core::db::audit_security::SECURITY_ACTION_LAN_PEER_FIRST_SEEN,
+                        "success",
+                    )
+                } else {
+                    (
+                        kasirmu_core::db::audit_security::SECURITY_ACTION_LAN_PEER_PIN_MISMATCH,
+                        "failure",
+                    )
+                };
+                let store = kasirmu_core::db::Store::new(db);
+                // Desktop tier policy matches the bridge doors
+                // (debug_upgrade true; cfg-gated inside core).
+                if let Err(e) = store.record_security_event(
+                    &kasirmu_core::db::audit_security::SecurityEvent::lan_peer(
+                        kasirmu_core::db::audit_security::SYSTEM_ACTOR,
+                        action,
+                        outcome_str,
+                        key_hex.to_lowercase(),
+                        Some(peer_addr),
+                    ),
+                    true,
+                ) {
+                    tracing::warn!(error = %e, peer = %peer_addr, "LAN peer security event write failed");
+                }
             }
             match outcome {
                 PendingRecordOutcome::Added => tracing::warn!(
@@ -827,5 +856,52 @@ mod tests {
         let raw = kasirmu_core::Settings::get(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING)
             .unwrap();
         assert_eq!(raw.as_deref(), Some("[{\"key\":\"zz\"}]"));
+    }
+
+    fn lan_audit_actions(db: &rusqlite::Connection) -> Vec<(String, String, String)> {
+        let mut stmt = db
+            .prepare(
+                "SELECT action, target_id, outcome FROM audit_log \
+                 WHERE action LIKE 'lan.peer.%' ORDER BY created_at, rowid",
+            )
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn first_seen_key_writes_a_catalogued_security_event() {
+        let db = kasirmu_core::migrations::fresh_db();
+        record_pending_lan_peer(&db, &key_hex(21), "192.168.1.40:51000", 1_800_000_000);
+        assert_eq!(
+            lan_audit_actions(&db),
+            vec![(
+                "lan.peer.first_seen".to_string(),
+                key_hex(21),
+                "success".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn unpinned_key_under_a_closed_pin_list_is_a_pin_mismatch_event() {
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(22)),
+        )
+        .unwrap();
+        record_pending_lan_peer(&db, &key_hex(23), "192.168.1.41:51000", 1_800_000_000);
+        assert_eq!(
+            lan_audit_actions(&db),
+            vec![(
+                "lan.peer.pin_mismatch".to_string(),
+                key_hex(23),
+                "failure".to_string()
+            )]
+        );
     }
 }

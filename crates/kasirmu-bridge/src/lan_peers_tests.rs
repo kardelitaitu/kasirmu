@@ -239,3 +239,63 @@ async fn malformed_pending_setting_refuses_without_overwriting() {
         "the malformed value is left for the operator, not overwritten"
     );
 }
+
+#[tokio::test]
+async fn approve_and_reject_write_catalogued_security_events() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    seed_pending(&tb, &[pending(11, now_secs()), pending(12, now_secs())]).await;
+    approve_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(11) })
+        .await
+        .unwrap();
+    reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(12) })
+        .await
+        .unwrap();
+    let ctx = tb.ctx();
+    let conn = ctx.db.lock().await;
+    let mut stmt = conn
+        .prepare(
+            "SELECT action, target_type, target_id, outcome FROM audit_log \
+             WHERE action LIKE 'lan.peer.%' ORDER BY created_at, rowid",
+        )
+        .unwrap();
+    let rows: Vec<(String, String, String, String)> = stmt
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "lan.peer.approved".to_string(),
+                "lan_peer".to_string(),
+                key_hex(11),
+                "success".to_string()
+            ),
+            (
+                "lan.peer.rejected".to_string(),
+                "lan_peer".to_string(),
+                key_hex(12),
+                "success".to_string()
+            ),
+        ]
+    );
+    // The rows are readable through the security-events allow-list.
+    let store = kasirmu_core::db::Store::new(&conn);
+    let (listed, _total, _more) = store
+        .list_security_events(None, None, None, None, 10)
+        .unwrap();
+    assert!(
+        listed
+            .iter()
+            .filter(|e| e.action.starts_with("lan.peer."))
+            .count()
+            == 2,
+        "lan.peer rows must be in SECURITY_ACTIONS"
+    );
+}
