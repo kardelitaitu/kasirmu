@@ -1999,3 +1999,330 @@ async fn pg_integration_unconfigured_and_disabled_tenants_are_noops() {
 
     cleanup_send_tenant(&pool, &disabled).await;
 }
+
+/// Popularity standings + trend/forecast on Postgres: ordering, ratios,
+/// percentiles, tenant isolation, and historical sale lines whose SKU no
+/// longer exists on the product (renamed after the sale). The SQLite twin
+/// resolves those lines through the `sale_lines.product_id` snapshot; the
+/// Postgres twin must not drop the units from trend/forecast.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+#[serial(pg_rls_cutover)]
+async fn pg_popularity_standings_and_forecast_keep_renamed_sku_history() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((db_url, db_name, admin_pool)) = throwaway_pg_db(&url, "oz_popularity").await else {
+        return;
+    };
+    let pool = match crate::db::DbPool::connect_postgres(&db_url, false, 20, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => pool,
+        Ok(_) => unreachable!("postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG popularity test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+
+    let ns = format!("pg-pop-{}", uuid::Uuid::now_v7());
+    let other = format!("{ns}-other");
+    let cat_high = format!("{ns}-z-high");
+    let cat_a = format!("{ns}-a-tie");
+    let cat_b = format!("{ns}-b-tie");
+
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    for (id, name) in [
+        (&cat_high, format!("{ns} High")),
+        (&cat_a, format!("{ns} A Tie")),
+        (&cat_b, format!("{ns} B Tie")),
+    ] {
+        tx.execute(
+            "INSERT INTO categories (id, name) VALUES ($1, $2)",
+            &[id, &name],
+        )
+        .await
+        .unwrap();
+    }
+    // (sku suffix, category, score, tenant) — high mean 60, both ties mean
+    // 30, uncategorized 0; catalog mean for the tenant is 270/7. The
+    // other-tenant product sits in the high category with a huge score and
+    // must not move any of this tenant's numbers.
+    let products: [(&str, Option<&str>, f64, &str); 8] = [
+        ("h1", Some(&cat_high), 90.0, &ns),
+        ("h2", Some(&cat_high), 60.0, &ns),
+        ("h3", Some(&cat_high), 30.0, &ns),
+        ("a1", Some(&cat_a), 50.0, &ns),
+        ("a2", Some(&cat_a), 10.0, &ns),
+        ("b1", Some(&cat_b), 30.0, &ns),
+        ("u1", None, 0.0, &ns),
+        ("o1", Some(&cat_high), 10000.0, &other),
+    ];
+    for (suffix, category, score, tenant) in products {
+        tx.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, category_id, \
+             popularity_score, tenant_id) VALUES ($1, $2, $3, 1000, 'USD', $4, $5, $6)",
+            &[
+                &format!("{ns}-{suffix}"),
+                &format!("{ns}-{suffix}-sku"),
+                &format!("{ns} {suffix}"),
+                &category,
+                &score,
+                &tenant,
+            ],
+        )
+        .await
+        .unwrap();
+    }
+
+    // Eight daily completed sales for h1, qty 2,4,...,16, plus the arms
+    // that must not leak in: a voided sale, another tenant's sale, a
+    // lower-ranked category's sale, and a renamed-SKU line whose
+    // product_id snapshot still names h1 (qty 8 on the last day).
+    for day in 1..=8i64 {
+        let sale_id = format!("{ns}-sale-{day}");
+        let created = format!("2026-01-{day:02}T09:00:00.000Z");
+        tx.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, tenant_id) \
+             VALUES ($1, 1000, 'USD', 1, 'completed', $2, $3)",
+            &[&sale_id, &created, &ns],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, \
+             line_position, tenant_id, product_id) \
+             VALUES ($1, $2, $3, $4, 1000, 1000, 'USD', 1, $5, $6)",
+            &[
+                &format!("{ns}-line-{day}"),
+                &sale_id,
+                &format!("{ns}-h1-sku"),
+                &(day * 2),
+                &ns,
+                &format!("{ns}-h1"),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    for (suffix, status, tenant, sku_suffix, product_suffix, qty) in [
+        // Renamed SKU: no product carries this SKU any more; only the
+        // product_id snapshot ties the line to h1.
+        ("renamed", "completed", &ns, "old-sku", "h1", 8i64),
+        ("voided", "voided", &ns, "h1-sku", "h1", 500),
+        ("foreign", "completed", &other, "h1-sku", "h1", 500),
+        ("tiecat", "completed", &ns, "a1-sku", "a1", 100),
+    ] {
+        let sale_id = format!("{ns}-sale-{suffix}");
+        tx.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, tenant_id) \
+             VALUES ($1, 1000, 'USD', 1, $2, '2026-01-08T10:00:00.000Z', $3)",
+            &[&sale_id, &status, tenant],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, \
+             line_position, tenant_id, product_id) \
+             VALUES ($1, $2, $3, $4, 1000, 1000, 'USD', 1, $5, $6)",
+            &[
+                &format!("{ns}-line-{suffix}"),
+                &sale_id,
+                &format!("{ns}-{sku_suffix}"),
+                &qty,
+                tenant,
+                &format!("{ns}-{product_suffix}"),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    for (suffix, sku_suffix, event, tenant) in [
+        ("s1", "h1-sku", "search", &ns),
+        ("s2", "h1-sku", "search", &ns),
+        ("s3", "h1-sku", "search", &ns),
+        ("e1", "h1-sku", "edit", &ns),
+        ("e2", "h1-sku", "edit", &ns),
+        ("tie", "a1-sku", "search", &ns),
+    ] {
+        tx.execute(
+            "INSERT INTO product_activity (id, sku, event_type, created_at, tenant_id) \
+             VALUES ($1, $2, $3, '2026-01-05T09:00:00.000Z', $4)",
+            &[
+                &format!("{ns}-act-{suffix}"),
+                &format!("{ns}-{sku_suffix}"),
+                &event,
+                tenant,
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    drop(client);
+
+    // Cached smoothing means for the trend blend (scoped settings row).
+    set_setting_scoped_pg(
+        &pool,
+        "popularity.category_means",
+        &format!(
+            "{{\"{cat_high}\": {{\"sales\": 5, \"search\": 2, \"edits\": 1}}, \
+             \"\": {{\"sales\": 4, \"search\": 1, \"edits\": 1}}}}"
+        ),
+        &ns,
+    )
+    .await
+    .unwrap();
+
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+    // ── Standings ────────────────────────────────────────────────────
+    let rows = category_popularity_pg(&pool, 2, &ns).await.unwrap();
+    let order: Vec<&str> = rows.iter().map(|r| r.category_id.as_str()).collect();
+    assert_eq!(
+        order,
+        vec![cat_high.as_str(), cat_a.as_str(), cat_b.as_str(), ""],
+        "mean desc, category_id asc on the 30.0 tie, uncategorized last"
+    );
+    let high = &rows[0];
+    assert_eq!(
+        high.category_name.as_deref(),
+        Some(format!("{ns} High").as_str())
+    );
+    assert_eq!(
+        high.product_count, 3,
+        "other tenant's product must not count"
+    );
+    assert!(close(high.mean_score, 60.0), "mean {}", high.mean_score);
+    assert!(
+        close(high.catalog_ratio, 60.0 / (270.0 / 7.0)),
+        "ratio {} against catalog mean 270/7",
+        high.catalog_ratio
+    );
+    assert_eq!(high.top_products.len(), 2, "top_per_category caps the list");
+    assert_eq!(high.top_products[0].sku, format!("{ns}-h1-sku"));
+    assert_eq!(high.top_products[0].rank, 1);
+    assert!(close(high.top_products[0].percentile, 1.0));
+    assert_eq!(high.top_products[1].sku, format!("{ns}-h2-sku"));
+    assert_eq!(high.top_products[1].rank, 2);
+    assert!(
+        close(high.top_products[1].percentile, 0.5),
+        "middle of three sits at the 50th percentile"
+    );
+    let tie_a = &rows[1];
+    assert!(close(tie_a.mean_score, 30.0));
+    assert_eq!(tie_a.top_products.len(), 2);
+    assert!(
+        close(tie_a.top_products[1].percentile, 0.0),
+        "last of two sits at percentile 0"
+    );
+    assert_eq!(rows[2].top_products.len(), 1);
+    assert!(close(rows[2].top_products[0].percentile, 1.0));
+    assert_eq!(rows[3].category_name, None, "uncategorized has no name");
+    assert!(close(rows[3].catalog_ratio, 0.0));
+
+    // A negative cap reads as zero top products, not a panic or a wrap.
+    let capped = category_popularity_pg(&pool, -1, &ns).await.unwrap();
+    assert_eq!(capped.len(), 4);
+    assert!(capped.iter().all(|r| r.top_products.is_empty()));
+
+    // Unknown tenant: empty standings and forecast, not an error.
+    let nobody = format!("{ns}-nobody");
+    assert!(
+        category_popularity_pg(&pool, 3, &nobody)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        category_forecast_pg(&pool, "2026-01-01", "2026-01-31", "daily", 10, &nobody)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // ── Trend (top category only) ────────────────────────────────────
+    let points = category_popularity_trend_pg(&pool, "2026-01-01", "2026-01-31", "daily", 1, &ns)
+        .await
+        .unwrap();
+    assert_eq!(
+        points.len(),
+        8,
+        "one point per day for the top category only"
+    );
+    assert!(points.iter().all(|p| p.category_id == cat_high));
+    let day5 = points
+        .iter()
+        .find(|p| p.period_start == "2026-01-05")
+        .unwrap();
+    assert_eq!(day5.units_sold, 10);
+    assert_eq!(day5.searches, 3);
+    assert_eq!(day5.edits, 2, "edit events are not searches");
+    assert!(day5.score.is_finite() && day5.score > 0.0);
+    let day8 = points
+        .iter()
+        .find(|p| p.period_start == "2026-01-08")
+        .unwrap();
+    assert_eq!(
+        day8.units_sold, 24,
+        "16 by current SKU + 8 by renamed-SKU product_id snapshot; \
+         voided and other-tenant sales excluded"
+    );
+    assert_eq!(day8.distinct_transactions, 2);
+
+    // ── Forecast ─────────────────────────────────────────────────────
+    let daily = category_forecast_pg(&pool, "2026-01-01", "2026-01-31", "daily", 1, &ns)
+        .await
+        .unwrap();
+    assert_eq!(daily.len(), 1);
+    assert_eq!(daily[0].category_id, cat_high);
+    assert!(
+        close(daily[0].recent_avg_units, 10.0),
+        "mean of 2,4,6,8,10,12,14,24 is 10, got {}",
+        daily[0].recent_avg_units
+    );
+    assert!(daily[0].forecast_units > 0);
+    assert!(daily[0].trend_per_period > 0.0);
+
+    // Weekly buckets are Sunday-start: Dec 28 holds Jan 1-3 (12 units),
+    // Jan 4 holds Jan 4-8 (68 units).
+    let weekly = category_forecast_pg(&pool, "2026-01-01", "2026-01-31", "weekly", 1, &ns)
+        .await
+        .unwrap();
+    assert_eq!(weekly.len(), 1);
+    assert!(
+        close(weekly[0].recent_avg_units, 40.0),
+        "weekly mean of 12 and 68 is 40, got {}",
+        weekly[0].recent_avg_units
+    );
+
+    // Monthly, every category: the tie category's single 100-unit sale
+    // out-forecasts the high category's 80 January units.
+    let monthly = category_forecast_pg(&pool, "2026-01-01", "2026-01-31", "monthly", 10, &ns)
+        .await
+        .unwrap();
+    assert_eq!(monthly.len(), 2, "only categories with activity forecast");
+    assert_eq!(monthly[0].category_id, cat_a);
+    assert_eq!(monthly[0].forecast_units, 100);
+    assert_eq!(monthly[1].category_id, cat_high);
+    assert_eq!(monthly[1].forecast_units, 80);
+
+    // A malformed range bound refuses by name instead of forecasting
+    // against a silently widened window.
+    let err = category_forecast_pg(&pool, "2026-13-01", "2026-01-31", "daily", 1, &ns)
+        .await
+        .expect_err("month 13 must refuse");
+    assert!(
+        err.contains("invalid date"),
+        "error names the defect: {err}"
+    );
+
+    drop(pool);
+    let admin = admin_pool.get().await.unwrap();
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .unwrap();
+}
