@@ -5867,3 +5867,59 @@ Stats and chips (total/active/inactive/roles counts, all three filters and `aria
 ### Verification
 
 20/20 new; 431/431 with StaffManagementScreen + errorPolicyCompliance + screenExtraction + featureCommentPaths; UI typecheck at the standing 26 production errors; ESLint clean. No production change this round.
+## Round 104 — receiptLogic's print half: 54.9% to 100%, and the two functions nothing called
+
+**Date:** 2026-12-27. **Target:** `ui/src/features/restaurant/screens/receiptLogic.ts` (467 lines, 102 statements, 13 functions, 129 branches). **Chosen because** the round-98 percentage board ranked it 84.3% — a figure that turned out to be a UNION across every suite that imports the module, not what its own suite covers.
+
+### Measurement (own-suite basis)
+
+Suite set: `ui/src/__tests__/receiptLogic.test.ts` plus the two other files that import the module. Reports `/tmp/rl1` (before) and `/tmp/rl3` (after).
+
+| metric | before | after |
+|---|---|---|
+| statements | 56 / 102 = 54.9% | 102 / 102 = 100% |
+| functions | 11 / 13 | 13 / 13 |
+| branches | 43 / 129 = 33.3% | 129 / 129 = 100% |
+
+The 84.3% on the board was the union of `receiptLogic.test.ts`, `receiptPreviewPrintAgreement.test.ts` and the receipts screen's own suite. Measured against its own suite the module was 54.9%, and the two largest symbols in it had never executed at all:
+
+- `formatTestPrintResult` (`receiptLogic.ts:353-390`) — 13 canonical `PRN_*` codes mapped to Fluent message ids, plus the two `-detail` variants.
+- `classifyTestPrintError` (`receiptLogic.ts:393-467`) — the printer-error classifier the screen runs on every thrown test-print failure (`RestaurantReceiptsScreen.tsx:992`, `:1129`).
+
+Every one of the 46 dark lines belonged to one of these three symbols (`receiptCurrencySymbol`, `formatTestPrintResult`, `classifyTestPrintError`). The geometry and preview arithmetic in the same file were already well covered; the print half had no test of any kind.
+
+### What the new suite pins
+
+`ui/src/__tests__/receiptLogicPrintResults.test.ts` (19 cases, 298 lines, node environment).
+
+- **The currency table, arm for arm** — all twelve mapped codes, the three-dollar grouping (`USD`/`SGD`/`HKD` share one arm, so a split regression would still pass per-case assertions), upper-casing before the match, the unknown-code fallback (the code prints as itself, exactly as `receipt.rs:403-421` does), and the three missing-code shapes (`null`, `undefined`, `''`) that reach the `?? ''` arm.
+- **The formatter's thirteen arms** — each error code to its own key, with a distinct-key count so a copy-paste pointing two codes at one key fails; the `-detail` variant chosen only when a detail is supplied, on both the communication and the general branch; and an unrecognised `PRN_*` code normalising to the general failure rather than rendering a raw identifier.
+- **The classifier's four carrier shapes** — string, `Error`, an object carrying `message`, and an object without one (JSON-serialised).
+- **Every keyword in all six rules** — five not-found phrases, six paper/cover phrases, seven unreachable-host phrases, four busy phrases, four permission phrases, six I/O phrases (that arm also returns the RAW text as its detail, so the driver's own wording survives under the localized headline).
+- **Rule precedence** — four pairs that straddle two rules, including `permission denied opening /dev/usb/lp0`, which contains both a permission keyword and a communication keyword and must resolve to the permission rule because it is tested first.
+
+### Finding: serialisation leaks property names into the classification
+
+The first draft of the carrier case asserted that an object with no `message` (`{ code: 'epipe' }`) classifies as the generic failure. It failed: the classifier serialises that object with `JSON.stringify` (`receiptLogic.ts:403`) and then substring-matches the result, so the serialised text `{"code":"epipe"}` contains the string `pipe` — a communication keyword — and the answer is `PRN_ERR_COMMUNICATION`.
+
+That is surprising and, for the real IPC case, still the right family. The suite now pins both facts side by side: `{ code: 'EACCES' }` reaches the general arm, `{ code: 'epipe' }` reaches the communication arm, with a comment explaining that the key NAME joins the text being classified.
+
+### Ceilings
+
+None. All 102 statements, 13 functions and 129 branches execute: the three symbols are pure tables and ordered predicates, so there is no defensive guard behind a disabled control and no unmounted-late-answer arm to argue about.
+
+### Verification
+
+- 19/19 new cases; 66/66 across the three receiptLogic-importing suites.
+- UI typecheck at the standing 26 production errors (none from the new file).
+- ESLint exit 0 on the new file.
+- Guard group (`errorPolicyCompliance`, `featureCommentPaths`, `screenExtraction`): 335/335.
+
+### Commits
+
+- `4998e8e11` — `test(receipts): cover the currency table, print-result formatter and error classifier` (create mode, 298 insertions).
+- this record.
+
+### Lesson
+
+A percentage on a full-run board is a UNION figure. Before picking a target from it, measure the file against its OWN suite — the gap between the two is where whole symbols hide, and a module whose union figure looks healthy can still have two exported functions at zero executions.
