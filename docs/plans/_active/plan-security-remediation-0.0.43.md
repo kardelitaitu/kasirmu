@@ -1,9 +1,11 @@
 # Plan - Security remediation for the 2026-12-26 audit
 
 **Status:** COMPLETE 2026-12-26 - all 24 items landed, every acceptance command run by the
-lead at the committed tree, and every section-6 residual has since been either closed in-tree
-or handed to the owner. Four owner decisions remain open (section 6); none of them is an
-unfinished fix. The file keeps its plan- prefix on purpose: moving it to _done/ is a
+lead at the committed tree, and every section-6 residual is now closed in-tree: (a) `9f654689a`,
+(b) `bb375adca`, (c) `6b542688c` + `864ceedc4` with salt transport from `1bfb66c10`, (d)
+`9a2ee29aa`, plus the docs truth pass `cf369ec1f`. No owner decision is outstanding; the one
+deliberate deviation is section 6 item 2 (no `token_epoch` column - the settings-held cutoff
+is the kill switch). The file keeps its plan- prefix on purpose: moving it to _done/ is a
 rename in a shared checkout and belongs to the owner, not to the remediation lane.
 **Date:** 2026-12-26
 **Branch:** 0.0.43
