@@ -183,16 +183,19 @@ pub async fn activate_license(
         .map_err(|e| BridgeError::Internal(format!("failed to persist subscription: {e}")))?;
 
     // Store in settings table — same transaction, so activation is all-or-nothing.
-    Settings::set_batch(
-        &tx,
-        &[
-            (keys::LICENSE_PAYLOAD.to_string(), resp.signed_payload),
-            (keys::LICENSE_SIGNATURE.to_string(), resp.signature),
-            (keys::LICENSE_TENANT_ID.to_string(), resp.tenant_id),
-            (keys::LICENSE_API_KEY.to_string(), encrypted_api_key),
-            (keys::LICENSE_PHONE.to_string(), phone_clone),
-        ],
-    )?;
+    // Per-row `set`, NOT `set_batch`: set_batch opens its own transaction
+    // unconditionally, so handing it `&tx` failed every activation with
+    // "cannot start a transaction within a transaction" and rolled the
+    // whole lane back (slice17 stub test). `set` joins this transaction.
+    for (key, value) in [
+        (keys::LICENSE_PAYLOAD, resp.signed_payload),
+        (keys::LICENSE_SIGNATURE, resp.signature),
+        (keys::LICENSE_TENANT_ID, resp.tenant_id),
+        (keys::LICENSE_API_KEY, encrypted_api_key),
+        (keys::LICENSE_PHONE, phone_clone),
+    ] {
+        Settings::set(&tx, key, &value)?;
+    }
     tx.commit()?;
 
     Ok(true)
@@ -428,7 +431,11 @@ pub async fn renew_license(ctx: &BridgeCtx<'_>, new_key: String) -> Result<bool,
     }
 
     // Same transaction, then commit: a renewal lands in full or not at all.
-    Settings::set_batch(&tx, &settings_entries)?;
+    // Per-row `set` for the same reason as the activate lane: `set_batch`
+    // would try to open a nested transaction and fail every renewal.
+    for (key, value) in &settings_entries {
+        Settings::set(&tx, key, value)?;
+    }
     tx.commit()?;
 
     Ok(true)
