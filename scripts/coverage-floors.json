@@ -117,7 +117,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 94.8,
+    "kasirmu-bridge": 95.3,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -440,6 +440,17 @@
     "repeatability": "Denominators and covered counts identical exactly both runs: 24235 lines, 35662 regions, 87 files, 23480 covered lines each run, identical JSON hash 7681d3149ea9294b. Both runs 2706 passed, 1 failed, 1 ignored under --ignore-run-fail: the sole failure both times is the pre-existing sync_run_scoped_drains_large_backlog_in_bounded_batches EOF flake (also seen slice24 run 1), which passes isolated in 0.92s; a failed test can only depress covered lines, so the measurement stands. Slice25 added 57 bridge tests (products/images 14, data/auth-session 10, setup/tables 20, shifts/pos 13) plus core CRL tests; covered lines rose 23311 -> 23480 against slice24 while the denominator grew 24230 -> 24235.",
     "floor": "94.2 -> 94.8 = measured 96.88 minus 2, rounded down. Margin above Platform/API target 85 is now 11.88 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice25 (products/images, data/auth-session, setup/tables, shifts/pos doors) reached.",
     "next_uncovered": "products_images.rs 26, categories.rs 23, desktop_link.rs 22, pos/preview.rs 21, history.rs 21, edc.rs 21, topology/commands.rs 20, security.rs 20, browser.rs 20, topology/persistence.rs 19, scale.rs 19, staff.rs 18.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice26_2026_12_27": {
+    "date": "2026-12-27",
+    "method": "Canonical protocol in clean detached worktree at slice26 union tip dddc79254 (five slice26 commits 7b2c06530/0b3d3b5b9/b6b80ad39/556ee5aa0/dddc79254 cherry-picked onto 0.0.44 tip 2520ffeb4), isolated CARGO_TARGET_DIR: full cargo llvm-cov clean --workspace, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only -- --test-threads=4, dev profile; second run after clean --profraw-only (first repeat attempt lost to an SSH disconnect mid-run and was rerun detached; only completed runs counted). Test threads pinned to 4 per the slice20 contention finding. Not a quiet window (other lanes running), but isolated target/worktree prevents object-set contamination.",
+    "covered_total": "23652/24295 (both runs)",
+    "line_pct": 97.35,
+    "regions_pct": 94.48,
+    "repeatability": "Denominators and covered counts identical exactly both runs: 24295 lines, 35740 regions, 87 files, 23652 covered lines each run, identical JSON hash 736b05e301ee44a1. Both runs suite green: 2780 passed, 0 failed, 1 ignored. Slice26 added 73 bridge tests (products_images/categories 12, desktop_link/browser 20, pos/history 15, edc/security 13, topology 13); covered lines rose 23480 -> 23652 against slice25 while the denominator grew 24235 -> 24295.",
+    "floor": "94.8 -> 95.3 = measured 97.35 minus 2, rounded down. Margin above Platform/API target 85 is now 12.35 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice26 (products_images/categories, desktop_link/browser, pos/history, edc/security, topology doors) reached.",
+    "next_uncovered": "desktop_link.rs 29, products_images.rs 23, security.rs 20, scale.rs 19, topology/commands.rs 19, settings/dto.rs 18, staff.rs 18, memo.rs 17, diagnostics.rs 15, hardware.rs 15, settings.rs 15, auth/session.rs 14, currency.rs 14, pos/hold_orders.rs 14.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
