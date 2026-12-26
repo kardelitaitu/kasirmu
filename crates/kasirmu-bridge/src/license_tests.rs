@@ -10,6 +10,7 @@
 //! chain the ported bridge body runs.
 
 use super::*;
+use kasirmu_core::crypto::{decrypt_api_key, encrypt_api_key, encrypt_license_api_key};
 use kasirmu_core::error::CoreError;
 use kasirmu_core::subscription::TenantSubscription;
 
@@ -501,16 +502,17 @@ fn grace_deadline_fails_closed_on_unknown_tiers() {
 /// persisted the way both license lanes do it, `tenant_subscription.api_key`
 /// must still hold its empty default and must not equal the plaintext key,
 /// while the sealed `license.api_key` settings row still decrypts back to it.
-/// Proves the duplicate is closed without damaging the machine-bound lane.
+/// Proves the duplicate is closed without damaging the sealed lane.
 #[test]
 fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intact() {
     let conn = crate::testing::temp_conn();
     let machine_id = "MACHINE-FOR-CLEARTTEXT-COPY-TEST";
     let plaintext = "oz-live-API-KEY-9f2c1d";
 
-    // Seed the sealed lane exactly as the activate lane writes it, then persist
-    // the subscription through the production entry point.
-    let encrypted = encrypt_api_key(plaintext, machine_id).expect("encrypt");
+    // Seed the sealed lane exactly as the activate lane writes it (the M3c
+    // install/master family), then persist the subscription through the
+    // production entry point.
+    let encrypted = encrypt_license_api_key(plaintext).expect("encrypt");
     Settings::set(&conn, "license.api_key", &encrypted).expect("seed sealed row");
     let sealed_raw: String = conn
         .query_row(
@@ -556,12 +558,10 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
         !stored_col.contains(plaintext) && !sealed_raw.contains(plaintext),
         "no cleartext form of the key may exist in either table"
     );
-    // The lane that must keep working: the sealed row still decrypts back.
+    // The lane that must keep working: the sealed row still decrypts back, and
+    // the tolerant reader platform-sync uses opens it too.
     let back = decrypt_api_key(&sealed_raw, machine_id).expect("decrypt");
-    assert_eq!(
-        back, plaintext,
-        "the machine-bound settings row is unchanged"
-    );
+    assert_eq!(back, plaintext, "the sealed settings row is unchanged");
     assert_eq!(
         TenantSubscription::load(&conn, "default")
             .expect("load")
@@ -810,6 +810,87 @@ fn sealed_api_key_still_accepts_legacy_plaintext() {
     assert_eq!(
         sealed_api_key(&conn, "machine-a").expect("legacy"),
         Some("oz-live-legacy-key".to_string())
+    );
+}
+
+/// Reads one raw `license.api_key` row straight from the column, so a
+/// default-on-read cannot masquerade as a default-on-write.
+fn raw_license_api_key_row(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = 'license.api_key'",
+        [],
+        |r| r.get(0),
+    )
+    .expect("license.api_key row")
+}
+
+// M3c: the read that opened a pre-M3c row re-seals it under the install/master
+// family. The trigger is deliberately the read (not a whole-DB sweep): the rows
+// that matter are exactly the ones a licence lane already holds in plaintext.
+#[test]
+fn sealed_api_key_reseals_a_legacy_machine_row_on_read() {
+    let conn = crate::testing::temp_conn();
+    let plaintext = "oz-live-legacy-machine-bound";
+    let legacy = encrypt_api_key(plaintext, "machine-a").expect("legacy seal");
+    Settings::set(&conn, "license.api_key", &legacy).expect("seed");
+
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("read"),
+        Some(plaintext.to_string()),
+        "a pre-M3c row must still read"
+    );
+
+    let after = raw_license_api_key_row(&conn);
+    assert_ne!(
+        after, legacy,
+        "the legacy machine-bound row must be replaced"
+    );
+    assert!(
+        is_current_license_api_key_seal(&after),
+        "the rewritten row must carry the install/master family seal"
+    );
+    assert!(
+        !after.contains(plaintext),
+        "the rewrite must never store the cleartext key"
+    );
+    // The value survives the rewrite: a later lane reads the same key back.
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("re-read"),
+        Some(plaintext.to_string())
+    );
+}
+
+#[test]
+fn sealed_api_key_reseals_a_legacy_plaintext_row() {
+    let conn = crate::testing::temp_conn();
+    let plaintext = "oz-live-plaintext-row";
+    Settings::set(&conn, "license.api_key", plaintext).expect("seed");
+
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("read"),
+        Some(plaintext.to_string())
+    );
+
+    let after = raw_license_api_key_row(&conn);
+    assert_ne!(after, plaintext, "no cleartext copy may survive the read");
+    assert!(is_current_license_api_key_seal(&after));
+}
+
+#[test]
+fn sealed_api_key_leaves_a_current_row_untouched() {
+    let conn = crate::testing::temp_conn();
+    let plaintext = "oz-live-current-family";
+    let current = encrypt_license_api_key(plaintext).expect("seal");
+    Settings::set(&conn, "license.api_key", &current).expect("seed");
+
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("read"),
+        Some(plaintext.to_string())
+    );
+    assert_eq!(
+        raw_license_api_key_row(&conn),
+        current,
+        "a row already under the current family must not be rewritten on every read"
     );
 }
 

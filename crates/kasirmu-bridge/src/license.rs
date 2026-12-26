@@ -22,7 +22,10 @@ use serde::{Deserialize, Serialize};
 
 use chrono::{DateTime, Utc};
 use kasirmu_core::Settings;
-use kasirmu_core::crypto::{decrypt_api_key, encrypt_api_key, has_ciphertext_shape};
+use kasirmu_core::crypto::{
+    decrypt_license_api_key, encrypt_license_api_key, has_ciphertext_shape,
+    is_current_license_api_key_seal,
+};
 use kasirmu_core::license_verification::{
     ActivateLicenseRequest, RenewLicenseRequest, SignedSubscriptionPayload,
     activate_license as core_activate_license, apply_crl_to_cache, apply_license_verdict_to_cache,
@@ -107,17 +110,18 @@ pub async fn activate_license(
     // admin on re-activations. On first activation this returns None and a
     // new api_key is issued in the response which we encrypt before storing.
     //
-    // The `machine_id` parameter is the persisted machine fingerprint
-    // (the front-end calls get_machine_id before activate_license).
-    // We use it as the encryption key material — this binds the
-    // ciphertext to this specific installation's hardware.
+    // `machine_id` is the persisted machine fingerprint (the front-end calls
+    // get_machine_id before activate_license) and still rides the REQUEST, where
+    // the server keys its device registration on it. It is no longer the sealing
+    // key: M3c moved the at-rest seal to the install/master family, because a
+    // machine id is reconstructible from the host. This read also re-seals a
+    // pre-M3c row, so activation is one of the write-side migration points.
     let stored_api_key: Option<String> = {
         let conn = ctx.lock_global().await;
         sealed_api_key(&conn, &machine_id)?
     };
 
     let phone_clone = phone.clone();
-    let machine_id_for_encryption = machine_id.clone();
 
     let req = ActivateLicenseRequest {
         key,
@@ -134,10 +138,11 @@ pub async fn activate_license(
         .await
         .map_err(|e| BridgeError::Internal(e.to_string()))?;
 
-    // Encrypt the api_key before storing in Settings.
-    // The key is derived from the persisted machine_id, binding the
-    // ciphertext to this specific installation.
-    let encrypted_api_key = encrypt_api_key(&resp.api_key, &machine_id_for_encryption)
+    // Seal the api_key before storing it in Settings. M3c: the seal goes under
+    // the install/master key family through the CHECKED writer, so a master key
+    // that is present but malformed refuses the activation instead of quietly
+    // producing ciphertext derived from the machine id.
+    let encrypted_api_key = encrypt_license_api_key(&resp.api_key)
         .map_err(|e| BridgeError::Internal(format!("failed to encrypt api_key: {e}")))?;
 
     // ── Update tenant_subscription for quota enforcement ──────
@@ -193,28 +198,79 @@ pub async fn activate_license(
     Ok(true)
 }
 
-/// Reads and unseals the stored api_key: base64 ciphertext bound to the machine, or a legacy
-/// plaintext value the next write upgrades.
+/// Reads the stored api_key, unseals it, and re-seals a stale row on the way
+/// through.
 ///
-/// One rule, one place: activation writes this row and the device link reads it, and a second
-/// copy of "decrypt or fall back to plaintext" is exactly the kind of thing that drifts out of
-/// agreement in the less-exercised copy.
+/// One rule, one place: activation writes this row and every licence lane
+/// (activation, renewal, status, pause, resume, the device link) reads it
+/// through here, and a second copy of "decrypt or fall back to plaintext" is
+/// exactly the kind of thing that drifts out of agreement in the less-exercised
+/// copy.
+///
+/// `machine_id` selects the LEGACY read candidate only: rows sealed before M3c
+/// were bound to it, rows sealed from M3c on derive from the install/master key
+/// family. A pre-M3c row — sealed or cleartext — is re-sealed here, so the stale
+/// form disappears at the first read after the upgrade rather than waiting for
+/// the next activation.
 fn sealed_api_key(conn: &Connection, machine_id: &str) -> Result<Option<String>, BridgeError> {
-    let raw = Settings::get(conn, "license.api_key")?.filter(|s| !s.is_empty());
-    raw.map(|value| unseal_api_key(&value, machine_id))
-        .transpose()
+    let Some(stored) = Settings::get(conn, keys::LICENSE_API_KEY)?.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let plaintext = unseal_api_key(&stored, machine_id)?;
+    reseal_license_api_key(conn, &stored, &plaintext)?;
+    Ok(Some(plaintext))
+}
+
+/// Re-seal one stored api_key when it is not yet under the current writer's key.
+///
+/// The re-seal trigger is the READ that just opened the value, deliberately: a
+/// whole-database sweep would rewrite rows nobody touched, while the rows that
+/// matter are exactly the ones a licence lane is already holding in plaintext.
+/// The write is a single `INSERT … ON CONFLICT` statement (atomic), and every
+/// caller of this module reads on the shared global connection outside any
+/// transaction, so there is no partial-write window to guard.
+///
+/// A REFUSED write must NOT fail the read. The row already decrypted, and turning
+/// a working licence into an error would be worse than leaving the stale form for
+/// a later boot that has the key source fixed; the refusal is logged with the
+/// crypto error, which names the variable and never echoes key material. That is
+/// where a malformed master key lands: reads stay tolerant, writes refuse.
+fn reseal_license_api_key(
+    conn: &Connection,
+    stored: &str,
+    plaintext: &str,
+) -> Result<(), BridgeError> {
+    if plaintext.is_empty() || is_current_license_api_key_seal(stored) {
+        return Ok(());
+    }
+    match encrypt_license_api_key(plaintext) {
+        Ok(sealed) => {
+            Settings::set(conn, keys::LICENSE_API_KEY, &sealed)?;
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "license.api_key was read but could not be re-sealed; the existing row stays in place"
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Unseal one stored api_key value. Legacy plaintext (no ciphertext shape)
-/// passes through for the next write to upgrade; anything ciphertext-shaped
-/// that fails decryption fails CLOSED -- sending ciphertext as a Bearer
-/// token (the old fallback) both breaks auth confusingly and leaks the
-/// sealed form to the server (G5.1 follow-up).
+/// passes through so this read can re-seal it; anything ciphertext-shaped that
+/// fails decryption fails CLOSED -- sending ciphertext as a Bearer token (the
+/// old fallback) both breaks auth confusingly and leaks the sealed form to the
+/// server (G5.1 follow-up).
+///
+/// Both ciphertext families are accepted: the M3c install/master seal and the
+/// retired machine-id derivation, which the reader tries as its last candidate.
 fn unseal_api_key(value: &str, machine_id: &str) -> Result<String, BridgeError> {
-    match decrypt_api_key(value, machine_id) {
+    match decrypt_license_api_key(value, machine_id) {
         Ok(key) => Ok(key),
         Err(e) if has_ciphertext_shape(value) => Err(BridgeError::Invalid(format!(
-            "stored license api_key cannot be decrypted on this machine ({e}); re-activate to restore it"
+            "stored license api_key cannot be decrypted by this installation's at-rest key ({e}); re-activate to restore it"
         ))),
         Err(e) => {
             tracing::warn!("license.api_key is legacy plaintext, treating as-is: {e}");
@@ -225,9 +281,9 @@ fn unseal_api_key(value: &str, machine_id: &str) -> Result<String, BridgeError> 
 
 /// The device's own licence credentials: `(api_key, machine_id)`.
 ///
-/// Read from the encrypted Settings row exactly as activation stores it — derived from the
-/// machine id, so the ciphertext is bound to this installation — which is why no caller and
-/// no renderer ever has to hold the key.
+/// Read from the sealed Settings row exactly as activation stores it — the M3c
+/// install/master key family, with a pre-M3c machine-bound row still readable —
+/// which is why no caller and no renderer ever has to hold the key.
 ///
 /// # Errors
 ///
@@ -301,33 +357,32 @@ pub async fn renew_license(ctx: &BridgeCtx<'_>, new_key: String) -> Result<bool,
         return Err(BridgeError::Invalid("new license key is required".into()));
     }
 
-    // Read tenant_id and api_key from Settings.
-    let (tenant_id, api_key_encrypted, machine_id) = {
+    // Read tenant_id and api_key from Settings. The key comes through the shared
+    // reader, so a pre-M3c row is re-sealed on this write lane too.
+    let (tenant_id, api_key, machine_id) = {
         let conn = ctx.lock_global().await;
         let tid = Settings::get(&conn, "license.tenant_id")?
             .filter(|s| !s.is_empty())
             .ok_or_else(|| BridgeError::Invalid("No license activated. Activate first.".into()))?;
-        let api_key_enc = Settings::get(&conn, "license.api_key")?.filter(|s| !s.is_empty());
         let mid = Settings::get(&conn, keys::MACHINE_ID)?.unwrap_or_default();
-        (tid, api_key_enc, mid)
+        let api_key = sealed_api_key(&conn, &mid)?;
+        (tid, api_key, mid)
     };
 
-    let api_key = match api_key_encrypted {
-        Some(ref v) => unseal_api_key(v, &machine_id)?,
-        None => {
-            return Err(BridgeError::Invalid(
-                "No license activated. Activate first.".into(),
-            ));
-        }
+    let Some(api_key) = api_key else {
+        return Err(BridgeError::Invalid(
+            "No license activated. Activate first.".into(),
+        ));
     };
 
     let req = RenewLicenseRequest {
         tenant_id,
         api_key: api_key.clone(),
         key: new_key,
-        // ADR #57 §2.5: already loaded above (it is the api-key KDF factor), so
-        // sending it costs nothing and lets the server refuse the renewal to
-        // THIS device rather than to every terminal the tenant owns.
+        // ADR #57 §2.5: loaded above for the read, and sent so the server can
+        // refuse the renewal to THIS device rather than to every terminal the
+        // tenant owns. Not the sealing key since M3c — the at-rest family is the
+        // install/master key.
         machine_id,
     };
 
@@ -426,10 +481,10 @@ pub struct ServerLicenseStatusDto {
 pub async fn check_license_status(
     ctx: &BridgeCtx<'_>,
 ) -> Result<ServerLicenseStatusDto, BridgeError> {
-    let (api_key_encrypted, machine_id, hardware_fingerprint, hardware_token) = {
+    let (api_key, machine_id, hardware_fingerprint, hardware_token) = {
         let conn = ctx.lock_global().await;
-        let api_key_enc = Settings::get(&conn, "license.api_key")?.filter(|s| !s.is_empty());
         let mid = Settings::get(&conn, keys::MACHINE_ID)?.unwrap_or_default();
+        let api_key = sealed_api_key(&conn, &mid)?;
         let hw_fp = match Settings::get(&conn, keys::HARDWARE_FINGERPRINT)? {
             Some(fp) if !fp.is_empty() => Some(fp),
             _ => {
@@ -448,16 +503,13 @@ pub async fn check_license_status(
             }
         };
         let hw_tok = Settings::get(&conn, keys::HARDWARE_TOKEN)?.filter(|s| !s.is_empty());
-        (api_key_enc, mid, hw_fp, hw_tok)
+        (api_key, mid, hw_fp, hw_tok)
     };
 
-    let api_key = match api_key_encrypted {
-        Some(ref v) => unseal_api_key(v, &machine_id)?,
-        None => {
-            return Err(BridgeError::Invalid(
-                "No license activated. Activate first.".into(),
-            ));
-        }
+    let Some(api_key) = api_key else {
+        return Err(BridgeError::Invalid(
+            "No license activated. Activate first.".into(),
+        ));
     };
 
     // ADR #57 §2.1: attach this installation’s APK signing-certificate
@@ -817,16 +869,13 @@ pub async fn pause_subscription(
 ) -> Result<PauseResumeDto, BridgeError> {
     let api_key = {
         let conn = ctx.lock_global().await;
-        let api_key_enc = Settings::get(&conn, "license.api_key")?.filter(|s| !s.is_empty());
         let mid = Settings::get(&conn, keys::MACHINE_ID)?.unwrap_or_default();
-        match api_key_enc {
-            Some(ref v) => unseal_api_key(v, &mid)?,
-            None => {
-                return Err(BridgeError::Invalid(
-                    "No license activated. Activate first.".into(),
-                ));
-            }
-        }
+        sealed_api_key(&conn, &mid)?
+    };
+    let Some(api_key) = api_key else {
+        return Err(BridgeError::Invalid(
+            "No license activated. Activate first.".into(),
+        ));
     };
 
     let resp = core_pause_subscription(&api_key, pause_months)
@@ -847,16 +896,13 @@ pub async fn pause_subscription(
 pub async fn resume_subscription(ctx: &BridgeCtx<'_>) -> Result<PauseResumeDto, BridgeError> {
     let api_key = {
         let conn = ctx.lock_global().await;
-        let api_key_enc = Settings::get(&conn, "license.api_key")?.filter(|s| !s.is_empty());
         let mid = Settings::get(&conn, keys::MACHINE_ID)?.unwrap_or_default();
-        match api_key_enc {
-            Some(ref v) => unseal_api_key(v, &mid)?,
-            None => {
-                return Err(BridgeError::Invalid(
-                    "No license activated. Activate first.".into(),
-                ));
-            }
-        }
+        sealed_api_key(&conn, &mid)?
+    };
+    let Some(api_key) = api_key else {
+        return Err(BridgeError::Invalid(
+            "No license activated. Activate first.".into(),
+        ));
     };
 
     let resp = core_resume_subscription(&api_key)

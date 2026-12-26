@@ -1666,6 +1666,162 @@ fn v2_key_id_separates_families_and_derivations() {
     assert!(decrypt_lan_psk(&sync).is_err());
 }
 
+// ── M3c: the licence api_key family ──────────────────────────────────
+
+/// THE MIGRATION PROOF. A licence key sealed by the M3c writer must NOT open
+/// under the retired machine-id derivation — that derivation is reconstructible
+/// from the host, so a row still sealed by it was reproducible by anyone holding
+/// the database. Proving the negative here is what makes "the family changed" a
+/// measurement rather than a claim.
+#[test]
+fn license_api_key_new_write_is_not_readable_by_the_machine_derivation() {
+    let plaintext = "oz-live-licence-key-m3c";
+    let sealed = encrypt_license_api_key(plaintext).expect("encrypt");
+
+    // The retired derivation: SHA-256(API_KEY_DOMAIN || machine_id), which is
+    // exactly what encrypt_api_key writes and this row must not answer to.
+    let machine_key = derive_key(API_KEY_DOMAIN, "machine-a");
+    assert!(
+        decrypt(&sealed, &machine_key).is_err(),
+        "a post-M3c licence row must not open under the machine-id derivation"
+    );
+
+    // It opens through the licence reader, and stays portable by design: the
+    // machine id is only the legacy candidate, so a sibling machine opens it too.
+    assert_eq!(
+        decrypt_license_api_key(&sealed, "machine-a").expect("reads"),
+        plaintext
+    );
+    assert_eq!(
+        decrypt_license_api_key(&sealed, "machine-b").expect("portable"),
+        plaintext
+    );
+    assert!(has_ciphertext_shape(&sealed), "the row is an envelope");
+    assert!(
+        is_current_license_api_key_seal(&sealed),
+        "a fresh write is current, so a read has nothing to re-seal"
+    );
+}
+
+/// Backward compatibility: a row sealed by the pre-M3c writer still reads, and
+/// stays bound to the machine that wrote it (only the LEGACY arm resolves it).
+#[test]
+fn license_api_key_legacy_machine_row_still_reads() {
+    let legacy = encrypt_api_key("oz-live-legacy-key", "machine-a").expect("encrypt");
+
+    assert_eq!(
+        decrypt_license_api_key(&legacy, "machine-a").expect("legacy row must read"),
+        "oz-live-legacy-key"
+    );
+    // The same public reader the daemon and the bridge always called keeps
+    // working, which is why no read call site has to change for the upgrade.
+    assert_eq!(
+        decrypt_api_key(&legacy, "machine-a").expect("decrypt_api_key delegates"),
+        "oz-live-legacy-key"
+    );
+    assert!(
+        decrypt_license_api_key(&legacy, "machine-b").is_err(),
+        "the legacy row is still machine-bound, so another machine cannot open it"
+    );
+    assert!(
+        !is_current_license_api_key_seal(&legacy),
+        "a legacy row is stale, so a read must re-seal it"
+    );
+}
+
+/// Re-seal on read: the value the bridge writes back is the new form, and the
+/// machine derivation that used to open the row no longer does.
+#[test]
+fn license_api_key_reseal_converts_the_legacy_row_to_the_current_form() {
+    let legacy = encrypt_api_key("oz-live-needs-reseal", "machine-a").expect("encrypt legacy");
+    let plaintext = decrypt_license_api_key(&legacy, "machine-a").expect("open legacy");
+
+    let resealed = encrypt_license_api_key(&plaintext).expect("re-seal");
+    assert_ne!(resealed, legacy, "the stored form must change");
+    assert!(is_current_license_api_key_seal(&resealed));
+    assert!(
+        decrypt(&resealed, &derive_key(API_KEY_DOMAIN, "machine-a")).is_err(),
+        "the re-sealed row must be dead to the machine derivation"
+    );
+    assert_eq!(
+        decrypt_license_api_key(&resealed, "machine-a").expect("reads after re-seal"),
+        plaintext
+    );
+}
+
+/// A master key that is present but malformed must REFUSE the write. This drives
+/// the exact arm encrypt_license_api_key reaches through portable_key_checked: the
+/// injected seam exists because the master-key state is a process-wide cache no
+/// test may mutate without racing its siblings.
+#[test]
+fn license_api_key_writer_refuses_a_malformed_master_key() {
+    let err = portable_key_checked_from(
+        LICENSE_API_KEY_DOMAIN,
+        None,
+        &MasterKeyState::Malformed(MasterKeyError::Malformed {
+            var: MASTER_KEY_ENV,
+        }),
+        |d| derive_key(d, "static"),
+    )
+    .expect_err("a malformed master key must refuse the seal");
+    assert!(
+        matches!(err, CryptoError::MalformedMasterKey(_)),
+        "the refusal must name the master key, got {err:?}"
+    );
+
+    // The same state does NOT stop reads: the licence reader still opens legacy
+    // rows, which is what lets an operator fix the variable and keep trading.
+    let legacy = encrypt_api_key("oz-live-read-through-bad-master", "machine-a").expect("legacy");
+    assert_eq!(
+        decrypt_license_api_key(&legacy, "machine-a").expect("reads stay tolerant"),
+        "oz-live-read-through-bad-master"
+    );
+}
+
+/// The writer's precedence is install > master > the family's legacy closure.
+#[test]
+fn license_api_key_writer_prefers_install_then_master() {
+    let legacy = |d: &[u8]| derive_key(d, "static");
+
+    // 1. install key wins when one is installed in this process.
+    let install = [0x5A; 32];
+    assert_eq!(
+        portable_key_checked_from(
+            LICENSE_API_KEY_DOMAIN,
+            Some(&install),
+            &MasterKeyState::Absent,
+            legacy
+        )
+        .expect("install arm"),
+        hmac_key(&install, LICENSE_API_KEY_DOMAIN)
+    );
+
+    // 2. otherwise a valid master key derives the writer key.
+    let master = [0x11; 32];
+    assert_eq!(
+        portable_key_checked_from(
+            LICENSE_API_KEY_DOMAIN,
+            None,
+            &MasterKeyState::Valid(MasterKeyBytes(master)),
+            legacy
+        )
+        .expect("master arm"),
+        hmac_key(&master, LICENSE_API_KEY_DOMAIN)
+    );
+
+    // 3. with neither, the portable legacy closure — never the machine id.
+    assert_eq!(
+        portable_key_checked_from(
+            LICENSE_API_KEY_DOMAIN,
+            None,
+            &MasterKeyState::Absent,
+            legacy
+        )
+        .expect("legacy arm"),
+        derive_key(LICENSE_API_KEY_DOMAIN, "static")
+    );
+}
+
 #[test]
 fn audit_chain_mac_is_keyed_and_domain_separated() {
     let secret = [7u8; 32];

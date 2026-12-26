@@ -1876,9 +1876,15 @@ fn license_writer_literals_are_swept_from_license_rs_not_from_a_transcription() 
         .into_iter()
         .filter(|lit| looks_like_a_settings_key(lit))
         .collect();
+    // Three, not five: M3c routed the four license-lane api_key reads through
+    // one helper that names `keys::LICENSE_API_KEY` instead of retyping the
+    // spelling, which is the direction this pin's rule asks for. The remaining
+    // literals (tenant_id, payload, signature) still prove the include_str path
+    // is live, and the reverse assertion above still requires every declared
+    // LICENSE_* constant to be named by the producer.
     assert!(
-        swept.len() >= 5,
-        "expected the license writer to name at least five key literals, swept {swept:?}"
+        swept.len() >= 3,
+        "expected the license writer to name at least three key literals, swept {swept:?}"
     );
 }
 

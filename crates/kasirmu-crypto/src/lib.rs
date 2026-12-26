@@ -845,8 +845,25 @@ fn decrypt_with_candidates(encrypted_b64: &str, keys: &[[u8; 32]]) -> Result<Str
 /// SMTP password domain-separation prefix.
 const SMTP_DOMAIN: &[u8] = b"oz-pos.smtp-password.v1:";
 
-/// API key domain-separation prefix.
+/// The pre-M3c licence api-key domain-separation prefix.
+///
+/// Rows still opening through this domain are read-only now: its key material is
+/// the installation machine id, which is reconstructible from the host, so the
+/// seal was reproducible by anyone who could read the database. New licence rows
+/// live under [`LICENSE_API_KEY_DOMAIN`]; this domain is kept alive as the legacy
+/// read candidate in [`decrypt_license_api_key`] and (for the migration proof and
+/// the legacy fixtures) as the writer target of [`encrypt_api_key`].
 const API_KEY_DOMAIN: &[u8] = b"oz-pos.api-key.v1:";
+
+/// Licence api-key domain-separation prefix (M3c).
+///
+/// The family's writers derive through [`portable_key_checked`] — install key,
+/// then master key, then the portable legacy closure — the same precedence every
+/// other portable family uses, so a malformed master key refuses the write
+/// instead of silently landing on a key anyone can recompute. The family's legacy
+/// closure is [`derive_key`] over the literal `"static"`, NOT the machine id: the
+/// machine id was the defect, not the fallback.
+const LICENSE_API_KEY_DOMAIN: &[u8] = b"oz-pos.license-api-key.v1:";
 
 /// Sync API key domain-separation prefix.
 const SYNC_API_KEY_DOMAIN: &[u8] = b"oz-pos.sync-api-key.v1:";
@@ -888,18 +905,113 @@ const CLOUD_EXPORT_AT_REST_DOMAIN: &[u8] = b"oz-pos.cloud-export-at-rest.v1:";
 /// Payment gateway credentials at-rest domain-separation prefix.
 const PAYMENT_GATEWAY_AT_REST_DOMAIN: &[u8] = b"kasirmu.payment-gateway-at-rest.v1:";
 
-// ── Machine-bound (API key / SMTP password) ──────────────────────────
+// ── Licence api key (M3c: install/master family, machine-id legacy) ──
 
-/// Encrypt an API key with a machine-bound key.
+/// Encrypt a licence api_key under the install/master at-rest key family (M3c).
+///
+/// This is the WRITER every licence lane must use from M3c on. It seals through
+/// [`portable_key_checked`], whose precedence is install > master > legacy, so a
+/// master key that is present but malformed REFUSES the write
+/// ([`CryptoError::MalformedMasterKey`]) rather than silently falling back to a
+/// derivation that is recomputable from this source or from the host.
+///
+/// The third arm is this family's portable legacy closure
+/// (`derive_key(domain, "static")`), deliberately NOT the machine id: an install
+/// with neither an install key nor a master key is the documented
+/// local-development default, and it must not keep producing machine-bound
+/// ciphertext.
+///
+/// # Errors
+///
+/// [`CryptoError::MalformedMasterKey`] when the master key is present and
+/// unusable; [`CryptoError::LegacyDerivationRefused`] when this process requires
+/// confidential writes and has neither a per-install key nor a master key; and
+/// [`CryptoError::Internal`] when the AEAD itself fails.
+pub fn encrypt_license_api_key(plaintext: &str) -> Result<String, CryptoError> {
+    let key = portable_key_checked(LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static"))?;
+    encrypt(plaintext, &key)
+}
+
+/// Decrypt a licence api_key sealed by EITHER the M3c family or the retired
+/// machine-id derivation.
+///
+/// Candidates, in try order, are [`candidate_keys`] for the M3c family (install,
+/// the previous install key during a rotation, this family's portable legacy
+/// closure, master) plus the pre-M3c machine-id derivation, appended LAST and
+/// read-only — no writer produces it any more. That tail is the backward
+/// compatibility promise: a row sealed before M3c keeps opening on the
+/// installation that wrote it, so upgrading never strands a licence.
+///
+/// Fails closed. A ciphertext-shaped value that no candidate opens is an error,
+/// never the ciphertext and never a plaintext fallback; whether a value that is
+/// NOT ciphertext-shaped is pre-sealing plaintext is the CALLER's decision,
+/// because only the caller knows which family the row belongs to.
+///
+/// # Errors
+///
+/// The last candidate's [`CryptoError`] when no key opens the value. Envelope
+/// version refusals surface before any candidate is tried — see
+/// [`decrypt_with_candidates`].
+pub fn decrypt_license_api_key(
+    encrypted_b64: &str,
+    machine_id: &str,
+) -> Result<String, CryptoError> {
+    let mut keys = candidate_keys(LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static"));
+    keys.push(derive_key(API_KEY_DOMAIN, machine_id));
+    decrypt_with_candidates(encrypted_b64, &keys)
+}
+
+/// Whether a stored licence api_key is already sealed under the CURRENT writer's
+/// key, i.e. a read has nothing to re-seal.
+///
+/// [`decrypt_license_api_key`] answers a broader question — "can this row be
+/// opened at all" — and a row written under the retired machine-id derivation
+/// answers yes while being stale. This asks the writer's question instead: does
+/// the one key [`encrypt_license_api_key`] would use today open the value? The
+/// licence reader uses it to re-seal exactly the stale rows and leave current
+/// ones untouched, which is what keeps the upgrade from rewriting rows on every
+/// read.
+///
+/// A value without the crate's ciphertext shape (a pre-sealing plaintext) answers
+/// `false`: it needs sealing too.
+///
+/// The tolerance asymmetry is deliberate: this uses [`portable_key`], the
+/// read-side selector, because it is only asked about a value that already
+/// DECRYPTED. A malformed master key therefore answers `false` here and the
+/// re-seal attempt that follows is refused by the checked writer — logged by the
+/// caller, never raised as a read error.
+#[must_use]
+pub fn is_current_license_api_key_seal(value: &str) -> bool {
+    has_ciphertext_shape(value)
+        && decrypt(
+            value,
+            &portable_key(LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static")),
+        )
+        .is_ok()
+}
+
+// ── Machine-bound legacy (pre-M3c licence writer / SMTP password) ────
+
+/// Encrypt a licence API key with the pre-M3c machine-bound key.
+///
+/// Retained ONLY to reproduce the retired form: the M3c migration proof, the
+/// legacy-row fixtures in `kasirmu-bridge` and `kasirmu-cli`, and the v1 envelope
+/// fixture. No production path may seal a new licence key this way — the write
+/// path is [`encrypt_license_api_key`]. Rows it produces stay readable through
+/// [`decrypt_license_api_key`], which tries this derivation as its last candidate.
 pub fn encrypt_api_key(plaintext: &str, machine_id: &str) -> Result<String, CryptoError> {
     let key = derive_key(API_KEY_DOMAIN, machine_id);
     encrypt(plaintext, &key)
 }
 
-/// Decrypt an API key previously produced by [`encrypt_api_key`].
+/// Decrypt a licence API key sealed by either family.
+///
+/// Delegates to [`decrypt_license_api_key`] so the bridge, the sync daemon and
+/// every pre-M3c reader open a post-M3c row without knowing the family changed.
+/// The machine id selects the legacy candidate only; it is no longer the writer's
+/// key.
 pub fn decrypt_api_key(encrypted_b64: &str, machine_id: &str) -> Result<String, CryptoError> {
-    let key = derive_key(API_KEY_DOMAIN, machine_id);
-    decrypt(encrypted_b64, &key)
+    decrypt_license_api_key(encrypted_b64, machine_id)
 }
 
 /// Encrypt an SMTP password with a machine-bound key.
@@ -1161,10 +1273,21 @@ pub fn decrypt_payment_gateway_config(encrypted: &str) -> Result<String, CryptoE
 /// this crate — which is why a sweep is driven from here rather than from the
 /// caller.
 ///
-/// Deliberately does NOT include the two machine-bound families
-/// ([`encrypt_api_key`], [`encrypt_smtp_password`]): their key material is the
-/// installation fingerprint, so their ciphertext does not change meaning when the
-/// install key rotates and a rotation must not touch them.
+/// Deliberately does NOT include the licence api-key family. Since M3c its WRITES
+/// derive through the install/master key ([`encrypt_license_api_key`]), so a
+/// rotation DOES change the key its rows sit under — but its pre-M3c legacy arm is
+/// the machine-id derivation, and [`LegacyKeyFn`] cannot carry the machine id a
+/// sweep would need to open those rows. A sweep could therefore only rewrap the
+/// post-M3c half, and adding the family here without that legacy arm would
+/// misreport every pre-M3c row as unreadable. Until the sweep models the legacy
+/// arm, `oz rekey` does not rewrap a licence row, so a rotation retires the install
+/// key a post-M3c row was sealed under.
+///
+/// Neither does it include the genuinely machine-bound writers
+/// ([`encrypt_api_key`], now the migration-proof writer only, and
+/// [`encrypt_smtp_password`]): their key material is the installation
+/// fingerprint, so their ciphertext does not change meaning when the install key
+/// rotates and a rotation must not touch them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtRestFamily {
     /// `settings.sync_api_key`.
