@@ -412,3 +412,254 @@ fn compute_sale_tax_with_empty_lua_overrides() {
     let result = s.compute_sale_tax(&mut sale, &lua_overrides, RoundingMode::HalfUp);
     assert!(result.is_ok(), "empty overrides should not cause error");
 }
+
+// ── Wave-2 money cluster: charge refusals, overflow doors, fallthrough ──
+
+/// A negative tip/service charge is refused at the tax boundary, and the
+/// refusal must leave the hand-built `Sale` exactly as it arrived: the
+/// caller still owns it and may correct the charge and retry, so a
+/// half-taxed sale (line tax stamped, exclusive tax already folded into
+/// `total`) would double-count on the retry. Same pre-pass contract the
+/// negative-line-total and Lua-bps refusals already document.
+#[test]
+fn negative_charge_refusal_leaves_the_sale_unmutated() {
+    for field in ["tip_minor", "service_charge_minor"] {
+        let conn = fresh();
+        let s = store(&conn);
+        create_tax_rate_with_rounding(&s, "VAT 10%", 1000, true, false, None);
+        let currency = idr();
+        let mut sale = make_test_sale_with_line("line-neg-charge", "SKU-NEG", 10_000, currency);
+        if field == "tip_minor" {
+            sale.tip_minor = -1;
+        } else {
+            sale.service_charge_minor = -1;
+        }
+
+        let err = s
+            .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::CoreError::Validation { field: f, .. } if f == field),
+            "{field}: expected Validation on {field}, got {err:?}"
+        );
+        assert_eq!(sale.total.minor_units, 10_000, "{field}: total untouched");
+        assert_eq!(sale.subtotal.minor_units, 10_000, "{field}");
+        assert_eq!(sale.tax_total.minor_units, 0, "{field}");
+        assert_eq!(sale.lines[0].tax_amount.minor_units, 0, "{field}");
+        assert!(sale.lines[0].tax_breakdown_json.is_none(), "{field}");
+        assert!(sale.lines[0].tax_rate_id.is_none(), "{field}");
+    }
+}
+
+/// The two charge-overflow doors: tip + service itself, and folding a
+/// fitting charge sum into a near-maximum total. Both refuse as
+/// Validation on `total` rather than wrapping the collectible amount.
+#[test]
+fn charge_overflow_doors_refuse_as_validation() {
+    // tip + service overflows before it ever reaches the total.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut sale = make_test_sale_with_line("line-chg-of", "SKU-CHG", 10_000, idr());
+    sale.tip_minor = i64::MAX;
+    sale.service_charge_minor = 1;
+    let err = s
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::CoreError::Validation { field: "total", .. }),
+        "tip+service overflow: got {err:?}"
+    );
+
+    // Charges fit, but total + charges does not.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut sale = make_test_sale_with_line("line-chg-of2", "SKU-CHG", 10_000, idr());
+    sale.total = money(i64::MAX - 10, idr());
+    sale.tip_minor = 100;
+    let err = s
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::CoreError::Validation { field: "total", .. }),
+        "total+charges overflow: got {err:?}"
+    );
+}
+
+/// Exclusive tax that fits on its own still refuses when folding it into
+/// the sale total would overflow (TAX-06 correction door).
+#[test]
+fn exclusive_tax_total_overflow_refuses_as_validation() {
+    let conn = fresh();
+    let s = store(&conn);
+    create_tax_rate_with_rounding(&s, "VAT 10%", 1000, true, false, None);
+    let mut sale = make_test_sale_with_line("line-excl-of", "SKU-EXCL", 10_000, idr());
+    sale.total = money(i64::MAX - 10, idr());
+
+    let err = s
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::CoreError::Validation { field: "total", .. }),
+        "expected Validation on total, got {err:?}"
+    );
+}
+
+/// Unlike money must never be summed: a line denominated in a different
+/// currency than the sale refuses on both the DB-rate arm and the Lua
+/// override arm, including when a clean first line precedes it.
+#[test]
+fn mixed_currency_lines_refuse_instead_of_summing_unlike_tax() {
+    let usd = Currency::from_str("USD").unwrap();
+
+    // Single line, DB arm: line currency != sale currency.
+    let conn = fresh();
+    let s = store(&conn);
+    create_tax_rate_with_rounding(&s, "VAT 10%", 1000, true, false, None);
+    let mut sale = make_test_sale_with_line("line-mix-db", "SKU-MIX", 10_000, idr());
+    sale.lines[0].line_total = money(10_000, usd);
+    let err = s
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::CoreError::Validation { field: "tax", .. }),
+        "DB arm mixed currency: got {err:?}"
+    );
+
+    // Single line, Lua arm.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut sale = make_test_sale_with_line("line-mix-lua", "SKU-MIX", 10_000, idr());
+    sale.lines[0].line_total = money(10_000, usd);
+    let err = s
+        .compute_sale_tax(
+            &mut sale,
+            &[("SKU-MIX".to_string(), 1000, false)],
+            RoundingMode::HalfUp,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::CoreError::Validation { field: "tax", .. }),
+        "Lua arm mixed currency: got {err:?}"
+    );
+
+    // Two lines, the second foreign: the first line taxes cleanly, then
+    // the foreign line refuses instead of joining the sale tax total.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut sale = make_test_sale_with_line("line-mix-a", "SKU-A", 10_000, idr());
+    let mut second = sale.lines[0].clone();
+    second.id = "line-mix-b".to_string();
+    second.sku = "SKU-B".to_string();
+    second.line_position = 2;
+    // Keep the second line in the sale currency so its line_tax succeeds;
+    // flip only via a Lua override is not possible, so this arm pins the
+    // DB accumulation with a default rate and a foreign second line whose
+    // line_tax refusal is itself the unlike-money guard.
+    sale.lines.push(second);
+    sale.line_count = 2;
+    create_tax_rate_with_rounding(&s, "VAT 10%", 1000, true, false, None);
+    sale.lines[1].line_total = money(10_000, usd);
+    let err = s
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::CoreError::Validation { field: "tax", .. }),
+        "second-line mixed currency: got {err:?}"
+    );
+}
+
+/// Cart-tax accumulation overflow: each line's tax is bounded by the
+/// numerator ceiling, so the guard is only reachable across many lines.
+/// At the bps ceiling one 9e12 line yields 9e14 tax; 10_300 such lines
+/// cross i64::MAX and must refuse rather than wrap to a negative preview.
+#[test]
+fn cart_tax_accumulation_overflow_refuses_as_validation() {
+    let conn = fresh();
+    let s = store(&conn);
+    create_tax_rate_with_rounding(
+        &s,
+        "Ceiling rate",
+        crate::db::tax::MAX_TAX_RATE_BPS,
+        true,
+        false,
+        None,
+    );
+    let lines: Vec<CartLineTaxInput> = (0..10_300)
+        .map(|_| CartLineTaxInput {
+            sku: "SKU-CART-OF".to_string(),
+            qty: 9_000_000_000_000,
+            unit_price_minor: 1,
+        })
+        .collect();
+
+    let err = s
+        .compute_cart_tax(&lines, idr(), RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::CoreError::Validation { field: "tax", .. }),
+        "expected Validation on tax, got {err:?}"
+    );
+}
+
+/// An assigned rate that is no longer active (archived after assignment,
+/// or a legacy junction row) must not zero the line's tax: resolution
+/// falls through product → category → default exactly as if that level
+/// had no usable rate.
+#[test]
+fn inactive_assigned_rates_fall_through_to_the_default() {
+    let conn = fresh();
+    let s = store(&conn);
+    create_tax_rate_with_rounding(&s, "Default 5%", 500, true, false, None);
+
+    // Product level: assigned rate deactivated after assignment.
+    let product_rate = create_tax_rate_with_rounding(&s, "Product 10%", 1000, false, false, None);
+    create_product_with_tax_rate(&s, "SKU-FALL", "Fallthrough", 10_000, idr(), &product_rate);
+    conn.execute(
+        "UPDATE tax_rates SET is_active = 0 WHERE id = ?1",
+        rusqlite::params![product_rate],
+    )
+    .unwrap();
+
+    let mut sale = make_test_sale_with_line("line-fall", "SKU-FALL", 10_000, idr());
+    s.compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(
+        sale.tax_total.minor_units, 500,
+        "inactive product rate falls through to the 5% default, not to zero"
+    );
+
+    // Category level: same fallthrough one level down.
+    let conn = fresh();
+    let s = store(&conn);
+    create_tax_rate_with_rounding(&s, "Default 5%", 500, true, false, None);
+    let cat_rate = create_tax_rate_with_rounding(&s, "Category 8%", 800, false, false, None);
+    s.create_category("cat-fall", "Beverages", "#fff", "")
+        .unwrap();
+    s.set_category_tax_rates("cat-fall", std::slice::from_ref(&cat_rate))
+        .unwrap();
+    let product = s
+        .create_product(
+            "SKU-CAT-FALL",
+            "Cat Fallthrough",
+            money(10_000, idr()),
+            Some("cat-fall"),
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+    let _ = product;
+    conn.execute(
+        "UPDATE tax_rates SET is_active = 0 WHERE id = ?1",
+        rusqlite::params![cat_rate],
+    )
+    .unwrap();
+
+    let mut sale = make_test_sale_with_line("line-cat-fall", "SKU-CAT-FALL", 10_000, idr());
+    s.compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(
+        sale.tax_total.minor_units, 500,
+        "inactive category rate falls through to the 5% default, not to zero"
+    );
+}
