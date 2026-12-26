@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 4664,
+   "lines": 4747,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16520,7 +16520,8 @@
     "Round 74 — LicenseSettings: the answers that arrive late, or not at all",
     "Round 75 — a duplicate, discovered after it landed (and the rule it earns)",
     "Round 76 — the three API wrapper surfaces: every door now has a caller",
-    "Round 77 — the currency, sales and data wrappers, and the money helpers"
+    "Round 77 — the currency, sales and data wrappers, and the money helpers",
+    "Round 78 — the wrapper layer, part 3: crash telemetry, auth, fiscal, AR/AP and the settings broadcast"
    ],
    "keywords": "bindings both cabang case functions harga jeda kuota lanjutkan lines lokasi outlet pause pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src struk suite toko v8"
   },

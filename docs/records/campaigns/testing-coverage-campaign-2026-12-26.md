@@ -4661,3 +4661,86 @@ likely to be tested.
 
 **Commits.** '79bebd01d' test(api): cover the currency, sales and data doors
 and the money helpers.
+
+## Round 78 — the wrapper layer, part 3: crash telemetry, auth, fiscal, AR/AP and the settings broadcast
+
+Date: 2026-12-27. Same lane, same method: pick the files the last full report (round 68,
+/tmp/cov68a) ranked by DARK STATEMENTS, read the dark line numbers out of the JSON, and write
+cases that drive the wrapper's own logic rather than re-asserting the generated wire shape
+(the Specta drift gate already pins command names and payload keys).
+
+Scope: thirteen modules under ui/src/api plus src/utils/crashReporter.ts. All measurements are
+own-suite basis unless stated, because the union figure hides what a file's own cases reach;
+the DARK line lists quoted below are the round-68 UNION gaps that were being paid.
+
+### Results (statements; functions; report directory)
+
+| module | before (union dark lines) | after | notes |
+|---|---|---|---|
+| api/terminals.ts | 44 stmts, 11 dark | 44/44 = 100%, fn 22/22 | 5 unscoped twins, 3 desktop profile doors, device-binding trio |
+| api/kds.ts | 50 stmts, 9 dark | 50/50 = 100%, fn 26/26 | needs api-kds-routing-contract in the run for the two routing doors |
+| api/browser.ts | 28 stmts, 10 dark | 28/28 = 100%, fn 5/5 | openExternalUrl success + fallback, tablet images, activation URL |
+| utils/crashReporter.ts | 31 stmts, 9 dark | 31/31 = 100%, fn 7/7, br 38/38 | dedupe cap, sink rejection, unstringifiable payload, once-only install, both window listeners |
+| api/license.ts | 17 stmts, 8 dark | 17/17 = 100%, fn 17/17, br 8/8 | device-link + email sign-in doors, pairing start/poll |
+| api/system.ts | 40 stmts, 7 dark | 40/40 = 100%, fn 16/16 | reconnect broadcast, memory pressure, diagnostic destination incl. content:// redirect |
+| api/hardware.ts | 37 stmts, 6 dark | 37/37 = 100%, fn 18/18 | receipt + kasbon + EDC print doors, both barcode subscriptions, ScannerError |
+| api/staff.ts | 66 stmts, 9 dark | the 9 union-dark lines all covered | login pre-check, bootstrapOwner, createSession, switchOrganization, picker ticket, destroySession, avatar clear |
+| api/edc.ts | 20 stmts, 6 dark | 20/20 = 100% | refund / settle / inquiry, terminal create-update-delete, list |
+| api/fiscal.ts | 11 stmts, 5 dark (no suite) | 11/11 = 100%, fn 6/6 | NEW suite |
+| api/receivables.ts | 16 stmts, 4 dark (no suite) | 16/16 = 100%, fn 8/8 | NEW suite; arg order differs per command |
+| api/payables.ts | 6 stmts, 4 dark (no suite) | 6/6 = 100%, fn 5/5 | NEW suite; empty status folds to null |
+| api/promotions.ts | 30 stmts, 6 dark | 30/30 = 100%, fn 16/16 | get/get-sale/update/delete scoped twins |
+| api/settings.ts | 54 stmts, 6 dark | 5 of 6 closed; 336 ceiling | credit write, settle, seed roles, bulk write, settings_updated broadcast |
+| api/tauri.ts | 31 stmts, 4 dark | 3 of 4 closed; 108 + 147-150 ceilings | late-answer guards, hostile-window predicate |
+
+### What the cases pin (the reason each door matters)
+
+- crashReporter: MAX_SAVED_FINGERPRINTS is 50, so the 51st DISTINCT crash clears the set and an
+  earlier crash becomes reportable again. The cap, the sink rejection warn, the payload-build
+  catch, the once-only install and both window listeners (error event incl. a bare one, plus
+  unhandledrejection with an Error, a string and an empty-message object) had no case at all.
+- terminals: setTerminalProfileScoped and setDeviceBindingScoped take an ARGS OBJECT while every
+  sibling profile door takes positional arguments — a swapped call still compiles.
+- kds: resolveKdsTargetsScoped picks the receiving displays and ackKdsOrderScoped is the
+  display's acknowledgement; a wrong name there reads as 'orders never appear'.
+- license: every device-link and email sign-in door. They are called by the setup wizard, so a
+  rename shows up as 'the tablet never links', not as a failing screen test. startDevicePairing
+  must send an explicit null deviceName (required-nullable on the wire).
+- system: onAppReconnect is what SettingsContext registers so a resumed tablet re-reads; the
+  catch arm returns a callable no-op (the web build has no event bridge). pickDiagnosticExportPath
+  redirects an Android content:// answer to a cache path the archive writer can open.
+- hardware: the three remaining print doors (order of args vs token differs from the sales
+  receipt door) and the two barcode subscriptions, which are the scanner's only inbound path.
+- staff: createSession carries seven positional snake_case claims (user_id, role_id, store_id,
+  instance_id, type_key, terminal_id, picker_ticket); type_key and terminal_id are CLAIMS the
+  backend re-validates. switchOrganization puts the PIN in the payload, not in an args object.
+- fiscal/receivables/payables: three modules that had NO contract suite. Fiscal null means 'not
+  configured', not an error. Receivables/payables argument ORDER varies per command (args first
+  for the two write doors, id first for write-off). Payables folds an EMPTY status string to null
+  so an unset select does not ask for status = '' (which would read as 'no debts').
+- settings: the settings_updated broadcast is returned UNAWAITED on purpose, so a listen()
+  rejection still reaches the caller for logging; pinning that stops a future 'helpful' await.
+- tauri: an answer that lands AFTER the deadline must be dropped, not delivered — otherwise a
+  slow-but-alive command mutates UI state after the operator was told it timed out.
+
+### Ceilings recorded with proof this round
+
+- api/settings.ts:334-336 (onSettingsUpdated's no-op catch): it fires only when import of
+  @tauri-apps/api/event rejects, but generated/tablet.ts imports that module STATICALLY at
+  tablet.ts:19, so a world where the import fails is a world where the module never loaded.
+  Forcing it with a throwing vi.mock factory failed the generated bindings import first
+  (error text: 'There was an error when mocking a module ... tablet.ts:19:1').
+- api/tauri.ts:108 (the timeout callback's settled guard): the timer is cleared before settlement
+  becomes observable, so a callback that fires has never seen settled === true.
+- api/tauri.ts:146-151 (the synchronous catch): Tauri declares invoke as an async function
+  (@tauri-apps/api/core.js:201), so a throwing transport arrives as a rejection through the
+  promise path. Proven by the new case: it passes while 147-150 stay at zero.
+
+### Verified
+
+Every batch: the targeted suites green, npm run typecheck at the standing 26 production errors
+(none from the touched test files), npx eslint exit 0 on each touched file, then ONE
+pathspec-only commit. New files (fiscal, receivables, payables suites) went in through the
+add-then-commit chain. Four typecheck slips were caught by the 26-error gate before commit:
+the KDS status union has no 'online' member; CreateSessionArgs is snake_case with seven claims;
+CreateSessionResult exposes session_token; RefreshPickerTicketResult exposes picker_ticket.
