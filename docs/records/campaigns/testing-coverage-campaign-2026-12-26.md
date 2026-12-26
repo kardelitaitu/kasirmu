@@ -5982,3 +5982,50 @@ Ceiling (1 branch arm): `:149` `typeof navigator !== 'undefined'` cannot take it
 
 - `87e51fe48` — `test(inventory): cover the adjustment clearing, refusal and status arms and the sync panel guards` (2 files, 480 insertions, 3 deletions).
 - this record.
+## Round 106 — the topology node card's toolbar: four buttons, zero presses
+
+**Date:** 2026-12-27. **Target:** `ui/src/features/locations/topologyNodeCard.tsx` (490 lines, 79 statements, 43 functions, 99 branches) — 81.0% statements against its own suite, and 14 of its 43 functions never called.
+
+### Measurement (own-suite basis)
+
+| metric | before | after |
+|---|---|---|
+| statements | 64 / 79 = 81.0% | 79 / 79 = 100% |
+| functions | 29 / 43 | 43 / 43 |
+| branches | 87 / 99 | 93 / 99 |
+
+Suite `ui/src/__tests__/topologyNodeCard.test.tsx`, cases 79 → 87. Reports `/tmp/cand2` (before), `/tmp/nc4` (after).
+
+### What was dark
+
+The card's ENTIRE action toolbar had been rendered but never pressed: the enable/disable toggle, Properties, Rename and Disconnect (their `onClick`s and their `onMouseDown` stoppers), the right-hand port row's `onClick`, the peer-group badge, the card's `mouseLeave` updater, the headless rename-baseline `onFocus`, and the stock-routing note's dismiss control. Every one of those is a control an operator uses to wire a store, so the suite proved the card's markup and nothing about what the markup does.
+
+### Cases added
+
+- All four toolbar buttons: each press reaches its own handler (`onSetNodeEnabled(id, false)`, `onSelect(id)`, `onStartRename(id, name)`, `onDisconnect(id)`), and each mousedown is swallowed so a press on Properties cannot start a node drag underneath it. The rename label is asserted per node type (`topology-branch-rename-label` for a store).
+- The disabled twin: `metadata.enabled === false` swaps the toggle's label and `aria-pressed`, and pressing it asks for the opposite value.
+- A card with NO `onDisconnect` prop still renders the Disconnect button and pressing it is a no-op rather than a TypeError.
+- `mouseLeave` passes an UPDATER function, and the case runs it with both the card's own id (cleared) and another id (preserved) — the parent's hover state is shared, so a leave must not clobber a hover another card claimed in between.
+- The peer-group badge, and the subtitle's three-step fallback (subtitle → `metadata.description` → the registry description) driven with both of the first two absent.
+- The footer swallows both `mouseDown` and `keyDown` (an Enter on the footer must not select the card); the right port row clicks with its positional `variantIndex`.
+- The headless name field records the rename baseline on FOCUS, persists on blur AND on Enter, and any other key does neither.
+- The inline rename field swallows mousedown, forwards the draft, commits on Enter with the keyboard flag and cancels on Escape.
+- The overlap badge and the stock-routing note swallow their presses.
+
+### Ceilings (four branch arms, argued)
+
+`rowAria`/`rowTitle` (`:166-175`) choose between a semantic port label and a generic `topology-port-aria` fallback. The rows are BUILT from `socketSemanticIds`, so `variantIndex` is always in range and the semantic id is always present: the fallback arm cannot be selected, and the `node.name || ''` arm beside it is only evaluated inside that dead branch.
+
+### Harness finding
+
+The stock-routing dismiss button lives inside the card's TOOLTIP CONTENT, which `Tooltip` portals only after its 300 ms show delay. Querying for it on a plain render finds nothing — the case has to hover the chip and advance fake timers inside `act()` before the affordance exists. That is also why the dismissal had never been tested: the control is invisible until the operator hovers.
+
+### Verification
+
+- 87/87 node-card cases; 418/418 with `screenExtraction` and `featureCommentPaths`.
+- UI typecheck at the standing 26 production errors; ESLint exit 0. Adding the fake-timer case needed `act` in the suite's import list, which ESLint caught first (`no-undef` style unused import would have been the tell otherwise).
+
+### Commit
+
+- `3dc500608` — `test(topology): press every node-card toolbar button and its drag stoppers` (1 file, 226 insertions, 1 deletion).
+- this record.
