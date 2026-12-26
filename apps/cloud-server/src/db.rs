@@ -449,6 +449,7 @@ pub(crate) const EXPECTED_RLS_TABLES: &[&str] = &[
     "edc_terminals",
     "entity_index_cursors",
     "entity_index_tombstones",
+    "image_refs",
     "memo_locations",
     "memo_recipients",
     "memos",

@@ -53,7 +53,7 @@
 --
 -- Or reverse a committed cutover with:
 --
---     ALTER TABLE ... NO FORCE ROW LEVEL SECURITY  (all 24 tables — the
+--     ALTER TABLE ... NO FORCE ROW LEVEL SECURITY  (all 25 tables — the
 --       count matches step 3's array below; it read "19" while that array
 --       already held 22, the same three-table drift apps/cloud-server/src/db_tests.rs:21-24 records
 --       having fixed in the TEST's copy of this list and left here)
@@ -76,7 +76,7 @@ DO $$
 DECLARE
     t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['bundle_items','memo_locations','memo_recipients',
+    FOREACH t IN ARRAY ARRAY['bundle_items','image_refs','memo_locations','memo_recipients',
                             'memos','midtrans_transactions','offline_queue','product_activity',
                             'product_bundles','product_taxes','product_variants',
                             'products','refunds','sales','sent_reports','stripe_customers',
@@ -219,7 +219,7 @@ END $$;
 --     Pinned by apps/cloud-server/src/db_tests.rs
 --     ::rls_cutover_grants_cover_every_protected_table, which parses every
 --     `GRANT ... TO oz_app` in this file and the completion script and
---     requires each of RLS_TABLES's 31 names to appear in one. It runs
+--     requires each of RLS_TABLES's 32 names to appear in one. It runs
 --     without PostgreSQL, so the drift is caught without a cluster.
 DO $$
 DECLARE
@@ -268,7 +268,7 @@ DO $$
 DECLARE
     t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['bundle_items','memo_locations','memo_recipients',
+    FOREACH t IN ARRAY ARRAY['bundle_items','image_refs','memo_locations','memo_recipients',
                             'memos','midtrans_transactions','offline_queue','product_activity',
                             'product_bundles','product_taxes','product_variants',
                             'products','refunds','sales','sent_reports','stripe_customers',
@@ -280,11 +280,11 @@ BEGIN
     END LOOP;
 END $$;
 
--- 4. Verification (informational — expect 21 rows, all `t`/`t`):
+-- 4. Verification (informational — expect 25 rows, all `t`/`t`):
 --    SELECT tablename, rowsecurity, forcerowsecurity
 --      FROM pg_tables
 --     WHERE schemaname = 'public'
---       AND tablename IN ('bundle_items','memo_locations','memo_recipients',
+--       AND tablename IN ('bundle_items','image_refs','memo_locations','memo_recipients',
 --                         'memos','offline_queue','product_activity',
 --                         'product_bundles','product_taxes','product_variants',
 --                         'products','refunds','sales','sent_reports','stripe_customers',

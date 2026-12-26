@@ -220,7 +220,12 @@ fn rls_gauges_follow_the_recorded_facts() {
     assert_eq!(RLS_PROTECTED_TABLES.get(), 31);
     assert_eq!(RLS_FORCED_TABLES.get(), 31);
     assert_eq!(RLS_GRANTED_TABLES.get(), 31);
-    assert_eq!(RLS_EXPECTED_POLICIES.get(), 31);
+    // Derived from the pinned list rather than a literal: adding a table to
+    // EXPECTED_RLS_TABLES must not turn this guard red for the wrong reason.
+    assert_eq!(
+        RLS_EXPECTED_POLICIES.get(),
+        crate::db::EXPECTED_RLS_TABLES.len() as i64
+    );
 
     let mut degraded = facts;
     degraded.granted_tables = 30;
