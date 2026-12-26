@@ -4153,3 +4153,36 @@ button is `disabled` unless both fields trim non-blank.
 
 **Verification:** 15 and 22 cases green; UI typecheck at the standing 26 production errors with none
 from either suite; ESLint exit 0 on both files.
+
+---
+
+## Round 70 — LocalApiSection 81.75% -> 96.35%: clipboard, refusals and a stale-session sweep
+
+**Date:** 2026-12-27. HEAD 0e16cecda. Commits: suite, then this record.
+
+`LocalApiSection.tsx` (137 statements) ranked third by uncovered mass in the round-68 report and
+had a 17-case suite that never touched its clipboard path, its tablet branch, or any handler's
+session guard.
+
+| metric | before | after |
+|---|---|---|
+| statements | 112/137 = 81.75% | **132/137 = 96.35%** |
+| branches | 68/85 | 79/85 |
+| functions | 26/30 | 29/30 |
+
+**Ten new cases** (suite 17 -> 25): the tablet branch renders its reason and issues **no status
+read at all**; a session-less mount reads nothing; a toggle that answers enabled-but-not-running
+warns that the server did not come up; a refused port change toasts AND re-reads the status; the
+copy pair succeeds for the base URL and the token and reports a refused clipboard separately;
+focusing the minted-token field selects the whole token; a status command answering `undefined`
+keeps the last snapshot instead of latching a null status (the crash the file's own comment
+records from 2026-10-25); and one stale-session case that lapses the token, forces a re-render,
+then taps all five actions — toggle, apply port, switch store, mint, rotate-confirm — and asserts
+none of the five commands ran and no toast fired.
+
+**Ceilings (six statements):** `:173`, `:203`, `:231`, `:254`, `:280` are the same tablet guard
+inside each handler, unreachable by construction — the tablet render removes every control that
+could call them, so only a shell that changed kind mid-mount would reach one. `:126` was on the
+same list until the `undefined`-status case above proved it reachable.
+
+**Verification:** 25/25 green; UI typecheck at the standing 26 production errors; ESLint exit 0.
