@@ -2817,3 +2817,88 @@ floors graded ok on the cov48c report.
 A regression now fires at 92.5 lines instead of 92.2, i.e. the gate tolerates 2.08
 points of drift before failing instead of demanding work nobody agreed to fund, and
 stops tolerating the 0.35 points that had accumulated since round 39.
+
+---
+
+## Round 49 — CategoryManagementScreen: 178/213 -> 205/213 statements
+
+**Commit:** b0631f05f (ui/src/__tests__/CategoryManagementScreen.test.tsx, +235 lines).
+
+Chosen from the round-47 board at 83.57% statements — the worst percentage on a
+management screen an operator uses to shape the sales catalogue. One suite, one
+measurement:
+
+| metric | before | after |
+|---|---|---|
+| statements | 178/213 = 83.57 | **205/213 = 96.24** |
+| functions | 35/45 = 77.78 | **45/45 = 100.00** |
+| branches | — | 89/100 = 89.00 |
+
+39/39 cases green; UI typecheck adds no error (the 26 known production ones remain);
+ESLint exit 0; the three guard suites (featureCommentPaths, screenExtraction,
+mockFactorySurface) 359/359.
+
+### What was actually missing
+
+Not screens and not handlers in the plural — four SEAMS no case had ever pulled:
+
+1. **The edit dialog's own close control** (:136 `closeEdit`). Every existing case
+   left the edit popup by saving or by re-opening; the close control's callback had
+   never run.
+2. **The delete confirmation's Escape and its footer Cancel** (:137 `closeDelete`,
+   :473). The tool's Escape is the focus trap's `onClose` hand-off, Cancel is the
+   footer's ghost button — two different handlers, same effect, neither previously
+   exercised. Both write nothing, which is the property worth pinning.
+3. **The pickers' CLICK paths** (:555, :584, :667, :696). The only picker behaviour
+   any case had touched was keyboard navigation of the CREATE icon group, so
+   `setNewIcon`/`setNewColour`/`setEditIcon`/`setEditColour` called from a click had
+   no coverage at all.
+4. **The three remaining keyboard handlers** (:318-:324 edit icon, :326-:332 create
+   colour, :334-:340 edit colour) including their non-arrow refusal arms.
+
+### The finding worth writing down: two identical lines, one stale arm
+
+The pre-round board listed the uncovered statement at **line 155**, whose text is
+`if (seq !== loadSeqRef.current) return;`. That text appears TWICE in the file — at
+**:149** inside `try` (the stale SUCCESS guard) and at **:155** inside `catch` (the
+stale FAILURE guard). The existing CAT-08 case covers :149. I read the text, assumed
+:155 was the success arm, and wrote a case that releases a hung read with a perfectly
+good list; it passed and covered nothing.
+
+Two probes found it. The first printed `mockListCategories.mock.calls.length` at each
+stage and showed the queue was consumed by the MOUNT read (a `mockImplementationOnce`
+queued before `renderScreen()` is taken by the mount effect, so the hang must be
+queued after the first read has landed). The second dumped the statement map instead of
+the source: statement 61 `{line:155, col:6}` is the `if`, statement 62
+`{line:155, col:38}` is its `return`, and statement 63 at 156-158 was still 0 — i.e.
+the catch BODY had never run, while the 'if' at 149 had hits 3.
+
+The rewritten case produces two overlapping reads (`DELETE` holds `deleting`, `CREATE`
+holds `saving`, so no single dialog can open two) and REJECTS the abandoned one. It
+asserts the newer list survives and no 'Failed to load categories' banner appears —
+the operator-visible property, not just the hit count.
+
+### Ceiling, measured — the eight statements left
+
+Recorded in the suite beside the round-49 block:
+
+| line | why the UI cannot reach it |
+|---|---|
+| :184, :190 | `validateCreate`'s blank-name and invalid-colour arms: Save is disabled while the name trims to empty, and the colour can only come from `COLOURS`, the picker's own source |
+| :244 | `handleEdit`'s `!editTarget` guard: the popup unmounts when the target clears, so its Save cannot dispatch |
+| :248, :249 | `handleEdit`'s blank-name arm — same disabled-Save reason |
+| :252, :253 | `handleEdit`'s invalid-colour arm — same picker-only reason |
+| :275 | `confirmDelete`'s `!deleteTarget` guard: the footer Delete button lives inside the dialog that unmounts the moment the target clears |
+
+### Reusable traps
+
+- `SettingsPopup` returns `null` while `open` is false, so the screen's four popups
+  never coexist — `getByRole('dialog', ...)` and `#cat-new-name` are unambiguous.
+- `fireEvent` returns `!defaultPrevented`, so `expect(fireEvent.keyDown(el, {key:'a'})).toBe(true)`
+  is a direct assertion that the handler refused the key WITHOUT calling
+  `preventDefault` — better than asserting the selection did not move.
+- `mockImplementationOnce` ordered before `renderScreen()` is consumed by the mount
+  effect. Any deferred/hung read must be queued after the first read has landed.
+- A `if (...) return;` pair is TWO statements; a covered `if` with an uncovered
+  `return` means the branch was never taken. Read the statement map by COLUMN when a
+  line appears twice.
