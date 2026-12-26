@@ -148,6 +148,19 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # lanes in other crates contribute none of it. Membership is unchanged --
 # all six files sit in crates/kasirmu-api, a crate the census already
 # walks -- so this is population size, not scope, and the floor stays put.
+# +23 measured 2026-12-26 (PR #160 round 1): per-file census at the 134 pin
+# (b838f1f58) vs HEAD (157) attributes the whole delta to committed cloud-server
+# PG test code -- sync_store_tests.rs 12 -> 17, outbox_tests.rs 0 -> 4,
+# sync_store/conflicts_tests.rs 0 -> 4, migrate_sqlite_to_pg_tests.rs 4 -> 6,
+# image_gc_tests.rs 2 -> 4, outbound_webhooks_tests.rs 0 -> 2, single arms in
+# db/email_pg/main/prune/quota_detector/webhooks tests, and redis_backend_tests.rs
+# 2 -> 0. Membership is unchanged -- every file sits in apps/cloud-server, a tree
+# the census already walks -- so this is population size, not scope, and the
+# floor stays put. The silent channel's one measured site was a detector false
+# positive, not a quiet test: image_gc_tests.rs abandons through
+# throwaway_pg_db, which prints its skip, but that helper name was missing from
+# PG_HELPER_RE so resolution never found the print; the name (and pg_pool) are
+# in the list now, with a fixture pinning the shape.
 # +6 measured 2026-12-26 (PR #159 round 3): per-file census at the 128 pin
 # (e8739290f) vs HEAD (134) attributes the whole delta to committed PG
 # test code added since -- quota_detector_tests.rs 5 -> 6 (262fe5533),
@@ -158,7 +171,7 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # the census already walks (apps/cloud-server, crates/kasirmu-api), so
 # membership is unchanged -- population size, not scope -- and the floor
 # stays put.
-ARM_BASELINE = 134  # measured 2026-12-26 -- see the census history above for the +5, the +1, the +1s, the +16 and the +6
+ARM_BASELINE = 157  # measured 2026-12-26 -- see the census history above for the +5, the +1, the +1s, the +16, the +6 and the +23
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -313,8 +326,9 @@ def count_source_arms(root: Path | None = None) -> tuple[int, dict[str, int]]:
 # the per-test case provable) and the detector now RESOLVES the PG helper the
 # test calls and looks for the skip print in that helper's own body.
 PG_HELPER_RE = re.compile(
-    r"\b(harness|throwaway_db|throwaway_test_pool|empty_throwaway_db|admin_client"
-    r"|pg_router_with_pool_size|raw_pool|connect_postgres|test_pool|pg_state)\s*\("
+    r"\b(harness|throwaway_db|throwaway_pg_db|throwaway_test_pool|empty_throwaway_db"
+    r"|admin_client|pg_router_with_pool_size|raw_pool|connect_postgres|test_pool"
+    r"|pg_pool|pg_state)\s*\("
 )
 SILENT_ABANDON_RE = re.compile(r"else\s*\{[^}]{0,120}?\breturn\b", re.S)
 TEST_FN_RE = re.compile(r"^\s*#\[(?:tokio::)?test")
@@ -850,6 +864,15 @@ def self_test() -> int:
                      '#[tokio::test]\n'
                      'async fn t() {\n'
                      '    let Some(x) = harness("1").await else { return; };\n'
+                     '}') == 0)
+    expect("silent: throwaway_pg_db/pg_pool helpers that print are NOT counted",
+           silent_in('async fn throwaway_pg_db(n: &str) -> Option<u32> {\n'
+                     '    eprintln!("PG test skipped: unreachable");\n'
+                     '    return None;\n'
+                     '}\n'
+                     '#[tokio::test]\n'
+                     'async fn t() {\n'
+                     '    let Some(x) = throwaway_pg_db("1").await else { return; };\n'
                      '}') == 0)
     expect("silent: a helper that gives up QUIETLY is still counted",
            silent_in('async fn harness(n: &str) -> Option<u32> {\n'
