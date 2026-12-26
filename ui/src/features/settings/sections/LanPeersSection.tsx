@@ -64,7 +64,13 @@ export default function LanPeersSection() {
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      // REPORT, not a silent return: a refresh can expire the token while the
+      // operator stares at the pending list, and a click that does nothing reads as
+      // a broken button.
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusyKey(key);
       try {
         setPeers(await approveLanPeerScoped(sessionToken, key));
@@ -82,7 +88,10 @@ export default function LanPeersSection() {
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusyKey(key);
       try {
         setPeers(await rejectLanPeerScoped(sessionToken, key));
@@ -160,7 +169,7 @@ export default function LanPeersSection() {
             data-testid="settings-lan-peer-row"
           >
             <span className="settings-label">
-              <span title={peer.key}>{shortKey(peer.key)}</span>
+              <span>{shortKey(peer.key)}</span>
               <br />
               <span>{peer.addr}</span>
               <br />

@@ -113,6 +113,10 @@ const DECLARED: string[] = [
   // LOAD: the close-shift dialog's drawer read (getShiftExpectedCashScoped)
   // returns early while closed or tokenless; it renders an empty state, not a silent action.
   'features/sales/components/ShiftModals.tsx',
+  // LOAD: `refresh` re-reads the pending-peer list after every approve/reject; with no
+  // token it renders the empty state rather than acting. The two HANDLERS (onApprove,
+  // onReject) do not belong here -- they report the missing session with a toast.
+  'features/settings/sections/LanPeersSection.tsx',
   'features/memo/useMemos.ts',
   'features/products/RecipeEditorModal.tsx',
   'features/reports/DebtRemindersCard.tsx',
