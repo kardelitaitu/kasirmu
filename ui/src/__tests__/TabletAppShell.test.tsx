@@ -34,7 +34,14 @@ vi.mock('@/features/auth/LicenseActivationScreen', () => ({
 }));
 
 vi.mock('@/features/setup/ProvisioningFlow', () => ({
-  default: () => <div data-testid="provisioning-flow">Provisioning Flow</div>,
+  // The callback is exposed as a button so the shell's post-provisioning transition is
+  // assertable; the wizard's own steps belong to ProvisioningFlow.test.tsx.
+  default: ({ onProvisioned }: { onProvisioned?: () => void } = {}) => (
+    <div data-testid="provisioning-flow">
+      Provisioning Flow
+      {onProvisioned && <button type="button" onClick={onProvisioned}>provisioned</button>}
+    </div>
+  ),
 }));
 
 vi.mock('@/features/auth/RevokedScreen', () => ({
@@ -993,5 +1000,189 @@ describe('TabletAppShell — routing', () => {
       expect(screen.queryByTestId('staff-login-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('pos-screen')).not.toBeInTheDocument();
     });
+  });
+});
+
+// ── Round 47: the Android hardware back button ──────────────────────────────
+//
+// The shell installs window.__onAndroidBackPressed for the Android WebView, and the
+// five arms are ordered by how much the user would lose if the wrong one won: an open
+// dialog, then the settings sheet, then a deep link, then the workspace, then nothing.
+// None of these ran in any suite before this block.
+
+
+describe('TabletAppShell — Android hardware back', () => {
+  // The sibling describe owns the shell's seeding; this block renders the same shell, so
+  // it needs the same answered boot reads or the shell never leaves the splash.
+  beforeEach(() => {
+    vi.mocked(getLicenseStatus).mockReset();
+    vi.mocked(getLicenseStatus).mockResolvedValue({
+      isActive: true,
+      status: 'valid',
+      tier: 'free',
+      payload: null,
+      message: null,
+    });
+    vi.mocked(getFirstRunState).mockReset();
+    vi.mocked(getFirstRunState).mockResolvedValue({ state: 'provisioned', location_id: 'loc-1', owner_user_id: 'user-1', mode: 'local', home_region: 'global', tenant_id: null });
+    vi.mocked(hasUsers).mockReset();
+    vi.mocked(hasUsers).mockResolvedValue({ has_users: true });
+    mockSubscriptionState = 'active';
+    bootRetryConfig.timeoutMs = 25;
+    mockOwnerSession();
+    mockWorkspaceValue();
+    clearPages();
+    registerPage({ route: 'pos', component: () => null, label: 'POS Terminal' });
+  });
+
+  type BackHost = { __onAndroidBackPressed?: () => boolean };
+
+  const backPressed = () => {
+    const fn = (window as unknown as BackHost).__onAndroidBackPressed;
+    expect(fn, 'the shell never installed the hardware back handler').toBeTypeOf('function');
+    return fn!();
+  };
+
+  afterEach(() => {
+    delete (window as unknown as BackHost).__onAndroidBackPressed;
+    window.location.hash = '';
+  });
+
+  it('reports false at the root so Android can show its own exit hint', async () => {
+    // Returning true at the picker would swallow the press and the user would be stuck
+    // with an app they cannot exit by the normal gesture. false hands the event back to
+    // the platform, which is what draws the double-tap-to-exit toast.
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-home')).toBeInTheDocument();
+    });
+
+    expect(backPressed()).toBe(false);
+  });
+
+  it('clears a deep-link hash before it touches the workspace', async () => {
+    // Step 3 of the handler. A hash route (#/settings/topology, #/pos/...) is the
+    // shallowest thing on screen: back must undo the deep link and leave the workspace
+    // exactly where it was, not eject the cashier to the picker.
+    const setActiveWorkspace = vi.fn();
+    mockWorkspaceValue({ activeWorkspace: 'restaurant-pos', workspaceScreens: ['pos'], setActiveWorkspace });
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('pos-screen')).toBeInTheDocument();
+    });
+
+    window.location.hash = '#/settings/topology';
+
+    expect(backPressed()).toBe(true);
+    expect(window.location.hash).toBe('');
+    expect(
+      setActiveWorkspace,
+      'back from a deep link left the workspace; the hash arm must win before the workspace arm',
+    ).not.toHaveBeenCalled();
+  });
+
+  it('returns an active workspace to the picker', async () => {
+    const setActiveWorkspace = vi.fn();
+    mockWorkspaceValue({ activeWorkspace: 'restaurant-pos', workspaceScreens: ['pos'], setActiveWorkspace });
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('pos-screen')).toBeInTheDocument();
+    });
+
+    expect(backPressed()).toBe(true);
+    expect(setActiveWorkspace).toHaveBeenCalledWith(null);
+  });
+
+  it('dismisses whatever dialog is open with an Escape first', async () => {
+    // A modal owns the screen: back must close the DIALOG, not the app underneath it.
+    // The handler synthesises a keydown on document because every dialog in the repo
+    // closes on Escape through its focus trap (the same contract Escape uses), so this
+    // arm reuses that path instead of reaching into component state.
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-home')).toBeInTheDocument();
+    });
+
+    const blocker = document.createElement('div');
+    blocker.setAttribute('aria-modal', 'true');
+    document.body.appendChild(blocker);
+    const onEscape = vi.fn();
+    document.addEventListener('keydown', onEscape);
+    try {
+      expect(backPressed()).toBe(true);
+      expect(onEscape).toHaveBeenCalledTimes(1);
+      expect(onEscape.mock.calls[0]?.[0]).toMatchObject({ key: 'Escape' });
+      // Nothing deeper was touched: no workspace was cleared on the way past the dialog.
+      expect(screen.getByTestId('workspace-home')).toBeInTheDocument();
+    } finally {
+      document.removeEventListener('keydown', onEscape);
+      blocker.remove();
+    }
+  });
+
+  it('reaches the settings sheet through Escape, so the shell flag arm is dead code', async () => {
+    // MEASURED, not assumed: step 2 of the handler (setSettingsModalOpen(false)) cannot
+    // run while the settings sheet is open. The real sheet renders aria-modal="true"
+    // (WorkspaceSettingsModal.tsx:206) and installs a focus trap whose onEscape calls
+    // exit.requestClose() (:135), so step 1 always wins and the Escape it dispatches is
+    // the one that closes the sheet.
+    //
+    // The stub below deliberately declares aria-modal WITHOUT an Escape listener, which
+    // is what makes the ordering visible: back still reports true (it took step 1) and
+    // the sheet is still mounted afterwards, because a dialog that ignores Escape cannot
+    // be closed by this handler either. Step 2 stays recorded as a ceiling.
+    mockWorkspaceValue({ activeWorkspace: 'restaurant-pos' });
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('pos-screen')).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(document, { key: 'F10' });
+    await waitFor(() => {
+      expect(screen.getByTestId('ws-settings-modal')).toBeInTheDocument();
+    });
+
+    expect(backPressed()).toBe(true);
+    // The sheet carries aria-modal, so the Escape went to step 1 and no workspace was
+    // cleared underneath it.
+        expect(screen.getByTestId('ws-settings-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('pos-screen')).toBeInTheDocument();
+  });
+  it('leaves the provisioning flow for the login screen once setup completes', async () => {
+    // First-run journey on a fresh install: no licence, no data, no users. The shell boots
+    // into activation, activation unlocks provisioning, and provisioning must hand back to
+    // IDENTITY -- not to the create-owner-PIN screen and not back into the wizard. The owner
+    // is created inside the provisioning transaction (ADR #56 2.2), so hasAnyUsers has to
+    // flip with it; leaving it at its boot-time false is what once sent a merchant round the
+    // loop to create the account they had just created.
+    vi.mocked(getLicenseStatus).mockResolvedValue({
+      isActive: false,
+      status: 'missing',
+      tier: null,
+      payload: null,
+      message: 'No license installed',
+    });
+    vi.mocked(getFirstRunState).mockResolvedValue({ state: 'unprovisioned' as const });
+    vi.mocked(hasUsers).mockResolvedValue({ has_users: false });
+    mockNoSession();
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('license-activation-screen')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('provisioning-flow')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'provisioned' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('staff-login-screen')).toBeInTheDocument();
+    });
+    // And it does NOT fall back into the wizard it just left.
+    expect(screen.queryByTestId('provisioning-flow')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('create-pin-screen')).not.toBeInTheDocument();
   });
 });
