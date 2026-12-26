@@ -760,9 +760,10 @@ fn settlement_currency(
             ))
         });
     }
-    Ok(store_default
-        .parse::<kasirmu_core::Currency>()
-        .unwrap_or(kasirmu_core::Currency(*b"IDR")))
+    Ok(match store_default.parse::<kasirmu_core::Currency>() {
+        Ok(currency) => currency,
+        Err(_) => kasirmu_core::Currency(*b"IDR"),
+    })
 }
 
 /// Print an EDC settlement slip (scoped — requires valid session).

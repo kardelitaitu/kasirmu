@@ -252,7 +252,7 @@ pub fn default_keyring() -> Result<Box<dyn Keyring>, SecurityError> {
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
-        Ok(Box::new(InMemoryKeyring::new()))
+        Ok(Box::new(InMemoryKeyring::default()))
     }
 }
 

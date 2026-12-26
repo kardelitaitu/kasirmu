@@ -128,8 +128,8 @@ pub struct LuaRuntime {
 
 impl Default for LuaRuntime {
     fn default() -> Self {
-        // SAFETY: `Default` must be infallible; `new()` only fails on VM-init programming errors (memory-limit / hook install).
-        Self::new().expect("Failed to initialize LuaRuntime")
+        // SAFETY: `Default` must be infallible; creation only fails on VM-init programming errors (memory-limit / hook install).
+        Self::create().expect("Failed to initialize LuaRuntime")
     }
 }
 
@@ -138,6 +138,10 @@ impl LuaRuntime {
     ///
     /// Removes dangerous globals, sets memory limits, and sets instruction limit.
     pub fn new() -> Result<Self, LuaError> {
+        Self::create()
+    }
+
+    fn create() -> Result<Self, LuaError> {
         let lua = mlua::Lua::new();
 
         // Enforce 10 MiB native memory limit in Lua VM

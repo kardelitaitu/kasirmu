@@ -106,16 +106,8 @@ impl std::fmt::Debug for WhatsAppClient {
     }
 }
 
-/// Parse a `Retry-After` header value: delta-seconds, or an
-/// HTTP-date (IMF-fixdate, RFC 9110) converted to seconds from
-/// `now_epoch_secs` (a past date is 0). Anything else is `None` and
-/// the caller applies its default. The date form used to fall
-/// through to the 60s default whatever it said.
-fn parse_retry_after(value: &str, now_epoch_secs: u64) -> Option<u64> {
-    let value = value.trim();
-    if let Ok(secs) = value.parse::<u64>() {
-        return Some(secs);
-    }
+/// Parse an IMF-fixdate HTTP-date to epoch seconds (may be <= 0).
+fn parse_http_date_epoch(value: &str) -> Option<i64> {
     // "Wed, 01 Jan 2098 00:00:00 GMT"
     let mut parts = value.split_whitespace();
     let weekday = parts.next()?;
@@ -152,6 +144,20 @@ fn parse_retry_after(value: &str, now_epoch_secs: u64) -> Option<u64> {
     let epoch = days
         .checked_mul(86_400)?
         .checked_add((hour * 3600 + minute * 60 + second) as i64)?;
+    Some(epoch)
+}
+
+/// Parse a `Retry-After` header value: delta-seconds, or an
+/// HTTP-date (IMF-fixdate, RFC 9110) converted to seconds from
+/// `now_epoch_secs` (a past date is 0). Anything else is `None` and
+/// the caller applies its default. The date form used to fall
+/// through to the 60s default whatever it said.
+fn parse_retry_after(value: &str, now_epoch_secs: u64) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse::<u64>() {
+        return Some(secs);
+    }
+    let epoch = parse_http_date_epoch(value)?;
     if epoch <= 0 {
         return Some(0);
     }
@@ -340,8 +346,7 @@ impl WhatsAppClient {
             .and_then(|s| {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
+                    .map_or(0, |d| d.as_secs());
                 parse_retry_after(s, now)
             });
         let body: serde_json::Value = response.json().await.unwrap_or_default();

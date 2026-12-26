@@ -158,12 +158,13 @@ impl<T: HasRunningFlag + Send + Sync + 'static> RunningFlagGuard<T> {
 
     /// The shared clear rule, run exactly once.
     async fn clear_inner(&self) {
-        let slot: tokio::sync::MutexGuard<'_, Option<watch::Sender<bool>>> =
-            self.shutdown_slot.lock().await;
-        if !Self::still_owns_slot(&slot, &self.own_shutdown) {
-            return;
+        {
+            let slot: tokio::sync::MutexGuard<'_, Option<watch::Sender<bool>>> =
+                self.shutdown_slot.lock().await;
+            if !Self::still_owns_slot(&slot, &self.own_shutdown) {
+                return;
+            }
         }
-        drop(slot);
         let mut s = self.status.write().await;
         *s.running_mut() = false;
     }
@@ -625,25 +626,14 @@ async fn prune_once(db: &DbConnection) -> PruneOutcome {
 impl SyncDaemon {
     /// Create a new sync daemon.
     pub fn new() -> Self {
-        Self {
-            interval: DEFAULT_SYNC_INTERVAL,
-            status: Arc::new(RwLock::new(DaemonStatus::default())),
-            shutdown_tx: Arc::new(Mutex::new(None)),
-            worker: Arc::new(Mutex::new(None)),
-            settings_sink: Arc::new(|_: &SettingsUpdated| {}),
-            wakeup: Arc::new(Notify::new()),
-        }
+        Self::default()
     }
 
     /// Create a new sync daemon with a custom interval.
     pub fn with_interval(interval: Duration) -> Self {
         Self {
             interval,
-            status: Arc::new(RwLock::new(DaemonStatus::default())),
-            shutdown_tx: Arc::new(Mutex::new(None)),
-            worker: Arc::new(Mutex::new(None)),
-            settings_sink: Arc::new(|_: &SettingsUpdated| {}),
-            wakeup: Arc::new(Notify::new()),
+            ..Self::default()
         }
     }
 
@@ -934,7 +924,14 @@ impl SyncDaemon {
 
 impl Default for SyncDaemon {
     fn default() -> Self {
-        Self::new()
+        Self {
+            interval: DEFAULT_SYNC_INTERVAL,
+            status: Arc::new(RwLock::new(DaemonStatus::default())),
+            shutdown_tx: Arc::new(Mutex::new(None)),
+            worker: Arc::new(Mutex::new(None)),
+            settings_sink: Arc::new(|_: &SettingsUpdated| {}),
+            wakeup: Arc::new(Notify::new()),
+        }
     }
 }
 

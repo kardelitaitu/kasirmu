@@ -136,9 +136,10 @@ impl TemplateParameter {
     /// exponent, the same trade `format_amount` makes for the report
     /// email in kasirmu-core (`export/email_report.rs`).
     pub fn currency(code: &str, amount: i64) -> Self {
-        let cur = code
-            .parse::<kasirmu_core::Currency>()
-            .unwrap_or(kasirmu_core::Currency(*b"USD"));
+        let cur = match code.parse::<kasirmu_core::Currency>() {
+            Ok(currency) => currency,
+            Err(_) => kasirmu_core::Currency(*b"USD"),
+        };
         let factor: i64 = match cur.minor_unit_exponent() {
             0 => 1000,
             1 => 100,
