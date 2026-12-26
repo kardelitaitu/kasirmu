@@ -612,7 +612,7 @@ impl SyncTransport {
             // redirect, and the generic Transport error all need it, and
             // `text()` consumes the response.
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = take_capped_error_text(resp).await;
             // ADR sync-auth-hardening P1/P4: a 401 with `token_expired` means
             // stale auth — the caller refreshes and retries once; a genuinely
             // invalid token is a config problem that must not be masked.
@@ -646,10 +646,12 @@ impl SyncTransport {
             )));
         }
 
-        let push_resp: PushResponse = resp
-            .json()
-            .await
-            .map_err(|e| SyncError::Transport(format!("push response parse failed: {e}")))?;
+        let push_resp: PushResponse = read_capped_json(
+            resp,
+            kasirmu_core::sync_client::SYNC_PUSH_ACK_MAX_BYTES,
+            "push",
+        )
+        .await?;
 
         Ok(push_resp.results)
     }
@@ -698,7 +700,10 @@ impl SyncTransport {
         // P-1 retention: 410 Gone means the client's anchor has expired
         // (data older than the `since` timestamp has been pruned).
         if resp.status() == reqwest::StatusCode::GONE {
-            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            // Capped take + parse: an oversized/garbled 410 body still
+            // means AnchorExpired, just without oldest_available.
+            let body: serde_json::Value =
+                serde_json::from_str(&take_capped_error_text(resp).await).unwrap_or_default();
             let oldest_available = body
                 .get("oldest_available")
                 .and_then(|v| v.as_str())
@@ -710,7 +715,7 @@ impl SyncTransport {
             // Read the body once; 401/403 classification, the migration
             // redirect, and the generic Transport error all need it.
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = take_capped_error_text(resp).await;
             // ADR sync-auth-hardening P1/P4: same stale-auth contract as push.
             if status == reqwest::StatusCode::UNAUTHORIZED {
                 return Err(classify_auth_401(&body));
@@ -741,10 +746,12 @@ impl SyncTransport {
             )));
         }
 
-        let pull_resp: PullResponse = resp
-            .json()
-            .await
-            .map_err(|e| SyncError::Transport(format!("pull response parse failed: {e}")))?;
+        let pull_resp: PullResponse = read_capped_json(
+            resp,
+            kasirmu_core::sync_client::SYNC_PULL_PAGE_MAX_BYTES,
+            "pull",
+        )
+        .await?;
 
         Ok(pull_resp)
     }
@@ -780,7 +787,7 @@ impl SyncTransport {
             Ok(())
         } else {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = take_capped_error_text(resp).await;
             Err(SyncError::Transport(format!(
                 "health check returned {status}: {body}"
             )))
@@ -814,7 +821,7 @@ impl SyncTransport {
             // Read the body once; 401/403 classification, the migration
             // redirect, and the generic Transport error all need it.
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = take_capped_error_text(resp).await;
             // ADR sync-auth-hardening P1/P4: same stale-auth contract as push.
             if status == reqwest::StatusCode::UNAUTHORIZED {
                 return Err(classify_auth_401(&body));
@@ -845,13 +852,41 @@ impl SyncTransport {
             )));
         }
 
-        let snapshot: SyncSnapshotResponse = resp
-            .json()
-            .await
-            .map_err(|e| SyncError::Transport(format!("snapshot parse failed: {e}")))?;
+        let snapshot: SyncSnapshotResponse = read_capped_json(
+            resp,
+            kasirmu_core::sync_client::SYNC_SNAPSHOT_MAX_BYTES,
+            "snapshot",
+        )
+        .await?;
 
         Ok(snapshot)
     }
+}
+
+/// Read a success body as JSON under its endpoint cap (see
+/// `kasirmu_core::sync_client` cap rationale: push ack 1 MiB, pull
+/// page / snapshot 64 MiB). The cap binds the decompressed stream, so
+/// a gzip bomb is refused instead of buffered to EOF. `verb` keeps
+/// the degraded-answer contract: the error names the operation.
+async fn read_capped_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    verb: &str,
+) -> Result<T, SyncError> {
+    kasirmu_core::sync_client::read_sync_response_json(resp, max_bytes, verb)
+        .await
+        .map_err(|e| SyncError::Transport(format!("{verb} response parse failed: {e}")))
+}
+
+/// Take an error body capped at 1 MiB for classification/diagnostics:
+/// the structured error code is at the start, so the prefix still
+/// classifies 401/403/426 while a hostile body cannot buffer whole.
+async fn take_capped_error_text(resp: reqwest::Response) -> String {
+    kasirmu_core::sync_client::take_sync_error_text(
+        resp,
+        kasirmu_core::sync_client::SYNC_ERROR_BODY_MAX_BYTES,
+    )
+    .await
 }
 
 /// Classify a 426 body: extract the server-stated minimum version

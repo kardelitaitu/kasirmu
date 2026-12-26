@@ -840,3 +840,58 @@ async fn drain_once_invalid_server_url_burns_no_attempt_and_padded_url_drains() 
     assert_eq!(rows, 0, "padded valid URL drains and stored leaves queue");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// An image-batch verdict past the small-response cap (1 MiB for at
+/// most 1024 per-hash outcomes) must resolve to the retry branch —
+/// never be buffered whole and trusted as `stored`, which would drop
+/// the queue row on a hostile/compromised server's say-so.
+#[tokio::test]
+async fn drain_once_oversized_batch_verdict_retries_not_stored() {
+    use axum::{Router, routing::any};
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    async fn handle(req: axum::extract::Request) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        if req.uri().path().ends_with("images:missing") {
+            return axum::Json(serde_json::json!({ "missing_hashes": [] })).into_response();
+        }
+        let padding = "x".repeat(1024 * 1024 + 100);
+        format!(
+            r#"{{"results":[{{"hash":"{}","status":"stored"}}],"padding":"{padding}"}}"#,
+            "f".repeat(16)
+        )
+        .into_response()
+    }
+    let app = Router::new().fallback(any(handle));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    let hash = "f".repeat(16);
+    std::fs::write(tmp.join("images").join(format!("{hash}.webp")), b"fffff").unwrap();
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(
+            &db,
+            &format!("http://localhost:{port}"),
+        )
+        .unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+        store.enqueue_image_push(&hash, 5).unwrap();
+    }
+    sched.drain_once().await;
+    let db = sched.db.lock().await;
+    let attempts: i32 = db
+        .query_row(
+            "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+            rusqlite::params![hash],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1, "oversized verdict retries; row retained");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

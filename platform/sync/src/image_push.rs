@@ -330,7 +330,16 @@ impl ImagePushScheduler {
 
         let outcomes = match resp {
             Ok(r) if r.status().is_success() => {
-                match r.json::<serde_json::Value>().await {
+                // Small-response cap: at most 1024 per-hash outcomes
+                // cannot legitimately approach 1 MiB; an oversized
+                // verdict is unknowable, so it retries like a garbled one.
+                match kasirmu_core::sync_client::read_sync_response_json::<serde_json::Value>(
+                    r,
+                    kasirmu_core::sync_client::SYNC_SMALL_RESPONSE_MAX_BYTES,
+                    "image batch",
+                )
+                .await
+                {
                     Ok(json) => {
                         // Parse per-hash results from the batch response.
                         // Response shape: { results: [{ hash: "..."|null, status: "stored"|"duplicate"|"rejected" }] }
@@ -344,7 +353,11 @@ impl ImagePushScheduler {
             }
             Ok(r) => {
                 let status = r.status();
-                let body = r.text().await.unwrap_or_default();
+                let body = kasirmu_core::sync_client::take_sync_error_text(
+                    r,
+                    kasirmu_core::sync_client::SYNC_ERROR_BODY_MAX_BYTES,
+                )
+                .await;
                 tracing::warn!(status = %status, body = %body, "image push: batch rejected");
                 return self.mark_all_failed(&batch_hashes).await;
             }
@@ -396,7 +409,13 @@ impl ImagePushScheduler {
                 return None;
             }
         };
-        match resp.json::<serde_json::Value>().await {
+        match kasirmu_core::sync_client::read_sync_response_json::<serde_json::Value>(
+            resp,
+            kasirmu_core::sync_client::SYNC_SMALL_RESPONSE_MAX_BYTES,
+            "image missing-set",
+        )
+        .await
+        {
             Ok(json) => {
                 let set: std::collections::HashSet<String> = json["missing_hashes"]
                     .as_array()

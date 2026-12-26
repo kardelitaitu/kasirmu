@@ -1471,3 +1471,104 @@ fn structured_non_string_error_code_fails_closed() {
         );
     }
 }
+
+// ── Bounded response bodies (parser hardening) ──────────────────────
+//
+// The transport must not buffer an unbounded ack/error/pull/snapshot
+// body: caps are per endpoint (push ack + error 1 MiB, pull page and
+// snapshot 64 MiB — see kasirmu_core::sync_client cap rationale), and
+// they bind the DECOMPRESSED stream, so a gzip bomb is refused too.
+
+#[test]
+fn response_caps_match_the_endpoint_contract() {
+    use kasirmu_core::sync_client::{
+        SYNC_ERROR_BODY_MAX_BYTES, SYNC_PULL_PAGE_MAX_BYTES, SYNC_PUSH_ACK_MAX_BYTES,
+        SYNC_SNAPSHOT_MAX_BYTES,
+    };
+    assert_eq!(SYNC_PUSH_ACK_MAX_BYTES, 1024 * 1024);
+    assert_eq!(SYNC_ERROR_BODY_MAX_BYTES, 1024 * 1024);
+    // Generous by design: a 500-item pull page from an older server
+    // with no page byte budget, and a whole-catalog snapshot, must not
+    // be refused at legitimate sizes.
+    assert_eq!(SYNC_PULL_PAGE_MAX_BYTES, 64 * 1024 * 1024);
+    assert_eq!(SYNC_SNAPSHOT_MAX_BYTES, 64 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn push_ack_over_the_cap_is_refused_not_buffered() {
+    use axum::{Router, routing::post};
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    async fn ack() -> String {
+        let reason = "x".repeat(1024 * 1024 + 100);
+        format!(r#"{{"results":[{{"outcome":"rejected","reason":"{reason}"}}]}}"#)
+    }
+    let app = Router::new().route("/api/sync/push", post(ack));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+    let item = OfflineQueueItem::new("complete_sale", r#"{"id":9}"#);
+    let err = transport.push_items(&[item]).await.unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("push") && msg.contains("cap")),
+        "oversized ack must be refused naming push + cap, got: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn gzip_bomb_push_ack_is_refused_on_decompressed_size() {
+    use axum::{Router, routing::post};
+    fn hex_decode(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    async fn ack() -> axum::response::Response {
+        use axum::response::IntoResponse;
+        (
+            [(axum::http::header::CONTENT_ENCODING, "gzip")],
+            hex_decode(GZIP_ACK_HEX),
+        )
+            .into_response()
+    }
+    let app = Router::new().route("/api/sync/push", post(ack));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+    let item = OfflineQueueItem::new("complete_sale", r#"{"id":10}"#);
+    let err = transport.push_items(&[item]).await.unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("cap")),
+        "gzip bomb ack must be refused on decompressed size, got: {err:?}"
+    );
+}
+
+/// Gzip of `{"results":[{"outcome":"rejected","reason":"x"*1048676}]}`.
+const GZIP_ACK_HEX: &str = "1f8b0800000000000203edc8b10980301440c15d7eed04ae2216a269440d980882b8bb5943b8ab1eef8933956bab25fae1897cd539ef29fa76d734d7b444d7722af968ef0600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f88178c7f70377a5e97a94001000";
+
+#[tokio::test]
+async fn oversized_error_body_is_taken_capped_not_buffered_whole() {
+    use axum::{Router, http::StatusCode, routing::post};
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    async fn boom() -> (StatusCode, String) {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "x".repeat(2 * 1024 * 1024),
+        )
+    }
+    let app = Router::new().route("/api/sync/push", post(boom));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+    let item = OfflineQueueItem::new("complete_sale", r#"{"id":11}"#);
+    let err = transport.push_items(&[item]).await.unwrap_err();
+    match err {
+        SyncError::Transport(msg) => assert!(
+            msg.len() <= 1024 * 1024 + 128,
+            "error diagnostic must carry at most the 1 MiB capped body, got {} bytes",
+            msg.len()
+        ),
+        other => panic!("expected Transport error, got: {other:?}"),
+    }
+}
