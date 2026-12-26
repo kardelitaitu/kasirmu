@@ -372,6 +372,133 @@ async fn pg_integration_email_loop_reads_postgres() {
         tx.commit().await.unwrap();
     }
 
+    // ── Stock alert events: active + acknowledged for default, a
+    //    resolved one that must stay out, and an active one owned by
+    //    tenant-b that must never leak into default's bundle. The
+    //    resolved and tenant-b rows carry the newest triggered_at, so
+    //    dropping either the status or the tenant filter changes both
+    //    the length and the head of default's list. ──
+    let alert_user_id = format!("{ns}-alert-user");
+    let alert_active_id = format!("{ns}-alert-active");
+    let alert_ack_id = format!("{ns}-alert-ack");
+    let alert_b_id = format!("{ns}-alert-b");
+    {
+        let mut client = pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        tx.execute(
+            "INSERT INTO roles (id, name, permissions) VALUES ($1, 'Owner', '[]') \
+             ON CONFLICT (id) DO NOTHING",
+            &[&kasirmu_core::builtin_roles::OWNER],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, tenant_id) \
+             VALUES ($1, $1, 'hash', 'Alert Probe', $2, 1, 'default')",
+            &[&alert_user_id, &kasirmu_core::builtin_roles::OWNER],
+        )
+        .await
+        .unwrap();
+        for (threshold_id, owner_product) in [
+            (format!("{ns}-threshold"), &product_id),
+            (format!("{ns}-threshold-b"), &product_b_id),
+        ] {
+            tx.execute(
+                "INSERT INTO stock_thresholds (id, product_id, location_id, threshold, enabled, created_at, updated_at) \
+                 VALUES ($1, $2, $3, 5, 1, $4, $4)",
+                &[
+                    &threshold_id,
+                    owner_product,
+                    &kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                    &now,
+                ],
+            )
+            .await
+            .unwrap();
+        }
+        // (id, threshold, product, qty, status, triggered_at, ack_at, ack_by, resolved_at)
+        let alerts: [(
+            &str,
+            String,
+            &str,
+            i64,
+            &str,
+            &str,
+            Option<&str>,
+            Option<&str>,
+            Option<&str>,
+        ); 4] = [
+            (
+                &alert_ack_id,
+                format!("{ns}-threshold"),
+                &product_id,
+                3,
+                "acknowledged",
+                "2026-01-14T09:00:00.000Z",
+                Some("2026-01-14T10:00:00.000Z"),
+                Some(&alert_user_id),
+                None,
+            ),
+            (
+                &alert_active_id,
+                format!("{ns}-threshold"),
+                &product_id,
+                2,
+                "active",
+                "2026-01-15T09:00:00.000Z",
+                None,
+                None,
+                None,
+            ),
+            (
+                &format!("{ns}-alert-resolved"),
+                format!("{ns}-threshold"),
+                &product_id,
+                1,
+                "resolved",
+                "2026-01-16T09:00:00.000Z",
+                None,
+                None,
+                Some("2026-01-16T10:00:00.000Z"),
+            ),
+            (
+                &alert_b_id,
+                format!("{ns}-threshold-b"),
+                &product_b_id,
+                1,
+                "active",
+                "2026-01-17T09:00:00.000Z",
+                None,
+                None,
+                None,
+            ),
+        ];
+        for (id, threshold_id, owner_product, qty, status, triggered, ack_at, ack_by, resolved) in
+            &alerts
+        {
+            tx.execute(
+                "INSERT INTO stock_alert_events (id, threshold_id, product_id, location_id, \
+                 current_qty, threshold, status, triggered_at, acknowledged_at, acknowledged_by, resolved_at) \
+                 VALUES ($1, $2, $3, $4, $5, 5, $6, $7, $8, $9, $10)",
+                &[
+                    id,
+                    threshold_id,
+                    owner_product,
+                    &kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                    qty,
+                    status,
+                    triggered,
+                    ack_at,
+                    ack_by,
+                    resolved,
+                ],
+            )
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
     // ── Tenant-filtered aggregation: each tenant's bundle sees ONLY its
     //    own sales, even when both tenants' sales sit in the same window
     //    and share a SKU (previously tenant_id only labelled metadata) ──
@@ -419,6 +546,45 @@ async fn pg_integration_email_loop_reads_postgres() {
     );
     assert_eq!(bundle_b.top_products.len(), 1);
     assert_eq!(bundle_b.top_products[0].cogs_minor, 9999);
+
+    // Active stock alerts: default sees its active + acknowledged rows
+    // newest-first, enriched with its own product's sku/name — never
+    // the resolved row, never tenant-b's alert.
+    let alerts_default = &bundle_default.active_stock_alerts;
+    assert_eq!(
+        alerts_default.len(),
+        2,
+        "resolved and other-tenant alerts must stay out of the bundle"
+    );
+    assert_eq!(alerts_default[0].id, alert_active_id);
+    assert_eq!(alerts_default[0].status, "active");
+    assert_eq!(alerts_default[0].product_id, product_id);
+    assert_eq!(alerts_default[0].product_sku, sku);
+    assert_eq!(alerts_default[0].product_name, "Cold Brew");
+    assert_eq!(alerts_default[0].current_qty, 2);
+    assert_eq!(alerts_default[0].threshold, 5);
+    assert_eq!(alerts_default[0].acknowledged_by, None);
+    assert_eq!(alerts_default[1].id, alert_ack_id);
+    assert_eq!(alerts_default[1].status, "acknowledged");
+    assert_eq!(alerts_default[1].current_qty, 3);
+    assert_eq!(
+        alerts_default[1].acknowledged_by.as_deref(),
+        Some(alert_user_id.as_str())
+    );
+    assert_eq!(
+        alerts_default[1].acknowledged_at.as_deref(),
+        Some("2026-01-14T10:00:00.000Z")
+    );
+    // Tenant-b sees exactly its own active alert, enriched from its
+    // own product row despite the shared SKU.
+    assert_eq!(bundle_b.active_stock_alerts.len(), 1);
+    assert_eq!(bundle_b.active_stock_alerts[0].id, alert_b_id);
+    assert_eq!(bundle_b.active_stock_alerts[0].product_id, product_b_id);
+    assert_eq!(bundle_b.active_stock_alerts[0].product_sku, sku);
+    assert_eq!(
+        bundle_b.active_stock_alerts[0].product_name,
+        "Tenant B Cold Brew"
+    );
 
     // ── Per-tenant scoped settings (suffix keys, bare-key fallback) ──
     set_setting_scoped_pg(&pool, "store.name", &format!("{ns} B Store"), "tenant-b")
