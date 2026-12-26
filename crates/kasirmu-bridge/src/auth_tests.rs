@@ -36,7 +36,7 @@ fn no_bridge_module_timestamps_a_credential_from_a_defaulted_clock() {
     ];
 
     for (name, source) in sources {
-        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = source.split_whitespace().collect();
         assert!(
             !compact.contains("duration_since(UNIX_EPOCH).unwrap_or_default()")
                 && !compact.contains("duration_since(std::time::UNIX_EPOCH).unwrap_or_default()"),
@@ -73,7 +73,7 @@ fn no_bridge_module_timestamps_a_credential_from_a_defaulted_clock() {
 #[test]
 fn no_bridge_module_answers_an_unreadable_ledger_with_the_wall_clock() {
     let source = include_str!("auth.rs");
-    let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact: String = source.split_whitespace().collect();
 
     assert!(
         !compact.contains("compute_max_ledger_timestamp(&db){Ok(ts)=>chrono::DateTime::parse_from_rfc3339(&ts).map(|dt|dt.with_timezone(&chrono::Utc)).unwrap_or_else(|_|chrono::Utc::now()),Err(_)=>chrono::Utc::now(),}"),
@@ -119,7 +119,7 @@ fn timing_mask_degrades_to_a_non_constant_seed() {
     let copies = [("auth/session.rs", include_str!("auth/session.rs"))];
 
     for (name, source) in copies {
-        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = source.split_whitespace().collect();
 
         // The mask itself must be present, or this assertion is vacuous for that copy.
         assert!(
@@ -188,7 +188,7 @@ fn no_bridge_module_defaults_a_deduction_location() {
     ];
 
     for (name, source) in sources {
-        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = source.split_whitespace().collect();
         assert!(
             !compact.contains("resolve_primary_location(..None,)||get_default_location_id()")
                 && !compact.contains("get_default_location_id()),"),

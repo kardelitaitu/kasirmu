@@ -489,7 +489,7 @@ async fn put_omitting_smtp_username_preserves_the_stored_account_and_secret() {
     // The supplied fields still move — that is the control inside the fix.
     assert_eq!(json["smtp_config"]["host"], "smtp2.example.com");
     assert_eq!(json["smtp_config"]["port"], 465);
-    assert_eq!(json["smtp_config"]["use_tls"], true);
+    assert_eq!(json["smtp_config"]["use_tls"].as_bool(), Some(true));
     // And both absent fields survive, in the response...
     assert_eq!(json["smtp_config"]["username"], "relay-account");
     assert_eq!(json["smtp_config"]["password"], "secret");

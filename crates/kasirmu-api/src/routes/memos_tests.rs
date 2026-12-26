@@ -380,7 +380,7 @@ async fn pg_integration_memo_handlers_roundtrip() {
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp).await;
-    assert_eq!(json["changed"], true);
+    assert_eq!(json["changed"].as_bool(), Some(true));
     assert_eq!(json["delivery_status"], "acknowledged");
     assert_eq!(json["terminal_id"], terminal);
     {
@@ -408,7 +408,7 @@ async fn pg_integration_memo_handlers_roundtrip() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(body_json(resp).await["changed"], false);
+    assert_eq!(body_json(resp).await["changed"].as_bool(), Some(false));
     {
         let client = pool.get().await.unwrap();
         let acked_by: Option<String> = client

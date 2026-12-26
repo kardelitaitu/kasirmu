@@ -62,7 +62,7 @@ fn audit_entry_generates_uuid() {
     );
     assert_ne!(entry.id, "");
     assert_eq!(entry.id.len(), 36); // UUID v4 format
-    assert_eq!(entry.id.chars().filter(|&c| c == '-').count(), 4);
+    assert_eq!(entry.id.matches('-').count(), 4);
 }
 
 #[test]

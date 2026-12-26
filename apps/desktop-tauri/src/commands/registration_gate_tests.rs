@@ -3105,7 +3105,7 @@ fn drift_pin_the_shell_router_registers_commands_and_defines_none() {
         })
         .map(|line| {
             let trimmed = line.trim();
-            trimmed[..trimmed.find('(').unwrap_or(trimmed.len())].to_string()
+            trimmed[..trimmed.find('(').unwrap_or(trimmed.len())].to_string() // skipcq: RS-W1031 -- len() is O(1); clippy::unnecessary_lazy_evaluations prefers unwrap_or here
         })
         .collect();
     assert_eq!(

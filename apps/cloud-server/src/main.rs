@@ -831,8 +831,7 @@ async fn health_handler(
                         &[],
                     )
                     .await
-                    .map(|r| r.get::<_, Option<String>>(0))
-                    .unwrap_or(None);
+                    .map_or(None, |r| r.get::<_, Option<String>>(0));
                 // Tenant-isolation posture, read on the SAME client the
                 // ping just used — one checkout, no extra pool slot. A
                 // catalog read that fails is reported as "unknown" rather
@@ -881,8 +880,7 @@ async fn health_handler(
                                 &[],
                             )
                             .await
-                            .map(|r| r.get::<_, i64>(0))
-                            .unwrap_or(0),
+                            .map_or(0, |r| r.get::<_, i64>(0)),
                         _ => 0,
                     }
                 } else {

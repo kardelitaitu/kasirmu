@@ -183,7 +183,7 @@ fn staff_member_dto_serialize() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["username"], "asmith");
     assert_eq!(json["staff_code"], "03");
-    assert_eq!(json["is_active"], false);
+    assert_eq!(json["is_active"].as_bool(), Some(false));
     // The list carries each member's avatar hash as a plain string so the
     // roster can render a photo; null is the "no photo" case, not an omission.
     assert_eq!(json["avatar"], "abcdef0123456789");

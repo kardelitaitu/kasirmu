@@ -595,13 +595,10 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeEr
         })
         .collect();
 
-    let total_sales = headline.as_ref().map(|s| s.sale_count).unwrap_or(0);
-    let total_revenue = headline.as_ref().map(|s| s.total_minor).unwrap_or(0);
-    let discount_count = headline.as_ref().map(|s| s.discount_count).unwrap_or(0);
-    let discount_total = headline
-        .as_ref()
-        .map(|s| s.discount_total_minor)
-        .unwrap_or(0);
+    let total_sales = headline.as_ref().map_or(0, |s| s.sale_count);
+    let total_revenue = headline.as_ref().map_or(0, |s| s.total_minor);
+    let discount_count = headline.as_ref().map_or(0, |s| s.discount_count);
+    let discount_total = headline.as_ref().map_or(0, |s| s.discount_total_minor);
 
     // The same rule as the sales figures above, for the same reason: the
     // receivable block is denominated in `currency`, so a collection in another
@@ -633,8 +630,8 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeEr
         // Voids are reported for the headline currency only, the same rule the
         // sales totals follow; every currency's own void line is in
         // `totals_by_currency`.
-        void_count: headline.as_ref().map(|s| s.void_count).unwrap_or(0),
-        void_total: headline.as_ref().map(|s| s.void_total_minor).unwrap_or(0),
+        void_count: headline.as_ref().map_or(0, |s| s.void_count),
+        void_total: headline.as_ref().map_or(0, |s| s.void_total_minor),
         discount_count,
         discount_total,
         hourly_breakdown: hourly,

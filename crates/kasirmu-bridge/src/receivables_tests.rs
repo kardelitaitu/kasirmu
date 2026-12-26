@@ -41,7 +41,7 @@ fn receivable_dto_uses_camel_case_wire_fields_and_derives_balance() {
         json["balance"]["minor_units"], 600,
         "balance = amount - paid"
     );
-    assert_eq!(json["isOverdue"], false);
+    assert_eq!(json["isOverdue"].as_bool(), Some(false));
     assert!(json.get("customer_id").is_none());
     assert!(json.get("due_date").is_none());
 }
@@ -66,7 +66,7 @@ fn receivable_dto_flags_overdue_past_due_open_receivable() {
         written_off_at: None,
     };
     let json = serde_json::to_value(ReceivableDto::from_receivable(r)).unwrap();
-    assert_eq!(json["isOverdue"], true);
+    assert_eq!(json["isOverdue"].as_bool(), Some(true));
 }
 
 #[test]

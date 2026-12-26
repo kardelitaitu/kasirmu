@@ -587,7 +587,7 @@ fn narrow_width_uses_32_chars() {
     let text = String::from_utf8_lossy(&data);
     for line in text.lines() {
         let clean = strip_esc(line);
-        let dash_count = clean.chars().filter(|&c| c == '─').count();
+        let dash_count = clean.matches('─').count();
         if dash_count > 0 {
             assert!(dash_count <= 32, "separator too long: {dash_count}");
         }

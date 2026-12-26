@@ -229,8 +229,8 @@ pub async fn restore_prepare(
     // Staging the restore candidate and writing the pre-restore snapshot
     // requires candidate_size + live_db_size + safety margin.
     if let Ok(space) = platform_instance_guard::get_disk_space(db_path) {
-        let candidate_size = std::fs::metadata(candidate).map(|m| m.len()).unwrap_or(0);
-        let live_size = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+        let candidate_size = std::fs::metadata(candidate).map_or(0, |m| m.len());
+        let live_size = std::fs::metadata(db_path).map_or(0, |m| m.len());
         let required_bytes = candidate_size
             .saturating_add(live_size)
             .saturating_add(50 * 1024 * 1024);

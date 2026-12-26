@@ -318,9 +318,7 @@ fn tampered_ciphertext_of_ours_still_fails_closed() {
 // reads OZ_MASTER_KEY, so a set_var here would race them.
 fn selection_from_raw(raw: Option<String>) -> bool {
     match raw {
-        Some(v) => hex::decode(v.trim())
-            .map(|b| b.len() == 32)
-            .unwrap_or(false),
+        Some(v) => hex::decode(v.trim()).is_ok_and(|b| b.len() == 32),
         None => false,
     }
 }

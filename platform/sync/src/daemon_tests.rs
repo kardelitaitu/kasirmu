@@ -2019,8 +2019,7 @@ async fn daemon_migration_redirect_refuses_an_unshaped_target() {
             Settings::get_sync_server_url(&conn).unwrap(),
             Settings::get(&conn, "sync_enabled")
                 .unwrap()
-                .map(|v| v != "false")
-                .unwrap_or(false),
+                .is_some_and(|v| v != "false"),
         )
     })
     .await

@@ -219,8 +219,7 @@ pub async fn enqueue_offline_scoped(
     let priority = args
         .priority
         .as_deref()
-        .map(SyncPriority::from_str_lenient)
-        .unwrap_or(SyncPriority::Normal);
+        .map_or(SyncPriority::Normal, SyncPriority::from_str_lenient);
 
     // ungated-ok: gated by enforce_pos_writable (below), not a permission key
     let (_session, conn) = ctx.resolve_scope(session_token)?;

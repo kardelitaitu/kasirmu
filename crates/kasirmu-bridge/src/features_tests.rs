@@ -68,7 +68,7 @@ fn feature_dto_serialize_json() {
     assert_eq!(json["key"], "tax-engine");
     assert_eq!(json["name"], "Tax Engine");
     assert_eq!(json["group"], "Business Rules");
-    assert_eq!(json["enabled"], false);
+    assert_eq!(json["enabled"].as_bool(), Some(false));
     assert_eq!(json["dependencies"].as_array().unwrap().len(), 0);
 }
 
@@ -148,7 +148,7 @@ fn set_feature_result_empty_auto_enabled() {
         auto_enabled: vec![],
     };
     let json = serde_json::to_value(&result).unwrap();
-    assert_eq!(json["success"], true);
+    assert_eq!(json["success"].as_bool(), Some(true));
     assert_eq!(json["auto_enabled"].as_array().unwrap().len(), 0);
 }
 

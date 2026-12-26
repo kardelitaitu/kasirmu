@@ -54,7 +54,11 @@ fn payable_dto_uses_camel_case_wire_fields_and_derives_balance() {
         json["balance"]["minor_units"], 600,
         "balance = amount - paid"
     );
-    assert_eq!(json["isOverdue"], false, "a future due date is not overdue");
+    assert_eq!(
+        json["isOverdue"].as_bool(),
+        Some(false),
+        "a future due date is not overdue"
+    );
     assert!(json.get("supplier_id").is_none());
     assert!(json.get("due_date").is_none());
 }
@@ -79,7 +83,7 @@ fn payable_dto_flags_overdue_past_due_open_payable() {
         written_off_at: None,
     };
     let json = serde_json::to_value(PayableDto::from_payable(p)).unwrap();
-    assert_eq!(json["isOverdue"], true);
+    assert_eq!(json["isOverdue"].as_bool(), Some(true));
     assert!(json["poId"].is_null());
 }
 

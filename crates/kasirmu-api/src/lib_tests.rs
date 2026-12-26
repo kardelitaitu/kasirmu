@@ -665,8 +665,8 @@ async fn create_tax_rate_returns_fields() {
     let json = body_json(resp).await;
     assert_eq!(json["name"], "GST 5%");
     assert_eq!(json["rate_bps"], 500);
-    assert_eq!(json["is_default"], false);
-    assert_eq!(json["is_inclusive"], true);
+    assert_eq!(json["is_default"].as_bool(), Some(false));
+    assert_eq!(json["is_inclusive"].as_bool(), Some(true));
     assert!(json["id"].is_string());
     assert!(json["created_at"].is_string());
 }
@@ -722,7 +722,7 @@ async fn create_user_returns_fields() {
     assert_eq!(json["username"], "staff-user");
     assert_eq!(json["display_name"], "Staff User");
     assert_eq!(json["role_id"], "role-owner");
-    assert_eq!(json["is_active"], true);
+    assert_eq!(json["is_active"].as_bool(), Some(true));
     assert!(json["id"].is_string());
     assert!(json["created_at"].is_string());
 }
@@ -2233,7 +2233,7 @@ async fn pg_router_master_data_roundtrip() {
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp).await;
     assert_eq!(json["products"].as_array().unwrap().len(), 1);
-    assert_eq!(json["has_more"], true);
+    assert_eq!(json["has_more"].as_bool(), Some(true));
     let next_after = json["next_after"].as_str().unwrap().to_owned();
     let resp = app
         .clone()
@@ -2249,7 +2249,7 @@ async fn pg_router_master_data_roundtrip() {
         .unwrap();
     let json = body_json(resp).await;
     assert_eq!(json["products"].as_array().unwrap().len(), 1);
-    assert_eq!(json["has_more"], false);
+    assert_eq!(json["has_more"].as_bool(), Some(false));
     assert!(json["next_after"].is_null());
 
     let resp = app

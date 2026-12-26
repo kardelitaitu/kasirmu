@@ -388,8 +388,7 @@ fn read_receipt_config_for_scope(
     let decimal_separator = match effective
         .content
         .as_ref()
-        .map(|c| c.decimal_separator.as_str())
-        .unwrap_or("dot")
+        .map_or("dot", |c| c.decimal_separator.as_str())
     {
         "comma" => receipt::DecimalSeparator::Comma,
         "none" => receipt::DecimalSeparator::None,

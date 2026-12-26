@@ -224,7 +224,7 @@ fn terminal_dto_serialize() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["name"], "Drive-Thru");
     assert_eq!(json["code"], "02");
-    assert_eq!(json["isActive"], false);
+    assert_eq!(json["isActive"].as_bool(), Some(false));
 }
 
 #[test]

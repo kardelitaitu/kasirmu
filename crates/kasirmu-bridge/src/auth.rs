@@ -1143,8 +1143,7 @@ pub async fn create_session(
     {
         let conn = ctx.lock_global().await;
         let revoked = Settings::get(&conn, keys::DEVICE_REVOKED)?
-            .map(|v| v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
         if revoked {
             tracing::warn!(
                 user_id = %args.user_id,

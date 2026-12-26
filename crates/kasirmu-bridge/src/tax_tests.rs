@@ -53,7 +53,7 @@ fn tax_rate_dto_serialize() {
     };
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["name"], "GST");
-    assert_eq!(json["is_inclusive"], true);
+    assert_eq!(json["is_inclusive"].as_bool(), Some(true));
 }
 
 // ── CreateTaxRateArgs ───────────────────────────────────────────────

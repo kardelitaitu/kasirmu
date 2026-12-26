@@ -461,7 +461,7 @@ fn unreadable_signature_file_refuses() {
     // A directory where the .sig file belongs is present-but-unreadable:
     // refused with the path named, never treated as unsigned.
     let dir = kasirmu_test_support::tempdir();
-    std::fs::create_dir(dir.path().join(SIGNATURE_FILE_NAME)).unwrap();
+    std::fs::create_dir_all(dir.path().join(SIGNATURE_FILE_NAME)).unwrap();
     let err = verify_plugin(
         dir.path(),
         "p",

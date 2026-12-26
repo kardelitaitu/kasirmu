@@ -157,7 +157,7 @@ fn open_cash_drawer_args_debug() {
 fn open_cash_drawer_result_serialize() {
     let result = OpenCashDrawerResult { opened: true };
     let json = serde_json::to_value(&result).unwrap();
-    assert_eq!(json["opened"], true);
+    assert_eq!(json["opened"].as_bool(), Some(true));
 }
 
 #[test]

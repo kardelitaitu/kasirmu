@@ -103,7 +103,7 @@ fn boot_resolution_dto_serialize_bound() {
         instance_id: Some("ws-dt-cashier-1".into()),
     };
     let json = serde_json::to_value(&res).unwrap();
-    assert_eq!(json["isBound"], true);
+    assert_eq!(json["isBound"].as_bool(), Some(true));
     assert_eq!(json["storeId"], "store-downtown");
     assert_eq!(json["instanceId"], "ws-dt-cashier-1");
 }
@@ -116,7 +116,7 @@ fn boot_resolution_dto_serialize_unbound() {
         instance_id: None,
     };
     let json = serde_json::to_value(&res).unwrap();
-    assert_eq!(json["isBound"], false);
+    assert_eq!(json["isBound"].as_bool(), Some(false));
     assert_eq!(json["storeId"], "default");
     assert!(json["instanceId"].is_null());
 }

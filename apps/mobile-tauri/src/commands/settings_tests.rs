@@ -2333,8 +2333,8 @@ fn pin_hardware_settings_dto_carries_every_renderer_key() {
     assert_eq!(back["scaleConnection"], "serial");
     assert_eq!(back["kitchenPrinterDevicePath"], "192.168.1.50");
     assert_eq!(back["soundVolume"], 55);
-    assert_eq!(back["darkMode"], true);
-    assert_eq!(back["scaleAutoZero"], true);
+    assert_eq!(back["darkMode"].as_bool(), Some(true));
+    assert_eq!(back["scaleAutoZero"].as_bool(), Some(true));
 }
 
 #[tokio::test]

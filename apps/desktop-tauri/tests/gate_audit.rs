@@ -898,7 +898,7 @@ fn census_dir(dir: &Path, gates: &[&str], skip: &[&str]) -> BTreeMap<String, (us
                         keys
                     })
                 })
-                .unwrap_or((0, Vec::new()));
+                .unwrap_or_default();
             // A split module can keep a same-named root file (e.g. the thin
             // `topology.rs` beside `topology/`): sum it in rather than let
             // read_dir order decide which entry wins.
@@ -1108,99 +1108,104 @@ fn tablet_command_census_matches_pin() {
 ///
 /// The census extracts constant names (`permissions::AUDIT_EXPORT`), while
 /// the registry keyed by values (`"audit:export"`). Resolving through the
-/// real constants keeps this honest: renaming a constant breaks the match
-/// arm here, forcing the census to be updated deliberately.
+/// real constants keeps this honest: renaming a constant breaks the table
+/// entry here, forcing the census to be updated deliberately.
 fn permission_value(name: &str) -> &'static str {
     use kasirmu_core::permissions as p;
-    match name {
-        "ANALYTICS_VIEW" => p::ANALYTICS_VIEW,
-        "AUDIT_EXPORT" => p::AUDIT_EXPORT,
-        "AUDIT_VIEW" => p::AUDIT_VIEW,
-        "CUSTOMERS_CREATE" => p::CUSTOMERS_CREATE,
-        "CUSTOMERS_DELETE" => p::CUSTOMERS_DELETE,
-        "CUSTOMERS_EDIT" => p::CUSTOMERS_EDIT,
-        "CUSTOMERS_VIEW" => p::CUSTOMERS_VIEW,
-        "DATA_EXPORT" => p::DATA_EXPORT,
-        "GIFTCARDS_ISSUE" => p::GIFTCARDS_ISSUE,
-        "GIFTCARDS_MANAGE" => p::GIFTCARDS_MANAGE,
-        "GIFTCARDS_REDEEM" => p::GIFTCARDS_REDEEM,
-        "INVENTORY_ADJUST" => p::INVENTORY_ADJUST,
-        "INVENTORY_COUNT" => p::INVENTORY_COUNT,
-        "INVENTORY_LOCATIONS_MANAGE" => p::INVENTORY_LOCATIONS_MANAGE,
-        "INVENTORY_TRANSFER" => p::INVENTORY_TRANSFER,
-        "INVENTORY_VIEW" => p::INVENTORY_VIEW,
-        "KDS_UPDATE" => p::KDS_UPDATE,
-        "KDS_VIEW" => p::KDS_VIEW,
-        "LOYALTY_EARN" => p::LOYALTY_EARN,
-        "LOYALTY_MANAGE" => p::LOYALTY_MANAGE,
-        "LOYALTY_REDEEM" => p::LOYALTY_REDEEM,
-        "LOYALTY_VIEW" => p::LOYALTY_VIEW,
-        "MEMO_STOP" => p::MEMO_STOP,
-        "MEMO_WRITE" => p::MEMO_WRITE,
-        "OPERATOR_IMPERSONATE" => p::OPERATOR_IMPERSONATE,
-        "PAYABLES_CREATE" => p::PAYABLES_CREATE,
-        "PAYABLES_SETTLE" => p::PAYABLES_SETTLE,
-        "PAYABLES_VIEW" => p::PAYABLES_VIEW,
-        "PAYABLES_WRITEOFF" => p::PAYABLES_WRITEOFF,
-        "PAYMENTS_CASH" => p::PAYMENTS_CASH,
-        "PRODUCTS_CREATE" => p::PRODUCTS_CREATE,
-        "PRODUCTS_DELETE" => p::PRODUCTS_DELETE,
-        "PRODUCTS_EDIT_COST" => p::PRODUCTS_EDIT_COST,
-        "PRODUCTS_READ" => p::PRODUCTS_READ,
-        "PRODUCTS_UPDATE" => p::PRODUCTS_UPDATE,
-        "PROMOTIONS_APPLY" => p::PROMOTIONS_APPLY,
-        "PROMOTIONS_CREATE" => p::PROMOTIONS_CREATE,
-        "PROMOTIONS_DELETE" => p::PROMOTIONS_DELETE,
-        "PROMOTIONS_EDIT" => p::PROMOTIONS_EDIT,
-        "PURCHASING_MANAGE" => p::PURCHASING_MANAGE,
-        "PURCHASING_VIEW" => p::PURCHASING_VIEW,
-        "RECEIVABLES_COLLECT" => p::RECEIVABLES_COLLECT,
-        "RECEIVABLES_CREATE" => p::RECEIVABLES_CREATE,
-        "RECEIVABLES_VIEW" => p::RECEIVABLES_VIEW,
-        "RECEIVABLES_WRITEOFF" => p::RECEIVABLES_WRITEOFF,
-        "REPORTS_EXPORT" => p::REPORTS_EXPORT,
-        "REPORTS_SCHEDULE" => p::REPORTS_SCHEDULE,
-        "REPORTS_VIEW" => p::REPORTS_VIEW,
-        "SALES_DISCOUNT" => p::SALES_DISCOUNT,
-        "SALES_OVERRIDE_PRICE" => p::SALES_OVERRIDE_PRICE,
-        "SALES_PROCESS" => p::SALES_PROCESS,
-        "SALES_REFUND" => p::SALES_REFUND,
-        "SALES_VIEW" => p::SALES_VIEW,
-        "SALES_VOID" => p::SALES_VOID,
-        "SECURITY_MANAGE" => p::SECURITY_MANAGE,
-        "SETTINGS_EDIT" => p::SETTINGS_EDIT,
-        "SETTINGS_READ" => p::SETTINGS_READ,
-        "SHIFTS_CLOSE" => p::SHIFTS_CLOSE,
-        "SHIFTS_OPEN" => p::SHIFTS_OPEN,
-        "SHIFTS_VIEW_ANY" => p::SHIFTS_VIEW_ANY,
-        "STAFF_CREATE" => p::STAFF_CREATE,
+    static PERMISSION_VALUES: &[(&str, &str)] = &[
+        ("ANALYTICS_VIEW", p::ANALYTICS_VIEW),
+        ("AUDIT_EXPORT", p::AUDIT_EXPORT),
+        ("AUDIT_VIEW", p::AUDIT_VIEW),
+        ("CUSTOMERS_CREATE", p::CUSTOMERS_CREATE),
+        ("CUSTOMERS_DELETE", p::CUSTOMERS_DELETE),
+        ("CUSTOMERS_EDIT", p::CUSTOMERS_EDIT),
+        ("CUSTOMERS_VIEW", p::CUSTOMERS_VIEW),
+        ("DATA_EXPORT", p::DATA_EXPORT),
+        ("GIFTCARDS_ISSUE", p::GIFTCARDS_ISSUE),
+        ("GIFTCARDS_MANAGE", p::GIFTCARDS_MANAGE),
+        ("GIFTCARDS_REDEEM", p::GIFTCARDS_REDEEM),
+        ("INVENTORY_ADJUST", p::INVENTORY_ADJUST),
+        ("INVENTORY_COUNT", p::INVENTORY_COUNT),
+        ("INVENTORY_LOCATIONS_MANAGE", p::INVENTORY_LOCATIONS_MANAGE),
+        ("INVENTORY_TRANSFER", p::INVENTORY_TRANSFER),
+        ("INVENTORY_VIEW", p::INVENTORY_VIEW),
+        ("KDS_UPDATE", p::KDS_UPDATE),
+        ("KDS_VIEW", p::KDS_VIEW),
+        ("LOYALTY_EARN", p::LOYALTY_EARN),
+        ("LOYALTY_MANAGE", p::LOYALTY_MANAGE),
+        ("LOYALTY_REDEEM", p::LOYALTY_REDEEM),
+        ("LOYALTY_VIEW", p::LOYALTY_VIEW),
+        ("MEMO_STOP", p::MEMO_STOP),
+        ("MEMO_WRITE", p::MEMO_WRITE),
+        ("OPERATOR_IMPERSONATE", p::OPERATOR_IMPERSONATE),
+        ("PAYABLES_CREATE", p::PAYABLES_CREATE),
+        ("PAYABLES_SETTLE", p::PAYABLES_SETTLE),
+        ("PAYABLES_VIEW", p::PAYABLES_VIEW),
+        ("PAYABLES_WRITEOFF", p::PAYABLES_WRITEOFF),
+        ("PAYMENTS_CASH", p::PAYMENTS_CASH),
+        ("PRODUCTS_CREATE", p::PRODUCTS_CREATE),
+        ("PRODUCTS_DELETE", p::PRODUCTS_DELETE),
+        ("PRODUCTS_EDIT_COST", p::PRODUCTS_EDIT_COST),
+        ("PRODUCTS_READ", p::PRODUCTS_READ),
+        ("PRODUCTS_UPDATE", p::PRODUCTS_UPDATE),
+        ("PROMOTIONS_APPLY", p::PROMOTIONS_APPLY),
+        ("PROMOTIONS_CREATE", p::PROMOTIONS_CREATE),
+        ("PROMOTIONS_DELETE", p::PROMOTIONS_DELETE),
+        ("PROMOTIONS_EDIT", p::PROMOTIONS_EDIT),
+        ("PURCHASING_MANAGE", p::PURCHASING_MANAGE),
+        ("PURCHASING_VIEW", p::PURCHASING_VIEW),
+        ("RECEIVABLES_COLLECT", p::RECEIVABLES_COLLECT),
+        ("RECEIVABLES_CREATE", p::RECEIVABLES_CREATE),
+        ("RECEIVABLES_VIEW", p::RECEIVABLES_VIEW),
+        ("RECEIVABLES_WRITEOFF", p::RECEIVABLES_WRITEOFF),
+        ("REPORTS_EXPORT", p::REPORTS_EXPORT),
+        ("REPORTS_SCHEDULE", p::REPORTS_SCHEDULE),
+        ("REPORTS_VIEW", p::REPORTS_VIEW),
+        ("SALES_DISCOUNT", p::SALES_DISCOUNT),
+        ("SALES_OVERRIDE_PRICE", p::SALES_OVERRIDE_PRICE),
+        ("SALES_PROCESS", p::SALES_PROCESS),
+        ("SALES_REFUND", p::SALES_REFUND),
+        ("SALES_VIEW", p::SALES_VIEW),
+        ("SALES_VOID", p::SALES_VOID),
+        ("SECURITY_MANAGE", p::SECURITY_MANAGE),
+        ("SETTINGS_EDIT", p::SETTINGS_EDIT),
+        ("SETTINGS_READ", p::SETTINGS_READ),
+        ("SHIFTS_CLOSE", p::SHIFTS_CLOSE),
+        ("SHIFTS_OPEN", p::SHIFTS_OPEN),
+        ("SHIFTS_VIEW_ANY", p::SHIFTS_VIEW_ANY),
+        ("STAFF_CREATE", p::STAFF_CREATE),
         // Resolved through the real constant on purpose: the trash's delete/restore
-        // commands gate on it, so a rename has to break this arm rather than quietly
+        // commands gate on it, so a rename has to break this entry rather than quietly
         // unpin the key.
-        "STAFF_DELETE" => p::STAFF_DELETE,
-        "STAFF_MANAGE_ROLES" => p::STAFF_MANAGE_ROLES,
-        "STAFF_READ" => p::STAFF_READ,
+        ("STAFF_DELETE", p::STAFF_DELETE),
+        ("STAFF_MANAGE_ROLES", p::STAFF_MANAGE_ROLES),
+        ("STAFF_READ", p::STAFF_READ),
         // Measured in the bridge's caller-aware profile write; it had never been
         // resolved here, so the key set was carrying a name nothing could check.
-        "STAFF_READ_IDENTITY" => p::STAFF_READ_IDENTITY,
-        "STAFF_UPDATE" => p::STAFF_UPDATE,
-        "SYNC_MANAGE" => p::SYNC_MANAGE,
-        "TABLES_ASSIGN" => p::TABLES_ASSIGN,
-        "TABLES_CLOSE" => p::TABLES_CLOSE,
-        "TABLES_CREATE" => p::TABLES_CREATE,
-        "TABLES_DELETE" => p::TABLES_DELETE,
-        "TABLES_EDIT" => p::TABLES_EDIT,
-        "TOPOLOGY_WRITE" => p::TOPOLOGY_WRITE,
-        "TERMINALS_DELETE" => p::TERMINALS_DELETE,
-        "TERMINALS_EDIT" => p::TERMINALS_EDIT,
-        "TERMINALS_READ" => p::TERMINALS_READ,
-        "TERMINALS_REGISTER" => p::TERMINALS_REGISTER,
-        "WORKSPACES_SWITCH" => p::WORKSPACES_SWITCH,
-        other => panic!(
-            "census key `{other}` has no resolve arm — add it to permission_value() \
-             deliberately, referencing the real constant"
-        ),
-    }
+        ("STAFF_READ_IDENTITY", p::STAFF_READ_IDENTITY),
+        ("STAFF_UPDATE", p::STAFF_UPDATE),
+        ("SYNC_MANAGE", p::SYNC_MANAGE),
+        ("TABLES_ASSIGN", p::TABLES_ASSIGN),
+        ("TABLES_CLOSE", p::TABLES_CLOSE),
+        ("TABLES_CREATE", p::TABLES_CREATE),
+        ("TABLES_DELETE", p::TABLES_DELETE),
+        ("TABLES_EDIT", p::TABLES_EDIT),
+        ("TOPOLOGY_WRITE", p::TOPOLOGY_WRITE),
+        ("TERMINALS_DELETE", p::TERMINALS_DELETE),
+        ("TERMINALS_EDIT", p::TERMINALS_EDIT),
+        ("TERMINALS_READ", p::TERMINALS_READ),
+        ("TERMINALS_REGISTER", p::TERMINALS_REGISTER),
+        ("WORKSPACES_SWITCH", p::WORKSPACES_SWITCH),
+    ];
+    PERMISSION_VALUES
+        .iter()
+        .find_map(|(key, value)| (*key == name).then_some(*value))
+        .unwrap_or_else(|| {
+            panic!(
+                "census key `{name}` has no table entry — add it to permission_value() \
+                 deliberately, referencing the real constant"
+            )
+        })
 }
 
 /// Every permission key used at a gate call site must be registered in the

@@ -94,7 +94,7 @@ pub fn to_staff_dto_with_role_name(
             .and_then(|p| p.national_id.as_deref())
             .map(mask_last4)
             .unwrap_or_else(|| "****".to_string()),
-        is_profile_complete: profile.map(|p| p.is_complete()).unwrap_or(false),
+        is_profile_complete: profile.is_some_and(|p| p.is_complete()),
         assignment: assignment_dto(assignment),
         created_at: if user.created_at.is_empty() {
             None
@@ -133,8 +133,7 @@ pub fn assignment_dto(assignment: Option<&Assignment>) -> AssignmentDto {
             workspace_keys: a.workspaces.clone(),
             scope_type: a
                 .scope_type
-                .map(ScopeType::as_str)
-                .unwrap_or("organization")
+                .map_or("organization", ScopeType::as_str)
                 .to_string(),
             scope_id: a.scope_id.clone(),
         },

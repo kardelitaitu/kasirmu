@@ -13,6 +13,10 @@ use crate::state::AppState;
 use crate::{setup_daemons, setup_lan};
 use tauri::Manager;
 
+/// Mobile setup orchestrator: each phase lives in its own
+/// helper below (logging, restore, at-rest key, state build, daemon
+/// spawns); this fn only fixes their order. Extracted 2026-12-26 when
+/// the monolith measured cyclomatic complexity 66/64.
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     init_logging_and_panic_hook(app);
     handle_pending_restore(app);

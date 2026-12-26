@@ -3096,7 +3096,7 @@ fn plugin_dir(name: &str, lua: &str, permissions: &[&str]) -> tempfile::TempDir 
     // instead of `C:\WINDOWS\TEMP` on this project's Windows machines.
     let dir = kasirmu_test_support::tempdir_with_prefix("kasirmu-bridge-plugin-");
     let plugin_dir = dir.path().join(name);
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     let perms = permissions
         .iter()
         .map(|p| format!("\"{p}\""))

@@ -207,7 +207,7 @@ async fn multi_store_tenant_pro_is_admitted() {
 
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp).await;
-    assert_eq!(json["valid"], true);
+    assert_eq!(json["valid"].as_bool(), Some(true));
     assert_eq!(json["branchId"], "loc-main");
     assert_eq!(json["summary"]["created"], 1);
 }
@@ -1347,7 +1347,7 @@ async fn publish_with_supplied_envelope_stores_it_verbatim() {
         serde_json::from_str(json["revisions"][0]["diagram"].as_str().unwrap()).unwrap();
     assert_eq!(diagram["rendered"], "pre-rendered-by-author");
     assert_eq!(json["revisions"][0]["changeNote"], "with envelope");
-    assert_eq!(json["revisions"][0]["pinned"], false);
+    assert_eq!(json["revisions"][0]["pinned"].as_bool(), Some(false));
 }
 
 #[tokio::test]

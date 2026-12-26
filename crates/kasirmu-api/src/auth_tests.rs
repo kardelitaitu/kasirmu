@@ -109,7 +109,7 @@ fn token_id_is_uuid_v4_format() {
     let resp = create_token("uuid-test", Some(1), Some("default"), None).unwrap();
     assert_eq!(resp.token_id.len(), 36, "UUID v4 should be 36 chars");
     assert_eq!(
-        resp.token_id.chars().filter(|c| *c == '-').count(),
+        resp.token_id.matches('-').count(),
         4,
         "UUID should have 4 hyphens"
     );

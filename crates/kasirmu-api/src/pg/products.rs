@@ -866,8 +866,7 @@ pub async fn adjust_stock(
         )
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
-        .map(|r| r.get::<_, i64>(0))
-        .unwrap_or(0);
+        .map_or(0, |r| r.get::<_, i64>(0));
 
     let new_qty = previous_qty
         .checked_add(delta)

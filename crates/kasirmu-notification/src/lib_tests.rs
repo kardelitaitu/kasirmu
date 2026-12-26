@@ -90,7 +90,7 @@ fn notification_status_serialization() {
     };
     let json = serde_json::to_value(&status).unwrap();
     assert_eq!(json["message_id"], "wamid.abc123");
-    assert_eq!(json["accepted"], true);
+    assert_eq!(json["accepted"].as_bool(), Some(true));
 }
 
 #[test]

@@ -756,12 +756,10 @@ pub async fn get_license_status(ctx: &BridgeCtx<'_>) -> Result<LicenseStatusDto,
         let now = Utc::now();
 
         let expires_at = DateTime::parse_from_rfc3339(&payload.expires_at)
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or(now);
+            .map_or(now, |dt| dt.with_timezone(&Utc));
 
         let grace_until = DateTime::parse_from_rfc3339(&payload.grace_until)
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or(now);
+            .map_or(now, |dt| dt.with_timezone(&Utc));
 
         // The grace verdict uses the published per-tier contract (§B,
         // `offline_grace_days`: 7/14/14/30/60) — the SAME table

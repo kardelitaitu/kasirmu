@@ -11,7 +11,7 @@ fn load_empty_directory() {
 fn load_single_plugin() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("my-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
 
     let manifest = r#"
 [plugin]
@@ -33,7 +33,7 @@ scripts = ["test.lua"]
 #[test]
 fn skip_directories_without_manifest() {
     let dir = kasirmu_test_support::tempdir();
-    std::fs::create_dir(dir.path().join("no-manifest")).unwrap();
+    std::fs::create_dir_all(dir.path().join("no-manifest")).unwrap();
     let registry = load_plugins(dir.path()).unwrap();
     assert!(registry.is_empty());
 }
@@ -61,7 +61,7 @@ fn registry_len_reflects_plugins() {
     let dir = kasirmu_test_support::tempdir();
     for i in 1..=3 {
         let plugin_dir = dir.path().join(format!("plugin-{i}"));
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
                 plugin_dir.join("plugin.toml"),
                 format!("[plugin]\nname = \"plugin-{i}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = []\n"),
@@ -79,7 +79,7 @@ fn registry_len_reflects_plugins() {
 fn loaded_plugin_debug() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("debug-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
         plugin_dir.join("plugin.toml"),
         "[plugin]\nname = \"debug-plugin\"\nversion = \"1.0.0\"\n",
@@ -94,7 +94,7 @@ fn loaded_plugin_debug() {
 fn plugin_with_missing_scripts_dir() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("no-scripts");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
             plugin_dir.join("plugin.toml"),
             "[plugin]\nname = \"no-scripts\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"missing.lua\"]\n",
@@ -259,7 +259,7 @@ fn plugin_with_missing_script_is_still_tolerated() {
 fn fingerprint_covers_declared_permissions() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("perm-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     // Byte-identical script in both runs: the ONLY difference is the manifest's
     // permission set.
     std::fs::write(plugin_dir.join("main.lua"), "-- unchanged bytes").unwrap();
@@ -295,7 +295,7 @@ fn fingerprint_covers_declared_permissions() {
 fn fingerprint_is_stable_across_permission_order() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("order-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(plugin_dir.join("main.lua"), "-- unchanged bytes").unwrap();
     let manifest = |perms: &str| {
         format!(
@@ -330,7 +330,7 @@ fn fingerprint_is_stable_across_permission_order() {
 fn oversized_script_is_rejected() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("giant-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
 
     let manifest = r#"
 [plugin]
@@ -359,7 +359,7 @@ fn hash_plugin_set_marks_unreadable_script() {
     // across calls, so the change is detectable.
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("hashy");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
         plugin_dir.join("plugin.toml"),
         "[plugin]\nname = \"hashy\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"a.lua\"]\n",
@@ -382,7 +382,7 @@ fn unsafe_script_path_skips_only_that_plugin() {
     let dir = kasirmu_test_support::tempdir();
     for (name, script) in [("good-one", "a.lua"), ("bad-one", "../escape.lua")] {
         let plugin_dir = dir.path().join(name);
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
             plugin_dir.join("plugin.toml"),
             format!(

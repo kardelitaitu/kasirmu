@@ -63,8 +63,7 @@ pub async fn simulate_qris_notification_scoped(
     let now = args.timestamp_ms.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
+            .map_or(0, |d| d.as_millis() as u64)
     });
 
     let parsed = qris_core::parse_notification(pkg, args.title.as_deref(), &args.text, now);

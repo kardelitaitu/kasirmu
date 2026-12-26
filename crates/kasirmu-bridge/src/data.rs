@@ -99,7 +99,7 @@ async fn create_backup_direct(
     // Preflight disk space before creating backup snapshot (Phase 3 data layer)
     let output_path = Path::new(&output);
     if let Ok(space) = platform_instance_guard::get_disk_space(output_path) {
-        let db_size = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+        let db_size = std::fs::metadata(db_path).map_or(0, |m| m.len());
         let required_bytes = db_size.saturating_add(50 * 1024 * 1024);
         if space.available_bytes < required_bytes {
             return Err(BridgeError::Invalid(format!(
@@ -120,7 +120,7 @@ async fn create_backup_direct(
         let store = Store::new(&conn);
         store.backup(&output)?;
     }
-    let size_bytes = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
+    let size_bytes = std::fs::metadata(&output).map_or(0, |m| m.len());
     Ok(BackupResult {
         path: output,
         size_bytes,
@@ -301,8 +301,7 @@ pub async fn export_data_without_session(
 async fn revoked_state_proof(ctx: &BridgeCtx<'_>) -> Result<Option<&'static str>, BridgeError> {
     let conn = ctx.lock_global().await;
     let device_revoked = Settings::get(&conn, platform_core::settings::keys::DEVICE_REVOKED)?
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     if device_revoked {
         return Ok(Some("device"));
     }
@@ -1508,7 +1507,7 @@ pub async fn create_backup_to(
         let store = Store::new(&conn);
         store.backup(target_path)?;
     }
-    let size_bytes = std::fs::metadata(target_path).map(|m| m.len()).unwrap_or(0);
+    let size_bytes = std::fs::metadata(target_path).map_or(0, |m| m.len());
     // L4, tablet twin: the same full-database snapshot, so the same record of
     // WHO took it. See `create_backup_scoped` for why the path is not logged.
     tracing::info!(

@@ -538,7 +538,7 @@ fn bundle_csv_refuses_when_dir_path_is_a_file() {
 #[test]
 fn bundle_csv_refuses_when_metadata_path_is_a_directory() {
     let scratch = kasirmu_test_support::ScratchDir::new("export-lib-metadir");
-    std::fs::create_dir(scratch.path().join("metadata.json")).unwrap();
+    std::fs::create_dir_all(scratch.path().join("metadata.json")).unwrap();
     let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
         .expect_err("an unwritable metadata.json must refuse, not skip");
     assert!(
@@ -550,7 +550,7 @@ fn bundle_csv_refuses_when_metadata_path_is_a_directory() {
 #[test]
 fn bundle_csv_refuses_when_section_path_is_a_directory() {
     let scratch = kasirmu_test_support::ScratchDir::new("export-lib-secdir");
-    std::fs::create_dir(scratch.path().join("daily_revenue.csv")).unwrap();
+    std::fs::create_dir_all(scratch.path().join("daily_revenue.csv")).unwrap();
     let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
         .expect_err("an unwritable section file must refuse, not skip the section");
     assert!(
@@ -1044,7 +1044,7 @@ fn schedule_save_writes_the_well_known_key_and_overwrites() {
         .unwrap()
         .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(parsed["enabled"], false);
+    assert_eq!(parsed["enabled"].as_bool(), Some(false));
     assert_eq!(parsed["cadence"], "daily");
     assert_eq!(parsed["timezone"], "UTC");
 

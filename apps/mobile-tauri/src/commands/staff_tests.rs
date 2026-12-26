@@ -63,7 +63,7 @@ fn staff_member_dto_serialize() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["username"], "asmith");
     assert_eq!(json["role_name"], "Cashier");
-    assert_eq!(json["is_active"], false);
+    assert_eq!(json["is_active"].as_bool(), Some(false));
 }
 
 // ── RoleDto ─────────────────────────────────────────────────────────

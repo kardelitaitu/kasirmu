@@ -480,10 +480,7 @@ impl CloudServerConfig {
         // `off` disables it (the opposite of `env_bool`, where unset means
         // false). `OZ_APPLY_SCHEMA=0` is the post-cutover deployment shape.
         let apply_schema = !matches!(
-            lookup("OZ_APPLY_SCHEMA")
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("1"),
+            lookup("OZ_APPLY_SCHEMA").as_deref().map_or("1", str::trim),
             "0" | "false" | "FALSE" | "off" | "OFF"
         );
 
@@ -611,9 +608,7 @@ fn parse_sync_min_app_version(raw: Option<String>) -> Result<Option<String>, Str
 }
 
 fn env_bool_via(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
-    lookup(name)
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
-        .unwrap_or(false)
+    lookup(name).is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
 }
 
 /// Normalise the raw `MIDTRANS_QRIS_ACQUIRER` value into an acquirer override.

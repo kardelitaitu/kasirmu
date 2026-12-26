@@ -212,8 +212,8 @@ fn sync_settings_serialize() {
     };
     let json = serde_json::to_value(&s).unwrap();
     assert_eq!(json["serverUrl"], "https://sync.example.com");
-    assert_eq!(json["hasApiKey"], true);
-    assert_eq!(json["enabled"], true);
+    assert_eq!(json["hasApiKey"].as_bool(), Some(true));
+    assert_eq!(json["enabled"].as_bool(), Some(true));
     // The resolved origin is diagnostics, not a setting: it must reach the UI under
     // its camelCase keys or the settings surface cannot show which tier won.
     assert_eq!(json["resolvedOrigin"], "https://license.kasir.mu");
@@ -231,8 +231,8 @@ fn sync_settings_no_url_disabled() {
     };
     let json = serde_json::to_value(&s).unwrap();
     assert!(json["serverUrl"].is_null());
-    assert_eq!(json["hasApiKey"], false);
-    assert_eq!(json["enabled"], false);
+    assert_eq!(json["hasApiKey"].as_bool(), Some(false));
+    assert_eq!(json["enabled"].as_bool(), Some(false));
 }
 // ── The probe fallback is a two-profile pair, not one debug-only test ──
 //
@@ -542,13 +542,13 @@ fn pg_sync_settings_dto_serialize_camel_case() {
         require_tls: true,
     };
     let json = serde_json::to_value(&dto).unwrap();
-    assert_eq!(json["enabled"], true);
+    assert_eq!(json["enabled"].as_bool(), Some(true));
     assert_eq!(json["host"], "db.example.com");
     assert_eq!(json["port"], "5432");
     assert_eq!(json["dbname"], "oz_sync");
     assert_eq!(json["user"], "sync_user");
-    assert_eq!(json["hasPassword"], true);
-    assert_eq!(json["requireTls"], true);
+    assert_eq!(json["hasPassword"].as_bool(), Some(true));
+    assert_eq!(json["requireTls"].as_bool(), Some(true));
 }
 
 #[test]

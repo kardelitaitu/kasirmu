@@ -572,10 +572,7 @@ pub async fn test_sync_connection(
         // the same answer: `/health` is public, so reachability alone would
         // draw a green pill over a refused credential.
         let api_key = Settings::get_sync_api_key(&db)?;
-        let allow_local_fallback = saved
-            .as_deref()
-            .map(|value| value.trim().is_empty())
-            .unwrap_or(true);
+        let allow_local_fallback = saved.as_deref().is_none_or(|value| value.trim().is_empty());
         (saved, api_key, allow_local_fallback)
     }; // db lock dropped here
     let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);
@@ -613,10 +610,7 @@ pub async fn test_sync_connection_scoped(
         // See `test_sync_connection`: the credential verdict rides the same
         // probe so a refused key cannot render green.
         let api_key = Settings::get_sync_api_key(&db)?;
-        let allow_local_fallback = saved
-            .as_deref()
-            .map(|value| value.trim().is_empty())
-            .unwrap_or(true);
+        let allow_local_fallback = saved.as_deref().is_none_or(|value| value.trim().is_empty());
         (saved, api_key, allow_local_fallback)
     }; // conn + db dropped here
     let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);
