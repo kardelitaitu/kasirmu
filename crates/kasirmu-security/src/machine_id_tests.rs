@@ -15,6 +15,8 @@ fn wmic_placeholder_uuids_refuse() {
     for placeholder in [
         "00000000-0000-0000-0000-000000000000",
         "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "FfFfFfFf-FfFf-FfFf-FfFf-FfFfFfFfFfFf",
     ] {
         assert_eq!(parse_wmic_uuid(&format!("UUID\n{placeholder}\n")), None);
     }
@@ -49,6 +51,20 @@ fn reg_output_without_a_value_refuses() {
 }
 
 #[test]
+fn reg_placeholder_guids_refuse() {
+    for placeholder in [
+        "00000000-0000-0000-0000-000000000000",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    ] {
+        assert_eq!(
+            parse_reg_machine_guid(&format!("    MachineGuid    REG_SZ    {placeholder}\r\n")),
+            None,
+            "registry placeholder {placeholder} must fall through"
+        );
+    }
+}
+
+#[test]
 fn machine_id_file_trims_and_accepts() {
     assert_eq!(
         parse_machine_id_file("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6\n").as_deref(),
@@ -66,6 +82,14 @@ fn machine_id_file_placeholders_refuse() {
     );
     assert_eq!(
         parse_machine_id_file("ffffffffffffffffffffffffffffffff\n"),
+        None
+    );
+    assert_eq!(
+        parse_machine_id_file("00000000000000000000000000000000\n"),
+        None
+    );
+    assert_eq!(
+        parse_machine_id_file("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\n"),
         None
     );
 }

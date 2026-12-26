@@ -2314,3 +2314,648 @@ async fn s21b_server_doors_persist_failures_refuse_and_roll_back() {
         "the blocked fingerprint step made no request; every queued response was consumed in order"
     );
 }
+
+// ── Slice 23d: re-seal tolerance, isolated verdicts ──
+// (Machine-parser placeholder pins live with the implementation in
+// kasirmu-security::machine_id after the integration move.)
+
+#[test]
+fn s23d_machine_id_is_the_fingerprint_prefix() {
+    // Both doors hash the same hardware anchor: the 15-char machine id
+    // is the head of the fingerprint digest. If either door changed its
+    // hash input, the server would see one device as two identities.
+    let machine_id = generate_machine_id();
+    let fingerprint = generate_hardware_fingerprint();
+    assert_eq!(
+        &fingerprint[3..3 + machine_id.len()],
+        machine_id,
+        "machine id {machine_id} must prefix fingerprint {fingerprint}"
+    );
+}
+
+#[tokio::test]
+async fn s23d_reseal_write_failure_is_tolerated_and_the_row_is_kept() {
+    // The re-seal doc promises a refused write must not fail the read:
+    // the row already decrypted, so a blocked migration write (here a
+    // trigger, standing in for a read-only/full settings store) leaves
+    // the stale row for a later boot instead of breaking the licence.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s23d").expect("seed machine");
+    Settings::set(&conn, keys::LICENSE_API_KEY, "oz-legacy-s23d").expect("seed key");
+    conn.execute_batch(
+        "CREATE TRIGGER s23d_block_reseal_insert
+           BEFORE INSERT ON settings
+           WHEN NEW.key = 'license.api_key'
+           BEGIN SELECT RAISE(ABORT, 's23d reseal write blocked'); END;
+         CREATE TRIGGER s23d_block_reseal_update
+           BEFORE UPDATE ON settings
+           WHEN NEW.key = 'license.api_key'
+           BEGIN SELECT RAISE(ABORT, 's23d reseal write blocked'); END;",
+    )
+    .expect("install triggers");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    assert_eq!(
+        stored_credentials(&ctx)
+            .await
+            .expect("a blocked re-seal must not fail the read"),
+        ("oz-legacy-s23d".to_string(), "machine-s23d".to_string())
+    );
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            raw_license_api_key_row(&conn),
+            "oz-legacy-s23d",
+            "the stale row stays byte-identical for a later boot"
+        );
+        conn.execute_batch(
+            "DROP TRIGGER s23d_block_reseal_insert;
+             DROP TRIGGER s23d_block_reseal_update;",
+        )
+        .expect("drop triggers");
+    }
+    // Healed, the next read completes the migration it deferred.
+    assert_eq!(
+        stored_credentials(&ctx).await.expect("healed read").0,
+        "oz-legacy-s23d"
+    );
+    let conn = ctx.lock_global().await;
+    let raw = raw_license_api_key_row(&conn);
+    assert!(is_current_license_api_key_seal(&raw), "{raw}");
+    assert!(!raw.contains("oz-legacy-s23d"));
+}
+
+#[tokio::test]
+async fn s23d_local_doors_propagate_settings_failure_not_unactivated() {
+    // A broken Settings store is a database error, never the misleading
+    // "activate first": every server-bound door reads credentials first
+    // and must surface the store failure before any network call.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("DROP TABLE settings;")
+        .expect("drop settings");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    for refused in [
+        pause_subscription(&ctx, 1).await.map(|_| ()),
+        resume_subscription(&ctx).await.map(|_| ()),
+        check_license_status(&ctx).await.map(|_| ()),
+        renew_license(&ctx, "KEY-S23D".into()).await.map(|_| ()),
+        activate_license(
+            &ctx,
+            "KEY-S23D".into(),
+            "owner@example.com".into(),
+            "machine-s23d".into(),
+            String::new(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .map(|_| ()),
+    ] {
+        match refused {
+            Err(BridgeError::Core { message, .. }) => {
+                assert!(
+                    message.contains("no such table: settings"),
+                    "settings failure must name the store: {message}"
+                );
+            }
+            other => panic!("settings failure must surface as a core error: {other:?}"),
+        }
+    }
+    // Gate order control: the empty-key check still precedes the store.
+    let message = slice17_invalid(renew_license(&ctx, "   ".into()).await);
+    assert!(message.contains("new license key is required"), "{message}");
+}
+
+#[tokio::test]
+async fn s23d_empty_rows_are_not_credentials_and_credentials_mint_the_machine() {
+    // Empty tenant/key rows are half-activated state, not credentials:
+    // each verb refuses locally with the activate-first remedy.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s23d").expect("seed machine");
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, "").expect("seed empty tenant");
+    let sealed = encrypt_license_api_key("ak-s23d-live").expect("seal");
+    Settings::set(&conn, keys::LICENSE_API_KEY, &sealed).expect("seed key");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let message = slice17_invalid(renew_license(&app.ctx(), "KEY-S23D".into()).await);
+    assert!(message.contains("Activate first"), "{message}");
+
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s23d").expect("seed machine");
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s23d").expect("seed tenant");
+    Settings::set(&conn, keys::LICENSE_API_KEY, "").expect("seed empty key");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    for refused in [
+        pause_subscription(&ctx, 1).await.map(|_| ()),
+        resume_subscription(&ctx).await.map(|_| ()),
+        check_license_status(&ctx).await.map(|_| ()),
+        renew_license(&ctx, "KEY-S23D".into()).await.map(|_| ()),
+    ] {
+        let message = slice17_invalid(refused);
+        assert!(message.contains("Activate first"), "{message}");
+    }
+
+    // A key with no machine row yet: stored_credentials mints and
+    // persists the machine id it returns, so the pair is stable.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::LICENSE_API_KEY, "oz-legacy-s23d").expect("seed key");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    let (api_key, machine_id) = stored_credentials(&ctx).await.expect("credentials");
+    assert_eq!(api_key, "oz-legacy-s23d");
+    assert_eq!(machine_id.len(), 15, "{machine_id}");
+    let conn = ctx.lock_global().await;
+    assert_eq!(
+        Settings::get(&conn, keys::MACHINE_ID).expect("read"),
+        Some(machine_id),
+        "the minted machine id is persisted, not handed out once"
+    );
+}
+
+/// The s23d activation call, repeated across the persist-failure arms.
+async fn s23d_activate(ctx: &BridgeCtx<'_>) -> Result<bool, BridgeError> {
+    activate_license(
+        ctx,
+        "KEY-S23D".into(),
+        "owner@example.com".into(),
+        "machine-s23d".into(),
+        "+62023".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Child half of the s23d server-door sequence: isolated revocation
+/// verdicts, an empty-tenant renewal, and activation persist failures.
+async fn s23d_child_sequence() {
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s23d").expect("seed machine");
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s23d-old").expect("seed tenant");
+    let sealed = encrypt_license_api_key("ak-s23d-live").expect("seal");
+    Settings::set(&conn, keys::LICENSE_API_KEY, &sealed).expect("seed key");
+    Settings::set(
+        &conn,
+        keys::LICENSE_PAYLOAD,
+        &slice17_payload("pro", "tenant-s23d-old"),
+    )
+    .expect("seed payload");
+    Settings::set(&conn, keys::HARDWARE_FINGERPRINT, "hw_s23dseeded").expect("seed fingerprint");
+    Settings::set(&conn, keys::HARDWARE_TOKEN, "").expect("seed empty token");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+
+    // 1: control — an active, hardware-verified verdict drops nobody.
+    let survivor = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let status = check_license_status(&ctx).await.expect("control status");
+    assert!(status.active && !status.device_revoked, "{status:?}");
+    assert_eq!(status.hardware_verified, Some(true));
+    assert_eq!(status.expires_at, None, "absent expiry stays absent");
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &survivor)
+            .await
+            .expect("an active verdict keeps live sessions"),
+        "machine-s23d"
+    );
+
+    // 2: hardware mismatch alone (active tenant, device not revoked)
+    // drops every live session at once.
+    let victim = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let status = check_license_status(&ctx).await.expect("mismatch status");
+    assert!(status.active && !status.device_revoked, "{status:?}");
+    assert_eq!(status.hardware_verified, Some(false));
+    assert!(matches!(
+        get_machine_id_scoped(&ctx, &victim).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::DEVICE_REVOKED).expect("read"),
+            Some("true".to_string()),
+            "a hardware mismatch caches as device-revoked"
+        );
+    }
+
+    // 3: tenant revocation alone (device clean, hardware verified)
+    // also drops every live session at once.
+    let victim = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let status = check_license_status(&ctx).await.expect("revoked status");
+    assert_eq!(status.status, "revoked");
+    assert!(!status.device_revoked, "{status:?}");
+    assert_eq!(status.hardware_verified, Some(true));
+    assert!(matches!(
+        get_machine_id_scoped(&ctx, &victim).await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // 4: device revocation alone (active tenant, hardware verified).
+    let victim = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let status = check_license_status(&ctx).await.expect("device status");
+    assert!(status.active && status.device_revoked, "{status:?}");
+    assert_eq!(status.hardware_verified, Some(true));
+    assert!(matches!(
+        get_machine_id_scoped(&ctx, &victim).await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // 5: a renewal payload naming no tenant must not clobber the known
+    // tenant row with an empty string — the next renewal would refuse
+    // as unactivated despite the licence having just renewed.
+    let renewed = renew_license(&ctx, "KEY-S23D-RENEW".into()).await;
+    if cfg!(debug_assertions) {
+        assert!(renewed.expect("renew"));
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            Some(slice17_payload("premium", "")),
+            "the renewed payload still lands"
+        );
+    } else {
+        slice17_internal(renewed);
+    }
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-s23d-old".to_string()),
+            "an empty renewed tenant never overwrites the known tenant"
+        );
+    }
+
+    // Capture the pre-activation state both failure arms must preserve.
+    let (payload_before, tier_before) = {
+        let conn = ctx.lock_global().await;
+        let payload = Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read");
+        let tier: String = conn
+            .query_row(
+                "SELECT tier_key FROM tenant_subscription WHERE tenant_id = 'default'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("bootstrap row");
+        (payload, tier)
+    };
+
+    // 6: activation whose subscription write is blocked refuses and
+    // leaves every settings row untouched.
+    {
+        let conn = ctx.lock_global().await;
+        conn.execute_batch(
+            "CREATE TRIGGER s23d_block_subscription_write
+               BEFORE INSERT ON tenant_subscription
+               BEGIN SELECT RAISE(ABORT, 's23d subscription write blocked'); END;",
+        )
+        .expect("install trigger");
+    }
+    let message = slice17_internal(s23d_activate(&ctx).await);
+    if cfg!(debug_assertions) {
+        assert!(
+            message.contains("failed to persist subscription"),
+            "{message}"
+        );
+        assert!(
+            message.contains("s23d subscription write blocked"),
+            "{message}"
+        );
+    }
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            payload_before,
+            "a blocked activation persists no payload"
+        );
+        conn.execute_batch("DROP TRIGGER s23d_block_subscription_write;")
+            .expect("drop trigger");
+    }
+
+    // 7: activation whose settings write is blocked rolls the whole
+    // transaction back — the new tier must not survive beside the old
+    // payload.
+    {
+        let conn = ctx.lock_global().await;
+        conn.execute_batch(
+            "CREATE TRIGGER s23d_block_payload_insert
+               BEFORE INSERT ON settings
+               WHEN NEW.key = 'license.payload'
+               BEGIN SELECT RAISE(ABORT, 's23d payload write blocked'); END;
+             CREATE TRIGGER s23d_block_payload_update
+               BEFORE UPDATE ON settings
+               WHEN NEW.key = 'license.payload'
+               BEGIN SELECT RAISE(ABORT, 's23d payload write blocked'); END;",
+        )
+        .expect("install triggers");
+    }
+    let refused = s23d_activate(&ctx).await;
+    assert!(refused.is_err(), "a blocked settings write must refuse");
+    if cfg!(debug_assertions) {
+        assert!(
+            format!("{:?}", refused.unwrap_err()).contains("s23d payload write blocked"),
+            "the settings failure is the refusal"
+        );
+    }
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            payload_before,
+            "the old payload survives a blocked activation"
+        );
+        let tier: String = conn
+            .query_row(
+                "SELECT tier_key FROM tenant_subscription WHERE tenant_id = 'default'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("bootstrap row");
+        assert_eq!(
+            tier, tier_before,
+            "the subscription write rolled back with the settings write"
+        );
+        conn.execute_batch(
+            "DROP TRIGGER s23d_block_payload_insert;
+             DROP TRIGGER s23d_block_payload_update;",
+        )
+        .expect("drop triggers");
+    }
+
+    // 8: healed, the same activation lands in full.
+    let activated = s23d_activate(&ctx).await;
+    if cfg!(debug_assertions) {
+        assert!(activated.expect("healed activate"));
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            Some(slice17_payload("enterprise", "tenant-s23d-new"))
+        );
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-s23d-new".to_string())
+        );
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PHONE).expect("read"),
+            Some("+62023".to_string())
+        );
+        let raw = raw_license_api_key_row(&conn);
+        assert!(is_current_license_api_key_seal(&raw), "{raw}");
+        assert!(!raw.contains("ak-s23d-new"));
+    } else {
+        slice17_internal(activated);
+    }
+
+    // 9: an activation response naming no tenant falls back to the
+    // signed payload's tenant instead of clobbering the row empty.
+    let tenant_before = {
+        let conn = ctx.lock_global().await;
+        Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read")
+    };
+    let activated = s23d_activate(&ctx).await;
+    if cfg!(debug_assertions) {
+        assert!(activated.expect("activate with empty response tenant"));
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-s23d-final".to_string()),
+            "the payload tenant wins over an empty response tenant"
+        );
+    } else {
+        slice17_internal(activated);
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            tenant_before,
+            "a refused activation keeps the known tenant"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s23d_server_doors_isolated_verdicts_and_activation_rollback() {
+    if std::env::var_os("KASIRMU_BRIDGE_LICENSE_S23D_CHILD").is_some() {
+        s23d_child_sequence().await;
+        return;
+    }
+    let activate_ok = serde_json::json!({
+        "signed_payload": slice17_payload("enterprise", "tenant-s23d-new"),
+        "signature": "BOOTSTRAP_FREE",
+        "tenant_id": "tenant-s23d-new",
+        "api_key": "ak-s23d-new",
+    })
+    .to_string();
+    let activate_empty_tenant = serde_json::json!({
+        "signed_payload": slice17_payload("enterprise", "tenant-s23d-final"),
+        "signature": "BOOTSTRAP_FREE",
+        "tenant_id": "",
+        "api_key": "ak-s23d-final",
+    })
+    .to_string();
+    let renew_empty_tenant = serde_json::json!({
+        "signed_payload": slice17_payload("premium", ""),
+        "signature": "BOOTSTRAP_FREE",
+    })
+    .to_string();
+    let mut stub = slice17_stub(vec![
+        (
+            200,
+            r#"{"tenant_id":"tenant-s23d-old","status":"active","tier":"pro","active":true,"device_revoked":false,"hardware_verified":true,"max_locations":3}"#.into(),
+        ),
+        (500, r#"{"error":"crl down"}"#.into()),
+        (
+            200,
+            r#"{"tenant_id":"tenant-s23d-old","status":"active","tier":"pro","active":true,"device_revoked":false,"hardware_verified":false,"max_locations":3}"#.into(),
+        ),
+        (500, r#"{"error":"crl down"}"#.into()),
+        (
+            200,
+            r#"{"tenant_id":"tenant-s23d-old","status":"revoked","tier":"pro","active":false,"device_revoked":false,"hardware_verified":true,"max_locations":3}"#.into(),
+        ),
+        (500, r#"{"error":"crl down"}"#.into()),
+        (
+            200,
+            r#"{"tenant_id":"tenant-s23d-old","status":"active","tier":"pro","active":true,"device_revoked":true,"hardware_verified":true,"max_locations":3}"#.into(),
+        ),
+        (500, r#"{"error":"crl down"}"#.into()),
+        (200, renew_empty_tenant),
+        (200, activate_ok.clone()),
+        (200, activate_ok.clone()),
+        (200, activate_ok),
+        (200, activate_empty_tenant),
+    ])
+    .await;
+    let exe = std::env::current_exe().unwrap();
+    let base = stub.base.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "license::license_tests::s23d_server_doors_isolated_verdicts_and_activation_rollback",
+                "--nocapture",
+            ])
+            .env("KASIRMU_BRIDGE_LICENSE_S23D_CHILD", "1")
+            .env("OZ_LICENSE_SERVER_URL", &base)
+            .env_remove("KASIRMU_MASTER_KEY")
+            .env_remove("OZ_MASTER_KEY")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    stub.task.abort();
+    assert!(
+        output.status.success(),
+        "child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut requests = Vec::new();
+    while let Ok(request) = stub.requests.try_recv() {
+        requests.push(request);
+    }
+    let routes: Vec<&str> = requests
+        .iter()
+        .map(|r| r.lines().next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+            "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+            "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+            "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+            "POST /api/v1/license/renew HTTP/1.1",
+            "POST /api/v1/license/activate HTTP/1.1",
+            "POST /api/v1/license/activate HTTP/1.1",
+            "POST /api/v1/license/activate HTTP/1.1",
+            "POST /api/v1/license/activate HTTP/1.1",
+        ],
+        "every queued response was consumed in order"
+    );
+    assert!(
+        requests[0].contains("\"hardware_fingerprint\":\"hw_s23dseeded\""),
+        "the seeded fingerprint is sent verbatim, never regenerated: {}",
+        requests[0]
+    );
+    assert!(
+        !requests[0].contains("hardware_token"),
+        "an empty token row sends no token: {}",
+        requests[0]
+    );
+}
+
+/// Child half: activation under a malformed master key, where the
+/// checked seal writer refuses after the server has answered.
+async fn s23d_activate_encrypt_child() {
+    assert!(
+        encrypt_license_api_key("oz-anything").is_err(),
+        "a malformed master key must refuse the checked writer"
+    );
+    let app = crate::testing::TestBridge::new();
+    let ctx = app.ctx();
+    let message = slice17_internal(
+        activate_license(
+            &ctx,
+            "KEY-S23D".into(),
+            "owner@example.com".into(),
+            "machine-s23d".into(),
+            "+62023".into(),
+            None,
+            None,
+            None,
+        )
+        .await,
+    );
+    if cfg!(debug_assertions) {
+        assert!(message.contains("failed to encrypt api_key"), "{message}");
+    }
+    // The seal is attempted before anything persists: a refused seal
+    // leaves no half-activated state behind.
+    let conn = ctx.lock_global().await;
+    for key in [
+        keys::LICENSE_PAYLOAD,
+        keys::LICENSE_SIGNATURE,
+        keys::LICENSE_TENANT_ID,
+        keys::LICENSE_API_KEY,
+        keys::LICENSE_PHONE,
+    ] {
+        assert_eq!(
+            Settings::get(&conn, key).expect("read"),
+            None,
+            "{key} must not persist when the seal refuses"
+        );
+    }
+    let tier: String = conn
+        .query_row(
+            "SELECT tier_key FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("bootstrap row");
+    assert_eq!(tier, "free", "no tier lands when the seal refuses");
+}
+
+#[tokio::test]
+async fn s23d_activate_encrypt_failure_persists_nothing() {
+    if std::env::var_os("KASIRMU_BRIDGE_LICENSE_S23D_ENCRYPT_CHILD").is_some() {
+        s23d_activate_encrypt_child().await;
+        return;
+    }
+    let activate_ok = serde_json::json!({
+        "signed_payload": slice17_payload("pro", "tenant-s23d"),
+        "signature": "BOOTSTRAP_FREE",
+        "tenant_id": "tenant-s23d",
+        "api_key": "ak-s23d-live",
+    })
+    .to_string();
+    let mut stub = slice17_stub(vec![(200, activate_ok)]).await;
+    let exe = std::env::current_exe().unwrap();
+    let base = stub.base.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "license::license_tests::s23d_activate_encrypt_failure_persists_nothing",
+                "--nocapture",
+            ])
+            .env("KASIRMU_BRIDGE_LICENSE_S23D_ENCRYPT_CHILD", "1")
+            .env("OZ_LICENSE_SERVER_URL", &base)
+            .env("KASIRMU_MASTER_KEY", "not-64-hex")
+            .env_remove("OZ_MASTER_KEY")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    stub.task.abort();
+    assert!(
+        output.status.success(),
+        "child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut requests = Vec::new();
+    while let Ok(request) = stub.requests.try_recv() {
+        requests.push(request);
+    }
+    assert_eq!(requests.len(), 1, "the server was reached exactly once");
+    assert!(
+        requests[0].starts_with("POST /api/v1/license/activate "),
+        "{}",
+        requests[0]
+    );
+}

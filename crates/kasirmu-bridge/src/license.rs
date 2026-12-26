@@ -184,13 +184,30 @@ pub async fn activate_license(
     // unconditionally, so handing it `&tx` failed every activation with
     // "cannot start a transaction within a transaction" and rolled the
     // whole lane back (slice17 stub test). `set` joins this transaction.
-    for (key, value) in [
+    // An empty response tenant must not clobber the known tenant row:
+    // the signed payload names the tenant authoritatively, and when
+    // neither names one the existing row is left alone rather than
+    // overwritten empty (the next renewal would refuse as unactivated).
+    let payload_tenant_id: Option<String> =
+        serde_json::from_str::<serde_json::Value>(&resp.signed_payload)
+            .ok()
+            .and_then(|v| v.get("tenant_id")?.as_str().map(String::from))
+            .filter(|tid| !tid.trim().is_empty());
+    let effective_tenant_id = if resp.tenant_id.trim().is_empty() {
+        payload_tenant_id
+    } else {
+        Some(resp.tenant_id)
+    };
+    let mut settings_entries = vec![
         (keys::LICENSE_PAYLOAD, resp.signed_payload),
         (keys::LICENSE_SIGNATURE, resp.signature),
-        (keys::LICENSE_TENANT_ID, resp.tenant_id),
-        (keys::LICENSE_API_KEY, encrypted_api_key),
-        (keys::LICENSE_PHONE, phone_clone),
-    ] {
+    ];
+    if let Some(tid) = effective_tenant_id {
+        settings_entries.push((keys::LICENSE_TENANT_ID, tid));
+    }
+    settings_entries.push((keys::LICENSE_API_KEY, encrypted_api_key));
+    settings_entries.push((keys::LICENSE_PHONE, phone_clone));
+    for (key, value) in settings_entries {
         Settings::set(&tx, key, &value)?;
     }
     tx.commit()?;
@@ -233,8 +250,9 @@ fn sealed_api_key(conn: &Connection, machine_id: &str) -> Result<Option<String>,
 /// A REFUSED write must NOT fail the read. The row already decrypted, and turning
 /// a working licence into an error would be worse than leaving the stale form for
 /// a later boot that has the key source fixed; the refusal is logged with the
-/// crypto error, which names the variable and never echoes key material. That is
-/// where a malformed master key lands: reads stay tolerant, writes refuse.
+/// error, which names the variable and never echoes key material. That is
+/// where a malformed master key lands, and equally a settings store that
+/// refuses the migration write: reads stay tolerant, writes refuse.
 fn reseal_license_api_key(
     conn: &Connection,
     stored: &str,
@@ -245,7 +263,12 @@ fn reseal_license_api_key(
     }
     match encrypt_license_api_key(plaintext) {
         Ok(sealed) => {
-            Settings::set(conn, keys::LICENSE_API_KEY, &sealed)?;
+            if let Err(e) = Settings::set(conn, keys::LICENSE_API_KEY, &sealed) {
+                tracing::warn!(
+                    error = %e,
+                    "license.api_key was read but could not be re-sealed; the existing row stays in place"
+                );
+            }
             Ok(())
         }
         Err(e) => {
@@ -414,10 +437,13 @@ pub async fn renew_license(ctx: &BridgeCtx<'_>, new_key: String) -> Result<bool,
     // in sync — if the server issued the renewal for a different
     // tenant (edge case like merged accounts), the stored tenant_id
     // is now correct for subsequent renew/status calls.
+    // An empty tenant in the renewed payload never overwrites the
+    // known tenant row (see the activation lane for the same rule).
     let renewed_tenant_id: Option<String> =
         serde_json::from_str::<serde_json::Value>(&resp.signed_payload)
             .ok()
-            .and_then(|v| v.get("tenant_id")?.as_str().map(String::from));
+            .and_then(|v| v.get("tenant_id")?.as_str().map(String::from))
+            .filter(|tid| !tid.trim().is_empty());
 
     let mut settings_entries = vec![
         (keys::LICENSE_PAYLOAD.to_string(), resp.signed_payload),
