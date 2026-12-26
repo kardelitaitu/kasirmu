@@ -60,7 +60,7 @@
   },
   "_not_floored": {
     "kasirmu-test-support": "EXEMPT by tier ruling 2026-12-26: test-support code exists to serve other crates tests, so flooring it would grade the harness rather than shipped behaviour and incentivise covering fixtures instead of product paths. Measured 98.95 line pct at ruling time; recorded for visibility, deliberately no floor and no tier target.",
-    "kasirmu-cloud": "Critical tier, target 90 (tier ruling 2026-12-26; apps/cloud-server). No floor yet: floor only after a canonical-protocol measurement (phantom-clean, twice identical denominators) so the first floor is measured minus 2 rather than aspirational.",
+    "kasirmu-cloud": "No longer unfloored: first floor 76.3 set in _ratchet_kasirmu_cloud_2026_12_26 after a canonical-protocol measurement, then ratcheted to 88.1 in _ratchet_phase4_2026_12_26 (Critical tier, target 90; apps/cloud-server). Kept here as a pointer because this section otherwise lists crates with no floor.",
     "others": "Remaining Platform/API and Modules/support crates were measured per-crate 2026-12-25 (16/33 at or above target) but are not floored in this change: Critical first, then extend tier by tier from workspace measurements so each floor's method matches the CI grader."
   },
   "_rebaseline_2026_12_25_checkpoint": {
@@ -98,9 +98,9 @@
   },
   "floors": {
     "foundation": 97.0,
-    "kasirmu-core": 83.5,
-    "modules-inventory": 76.0,
-    "platform-sync": 87.7,
+    "kasirmu-core": 88.3,
+    "modules-inventory": 90.5,
+    "platform-sync": 88.5,
     "kasirmu-payment": 92.6,
     "qris-core": 91.0,
     "kasirmu-crypto": 92.8,
@@ -132,7 +132,7 @@
     "kasirmu-lan": 85.9,
     "kasirmu-hal": 88.2,
     "platform-startup": 93.9,
-    "kasirmu-cloud": 76.3
+    "kasirmu-cloud": 88.1
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -435,6 +435,19 @@
     },
     "largest_uncovered": "outbound_webhooks.rs 231/808 uncovered (71.4%), webhooks.rs 219/948 (76.9%), main.rs 193/531 (63.7%), sync_store/conflicts.rs 187/916 (79.6%), outbox.rs 175/330 (47.0%), quota_detector.rs 134/421 (68.2%), midtrans_ledger.rs 129/242 (46.7%), redis_backend.rs 107/124 (13.7%). The webhook pair alone is 450 lines -- and it is the surface that decides tenant plans.",
     "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators, and the 2-point margin is the method-delta buffer. A floor that reds solely on method delta with covered lines unchanged is re-baselined as a recorded act per _moving_a_floor."
+  },
+  "_ratchet_phase4_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: raise the four below-target Critical-tier crates after their measurements landed at or above the 90 target, each to measured minus 2, rounded down. kasirmu-core 83.5 -> 88.3, modules-inventory 76.0 -> 90.5, platform-sync 87.7 -> 88.5, kasirmu-cloud 76.3 -> 88.1. All four meet the Critical target 90 in the per-crate measurement; each floor freezes the level 2 points below it.",
+    "method": "Per-crate protocol per _measurement_protocol: dev profile, isolated CARGO_TARGET_DIR, 'cargo llvm-cov clean --profraw-only' before each of two runs, --json --summary-only, OZ_TEST_PG_URL pointed at the local oz-pg-test-15432 container and OZ_TEST_REDIS_URL at the disposable 127.0.0.1:16379 Redis. Cloud runs used a dedicated empty database recreated before each run (cloud_cov_p4_3 / cloud_cov_p4_4) because the shared database refuses these migrations with 'operator does not exist: boolean = integer' (SQLSTATE 42883).",
+    "measured": {
+      "kasirmu-core": { "lines": "33008/36538", "line_pct": 90.34, "regions_pct": 84.86, "floor": "83.5 -> 88.3 (Critical target 90)" },
+      "modules-inventory": { "lines": "198/214", "line_pct": 92.52, "regions_pct": 87.93, "floor": "76.0 -> 90.5 (Critical target 90)" },
+      "platform-sync": { "lines": "6069/6705", "line_pct": 90.51, "regions_pct": 89.18, "floor": "87.7 -> 88.5 (Critical target 90)" },
+      "kasirmu-cloud": { "lines": "10314/11443", "line_pct": 90.13, "regions_pct": 86.46, "floor": "76.3 -> 88.1 (Critical target 90)" }
+    },
+    "repeatability": "Both runs in each crate identical in covered and total lines (core 33008/36538, inventory 198/214, sync 6069/6705, cloud 10314/11443). Kasirmu-core measured at HEAD 698e10375 with the cache Redis tests included (+156 covered lines). Modules-inventory and platform-sync measured twice at 16:36-16:37 WIB. Cloud: tests in 5d12a28f5 and 638d512f4 (webhook failure arms, fallback verdict arms, drainer spawn entry points) took it from 10093/11443 = 88.20% to 10314/11443 = 90.13%; measured with the dedicated database recreated per run.",
+    "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators and the 2-point margin is the method-delta buffer. Kasirmu-cloud's per-crate margin above target is 0.13 points (15 lines) before the floor's 2-point buffer: a denominator change in CI is re-measured before any re-baseline, which stays a recorded act per _moving_a_floor."
   },
   "_measured_ui": {
     "date": "2026-10-28",
