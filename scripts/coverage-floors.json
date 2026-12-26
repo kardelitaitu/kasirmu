@@ -109,7 +109,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 91.6,
+    "kasirmu-bridge": 92.6,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -376,6 +376,17 @@
     "floor": "91.0 -> 91.6 = measured 93.64 minus 2, rounded down. Margin above Platform/API target 85 is now 8.64 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice20 (auth/terminals, data/sync, settings, pos/topology doors) reached.",
     "next_uncovered": "auth.rs 78, sync.rs 60, data.rs 51, workspaces.rs 46, topology/replication.rs 46, terminals.rs 45, security.rs 45.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Measurement head 715188452 predates later same-day landings on the branch, so the live denominator may since have moved; the floor is set from this measurement, not from the moving tip."
+  },
+  "_measured_bridge_slice21_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol in clean detached worktree at slice21 integration tip 64298897b (four slice21 commits cherry-picked onto 7dca36a04), isolated CARGO_TARGET_DIR: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only -- --test-threads=4, dev profile; second run after clean --profraw-only. Test threads pinned to 4 per the slice20 contention finding (same tests and object set; scheduling only). Not a quiet window (load avg 15.04 at run 1 start falling to 10.24 at run 2 end, other lanes running), but isolated target/worktree prevents object-set contamination. The branch moved during measurement (cloud/core/ui/docs landings plus a Critical-tier floor ratchet, no bridge files); the slice commits were rebased onto the new tip before landing with the bridge tree byte-identical to the measured tip (zero-line bridge diff), so the measurement stands for the landed tree.",
+    "covered_total": "22992/24295",
+    "line_pct": 94.64,
+    "regions_pct": 90.99,
+    "repeatability": "Twice identical exactly: both runs 22992/24295 lines, 32503/35723 regions, 92 files, identical JSON hash ed8c63c84eb0. Suite green both runs (2515 passed, 0 failed, 1 ignored) despite --ignore-run-fail, so no failure-depressed covered lines. Slice21 added 75 tests (s21a 16, s21b 6, s21c 27, s21d 26) plus auth/security seams and the topology replication org-mismatch fix; covered lines rose 22658 -> 22992 against slice20 while the denominator grew 24197 -> 24295.",
+    "floor": "91.6 -> 92.6 = measured 94.64 minus 2, rounded down. Margin above Platform/API target 85 is now 9.64 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice21 (auth/security, sync/licence, data/workspaces, topology replication/terminals doors) reached.",
+    "next_uncovered": "sync.rs 58, staff.rs 40, topology/commands.rs 39, kds.rs 38, products.rs 37, pos/checkout.rs 37, audit.rs 37.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Measurement head 64298897b predates later same-day landings on the branch, none of which touched bridge files; the floor is set from this measurement, not from the moving tip."
   },
   "_tier_rulings_2026_12_26": {
     "date": "2026-12-26",
