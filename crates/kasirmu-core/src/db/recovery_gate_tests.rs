@@ -439,3 +439,65 @@ fn validate_candidate_admits_core_tables_without_a_migration_table() {
         "no migration table means no candidate schema to report"
     );
 }
+
+/// Parser bound: a sparse candidate past the size cap is refused from its
+/// metadata alone, before SQLite opens or integrity-checks gigabytes.
+#[test]
+fn validate_candidate_refuses_a_sparse_oversize_candidate_from_metadata() {
+    let s = Scratch::new("oversize_sparse");
+    let candidate = s.join("huge.db");
+    let file = std::fs::File::create(&candidate).unwrap();
+    file.set_len(2 * 1024 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::Corrupt,
+        "{}",
+        report.reason
+    );
+    assert!(
+        report.reason.contains("exceeds the maximum candidate size"),
+        "refusal must name the size cap, got: {}",
+        report.reason
+    );
+}
+
+/// Parser bound: an unbounded schema_migrations table must not be collected
+/// whole into memory; past the row cap the candidate is refused.
+#[test]
+fn validate_candidate_refuses_too_many_migration_rows() {
+    let s = Scratch::new("many_migrations");
+    let candidate = s.join("candidate.db");
+    {
+        let mut conn = Connection::open(&candidate).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT, value TEXT);
+             CREATE TABLE users (id TEXT, username TEXT, pin_hash TEXT, role_id TEXT);
+             CREATE TABLE schema_migrations (id TEXT);",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        {
+            let mut stmt = tx
+                .prepare("INSERT INTO schema_migrations (id) VALUES (?1)")
+                .unwrap();
+            for i in 0..5000 {
+                stmt.execute([format!("20200101_m{i}")]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::Corrupt,
+        "{}",
+        report.reason
+    );
+    assert!(
+        report.reason.contains("migration"),
+        "refusal must name the migration rows: {}",
+        report.reason
+    );
+}

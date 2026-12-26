@@ -39,8 +39,10 @@
 
 use std::path::{Path, PathBuf};
 
+use rusqlite::limits::Limit;
 use rusqlite::{Connection, OpenFlags};
 
+#[cfg(test)]
 use crate::db::Store;
 use crate::error::CoreError;
 use crate::migrations;
@@ -50,6 +52,69 @@ use crate::migrations;
 /// The snapshot is taken before the swap and is the rollback source when the
 /// swap fails, so it is written even when the restore later succeeds.
 pub const PRE_RESTORE_SUFFIX: &str = ".pre-restore.db";
+
+/// Largest restore candidate this build will judge, in bytes (2 GiB).
+///
+/// Refused from file metadata BEFORE SQLite opens the candidate, so a
+/// sparse multi-gigabyte file cannot make the boot path integrity-check
+/// (or hash, or copy) an unbounded amount of data. 2 GiB is far above a
+/// single-store POS database; a candidate past it is not a store backup
+/// this build can safely promote.
+pub const MAX_CANDIDATE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Most `schema_migrations` rows a candidate may carry. This build's
+/// registry is two orders of magnitude smaller; the cap bounds the
+/// collection the schema gate builds from an untrusted file.
+const MAX_CANDIDATE_MIGRATION_ROWS: usize = 4096;
+
+/// Most trigger/view rows the schema audit will collect. Genuine backups
+/// carry at most the eight allowed triggers and no views.
+const MAX_CANDIDATE_SCHEMA_OBJECTS: usize = 1024;
+
+/// Refuse `path` when its metadata size is past [`MAX_CANDIDATE_BYTES`].
+fn refuse_oversize_candidate(path: &Path) -> Result<(), String> {
+    let size = std::fs::metadata(path)
+        .map(|meta| meta.len())
+        .map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
+    if size > MAX_CANDIDATE_BYTES {
+        return Err(format!(
+            "'{}' is {size} bytes, which exceeds the maximum candidate size              ({MAX_CANDIDATE_BYTES} bytes) — refusing to open it",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Bound what inspecting an untrusted candidate can allocate: no string,
+/// blob or row value past 64 MiB, no result/table past 256 columns.
+/// Genuine schema values (migration ids, trigger names, store names) are
+/// orders of magnitude smaller; a candidate needing more is refused by
+/// the read that trips the limit.
+fn bound_candidate_connection(conn: &Connection) {
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 64 * 1024 * 1024);
+    conn.set_limit(Limit::SQLITE_LIMIT_COLUMN, 256);
+}
+
+/// `PRAGMA integrity_check(1)` — stop at the first finding. The candidate
+/// gate needs a verdict, not an unbounded list of corruption messages
+/// collected from an untrusted file.
+fn candidate_integrity(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA integrity_check(1)")
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    match rows.next().map_err(|e| e.to_string())? {
+        Some(row) => {
+            let finding: String = row.get(0).map_err(|e| e.to_string())?;
+            if finding == "ok" {
+                Ok(())
+            } else {
+                Err(finding)
+            }
+        }
+        None => Err("integrity_check returned no verdict".to_string()),
+    }
+}
 
 /// What a candidate backup is worth as a restore source.
 ///
@@ -149,9 +214,23 @@ fn applied_migration_ids(conn: &Connection) -> Result<Vec<String>, CoreError> {
         return Ok(Vec::new());
     }
 
-    let mut stmt = conn.prepare("SELECT id FROM schema_migrations")?;
+    // Bounded read: fetch one row past the cap so an over-cap table is
+    // detected without collecting it whole.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id FROM schema_migrations LIMIT {}",
+        MAX_CANDIDATE_MIGRATION_ROWS + 1
+    ))?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    let ids = rows.collect::<Result<Vec<_>, _>>()?;
+    if ids.len() > MAX_CANDIDATE_MIGRATION_ROWS {
+        return Err(CoreError::Validation {
+            field: "restore candidate",
+            message: format!(
+                "candidate carries more than {MAX_CANDIDATE_MIGRATION_ROWS}                  schema_migrations rows — not a backup this build can judge"
+            ),
+        });
+    }
+    Ok(ids)
 }
 
 /// Triggers this build's migrations create — the only triggers a genuine
@@ -208,10 +287,12 @@ fn audit_candidate_schema(conn: &Connection) -> Result<(), String> {
         }
     }
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT type, name FROM sqlite_master \
-             WHERE type IN ('trigger', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
-        )
+             WHERE type IN ('trigger', 'view') AND name NOT LIKE 'sqlite_%' \
+             ORDER BY type, name LIMIT {}",
+            MAX_CANDIDATE_SCHEMA_OBJECTS + 1
+        ))
         .map_err(|e| format!("cannot audit candidate triggers/views: {e}"))?;
     let objects: Vec<(String, String)> = stmt
         .query_map([], |row| {
@@ -220,6 +301,11 @@ fn audit_candidate_schema(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("cannot audit candidate triggers/views: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("cannot audit candidate triggers/views: {e}"))?;
+    if objects.len() > MAX_CANDIDATE_SCHEMA_OBJECTS {
+        return Err(format!(
+            "candidate carries more than {MAX_CANDIDATE_SCHEMA_OBJECTS}              triggers/views — not a backup snapshot of a store"
+        ));
+    }
     for (kind, name) in objects {
         let allowed = kind == "trigger" && ALLOWED_CANDIDATE_TRIGGERS.contains(&name.as_str());
         if !allowed {
@@ -233,9 +319,16 @@ fn audit_candidate_schema(conn: &Connection) -> Result<(), String> {
 
 /// Open `path` read-only and run `PRAGMA integrity_check` on it.
 fn verify_file(path: &Path) -> Result<(), CoreError> {
+    refuse_oversize_candidate(path).map_err(CoreError::Internal)?;
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| CoreError::Internal(format!("cannot open '{}': {e}", path.display())))?;
-    Store::new(&conn).check_integrity()
+    bound_candidate_connection(&conn);
+    candidate_integrity(&conn).map_err(|e| {
+        CoreError::Internal(format!(
+            "database corruption detected in '{}': {e}",
+            path.display()
+        ))
+    })
 }
 
 /// Judge a candidate backup WITHOUT modifying anything.
@@ -266,6 +359,9 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
             None,
         );
     }
+    if let Err(reason) = refuse_oversize_candidate(path) {
+        return report(CandidateVerdict::Corrupt, reason, None);
+    }
 
     let ids = {
         let conn = match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
@@ -280,7 +376,8 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
         };
         // Inspecting an untrusted candidate must not execute its schema SQL.
         let _ = conn.execute_batch("PRAGMA trusted_schema = OFF;");
-        if let Err(e) = Store::new(&conn).check_integrity() {
+        bound_candidate_connection(&conn);
+        if let Err(e) = candidate_integrity(&conn) {
             return report(
                 CandidateVerdict::Corrupt,
                 format!("'{}' failed integrity_check: {e}", path.display()),
@@ -413,6 +510,10 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
 /// database nobody confirmed (prepare/boot TOCTOU).
 pub fn candidate_sha256(path: &Path) -> Result<String, CoreError> {
     use sha2::Digest;
+    refuse_oversize_candidate(path).map_err(|reason| CoreError::Validation {
+        field: "restore candidate",
+        message: reason,
+    })?;
     let mut file = std::fs::File::open(path).map_err(|e| {
         CoreError::Internal(format!(
             "cannot open candidate '{}' to hash it: {e}",

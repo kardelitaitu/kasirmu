@@ -186,8 +186,8 @@ pub mod workspaces;
 pub use customers::{CustomerDeletion, CustomerErasure};
 pub use products::{CreateProductAttributes, ProductWithDetails, UpdateProductAttributes};
 pub use recovery::{
-    CandidateReport, CandidateVerdict, candidate_sha256, pre_restore_snapshot_path, restore_from,
-    validate_candidate,
+    CandidateReport, CandidateVerdict, MAX_CANDIDATE_BYTES, candidate_sha256,
+    pre_restore_snapshot_path, restore_from, validate_candidate,
 };
 pub use reports::{
     CategoryBreakdownRow, DailyRevenueRow, HourlyHeatmapRow, LowStockAlert, MonthlyRevenueRow,
