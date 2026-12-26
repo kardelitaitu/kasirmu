@@ -61,9 +61,13 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
 }));
 
 vi.mock('@/features/sales/RefundModal', () => ({
-  default: ({ onClose }: { onClose: () => void }) => (
+  // onRefunded is wired to the screen's handleRefunded: the completion path
+  // (invalidate the cached sale, re-read refunds, reload the list) is a
+  // different callback from onClose and was unreachable through this stub.
+  default: ({ onClose, onRefunded }: { onClose: () => void; onRefunded?: () => void }) => (
     <div role="dialog" aria-label="refund-modal">
       <button onClick={onClose}>Close Refund</button>
+      <button onClick={onRefunded}>Complete Refund</button>
     </div>
   ),
 }));
@@ -2108,5 +2112,236 @@ describe('SalesHistoryScreen — the fetch ceiling is disclosed', () => {
     renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
     await waitFor(() => expect(screen.getByText('Sales History')).toBeInTheDocument());
     expect(screen.queryByTestId('sales-history-truncated')).toBeNull();
+  });
+});
+
+// ── Sorting, paging, filtering, keyboard rows and the detail cache ──
+//
+// The cases above pin what the list SAYS. These pin what it does to the
+// array behind it: every column header, the page controls, both filters,
+// the keyboard path into a row, and the cached second open. None of the
+// comparators, the page slice or the filter predicates had ever run.
+describe('SalesHistoryScreen — sorting, paging, filters and the detail cache', () => {
+  /** A sale fixture factory; ids sort in creation order. */
+  function manySales(n: number) {
+    return Array.from({ length: n }, (_, i) => ({
+      id: 'sale-' + String(i).padStart(3, '0') + '-aaaa-bbbb-cccc-ddddeeee',
+      status: 'completed',
+      createdAt: '2026-07-07T10:' + String(i % 60).padStart(2, '0') + ':00.000Z',
+      total: { minor_units: 1000 * (i + 1), currency: 'IDR' },
+      lineCount: (i % 3) + 1,
+      paymentMethod: i % 2 === 0 ? 'cash' : 'card',
+      userId: 'user-1',
+    }));
+  }
+
+  /** The aria-sort the header cell reports for a given column label. */
+  function ariaSort(label: string): string | null {
+    const btn = screen.getByRole('button', { name: label });
+    return btn.closest('th')!.getAttribute('aria-sort');
+  }
+
+  // The suite's auth mock is module-level mutable; every case here starts
+  // from the role fallback rather than whatever the previous case set. The
+  // staff and margin reads get the outer suite's defaults because this
+  // describe sits outside that beforeEach: an unset listStaffScoped leaves
+  // `staff` undefined and the filter toolbar throws on `staff.map`.
+  beforeEach(() => {
+    mockPermissions.current = undefined;
+    mockListStaff.mockResolvedValue(sampleStaff);
+    mockGetSaleLineMargins.mockResolvedValue([]);
+  });
+
+  it('cycles every sortable column through ascending and descending', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View').length).toBeGreaterThan(0));
+
+    // The list opens on Date, newest first.
+    expect(ariaSort('Date')).toBe('descending');
+    expect(ariaSort('Receipt')).toBe('none');
+
+    // A DIFFERENT column starts ascending, and its arrow lands on that cell.
+    fireEvent.click(screen.getByRole('button', { name: 'Total' }));
+    expect(ariaSort('Total')).toBe('ascending');
+    expect(ariaSort('Date')).toBe('none');
+    // 10000 < 25000 < 50000: the smallest total leads.
+    expect(document.querySelector('.sales-history-row-wrap')!.textContent).toContain('sale-003');
+
+    // The same column again flips to descending.
+    fireEvent.click(screen.getByRole('button', { name: 'Total' }));
+    expect(ariaSort('Total')).toBe('descending');
+    expect(document.querySelector('.sales-history-row-wrap')!.textContent).toContain('sale-001');
+
+    // Date returns to its own column. It opens DESCENDING even on a fresh
+    // pick, because newest-first is that column's default direction
+    // (toggleSort: setSortAsc(key === 'createdAt' ? false : true)); the
+    // second click is what turns it ascending.
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }));
+    expect(ariaSort('Date')).toBe('descending');
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }));
+    expect(ariaSort('Date')).toBe('ascending');
+
+    // The remaining comparators: receipt, item count, status, payment.
+    for (const label of ['Receipt', 'Items', 'Status', 'Payment']) {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      expect(ariaSort(label), label).toBe('ascending');
+    }
+    // A null payment method sorts as an empty string, not as a crash.
+    fireEvent.click(screen.getByRole('button', { name: 'Payment' }));
+    expect(ariaSort('Payment')).toBe('descending');
+  });
+
+  it('pages through the list, then re-slices when the page size changes', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: manySales(30), salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getAllByText('Page 1 of 2')[0]!).toBeInTheDocument());
+    expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(25);
+    expect(screen.getByRole('button', { name: /prev/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /next/i }));
+    await waitFor(() => expect(screen.getAllByText('Page 2 of 2')[0]!).toBeInTheDocument());
+    expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(5);
+    expect(screen.getByRole('button', { name: /next/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /prev/i }));
+    await waitFor(() => expect(screen.getAllByText('Page 1 of 2')[0]!).toBeInTheDocument());
+
+    // A smaller page size re-slices from page 1, not from where the user was.
+    fireEvent.click(screen.getByRole('button', { name: /next/i }));
+    await waitFor(() => expect(screen.getAllByText('Page 2 of 2')[0]!).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText(/results per page/i), { target: { value: '10' } });
+    await waitFor(() => expect(screen.getAllByText('Page 1 of 3')[0]!).toBeInTheDocument());
+    expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(10);
+  });
+
+  it('filters by cashier and by date range', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(3));
+
+    // user-2 (Bob) owns exactly one of the three fixtures.
+    fireEvent.change(screen.getByLabelText(/filter by cashier/i), { target: { value: 'user-2' } });
+    await waitFor(() => expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(1));
+    expect(document.querySelector('.sales-history-row-wrap')!.textContent).toContain('sale-002');
+
+    fireEvent.change(screen.getByLabelText(/filter by cashier/i), { target: { value: '' } });
+    await waitFor(() => expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(3));
+
+    // sale-003 was rung on the 6th; a From of the 7th drops it.
+    fireEvent.change(document.querySelector('#sh-date-from')!, { target: { value: '2026-07-07' } });
+    await waitFor(() => expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(2));
+    expect(document.body.textContent).not.toContain('sale-003');
+
+    // And a To of the 6th keeps only it.
+    fireEvent.change(document.querySelector('#sh-date-from')!, { target: { value: '' } });
+    fireEvent.change(document.querySelector('#sh-date-to')!, { target: { value: '2026-07-06' } });
+    await waitFor(() => expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(1));
+    expect(document.querySelector('.sales-history-row-wrap')!.textContent).toContain('sale-003');
+  });
+
+  it('opens the detail from the keyboard, but never from a control inside the row', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    mockGetSaleScoped.mockResolvedValue(sampleDetail);
+    mockListRefunds.mockResolvedValue([]);
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(3));
+
+    const row = document.querySelector('.sales-history-row-wrap') as HTMLElement;
+    // Enter on the focusable row is the keyboard equivalent of the tap.
+    fireEvent.keyDown(row, { key: 'Enter' });
+    await waitFor(() => expect(screen.getByText('Sale Detail')).toBeInTheDocument());
+    expect(mockGetSaleScoped).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByText('Sale Detail')).toBeNull());
+
+    // Space works too (the row is a button-like surface). The sale is served
+    // from the detail cache now, so the asserted effect is the PANEL, not a
+    // second read.
+    fireEvent.keyDown(row, { key: ' ' });
+    await waitFor(() => expect(screen.getByText('Sale Detail')).toBeInTheDocument());
+    expect(mockGetSaleScoped).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByText('Sale Detail')).toBeNull());
+
+    // A keypress that originates on the View button must NOT bubble into a
+    // second open — the row guard exists so the control keeps its own semantics.
+    const view = screen.getAllByText('View')[0]!.closest('button')!;
+    fireEvent.keyDown(view, { key: 'Enter' });
+    expect(screen.queryByText('Sale Detail')).toBeNull();
+    // Any other key on the row is inert.
+    fireEvent.keyDown(row, { key: 'a' });
+    expect(screen.queryByText('Sale Detail')).toBeNull();
+  });
+
+  it('re-opens a sale from the cache but still refreshes refunds and margins', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    mockGetSaleScoped.mockResolvedValue(sampleDetail);
+    mockListRefunds.mockResolvedValue([]);
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(3));
+
+    fireEvent.click(screen.getAllByText('View')[0]!);
+    await waitFor(() => expect(screen.getByText('Sale Detail')).toBeInTheDocument());
+    expect(mockGetSaleScoped).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByText('Sale Detail')).toBeNull());
+
+    fireEvent.click(screen.getAllByText('View')[0]!);
+    await waitFor(() => expect(screen.getByText('Sale Detail')).toBeInTheDocument());
+    // Cached: the sale read is not repeated...
+    expect(mockGetSaleScoped).toHaveBeenCalledTimes(1);
+    // ...but the two live reads are, because a refund can land between views.
+    expect(mockListRefunds).toHaveBeenCalledTimes(2);
+    expect(mockGetSaleLineMargins).toHaveBeenCalledTimes(2);
+  });
+
+  it('reloads the list after a refund completes', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    mockGetSaleScoped.mockResolvedValue(sampleDetail);
+    mockListRefunds.mockResolvedValue([]);
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(3));
+
+    fireEvent.click(screen.getAllByText('View')[0]!);
+    await waitFor(() => expect(screen.getByText('Sale Detail')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Refund'));
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'refund-modal' })).toBeInTheDocument());
+    const loadsBefore = mockListSalesScoped.mock.calls.length;
+    const refundsBefore = mockListRefunds.mock.calls.length;
+
+    fireEvent.click(screen.getByText('Complete Refund'));
+
+    // The refund invalidates the cached detail, re-reads the refund list,
+    // then reloads the table so the refunded badge is current.
+    await waitFor(() => expect(mockListSalesScoped.mock.calls.length).toBe(loadsBefore + 1));
+    expect(mockListRefunds.mock.calls.length).toBe(refundsBefore + 1);
+    expect(screen.queryByRole('dialog', { name: 'refund-modal' })).toBeNull();
+  });
+
+  it('reveals the Void action on a left swipe and hides it on a right swipe', async () => {
+    //
+    // sales:void is granted here so the row offers the action; the swipe is
+    // the touch path to it (useSwipe needs >50 px within 300 ms).
+    mockPermissions.current = ['sales:void'];
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(document.querySelectorAll('.sales-history-row-wrap')).toHaveLength(3));
+
+    const row = document.querySelector('.sales-history-row-wrap') as HTMLElement;
+    expect(row.getAttribute('data-revealed')).toBeNull();
+
+    fireEvent.touchStart(row, { touches: [{ clientX: 200, clientY: 10 }] });
+    fireEvent.touchEnd(row, { changedTouches: [{ clientX: 100, clientY: 12 }] });
+    await waitFor(() => expect(row.getAttribute('data-revealed')).toBe('true'));
+    expect(screen.getAllByRole('button', { name: /^Void order / }).length).toBeGreaterThan(0);
+
+    fireEvent.touchStart(row, { touches: [{ clientX: 100, clientY: 10 }] });
+    fireEvent.touchEnd(row, { changedTouches: [{ clientX: 200, clientY: 12 }] });
+    await waitFor(() => expect(row.getAttribute('data-revealed')).toBeNull());
+    mockPermissions.current = undefined;
   });
 });
