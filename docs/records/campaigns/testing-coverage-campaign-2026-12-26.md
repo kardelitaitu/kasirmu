@@ -2765,3 +2765,55 @@ The ProvisioningFlow stub had no callback, so the shell's whole post-provisionin
 transition was unreachable: the stub now renders an `onProvisioned` button. A stub that
 renders a screen but not the callback its parent wires hides exactly the behaviour the
 parent owns.
+
+---
+
+## Round 48 — the UI floors ratchet again: 92.5 / 90.4 / 89.1 / 82.4
+
+**Commit:** scripts/coverage-floors.json (ui_floors + _measured_ui refreshed +
+_ratchet_ui_2026_12_27).
+
+### Why this round was a ratchet, not a screen
+
+The floors are a ratchet two points below MEASURED, so leaving a measured gain unpaid
+is the same defect the lane started from: a floor that no longer describes the code.
+Round 39 set 92.2 / 90.0 / 88.7 / 82.1 from a 94.24 / 92.00 / 90.70 / 84.17 measurement
+and deliberately kept the numbers conservative. Rounds 43-47 added coverage on top of
+that without re-deriving the floors, so ~0.35 pt had been sitting unpaid.
+
+### The measurement (protocol followed, not approximated)
+
+git archive HEAD (b3ea2f9c4) into /tmp/kasirmu-head-cov48, re-inited as its own repo so
+ui/src/build-id.node.ts computes a real sha, ui/node_modules symlinked. Then THREE
+sequential full runs on that one tree with no edits between:
+
+| run | report | statements | functions | branches |
+|---|---|---|---|---|
+| A | /tmp/cov48a | 39090 / 42294 = 92.42 | 10249 / 11241 = 91.18 | 24848 / 29408 = 84.49 |
+| B | /tmp/cov48b | 39090 / 42294 = 92.42 | 10249 / 11241 = 91.18 | 24847 / 29408 = 84.49 |
+| C | /tmp/cov48c | 39090 / 42294 = 92.42 | 10249 / 11241 = 91.17 | 24849 / 29408 = 84.49 |
+
+Every denominator identical across all three (42,294 / 11,241 / 29,408); covered
+statements and functions identical in all three; branches jittered by one unit —
+0.0034 pt, the same noise the round-39 pair showed. Run C carried json-summary, which
+is where the line metric comes from: **35,023 / 37,029 = 94.58 lines**. Each run:
+934 files, 14,735 passed / 3 skipped / 1 todo.
+
+### The act
+
+Measured 94.58 / 92.42 / 91.17 / 84.49 minus two points, rounded down:
+lines 92.2 -> **92.5**, statements 90.0 -> **90.4**, functions 88.7 -> **89.1**,
+branches 82.1 -> **82.4**. All four are RAISES. The 34 per-area floors are unchanged:
+every area clears its floor on this report — the narrowest gap is features/staff
+functions at 88.04 against 86.4 — and re-basing 34 areas is its own recorded act.
+
+### Gate
+
+verify-ui-coverage-floors.py -> **exit 0**, self-test included, 4 aggregate + 34 area
+floors graded ok on the cov48c report.
+
+### Effect
+
+A regression now fires at 92.5 lines instead of 92.2, i.e. the gate tolerates 2.08
+points of drift before failing instead of demanding work nobody agreed to fund, and
+stops tolerating the 0.35 points that had accumulated since round 39.

@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 2768,
+   "lines": 2820,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16490,7 +16490,8 @@
     "Round 44 — PosScreen: the restaurant sub-screen doors, and what the last 67 statements really are",
     "Round 45 — RestaurantMenu: the display-preference machinery, three tiers and three failure modes",
     "Round 46 — PaymentModal: the residual failure arms, and why a zero line is not always a gap",
-    "Round 47 — a fresh full-UI board, and the tablet shell's Android back button"
+    "Round 47 — a fresh full-UI board, and the tablet shell's Android back button",
+    "Round 48 — the UI floors ratchet again: 92.5 / 90.4 / 89.1 / 82.4"
    ],
    "keywords": "bindings both cabang case functions harga lanjutkan lines lokasi open outlet pelanggan pembayaran refund resume retur row specta src struk suite v8"
   },
