@@ -501,6 +501,35 @@ fn client_ip_falls_back_to_x_real_ip_then_unknown() {
     assert_eq!(client_ip(&bare), "unknown");
 }
 
+#[test]
+fn client_ip_rejects_garbage_forwarded_values() {
+    // Behind a private peer the forwarded header is the bucket key, so a
+    // value that does not parse as an IP must not mint a fresh bucket per
+    // request: rotating garbage strings would dodge the mint limit and
+    // grow the bucket map. Non-IP values collapse to the shared bucket.
+    for header in ["not-an-ip", "1.2.3.4.5", "x".repeat(64).as_str()] {
+        let req = Request::builder()
+            .uri("/api/v1/tokens")
+            .header("x-forwarded-for", header)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(client_ip(&req), "unknown", "garbage XFF {header:?}");
+    }
+    let req = Request::builder()
+        .uri("/api/v1/tokens")
+        .header("x-real-ip", "also-not-an-ip")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(client_ip(&req), "unknown", "garbage X-Real-IP");
+    // A parseable IPv6 forwarded hop still keys per client.
+    let req = Request::builder()
+        .uri("/api/v1/tokens")
+        .header("x-forwarded-for", "2001:db8::1, 10.0.0.1")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(client_ip(&req), "2001:db8::1");
+}
+
 #[tokio::test]
 async fn payment_routes_are_rate_limited_per_tenant() {
     // payment_router layers rate_limit_middleware, but RATE_LIMITS had

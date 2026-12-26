@@ -443,6 +443,13 @@ pub async fn token_rate_limit_middleware(
 /// forwarded hop is the only per-client signal there is. With no peer information
 /// at all — the embedded server, which does not install `ConnectInfo` — the
 /// headers are used as before, then a shared `"unknown"` bucket.
+///
+/// The shipped Caddy edge overwrites both headers with the single parsed
+/// client IP (trusted_proxies_strict + header_up {client_ip}), so the first
+/// hop IS the client in the supported deployment. Defence in depth for a
+/// misconfigured edge: a forwarded value that does not parse as an IP is
+/// not a bucket key — rotating garbage strings must neither dodge the
+/// limit nor grow the bucket map, so they collapse to `"unknown"`.
 fn client_ip(request: &Request) -> String {
     if let Some(axum::extract::ConnectInfo(peer)) = request
         .extensions()
@@ -457,7 +464,7 @@ fn client_ip(request: &Request) -> String {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(',').next())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
     {
         return ip.to_string();
     }
@@ -466,7 +473,7 @@ fn client_ip(request: &Request) -> String {
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
     {
         return ip.to_string();
     }
