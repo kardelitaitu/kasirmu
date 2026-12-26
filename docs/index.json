@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 4189,
+   "lines": 4229,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16513,7 +16513,8 @@
     "Round 67 — ExpoScreen: the item ladder (88.65% -> 95.14%)",
     "Round 68 — the UI floors paid: 92.5/90.4/89.1/82.4 -> 93.2/91.2/90.1/83.1, and 28 areas re-based",
     "Round 69 — the two Business Defaults cards: receipt format 80.76% -> 97.69%, local payment 79.83% -> 98.31%",
-    "Round 70 — LocalApiSection 81.75% -> 96.35%: clipboard, refusals and a stale-session sweep"
+    "Round 70 — LocalApiSection 81.75% -> 96.35%: clipboard, refusals and a stale-session sweep",
+    "Round 71 — EditProductModal 82.85% -> 93.57%: backdrop, image failures, attributes"
    ],
    "keywords": "bindings both cabang case functions harga kuota lanjutkan lines lokasi outlet pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src struk suite toko v8"
   },

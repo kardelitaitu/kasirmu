@@ -4186,3 +4186,43 @@ could call them, so only a shell that changed kind mid-mount would reach one. `:
 same list until the `undefined`-status case above proved it reachable.
 
 **Verification:** 25/25 green; UI typecheck at the standing 26 production errors; ESLint exit 0.
+
+---
+
+## Round 71 — EditProductModal 82.85% -> 93.57%: backdrop, image failures, attributes
+
+**Date:** 2026-12-27. HEAD 07560c545. Commits: suite, then this record.
+
+`EditProductModal.tsx` (646 lines, 140 statements) had a 10-case suite covering the happy path of
+the image editor and none of its failures, no dismissal path, and none of the ADR-36 attribute
+fields it was extended with.
+
+| metric | before | after |
+|---|---|---|
+| statements | 116/140 = 82.85% | **131/140 = 93.57%** |
+| branches | 121/162 | 137/162 |
+| functions | 24/28 | 28/28 |
+
+**Seven new cases** (suite 10 -> 17): the backdrop closes on Escape, ignores other keys, and a
+click on the dialog itself is not a dismiss; a failed image LIST read reports the retail error
+copy; a cancelled pick is silence (no error, no write); a refused ingest and a refused clear each
+report it; the PRIMARY image can be cleared and an alternative slot set (slot 2 travels as 2, the
+`(images.length >= MAX_IMAGES && !img)` cap staying out of the way); a blank name and an
+unparsable price are refused at `submit` **with the button disabled**, so the case drives the form
+event directly; and cost, brand, rack, notes and the active flag all reach the saved product —
+trimmed, with a blank attribute landing as `null`.
+
+**Finding while writing the dismissal case:** one Escape fires BOTH the backdrop's own `onKeyDown`
+and the focus trap's document listener, so `onClose` runs twice. That is harmless here (the parent
+closes a modal), but it means the count is not the assertion — the case pins that the panel asks to
+close, then counts the CLICK separately.
+
+**Ceilings (nine statements, proven by the same control flow that hides the editor):** every one
+sits behind `canEditImages = Boolean(sessionToken && product?.id)` or the menu/retail split —
+`:86` (the loader's own guard, whose caller already checked), `:113` and `:150` (`!product?.id`),
+`:110-111` and `:147-148` (the no-token branches inside the image handlers, which cannot fire while
+the fieldset that renders their buttons is mounted, because the same boolean gates both), and
+`:154-155` (clearing slot 1 of a MENU item, whose Remove button is not rendered — the backend note
+is pinned by absence in the sibling suite instead).
+
+**Verification:** 17/17 green; UI typecheck at the standing 26 production errors; ESLint exit 0.
