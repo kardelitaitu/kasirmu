@@ -29,6 +29,7 @@ pub use kasirmu_bridge::browser::{build_image_query, urlencoding};
 /// ADR #38 D2/D3: the query is `name` plus `brand` (when the product
 /// has one), percent-encoded server-side. The URL is https-only.
 #[command]
+#[specta::specta]
 pub async fn open_product_images(sku: String, state: State<'_, AppState>) -> Result<(), AppError> {
     let query = {
         let db = state.db.lock().await;

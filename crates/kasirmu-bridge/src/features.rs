@@ -24,7 +24,7 @@ use platform_kernel::ModuleStatus;
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 /// A single feature with its current state and metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct FeatureDto {
     /// Kebab-case key (e.g. "simple-retail").
     pub key: String,
@@ -41,7 +41,7 @@ pub struct FeatureDto {
 }
 
 /// Response from `list_all_features`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct ListAllFeaturesResult {
     /// Every feature with metadata and enabled status.
     pub features: Vec<FeatureDto>,
@@ -86,7 +86,7 @@ fn build_feature_list(reg: &kasirmu_core::FeatureRegistry) -> Vec<FeatureDto> {
 // ── Set feature ──────────────────────────────────────────────────────
 
 /// Arguments for `set_feature`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct SetFeatureArgs {
     /// Kebab-case key of the feature to toggle.
     pub key: String,
@@ -95,7 +95,7 @@ pub struct SetFeatureArgs {
 }
 
 /// Response from `set_feature`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct SetFeatureResult {
     /// Whether the operation succeeded.
     pub success: bool,
@@ -109,7 +109,7 @@ pub struct SetFeatureResult {
 // ── Set features bulk ───────────────────────────────────────────────
 
 /// Arguments for `set_features_bulk`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct SetFeaturesBulkArgs {
     /// Kebab-case keys of the features to toggle.
     pub keys: Vec<String>,

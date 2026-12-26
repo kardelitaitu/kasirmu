@@ -18,9 +18,9 @@ next: batch into the fix-order phase | perf: n/a (presentational)
 // are always present as string|null; ProfileViewDto's optional
 // profile fields are always present as null and job_title/notes are
 // required strings; RoleDto.deleted_at is always present. The avatar
-// doors below are not part of this batch and stay hand-invoked.
+// doors joined the registry in the void/browser/scale/avatars batch
+// (2026-12-26) and route through the same generated commands.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
 import { appErrorSubKind, parseAppError } from '@/utils/app-error';
 import { commands } from './generated/tablet';
 import type {
@@ -289,7 +289,7 @@ export const setAvatarScoped = (
   sessionToken: string,
   userId: string,
   sourcePath: string,
-): Promise<string> => loggedInvoke<string>('set_avatar_scoped', { sessionToken, userId, sourcePath });
+): Promise<string> => commands.setAvatarScoped(sessionToken, userId, sourcePath);
 
 /**
  * Clear a user's avatar, falling back to the initials tile.
@@ -298,7 +298,7 @@ export const setAvatarScoped = (
  * content-addressed dedup means the bytes may still be referenced elsewhere.
  */
 export const clearAvatarScoped = (sessionToken: string, userId: string): Promise<void> =>
-  loggedInvoke<void>('clear_avatar_scoped', { sessionToken, userId });
+  commands.clearAvatarScoped(sessionToken, userId).then(() => undefined);
 
 /**
  * Read the SESSION user's own avatar hash, or null when none is set.
@@ -309,7 +309,7 @@ export const clearAvatarScoped = (sessionToken: string, userId: string): Promise
  * hold it.
  */
 export const getOwnAvatarScoped = (sessionToken: string): Promise<string | null> =>
-  loggedInvoke<string | null>('get_own_avatar_scoped', { sessionToken });
+  commands.getOwnAvatarScoped(sessionToken);
 
 // ── Session Token (ADR #4 / ADR #7) ───────────────────────────────
 

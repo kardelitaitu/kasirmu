@@ -17,7 +17,7 @@ pub fn default_version() -> i64 {
 }
 
 /// A single line item within a sale.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct SaleLine {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -74,7 +74,7 @@ pub struct SaleLine {
 }
 
 /// A point-of-sale transaction with line items and a state machine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct Sale {
     /// Internal row id (UUID v4).
     pub id: String,

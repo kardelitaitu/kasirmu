@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::HalError;
 
 /// A single weight reading from the scale.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct WeightReading {
     /// Weight in grams.
     pub weight_grams: f64,

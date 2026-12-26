@@ -30,6 +30,7 @@ pub use kasirmu_bridge::bundles::{CreateBundleArgs, CreateBundleItemArg};
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn list_bundles_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -44,6 +45,7 @@ pub async fn list_bundles_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn get_bundle_scoped(
     session_token: String,
     id: String,
@@ -60,6 +62,7 @@ pub async fn get_bundle_scoped(
 /// ADR #49: the body is the bridge's, including the two UUIDv7 ids, the RFC-3339
 /// millisecond stamps and the `"USD"` default currency.
 #[command]
+#[specta::specta]
 pub async fn create_bundle_scoped(
     session_token: String,
     args: CreateBundleArgs,
@@ -75,6 +78,7 @@ pub async fn create_bundle_scoped(
 ///
 /// ADR #49: the body is the bridge's, including the `updated_at` restamp.
 #[command]
+#[specta::specta]
 pub async fn update_bundle_scoped(
     session_token: String,
     bundle: BundleWithItems,
@@ -90,6 +94,7 @@ pub async fn update_bundle_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn delete_bundle_scoped(
     session_token: String,
     id: String,
@@ -105,6 +110,7 @@ pub async fn delete_bundle_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn lookup_bundle_by_sku_scoped(
     session_token: String,
     sku: String,

@@ -5,6 +5,7 @@
 // edc + qris + local-payment + topology (desktop-only) + settings + pos
 // edc + qris + local-payment + topology (desktop-only) + settings + receivables + shifts + legal-entities + loyalty
 // fiscal + promotions + locations + stock-transfers + purchasing + auth + staff
+// void + browser + scale + avatars + regional + bundles + features
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -1010,6 +1011,149 @@ export const commands = {
 	updateStaffScoped: (sessionToken: string, args: UpdateStaffScopedArgs_Deserialize) => __TAURI_INVOKE<StaffMemberDto_Serialize>("update_staff_scoped", { sessionToken, args }),
 	/**  Create the first owner user in a fresh installation. */
 	bootstrapOwner: (args: BootstrapOwnerArgs) => __TAURI_INVOKE<BootstrapOwnerResult_Serialize>("bootstrap_owner", { args }),
+	/**
+	 *  Void a sale within the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `void_sale`. The `user_id` for permission
+	 *  checks and the void operation is read from the resolved `SessionContext`.
+	 */
+	voidSaleScoped: (sessionToken: string, args: VoidSaleScopedArgs) => __TAURI_INVOKE<Sale_Serialize>("void_sale_scoped", { sessionToken, args }),
+	/**
+	 *  Open a Google Images search for a product in the default browser.
+	 * 
+	 *  ADR #38 D2/D3: the query is `name` plus `brand` (when the product
+	 *  has one), percent-encoded server-side. The URL is https-only and
+	 *  never reflects user-controlled input outside the query string.
+	 * 
+	 *  Returns `Ok(())` when the opener accepted the request.
+	 */
+	openProductImagesScoped: (sessionToken: string, sku: string) => __TAURI_INVOKE<null>("open_product_images_scoped", { sessionToken, sku }),
+	/**  Read scale weight (scoped). */
+	readScaleWeightScoped: (sessionToken: string) => __TAURI_INVOKE<WeightReading | null>("read_scale_weight_scoped", { sessionToken }),
+	/**  List scale devices (scoped). */
+	listScaleDevicesScoped: (sessionToken: string) => __TAURI_INVOKE<ScaleDeviceInfo[]>("list_scale_devices_scoped", { sessionToken }),
+	/**
+	 *  Set `user_id`'s avatar from the image at `source_path`.
+	 * 
+	 *  `source_path` is the file chosen via the front-end dialog plugin, so zero
+	 *  image bytes cross the IPC bridge. Self-writes (a cashier setting their own
+	 *  photo) need no grant; writing another user's avatar requires `staff:update`.
+	 * 
+	 *  Returns the 16-hex-char content hash now stored in `users.avatar`.
+	 */
+	setAvatarScoped: (sessionToken: string, userId: string, sourcePath: string) => __TAURI_INVOKE<string>("set_avatar_scoped", { sessionToken, userId, sourcePath }),
+	/**
+	 *  Clear `user_id`'s avatar back to the initials fallback.
+	 * 
+	 *  Only the column is cleared; the file on disk is left for the GC sweep,
+	 *  since content-addressed dedup means the same bytes may still be referenced
+	 *  by a product or another user.
+	 */
+	clearAvatarScoped: (sessionToken: string, userId: string) => __TAURI_INVOKE<null>("clear_avatar_scoped", { sessionToken, userId }),
+	/**
+	 *  Read the SESSION user's own avatar hash, or null when none is set.
+	 * 
+	 *  Takes no `user_id`: the subject is always the caller, so there is nothing
+	 *  to forge and no grant to check beyond a valid session. This is what the
+	 *  sidebar header reads, because `get_staff_profile_scoped` requires
+	 *  `staff:read` and a cashier does not hold it.
+	 */
+	getOwnAvatarScoped: (sessionToken: string) => __TAURI_INVOKE<string | null>("get_own_avatar_scoped", { sessionToken }),
+	/**
+	 *  Read the effective regional configuration for one location of the
+	 *  session's store (regional slice 2, saas-2 design slice queue #2).
+	 * 
+	 *  Resolves the session's store database (ADR #7), checks `settings:read`
+	 *  inline, and walks Location → Legal Entity → Organization in core. The
+	 *  location id is explicit — the caller knows which location it is asking
+	 *  about (primary via `get_primary_location_scoped`, or the inspector's
+	 *  selection) — so a read can never silently answer for a different
+	 *  location than the caller meant. An unknown location is a typed
+	 *  `CoreErrorKind::NotFound` — the walk refuses to invent defaults for a
+	 *  typo'd id.
+	 */
+	getRegionalConfigScoped: (locationId: string, sessionToken: string) => __TAURI_INVOKE<RegionalConfig_Serialize>("get_regional_config_scoped", { locationId, sessionToken }),
+	/**
+	 *  Write the regional configuration for one location of the session's
+	 *  store (regional slice 3).
+	 * 
+	 *  Resolves the session's store database (ADR #7) and checks `settings:edit`
+	 *  scoped to the location resource (ADR #47: the settings domain has no
+	 *  location-shaped permission, so the resource check carries the scoping).
+	 *  All validation happens in core — `Store::update_regional_config_for_location`
+	 *  enforces the ADR #48 timezone contract (the three Indonesian IANA presets
+	 *  or the legacy `UTC` sentinel), ISO-4217 currency shape, BCP-47 locale
+	 *  shape and ISO-3166 country shape, inside the same transaction that writes
+	 *  the row; this command adds no validation of its own and never touches a
+	 *  column directly. The payload reuses core serde names verbatim, mirroring
+	 *  the read command.
+	 * 
+	 *  Returns the freshly resolved effective config (read-after-write on the
+	 *  same connection) so the card can re-render provenance without a second
+	 *  round-trip.
+	 */
+	setRegionalConfigScoped: (locationId: string, config: SetRegionalConfig_Deserialize, sessionToken: string) => __TAURI_INVOKE<RegionalConfig_Serialize>("set_regional_config_scoped", { locationId, config, sessionToken }),
+	/**
+	 *  Read the compiled, locked market profile for one location of the
+	 *  session's store (regional slice 7 — cold-boot profile).
+	 * 
+	 *  Permission gate: `settings:read` inside `kasirmu_bridge::regional`.
+	 *  Loaded once on cold boot. The result is cached in application state;
+	 *  zero runtime database reads happen during the sale lifecycle.
+	 */
+	getActiveMarketProfileScoped: (locationId: string, sessionToken: string) => __TAURI_INVOKE<ActiveMarketProfile>("get_active_market_profile_scoped", { locationId, sessionToken }),
+	/**  Scoped variant of `list_bundles` (ADR #7). */
+	listBundlesScoped: (sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize[]>("list_bundles_scoped", { sessionToken }),
+	/**  Scoped variant of `get_bundle` (ADR #7). */
+	getBundleScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize | null>("get_bundle_scoped", { id, sessionToken }),
+	/**  Create a new bundle (scoped). */
+	createBundleScoped: (args: CreateBundleArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize>("create_bundle_scoped", { args, sessionToken }),
+	/**  Scoped variant of `update_bundle` (ADR #7). */
+	updateBundleScoped: (bundle: BundleWithItems_Deserialize, sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize>("update_bundle_scoped", { bundle, sessionToken }),
+	/**  Scoped variant of `delete_bundle` (ADR #7). */
+	deleteBundleScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_bundle_scoped", { id, sessionToken }),
+	/**  Scoped variant of `lookup_bundle_by_sku` (ADR #7). */
+	lookupBundleBySkuScoped: (sku: string, sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize | null>("lookup_bundle_by_sku_scoped", { sku, sessionToken }),
+	/**
+	 *  Fetch every known feature with its current enabled status, metadata,
+	 *  and dependency information.
+	 * 
+	 *  The front-end renders this into the Feature Toggle screen.
+	 */
+	listAllFeatures: () => __TAURI_INVOKE<ListAllFeaturesResult>("list_all_features"),
+	/**  Session-scoped variant of [`list_all_features`]. */
+	listAllFeaturesScoped: (sessionToken: string) => __TAURI_INVOKE<ListAllFeaturesResult>("list_all_features_scoped", { sessionToken }),
+	/**
+	 *  Enable or disable multiple feature flags atomically in a single
+	 *  SQLite transaction.
+	 * 
+	 *  Unlike `set_feature`, this bulk operation:
+	 *  - Executes all changes in a single SQLite transaction
+	 *  - Does NOT run kernel module lifecycle (use individual `set_feature`
+	 *    for module-backed features that need start/stop)
+	 *  - Does NOT cascade auto-enable dependencies (each feature is toggled
+	 *    individually; call `set_feature` if dependency resolution is needed)
+	 *  - Returns `ListAllFeaturesResult` so the front-end can refresh its
+	 *    display with a single response
+	 * 
+	 *  This is intended for bulk group toggles in the Feature Toggle screen
+	 *  (e.g. "Enable all Hardware", "Disable all Advanced").
+	 */
+	setFeaturesBulk: (sessionToken: string, args: SetFeaturesBulkArgs) => __TAURI_INVOKE<ListAllFeaturesResult>("set_features_bulk", { sessionToken, args }),
+	/**
+	 *  Enable or disable a single feature flag.
+	 * 
+	 *  When enabling, all required dependencies are automatically enabled
+	 *  as well. When disabling, only the specified feature is turned off
+	 *  (dependents are NOT cascaded — the UI must handle that).
+	 * 
+	 *  When the feature corresponds to a registered kernel module, the
+	 *  module is started (on enable) or stopped (on disable) via
+	 *  `kernel.start_module` / `kernel.stop_module`. Module lifecycle
+	 *  failures are logged but do not prevent the feature toggle from
+	 *  succeeding — the feature registry is persisted regardless.
+	 */
+	setFeature: (sessionToken: string, args: SetFeatureArgs) => __TAURI_INVOKE<SetFeatureResult>("set_feature", { sessionToken, args }),
 };
 
 /** Events */
@@ -1019,6 +1163,41 @@ export const events = {
 };
 
 /* Types */
+/**
+ *  The compiled, locked market profile governing local checkout.
+ * 
+ *  Initialized once from SQLite on cold boot; zero runtime database reads
+ *  during the sale lifecycle. Carried in Tauri application state and re-loaded
+ *  only when the shift-immunity lock permits (see
+ *  [`verify_regional_mutation_allowed`]).
+ * 
+ *  `enabled_payment_rails` is the `rail_code` whitelist from
+ *  `local_payment_methods` (scope `legal_entity` then `location`, the same
+ *  entity→location precedence the rest of the regional chain uses).
+ */
+export type ActiveMarketProfile = {
+	/**  The location this profile was resolved for. */
+	location_id: string,
+	/**  The legal entity owning the location, when the link is populated. */
+	legal_entity_id: string,
+	/**  ISO-3166 alpha-2 country code (e.g. `"ID"`, `"SG"`). */
+	country_code: string,
+	/**  ISO-4217 currency code (e.g. `"IDR"`, `"SGD"`). */
+	currency: string,
+	/**  Primary BCP-47 locale tag (e.g. `"id-ID"`). */
+	default_locale: string,
+	/**  Authoritative IANA timezone (e.g. `"Asia/Jakarta"`). */
+	timezone: string,
+	/**  Human-readable tax regime descriptor (e.g. `"PB1"`, `"PPN"`, `"NONE"`). */
+	tax_regime: string,
+	/**
+	 *  Whitelist of active local tender `rail_code` values in precedence order
+	 *  (e.g. `["cash", "qris", "card"]`). Built from `local_payment_methods`
+	 *  where `is_enabled = 1`, entity rows first then location overrides.
+	 */
+	enabled_payment_rails: string[],
+};
+
 /**  Addlineargs. */
 export type AddLineArgs = AddLineArgs_Serialize | AddLineArgs_Deserialize;
 
@@ -1545,6 +1724,56 @@ export type BootstrapOwnerResult_Serialize = {
 	 *  never trusted for the workspace picker.
 	 */
 	picker_ticket: string,
+};
+
+/**  An item within a bundle. */
+export type BundleItem = BundleItem_Serialize | BundleItem_Deserialize;
+
+/**  An item within a bundle. */
+export type BundleItem_Deserialize = {
+	/**  Internal row id (UUID v7). */
+	id: string,
+	/**  FK to [`ProductBundle::id`]. */
+	bundle_id: string,
+	/**  SKU of the component product. */
+	sku: string,
+	/**  Quantity of this component in the bundle. */
+	qty: number,
+	/**  Per-unit price override (None = use product's price). */
+	unit_price_minor?: number | null,
+};
+
+/**  An item within a bundle. */
+export type BundleItem_Serialize = {
+	/**  Internal row id (UUID v7). */
+	id: string,
+	/**  FK to [`ProductBundle::id`]. */
+	bundle_id: string,
+	/**  SKU of the component product. */
+	sku: string,
+	/**  Quantity of this component in the bundle. */
+	qty: number,
+	/**  Per-unit price override (None = use product's price). */
+	unit_price_minor: number | null,
+};
+
+/**  A bundle with its items (returned by list/get). */
+export type BundleWithItems = BundleWithItems_Serialize | BundleWithItems_Deserialize;
+
+/**  A bundle with its items (returned by list/get). */
+export type BundleWithItems_Deserialize = {
+	/**  The bundle metadata. */
+	bundle: ProductBundle_Deserialize,
+	/**  Component items in the bundle. */
+	items: BundleItem_Deserialize[],
+};
+
+/**  A bundle with its items (returned by list/get). */
+export type BundleWithItems_Serialize = {
+	/**  The bundle metadata. */
+	bundle: ProductBundle_Serialize,
+	/**  Component items in the bundle. */
+	items: BundleItem_Serialize[],
 };
 
 /**  A single cart line reconstructed by the frontend for the second command. */
@@ -2281,6 +2510,64 @@ export type CoreErrorKind =
 /**  Operation rate-limited by an in-memory sliding window. */
 "rateLimited";
 
+/**  Arguments for creating a bundle. */
+export type CreateBundleArgs = CreateBundleArgs_Serialize | CreateBundleArgs_Deserialize;
+
+/**  Arguments for creating a bundle. */
+export type CreateBundleArgs_Deserialize = {
+	/**  Bundle Sku. */
+	bundle_sku: string,
+	/**  Display name. */
+	name: string,
+	/**  Human-readable description. */
+	description?: string | null,
+	/**  Bundle Price Minor. */
+	bundle_price_minor?: number | null,
+	/**  ISO-4217 currency code. */
+	currency?: string | null,
+	/**  Items. */
+	items: CreateBundleItemArg_Deserialize[],
+};
+
+/**  Arguments for creating a bundle. */
+export type CreateBundleArgs_Serialize = {
+	/**  Bundle Sku. */
+	bundle_sku: string,
+	/**  Display name. */
+	name: string,
+	/**  Human-readable description. */
+	description: string | null,
+	/**  Bundle Price Minor. */
+	bundle_price_minor: number | null,
+	/**  ISO-4217 currency code. */
+	currency: string | null,
+	/**  Items. */
+	items: CreateBundleItemArg_Serialize[],
+};
+
+/**  Createbundleitemarg. */
+export type CreateBundleItemArg = CreateBundleItemArg_Serialize | CreateBundleItemArg_Deserialize;
+
+/**  Createbundleitemarg. */
+export type CreateBundleItemArg_Deserialize = {
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit Price Minor. */
+	unit_price_minor?: number | null,
+};
+
+/**  Createbundleitemarg. */
+export type CreateBundleItemArg_Serialize = {
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit Price Minor. */
+	unit_price_minor: number | null,
+};
+
 /**  Arguments for creating a cash payout. */
 export type CreateCashPayoutArgs = {
 	/**  ID of the associated shift. */
@@ -2739,8 +3026,8 @@ export type CreateReceivableArgs_Deserialize = {
 	source?: string | null,
 	/**  Receipt / invoice reference. */
 	reference?: string | null,
-	/**  Debt amount (minor units + currency). */
-	amount: MoneyDto_Deserialize,
+	/**  Debt amount (minor units, plus an optional currency cross-check). */
+	amount: ReceivableAmountDto_Deserialize,
 	/**  ISO `YYYY-MM-DD` due date. */
 	dueDate?: string | null,
 	/**  Free-text note. */
@@ -2757,8 +3044,8 @@ export type CreateReceivableArgs_Serialize = {
 	source: string | null,
 	/**  Receipt / invoice reference. */
 	reference: string | null,
-	/**  Debt amount (minor units + currency). */
-	amount: MoneyDto_Serialize,
+	/**  Debt amount (minor units, plus an optional currency cross-check). */
+	amount: ReceivableAmountDto_Serialize,
 	/**  ISO `YYYY-MM-DD` due date. */
 	dueDate: string | null,
 	/**  Free-text note. */
@@ -3787,6 +4074,22 @@ export type ExportSecurityEventsArgs_Serialize = {
 	dateTo: string | null,
 };
 
+/**  A single feature with its current state and metadata. */
+export type FeatureDto = {
+	/**  Kebab-case key (e.g. "simple-retail"). */
+	key: string,
+	/**  Human-readable display name. */
+	name: string,
+	/**  Short description of what the feature provides. */
+	description: string,
+	/**  Logical group (e.g. "Core", "Payments", "Products", etc.). */
+	group: string,
+	/**  Whether this feature is currently enabled. */
+	enabled: boolean,
+	/**  Kebab-case keys of features this one depends on. */
+	dependencies: string[],
+};
+
 /**  A legal entity's fiscal-configuration scheme (one of several per entity). */
 export type FiscalScheme = {
 	/**  Primary key. */
@@ -4518,6 +4821,12 @@ export type LegalEntityDto = {
 	createdAt: string,
 	/**  ISO-8601 last-update timestamp. */
 	updatedAt: string,
+};
+
+/**  Response from `list_all_features`. */
+export type ListAllFeaturesResult = {
+	/**  Every feature with metadata and enabled status. */
+	features: FeatureDto[],
 };
 
 /**  Arguments for the store-scoped audit log query. */
@@ -5368,6 +5677,53 @@ export type PreviewPromotionDiscount = {
 	discountMinor: number,
 	/**  Human-readable description (name + amount). */
 	description: string,
+};
+
+/**  A product bundle — a single SKU that contains multiple sub-items. */
+export type ProductBundle = ProductBundle_Serialize | ProductBundle_Deserialize;
+
+/**  A product bundle — a single SKU that contains multiple sub-items. */
+export type ProductBundle_Deserialize = {
+	/**  Internal row id (UUID v7). */
+	id: string,
+	/**  The bundle's own SKU (must match an existing product). */
+	bundle_sku: string,
+	/**  Display name for the bundle. */
+	name: string,
+	/**  Optional description shown on receipts / UI. */
+	description: string,
+	/**  Bundle-level price in minor units, if overridden. */
+	bundle_price_minor?: number | null,
+	/**  ISO currency code (e.g. "USD"). */
+	currency: string,
+	/**  Whether the bundle is available for sale. */
+	active: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**  A product bundle — a single SKU that contains multiple sub-items. */
+export type ProductBundle_Serialize = {
+	/**  Internal row id (UUID v7). */
+	id: string,
+	/**  The bundle's own SKU (must match an existing product). */
+	bundle_sku: string,
+	/**  Display name for the bundle. */
+	name: string,
+	/**  Optional description shown on receipts / UI. */
+	description: string,
+	/**  Bundle-level price in minor units, if overridden. */
+	bundle_price_minor: number | null,
+	/**  ISO currency code (e.g. "USD"). */
+	currency: string,
+	/**  Whether the bundle is available for sale. */
+	active: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
 };
 
 /**  A product DTO for the front-end, mapped from `ProductWithDetails`. */
@@ -6225,6 +6581,64 @@ export type ReceivableAgingReport_Serialize = {
 	customers: CustomerAgingRow_Serialize[],
 };
 
+/**
+ *  The debt amount on the wire.
+ * 
+ *  `currency` is OPTIONAL on purpose (M9): the row's denomination is derived by
+ *  core from authoritative state — the referenced sale's currency, else the
+ *  store's configured one — and a value supplied here is only a cross-check that
+ *  core refuses on mismatch. Omitting it asks core to derive, which is what a
+ *  caller that does not know the store's money context should do; sending one
+ *  anyway is still safe because core never trusts it.
+ */
+export type ReceivableAmountDto = ReceivableAmountDto_Serialize | ReceivableAmountDto_Deserialize;
+
+/**
+ *  The debt amount on the wire.
+ * 
+ *  `currency` is OPTIONAL on purpose (M9): the row's denomination is derived by
+ *  core from authoritative state — the referenced sale's currency, else the
+ *  store's configured one — and a value supplied here is only a cross-check that
+ *  core refuses on mismatch. Omitting it asks core to derive, which is what a
+ *  caller that does not know the store's money context should do; sending one
+ *  anyway is still safe because core never trusts it.
+ */
+export type ReceivableAmountDto_Deserialize = {
+	/**
+	 *  Declared ISO-4217 code. Cross-checked against the derived currency,
+	 *  never the authority.
+	 */
+	currency?: string | null,
+} & ({
+	/**  Amount in minor units. */
+	minor_units: number,
+	minorUnits?: never,
+} | {
+	/**  Amount in minor units. */
+	minorUnits: number,
+	minor_units?: never,
+});
+
+/**
+ *  The debt amount on the wire.
+ * 
+ *  `currency` is OPTIONAL on purpose (M9): the row's denomination is derived by
+ *  core from authoritative state — the referenced sale's currency, else the
+ *  store's configured one — and a value supplied here is only a cross-check that
+ *  core refuses on mismatch. Omitting it asks core to derive, which is what a
+ *  caller that does not know the store's money context should do; sending one
+ *  anyway is still safe because core never trusts it.
+ */
+export type ReceivableAmountDto_Serialize = {
+	/**  Amount in minor units. */
+	minor_units: number,
+	/**
+	 *  Declared ISO-4217 code. Cross-checked against the derived currency,
+	 *  never the authority.
+	 */
+	currency: string | null,
+};
+
 /**  JSON representation of a receivable returned to the front-end. */
 export type ReceivableDto = ReceivableDto_Serialize | ReceivableDto_Deserialize;
 
@@ -6402,6 +6816,94 @@ export type RedeemResult_Serialize = {
 export type RefreshPickerTicketResult = {
 	/**  Fresh picker ticket valid for another 5 minutes. */
 	picker_ticket: string,
+};
+
+/**
+ *  The effective regional configuration for one location.
+ * 
+ *  Built by [`RegionalConfig::resolve`](crate::regional::RegionalConfig::resolve) (pure) or
+ *  [`crate::Store::regional_config_for_location`] (against the database).
+ */
+export type RegionalConfig = RegionalConfig_Serialize | RegionalConfig_Deserialize;
+
+/**
+ *  The effective regional configuration for one location.
+ * 
+ *  Built by [`RegionalConfig::resolve`](crate::regional::RegionalConfig::resolve) (pure) or
+ *  [`crate::Store::regional_config_for_location`] (against the database).
+ */
+export type RegionalConfig_Deserialize = {
+	/**  The location this was resolved for. */
+	location_id: string,
+	/**  The legal entity owning the location, when the link is populated. */
+	legal_entity_id?: string | null,
+	/**
+	 *  ISO-3166 alpha-2 market code, or None when no entity declares one.
+	 * 
+	 *  Optional by design: unlike locale/timezone/currency there is no
+	 *  defensible built-in market, and guessing one would silently apply a
+	 *  country's fiscal expectations to a tenant that never chose it.
+	 */
+	country_code?: string | null,
+	/**  Effective BCP-47 locale with its provenance. */
+	locale: RegionalValue,
+	/**
+	 *  Effective timezone with its provenance.
+	 * 
+	 *  The value is whatever the winning scope stored. The reporting contract
+	 *  (db/reports.rs, REP-03) takes a fixed UTC offset — +HH:MM / -HH:MM / UTC —
+	 *  and resolves an IANA name through `crate::timezone::offset_for_zone`
+	 *  (C6, 23-09-26), which is the same mapping the tax path uses. The resolver
+	 *  reports the stored string rather than normalising it, so a caller that
+	 *  needs an offset resolves it with that same function.
+	 */
+	timezone: RegionalValue,
+	/**  Effective ISO-4217 currency code with its provenance. */
+	currency: RegionalValue,
+};
+
+/**
+ *  The effective regional configuration for one location.
+ * 
+ *  Built by [`RegionalConfig::resolve`](crate::regional::RegionalConfig::resolve) (pure) or
+ *  [`crate::Store::regional_config_for_location`] (against the database).
+ */
+export type RegionalConfig_Serialize = {
+	/**  The location this was resolved for. */
+	location_id: string,
+	/**  The legal entity owning the location, when the link is populated. */
+	legal_entity_id: string | null,
+	/**
+	 *  ISO-3166 alpha-2 market code, or None when no entity declares one.
+	 * 
+	 *  Optional by design: unlike locale/timezone/currency there is no
+	 *  defensible built-in market, and guessing one would silently apply a
+	 *  country's fiscal expectations to a tenant that never chose it.
+	 */
+	country_code: string | null,
+	/**  Effective BCP-47 locale with its provenance. */
+	locale: RegionalValue,
+	/**
+	 *  Effective timezone with its provenance.
+	 * 
+	 *  The value is whatever the winning scope stored. The reporting contract
+	 *  (db/reports.rs, REP-03) takes a fixed UTC offset — +HH:MM / -HH:MM / UTC —
+	 *  and resolves an IANA name through `crate::timezone::offset_for_zone`
+	 *  (C6, 23-09-26), which is the same mapping the tax path uses. The resolver
+	 *  reports the stored string rather than normalising it, so a caller that
+	 *  needs an offset resolves it with that same function.
+	 */
+	timezone: RegionalValue,
+	/**  Effective ISO-4217 currency code with its provenance. */
+	currency: RegionalValue,
+};
+
+/**  One resolved regional axis: the effective value and who answered for it. */
+export type RegionalValue = {
+	/**  The effective value. */
+	value: string,
+	/**  The scope that supplied [`Self::value`]. */
+	scope: ConfigScope,
 };
 
 /**
@@ -6692,6 +7194,9 @@ export type RoleHoldersDto_Serialize = {
 	cap: number,
 };
 
+/**  A point-of-sale transaction with line items and a state machine. */
+export type Sale = Sale_Serialize | Sale_Deserialize;
+
 /**
  *  Completed-sale totals for one currency.
  * 
@@ -6706,6 +7211,9 @@ export type SaleCurrencyTotalDto = {
 	/**  Sum of `sales.total_minor` for those sales. */
 	sale_total_minor: number,
 };
+
+/**  A single line item within a sale. */
+export type SaleLine = SaleLine_Serialize | SaleLine_Deserialize;
 
 /**  One enriched sale line with cost and margin figures. */
 export type SaleLineMargin = {
@@ -6744,6 +7252,257 @@ export type SaleLineMargin = {
 	 *  0.0 when the line total is zero. Negative for loss-leader lines.
 	 */
 	margin_percent: number | null,
+};
+
+/**  A single line item within a sale. */
+export type SaleLine_Deserialize = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  FK to `sales.id`. */
+	sale_id: string,
+	/**  The product SKU at time of sale. */
+	sku: string,
+	/**  Quantity sold (≥ 1). */
+	qty: number,
+	/**  Unit price at time of sale (in minor units). */
+	unit_price: Money,
+	/**  Line total: `unit_price * qty` (in minor units). */
+	line_total: Money,
+	/**  Ordinal position of this line within the sale (1-indexed). */
+	line_position: number,
+	/**  Tax amount for this line (same currency as the sale). */
+	tax_amount?: Money,
+	/**  Tax rate ID applied to this line (first applicable rate only). */
+	tax_rate_id?: string | null,
+	/**
+	 *  Full per-rate tax breakdown as a JSON array string (TAX-02 auditability).
+	 * 
+	 *  Each element: `{ "rate_id": "…" | null, "rate_bps": int,
+	 *  "is_inclusive": bool, "tax_minor": int }`. `rate_id` is null for
+	 *  Lua-override lines. `None` when no tax applies or for legacy rows
+	 *  (pre-migration 110).
+	 */
+	tax_breakdown_json?: string | null,
+	/**  Serial number captured at checkout for this line item. */
+	serial_number?: string | null,
+	/**
+	 *  Course assignment (e.g. "appetizer", "main", "dessert").
+	 *  `None` for non-restaurant sales or legacy records.
+	 */
+	course?: string | null,
+	/**
+	 *  Modifier choices as JSON array string.
+	 *  Each element: `{ "name": "Temperature", "choice": "Medium Rare", "price_minor": 0 }`.
+	 *  `None` or empty string when no modifiers.
+	 */
+	modifiers_json?: string | null,
+};
+
+/**  A single line item within a sale. */
+export type SaleLine_Serialize = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  FK to `sales.id`. */
+	sale_id: string,
+	/**  The product SKU at time of sale. */
+	sku: string,
+	/**  Quantity sold (≥ 1). */
+	qty: number,
+	/**  Unit price at time of sale (in minor units). */
+	unit_price: Money,
+	/**  Line total: `unit_price * qty` (in minor units). */
+	line_total: Money,
+	/**  Ordinal position of this line within the sale (1-indexed). */
+	line_position: number,
+	/**  Tax amount for this line (same currency as the sale). */
+	tax_amount: Money,
+	/**  Tax rate ID applied to this line (first applicable rate only). */
+	tax_rate_id: string | null,
+	/**
+	 *  Full per-rate tax breakdown as a JSON array string (TAX-02 auditability).
+	 * 
+	 *  Each element: `{ "rate_id": "…" | null, "rate_bps": int,
+	 *  "is_inclusive": bool, "tax_minor": int }`. `rate_id` is null for
+	 *  Lua-override lines. `None` when no tax applies or for legacy rows
+	 *  (pre-migration 110).
+	 */
+	tax_breakdown_json: string | null,
+	/**  Serial number captured at checkout for this line item. */
+	serial_number: string | null,
+	/**
+	 *  Course assignment (e.g. "appetizer", "main", "dessert").
+	 *  `None` for non-restaurant sales or legacy records.
+	 */
+	course: string | null,
+	/**
+	 *  Modifier choices as JSON array string.
+	 *  Each element: `{ "name": "Temperature", "choice": "Medium Rare", "price_minor": 0 }`.
+	 *  `None` or empty string when no modifiers.
+	 */
+	modifiers_json: string | null,
+};
+
+/**
+ *  The lifecycle state of a sale.
+ * 
+ *  ```text
+ *  Pending ──→ Active ──→ Completed
+ *                │
+ *                └──→ Voided
+ *  ```
+ */
+export type SaleStatus = 
+/**  Sale has been created but not yet started. */
+"pending" | 
+/**  Sale is in progress (items being scanned, cart open). */
+"active" | 
+/**  Sale has been paid and finalised. */
+"completed" | 
+/**  Sale has been cancelled. */
+"voided";
+
+/**  A point-of-sale transaction with line items and a state machine. */
+export type Sale_Deserialize = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  Current state of the sale. */
+	status: SaleStatus,
+	/**  Grand total, computed from lines. */
+	total: Money,
+	/**  Number of line items. */
+	line_count: number,
+	/**  Currency for all monetary values in this sale. */
+	currency: string,
+	/**  Payment method used ("cash", "card", "other", or `None`). */
+	payment_method?: string | null,
+	/**  Amount tendered by the customer in minor units (for cash). */
+	tendered_minor?: number | null,
+	/**  User ID of the cashier who processed this sale. */
+	user_id?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 timestamp of the last state transition. */
+	updated_at: string,
+	/**  Line items in positional order. */
+	lines: SaleLine_Deserialize[],
+	/**  Discount percentage applied (0-100). 0 means no discount. */
+	discount_percent?: number,
+	/**  Human-readable discount label (e.g. "Senior 10%"). */
+	discount_label?: string | null,
+	/**  Subtotal before discount (sum of line totals). */
+	subtotal?: Money,
+	/**  Total tax amount across all line items. */
+	tax_total?: Money,
+	/**  Customer ID linked to this sale for loyalty tracking. */
+	customer_id?: string | null,
+	/**
+	 *  CUR-02: original sale currency before multi-currency conversion.
+	 *  `None` for single-currency sales (the common case). When set, the
+	 *  sale was charged in a different tender currency and these fields
+	 *  record the base amount and the rate used, so refunds/reconciliation
+	 *  can reconstruct the original amount.
+	 */
+	base_currency?: string | null,
+	/**
+	 *  Original sale total in `base_currency` minor units (before
+	 *  conversion). `None` for single-currency sales.
+	 */
+	base_total_minor?: number | null,
+	/**
+	 *  Fixed-point exchange rate (millionths) used for the conversion,
+	 *  in the direction `base_currency → sale.currency`. `None` for
+	 *  single-currency sales.
+	 */
+	tender_rate_millionths?: number | null,
+	/**
+	 *  Tip amount in minor units collected at checkout (default 0).
+	 *  Persisted so the recorded total reflects what the customer paid.
+	 */
+	tip_minor?: number,
+	/**
+	 *  Service-charge amount in minor units collected at checkout
+	 *  (default 0).
+	 */
+	service_charge_minor?: number,
+	/**  Optimistic concurrency version. */
+	version?: number,
+};
+
+/**  A point-of-sale transaction with line items and a state machine. */
+export type Sale_Serialize = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  Current state of the sale. */
+	status: SaleStatus,
+	/**  Grand total, computed from lines. */
+	total: Money,
+	/**  Number of line items. */
+	line_count: number,
+	/**  Currency for all monetary values in this sale. */
+	currency: string,
+	/**  Payment method used ("cash", "card", "other", or `None`). */
+	payment_method: string | null,
+	/**  Amount tendered by the customer in minor units (for cash). */
+	tendered_minor: number | null,
+	/**  User ID of the cashier who processed this sale. */
+	user_id: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 timestamp of the last state transition. */
+	updated_at: string,
+	/**  Line items in positional order. */
+	lines: SaleLine_Serialize[],
+	/**  Discount percentage applied (0-100). 0 means no discount. */
+	discount_percent: number,
+	/**  Human-readable discount label (e.g. "Senior 10%"). */
+	discount_label: string | null,
+	/**  Subtotal before discount (sum of line totals). */
+	subtotal: Money,
+	/**  Total tax amount across all line items. */
+	tax_total: Money,
+	/**  Customer ID linked to this sale for loyalty tracking. */
+	customer_id: string | null,
+	/**
+	 *  CUR-02: original sale currency before multi-currency conversion.
+	 *  `None` for single-currency sales (the common case). When set, the
+	 *  sale was charged in a different tender currency and these fields
+	 *  record the base amount and the rate used, so refunds/reconciliation
+	 *  can reconstruct the original amount.
+	 */
+	base_currency: string | null,
+	/**
+	 *  Original sale total in `base_currency` minor units (before
+	 *  conversion). `None` for single-currency sales.
+	 */
+	base_total_minor: number | null,
+	/**
+	 *  Fixed-point exchange rate (millionths) used for the conversion,
+	 *  in the direction `base_currency → sale.currency`. `None` for
+	 *  single-currency sales.
+	 */
+	tender_rate_millionths: number | null,
+	/**
+	 *  Tip amount in minor units collected at checkout (default 0).
+	 *  Persisted so the recorded total reflects what the customer paid.
+	 */
+	tip_minor: number,
+	/**
+	 *  Service-charge amount in minor units collected at checkout
+	 *  (default 0).
+	 */
+	service_charge_minor: number,
+	/**  Optimistic concurrency version. */
+	version: number,
+};
+
+/**  Information about a detected scale device. */
+export type ScaleDeviceInfo = {
+	/**  Vendor ID in hex (e.g. `"0x0922"`). */
+	vendor_id: string,
+	/**  Product ID in hex (e.g. `"0x8001"`). */
+	product_id: string,
+	/**  Platform device path. */
+	device_path: string,
 };
 
 /**  Serialnumberarg. */
@@ -6861,6 +7620,35 @@ export type SetDefaultCurrencyArgs = {
 	code: string,
 };
 
+/**  Arguments for `set_feature`. */
+export type SetFeatureArgs = {
+	/**  Kebab-case key of the feature to toggle. */
+	key: string,
+	/**  Whether to enable (`true`) or disable (`false`). */
+	enabled: boolean,
+};
+
+/**  Response from `set_feature`. */
+export type SetFeatureResult = {
+	/**  Whether the operation succeeded. */
+	success: boolean,
+	/**  Updated list of all features (same shape as `list_all_features`). */
+	features: FeatureDto[],
+	/**
+	 *  If the operation cascaded (auto-enabled dependencies), these were
+	 *  also enabled.
+	 */
+	auto_enabled: string[],
+};
+
+/**  Arguments for `set_features_bulk`. */
+export type SetFeaturesBulkArgs = {
+	/**  Kebab-case keys of the features to toggle. */
+	keys: string[],
+	/**  Whether to enable (`true`) or disable (`false`) all given features. */
+	enabled: boolean,
+};
+
 /**  Setlinecourseargs. */
 export type SetLineCourseArgs = SetLineCourseArgs_Serialize | SetLineCourseArgs_Deserialize;
 
@@ -6946,6 +7734,57 @@ export type SetRecipeScopedArgs = {
 	parentProductId: string,
 	/**  List of recipe ingredients to set (or empty to clear recipe). */
 	ingredients: RecipeIngredientInputDto[],
+};
+
+/**
+ *  The write payload for the regional-config set command. Field names match
+ *  the axis names in `locations`/`legal_entities` (snake_case on the wire, like
+ *  the read model); "" means "clear, inherit from the scope above".
+ */
+export type SetRegionalConfig = SetRegionalConfig_Serialize | SetRegionalConfig_Deserialize;
+
+/**
+ *  The write payload for the regional-config set command. Field names match
+ *  the axis names in `locations`/`legal_entities` (snake_case on the wire, like
+ *  the read model); "" means "clear, inherit from the scope above".
+ */
+export type SetRegionalConfig_Deserialize = {
+	/**  Locale override (BCP-47); blank to inherit. */
+	locale?: string,
+	/**
+	 *  Timezone (IANA preset or the legacy `UTC` sentinel); blank clears
+	 *  the column so the chain inherits from the scope above.
+	 */
+	timezone?: string,
+	/**  Currency override (ISO-4217 alpha-3); blank to inherit. */
+	currency?: string,
+	/**
+	 *  Market anchor (ISO-3166 alpha-2), resolved through the linked legal
+	 *  entity; blank leaves the entity's anchor untouched.
+	 */
+	country_code?: string,
+};
+
+/**
+ *  The write payload for the regional-config set command. Field names match
+ *  the axis names in `locations`/`legal_entities` (snake_case on the wire, like
+ *  the read model); "" means "clear, inherit from the scope above".
+ */
+export type SetRegionalConfig_Serialize = {
+	/**  Locale override (BCP-47); blank to inherit. */
+	locale: string,
+	/**
+	 *  Timezone (IANA preset or the legacy `UTC` sentinel); blank clears
+	 *  the column so the chain inherits from the scope above.
+	 */
+	timezone: string,
+	/**  Currency override (ISO-4217 alpha-3); blank to inherit. */
+	currency: string,
+	/**
+	 *  Market anchor (ISO-3166 alpha-2), resolved through the linked legal
+	 *  entity; blank leaves the entity's anchor untouched.
+	 */
+	country_code: string,
 };
 
 /**  Shiftdto. */
@@ -8492,6 +9331,17 @@ export type UserPrefEntry = {
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
+/**
+ *  Args for `void_sale_scoped` — identical to `VoidSaleArgs` but without
+ *  `user_id` (read from the session token instead).
+ */
+export type VoidSaleScopedArgs = {
+	/**  ID of the associated sale. */
+	saleId: string,
+	/**  Reason. */
+	reason: string,
+};
+
 /**  One product line found on voided sales. */
 export type VoidedItemRow = {
 	/**  Product display name (SKU fallback for deleted products). */
@@ -8539,6 +9389,14 @@ export type WeeklyRevenueRow = {
 	refund_minor: number,
 	/**  Net revenue in minor units: gross revenue − refunds (REP-04). */
 	net_revenue_minor: number,
+};
+
+/**  A single weight reading from the scale. */
+export type WeightReading = {
+	/**  Weight in grams. */
+	weight_grams: number | null,
+	/**  Whether the scale reports the reading as stable. */
+	stable: boolean,
 };
 
 /**  A binding between a workspace instance and an inventory location. */

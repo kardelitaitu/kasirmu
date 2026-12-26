@@ -31,7 +31,7 @@ use crate::error::BridgeError;
 /// The write payload for the regional-config set command. Field names match
 /// the axis names in `locations`/`legal_entities` (snake_case on the wire, like
 /// the read model); "" means "clear, inherit from the scope above".
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 pub struct SetRegionalConfig {
     /// Locale override (BCP-47); blank to inherit.
     #[serde(default)]

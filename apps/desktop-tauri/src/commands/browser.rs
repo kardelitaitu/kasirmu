@@ -29,6 +29,7 @@ pub use kasirmu_bridge::browser::urlencoding;
 ///
 /// Returns `Ok(())` when the opener accepted the request.
 #[tauri::command]
+#[specta::specta]
 pub async fn open_product_images_scoped(
     session_token: String,
     sku: String,

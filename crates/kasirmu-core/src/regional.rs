@@ -242,7 +242,7 @@ impl ConfigScope {
 }
 
 /// One resolved regional axis: the effective value and who answered for it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct RegionalValue {
     /// The effective value.
     pub value: String,
@@ -329,7 +329,7 @@ fn blank_to_none(raw: &str) -> Option<String> {
 ///
 /// Built by [`RegionalConfig::resolve`](crate::regional::RegionalConfig::resolve) (pure) or
 /// [`crate::Store::regional_config_for_location`] (against the database).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct RegionalConfig {
     /// The location this was resolved for.
     pub location_id: String,
@@ -706,7 +706,7 @@ pub fn regional_tax_regime_for_country(country_code: &str) -> String {
 /// `enabled_payment_rails` is the `rail_code` whitelist from
 /// `local_payment_methods` (scope `legal_entity` then `location`, the same
 /// entity→location precedence the rest of the regional chain uses).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct ActiveMarketProfile {
     /// The location this profile was resolved for.
     pub location_id: String,

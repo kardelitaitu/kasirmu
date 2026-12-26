@@ -5,8 +5,14 @@
 // name (+ brand). The query is built server-side; the frontend only
 // passes the SKU.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+// Specta (2026-12-26): the two product-image doors are generated
+// from Rust — the scoped door exists only on desktop
+// (generated/desktop.ts), the unscoped door only on tablet
+// (generated/tablet.ts). Generated calls route through loggedInvoke;
+// the fallback logic below is unchanged.
 import { isTauriWebview } from '@/api/tauri';
+import { commands as desktopCommands } from './generated/desktop';
+import { commands as tabletCommands } from './generated/tablet';
 
 /**
  * Origin of the marketing site, for links that leave the app (pricing,
@@ -99,7 +105,7 @@ export const openProductImagesScoped = async (
   sku: string,
 ): Promise<boolean> => {
   try {
-    await loggedInvoke<void>('open_product_images_scoped', { sessionToken, sku });
+    await desktopCommands.openProductImagesScoped(sessionToken, sku);
     return true;
   } catch (err) {
     // Dev-mock / browser fallback: open a Google Images search directly.
@@ -125,7 +131,7 @@ export const openProductImagesScoped = async (
  */
 export const openProductImagesOnTablet = async (sku: string): Promise<boolean> => {
   try {
-    await loggedInvoke<void>('open_product_images', { sku });
+    await tabletCommands.openProductImages(sku);
     return true;
   } catch (err) {
     console.warn('open_product_images unavailable, using window.open fallback', err);

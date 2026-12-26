@@ -54,6 +54,7 @@ pub use kasirmu_bridge::regional::SetRegionalConfig;
 /// `CoreErrorKind::NotFound` — the walk refuses to invent defaults for a
 /// typo'd id.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_regional_config_scoped(
     location_id: String,
     session_token: String,
@@ -83,6 +84,7 @@ pub async fn get_regional_config_scoped(
 /// same connection) so the card can re-render provenance without a second
 /// round-trip.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_regional_config_scoped(
     location_id: String,
     config: SetRegionalConfig,
@@ -102,6 +104,7 @@ pub async fn set_regional_config_scoped(
 /// Loaded once on cold boot. The result is cached in application state;
 /// zero runtime database reads happen during the sale lifecycle.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_active_market_profile_scoped(
     location_id: String,
     session_token: String,

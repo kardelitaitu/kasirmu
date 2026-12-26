@@ -8,8 +8,9 @@
 // admit the partial shapes mocks and older payloads carry (the wire
 // `_Serialize` shape always carries every field, nulls included).
 // `StartSaleResult.cartId` is re-branded to the domain `CartId` at
-// this IPC boundary, as the hand type had it. History/void/refund/report/print commands
-// below are not POS-domain doors and stay hand-invoked for now.
+// this IPC boundary, as the hand type had it. The void door joined
+// the registry in the void/browser/scale/avatars batch (2026-12-26);
+// history/refund/report/print commands below stay hand-invoked.
 
 import { loggedInvoke } from '@/utils/logged-invoke';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -35,6 +36,7 @@ import type {
   PreviewPromotedTotalResult as GeneratedPreviewPromotedTotalResult,
   PreviewPromotionDiscount as GeneratedPreviewPromotionDiscount,
   ResolvedShortfall as GeneratedResolvedShortfall,
+  Sale_Serialize,
   SerialNumberArg as GeneratedSerialNumberArg,
   SerialTrackRow,
   SetCartDiscountScopedArgs_Deserialize,
@@ -452,25 +454,18 @@ export const createFakturPenggantiScoped = (
 
 // ── Void Sale ─────────────────────────────────────────────────────
 
-/** Arguments for voiding a completed sale. */
-export interface VoidSaleArgs {
-  saleId: string;
-  userId: string;
-  reason: string;
-}
-
-/** Result of voiding a sale. */
-export interface VoidSaleResult {
-  id: string;
-  status: string;
-  total: Money;
-  line_count: number;
-  created_at: string;
-}
+/**
+ * Result of voiding a sale: the full generated `Sale` shape. The old
+ * hand type was a five-field subset; the wire has always carried the
+ * whole sale (lines, tendered_minor, tax/discount/tip fields, the
+ * kebab-case `status` union), with serde-defaulted fields always
+ * present as null/0 in the `_Serialize` shape.
+ */
+export type VoidSaleResult = Sale_Serialize;
 
 /** ADR #7: Void a sale in the store resolved from a session token. */
 export const voidSaleScoped = (sessionToken: string, saleId: string, reason: string): Promise<VoidSaleResult> =>
-  loggedInvoke<VoidSaleResult>('void_sale_scoped', { sessionToken, args: { saleId, reason } });
+  commands.voidSaleScoped(sessionToken, { saleId, reason });
 
 // ── Hold Order ────────────────────────────────────────────────────
 

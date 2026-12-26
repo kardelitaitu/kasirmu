@@ -4,7 +4,8 @@
 //! (currency / exchange-rates / categories / audit / customers / products / analytics / inventory / reports /
 //! edc / qris / local-payment / topology / settings / pos / receivables / shifts /
 //! legal-entities / loyalty / fiscal / promotions / locations /
-//! stock-transfers / purchasing / auth / staff). Every other command keeps
+//! stock-transfers / purchasing / auth / staff / void / browser / scale /
+//! avatars / regional / bundles / features). Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
 //! Foundation slice (2026-12-25): also collects the KDS domain events
@@ -281,6 +282,26 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "create_staff_scoped",
     "update_staff_scoped",
     "bootstrap_owner",
+    "void_sale_scoped",
+    "open_product_images_scoped",
+    "read_scale_weight_scoped",
+    "list_scale_devices_scoped",
+    "set_avatar_scoped",
+    "clear_avatar_scoped",
+    "get_own_avatar_scoped",
+    "get_regional_config_scoped",
+    "set_regional_config_scoped",
+    "get_active_market_profile_scoped",
+    "list_bundles_scoped",
+    "get_bundle_scoped",
+    "create_bundle_scoped",
+    "update_bundle_scoped",
+    "delete_bundle_scoped",
+    "lookup_bundle_by_sku_scoped",
+    "list_all_features",
+    "list_all_features_scoped",
+    "set_features_bulk",
+    "set_feature",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -572,6 +593,26 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::staff::create_staff_scoped,
             commands::staff::update_staff_scoped,
             commands::staff::bootstrap_owner,
+            commands::void::void_sale_scoped,
+            commands::browser::open_product_images_scoped,
+            commands::scale::read_scale_weight_scoped,
+            commands::scale::list_scale_devices_scoped,
+            commands::avatars::set_avatar_scoped,
+            commands::avatars::clear_avatar_scoped,
+            commands::avatars::get_own_avatar_scoped,
+            commands::regional::get_regional_config_scoped,
+            commands::regional::set_regional_config_scoped,
+            commands::regional::get_active_market_profile_scoped,
+            commands::bundles::list_bundles_scoped,
+            commands::bundles::get_bundle_scoped,
+            commands::bundles::create_bundle_scoped,
+            commands::bundles::update_bundle_scoped,
+            commands::bundles::delete_bundle_scoped,
+            commands::bundles::lookup_bundle_by_sku_scoped,
+            commands::features::list_all_features,
+            commands::features::list_all_features_scoped,
+            commands::features::set_features_bulk,
+            commands::features::set_feature,
         ])
         // apply_topology_diff is deliberately NOT collected: it takes
         // twelve parameters (eleven wire args + State) and specta
@@ -611,6 +652,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // edc + qris + local-payment + topology (desktop-only) + settings + pos\n\
          // edc + qris + local-payment + topology (desktop-only) + settings + receivables + shifts + legal-entities + loyalty\n\
          // fiscal + promotions + locations + stock-transfers + purchasing + auth + staff\n\
+         // void + browser + scale + avatars + regional + bundles + features\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

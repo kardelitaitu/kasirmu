@@ -30,6 +30,7 @@ use crate::state::AppState;
 ///
 /// Returns the 16-hex-char content hash now stored in `users.avatar`.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_avatar_scoped(
     session_token: String,
     user_id: String,
@@ -62,6 +63,7 @@ pub async fn set_avatar_scoped(
 /// since content-addressed dedup means the same bytes may still be referenced
 /// by a product or another user.
 #[tauri::command]
+#[specta::specta]
 pub async fn clear_avatar_scoped(
     session_token: String,
     user_id: String,
@@ -82,6 +84,7 @@ pub async fn clear_avatar_scoped(
 /// sidebar header reads, because `get_staff_profile_scoped` requires
 /// `staff:read` and a cashier does not hold it.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_own_avatar_scoped(
     session_token: String,
     state: State<'_, AppState>,

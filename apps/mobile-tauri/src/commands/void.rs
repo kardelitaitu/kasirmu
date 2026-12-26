@@ -34,6 +34,7 @@ pub use kasirmu_bridge::void::{VoidSaleArgs, VoidSaleScopedArgs};
 /// The `user_id` for permission checks and audit logging is read from
 /// the resolved session context.
 #[command]
+#[specta::specta]
 pub async fn void_sale_scoped(
     session_token: String,
     args: VoidSaleScopedArgs,

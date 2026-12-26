@@ -26,6 +26,7 @@ pub use kasirmu_bridge::scale::ScaleDeviceInfo;
 /// Uses the default scale registered under the "default" key.
 /// Returns `None` if no scale is registered.
 #[command]
+#[specta::specta]
 pub async fn read_scale_weight(
     state: State<'_, AppState>,
 ) -> Result<Option<WeightReading>, AppError> {
@@ -36,6 +37,7 @@ pub async fn read_scale_weight(
 
 /// Session-scoped variant of `read_scale_weight`.
 #[command]
+#[specta::specta]
 pub async fn read_scale_weight_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -48,6 +50,7 @@ pub async fn read_scale_weight_scoped(
 
 /// List all registered weight scales resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn list_scale_devices_scoped(
     session_token: String,
     state: State<'_, AppState>,

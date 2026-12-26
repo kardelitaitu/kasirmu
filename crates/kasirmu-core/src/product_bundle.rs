@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 /// A product bundle — a single SKU that contains multiple sub-items.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct ProductBundle {
     /// Internal row id (UUID v7).
     pub id: String,
@@ -31,7 +31,7 @@ pub struct ProductBundle {
 }
 
 /// An item within a bundle.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct BundleItem {
     /// Internal row id (UUID v7).
     pub id: String,
@@ -46,7 +46,7 @@ pub struct BundleItem {
 }
 
 /// A bundle with its items (returned by list/get).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct BundleWithItems {
     /// The bundle metadata.
     pub bundle: ProductBundle,

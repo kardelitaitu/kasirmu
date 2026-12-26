@@ -88,6 +88,7 @@ use crate::state::AppState;
 ///
 /// ADR #49: the body is the bridge's.
 #[command]
+#[specta::specta]
 pub async fn get_own_avatar_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -115,6 +116,7 @@ const MEDIA_ROOT_UNAVAILABLE: &str = "resolving app cache dir: media root unavai
 ///
 /// Returns the 16-hex-char content hash now stored in `users.avatar`.
 #[command]
+#[specta::specta]
 pub async fn set_avatar_scoped(
     session_token: String,
     user_id: String,
@@ -145,6 +147,7 @@ pub async fn set_avatar_scoped(
 /// content-addressed dedup means the same bytes may still be referenced by a
 /// product or another user.
 #[command]
+#[specta::specta]
 pub async fn clear_avatar_scoped(
     session_token: String,
     user_id: String,

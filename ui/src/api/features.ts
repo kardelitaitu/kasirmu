@@ -1,30 +1,28 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
+// ── Feature flags ──────────────────────────────────────────────────
+//
+// Specta (2026-12-26): DTO types and command functions are generated
+// from Rust (generated/tablet.ts — both shells register the same four
+// doors with identical signatures). Generated calls route through
+// loggedInvoke. Do not hand-mirror these DTOs here.
 
-/** A feature flag definition. */
-export interface FeatureInfo {
-  key: string;
-  name: string;
-  description: string;
-  group: string;
-  enabled: boolean;
-  dependencies: string[];
-}
+import { commands } from './generated/tablet';
+import type {
+  FeatureDto,
+  ListAllFeaturesResult as GeneratedListAllFeaturesResult,
+  SetFeatureResult as GeneratedSetFeatureResult,
+} from './generated/tablet';
+
+/** A feature flag definition (generated from `FeatureDto`). */
+export type FeatureInfo = FeatureDto;
 
 /** Response from listing all feature flags. */
-export interface ListAllFeaturesResult {
-  features: FeatureInfo[];
-}
+export type ListAllFeaturesResult = GeneratedListAllFeaturesResult;
 
 /** Response from toggling a single feature. */
-export interface SetFeatureResult {
-  success: boolean;
-  features: FeatureInfo[];
-  auto_enabled: string[];
-}
+export type SetFeatureResult = GeneratedSetFeatureResult;
 
 /** List all feature flags with their current state. */
-export const listAllFeatures = (): Promise<ListAllFeaturesResult> =>
-  loggedInvoke<ListAllFeaturesResult>('list_all_features');
+export const listAllFeatures = (): Promise<ListAllFeaturesResult> => commands.listAllFeatures();
 
 /**
  * ADR #7: list feature flags for the store resolved from a session token.
@@ -35,12 +33,12 @@ export const listAllFeatures = (): Promise<ListAllFeaturesResult> =>
  * tablet alongside this wrapper).
  */
 export const listAllFeaturesScoped = (sessionToken: string): Promise<ListAllFeaturesResult> =>
-  loggedInvoke<ListAllFeaturesResult>('list_all_features_scoped', { sessionToken });
+  commands.listAllFeaturesScoped(sessionToken);
 
 /** Toggle a single feature flag on or off. Requires SETTINGS_EDIT permission. */
 export const setFeature = (sessionToken: string, key: string, enabled: boolean): Promise<SetFeatureResult> =>
-  loggedInvoke<SetFeatureResult>('set_feature', { sessionToken, args: { key, enabled } });
+  commands.setFeature(sessionToken, { key, enabled });
 
 /** Bulk-toggle multiple feature flags. Requires SETTINGS_EDIT permission. */
 export const setFeaturesBulk = (sessionToken: string, keys: string[], enabled: boolean): Promise<ListAllFeaturesResult> =>
-  loggedInvoke<ListAllFeaturesResult>('set_features_bulk', { sessionToken, args: { keys, enabled } });
+  commands.setFeaturesBulk(sessionToken, { keys, enabled });

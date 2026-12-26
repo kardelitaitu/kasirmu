@@ -22,6 +22,7 @@ pub use kasirmu_bridge::bundles::{CreateBundleArgs, CreateBundleItemArg};
 
 /// Scoped variant of `list_bundles` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_bundles_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -34,6 +35,7 @@ pub async fn list_bundles_scoped(
 
 /// Scoped variant of `get_bundle` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_bundle_scoped(
     id: String,
     session_token: String,
@@ -47,6 +49,7 @@ pub async fn get_bundle_scoped(
 
 /// Scoped variant of `update_bundle` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn update_bundle_scoped(
     bundle: BundleWithItems,
     session_token: String,
@@ -60,6 +63,7 @@ pub async fn update_bundle_scoped(
 
 /// Scoped variant of `delete_bundle` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_bundle_scoped(
     id: String,
     session_token: String,
@@ -73,6 +77,7 @@ pub async fn delete_bundle_scoped(
 
 /// Scoped variant of `lookup_bundle_by_sku` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn lookup_bundle_by_sku_scoped(
     sku: String,
     session_token: String,
@@ -86,6 +91,7 @@ pub async fn lookup_bundle_by_sku_scoped(
 
 /// Create a new bundle (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn create_bundle_scoped(
     args: CreateBundleArgs,
     session_token: String,

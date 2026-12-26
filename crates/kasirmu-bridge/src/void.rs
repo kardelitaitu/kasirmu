@@ -28,7 +28,7 @@ pub struct VoidSaleArgs {
 
 /// Args for `void_sale_scoped` — identical to `VoidSaleArgs` but without
 /// `user_id` (read from the session token instead).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VoidSaleScopedArgs {
     /// ID of the associated sale.

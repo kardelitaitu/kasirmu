@@ -15,7 +15,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// Arguments for creating a bundle.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CreateBundleArgs {
     /// Bundle Sku.
     pub bundle_sku: String,
@@ -31,7 +31,7 @@ pub struct CreateBundleArgs {
     pub items: Vec<CreateBundleItemArg>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Createbundleitemarg.
 pub struct CreateBundleItemArg {
     /// Stock-keeping unit identifier.
