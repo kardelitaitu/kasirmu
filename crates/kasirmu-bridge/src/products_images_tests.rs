@@ -488,3 +488,447 @@ fn term15_transcode_tall_and_webp_inputs() {
     assert!(again.starts_with(b"RIFF") && &again[8..12] == b"WEBP");
     assert!(again.len() <= SIZE_HARD_REJECT);
 }
+
+// ── Slice 25a: image doors — store faults, broken tables, FS faults ──
+//
+// The set/clear/list doors each carry their own store-lock mapping;
+// a poisoned lock must fault as Internal, never as an empty list or
+// a clear that silently did nothing. The ingest half must never
+// claim a content-addressed file is stored when the destination is
+// a directory, and a failed temp write/rename must not strand the
+// temp file. A noisy image that cannot reach the size cap at the
+// floor quality refuses instead of storing an over-cap WebP.
+
+fn s25a_seed_image_product(bridge: &crate::testing::TestBridge, id: &str, sku: &str) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type, version)
+         VALUES (?1, ?2, 'Image Product', 1000, 'IDR', 'retail', 1)",
+        rusqlite::params![id, sku],
+    )
+    .unwrap();
+}
+
+fn s25a_store_count(bridge: &crate::testing::TestBridge, sql: &str) -> i64 {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+#[tokio::test]
+async fn s25a_poisoned_store_lock_refuses_every_image_door() {
+    let bridge = crate::testing::TestBridge::new();
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    s25a_seed_image_product(&bridge, "prod-s25a-poison", "SKU-S25A-IMG");
+    let ctx = bridge.ctx();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s25a-poison");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let root = scratch.path().join("media");
+
+    // Control: assignment lands and lists before the fault.
+    let hash = set_image_scoped(&ctx, &update, "prod-s25a-poison", 1, &source, &root)
+        .await
+        .unwrap();
+    assert_eq!(
+        list_images_scoped(&ctx, &read, "prod-s25a-poison")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().expect("store lock");
+        panic!("s25a deliberate poison");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    for (door, res) in [
+        (
+            "list",
+            list_images_scoped(&ctx, &read, "prod-s25a-poison")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "clear",
+            clear_image_scoped(&ctx, &update, "prod-s25a-poison", 1).await,
+        ),
+        (
+            "set",
+            set_image_scoped(&ctx, &update, "prod-s25a-poison", 2, &source, &root)
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        match res {
+            Err(BridgeError::Internal(msg)) => {
+                assert!(msg.contains("store db lock"), "{door}: {msg}")
+            }
+            other => panic!("{door}: a poisoned store lock must fault, got {other:?}"),
+        }
+    }
+
+    // Nothing moved behind the fault: read the store file directly,
+    // since its mutex is the poisoned one. The set door ingested
+    // (content-addressed file already existed) but assigned nothing
+    // and queued nothing new.
+    let path = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM product_images WHERE product_id = 'prod-s25a-poison'"),
+        1,
+        "the refused clear/set leave the one assignment standing"
+    );
+    assert_eq!(
+        count(
+            "SELECT COUNT(*) FROM product_images WHERE product_id = 'prod-s25a-poison' AND slot = 2"
+        ),
+        0,
+        "the refused set assigns no second slot"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT COUNT(*) FROM image_push_queue WHERE hash = '{hash}'"
+        )),
+        1,
+        "only the control set queued a push"
+    );
+}
+
+#[tokio::test]
+async fn s25a_broken_image_tables_refuse_not_empty_or_assigned() {
+    // product_images gone: list/clear/set fault as Db. The set
+    // queues its push BEFORE assigning (so an assignment can never
+    // exist without its sync bookkeeping), so the refused set
+    // leaves one orphan queue row for a content-addressed blob —
+    // a wasted upload, never an unsyncable assignment.
+    let bridge = crate::testing::TestBridge::new();
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    s25a_seed_image_product(&bridge, "prod-s25a-broken", "SKU-S25A-BROKEN");
+    let ctx = bridge.ctx();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s25a-broken");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let root = scratch.path().join("media");
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE product_images;")
+            .unwrap();
+    }
+    for (door, res) in [
+        (
+            "list",
+            list_images_scoped(&ctx, &read, "prod-s25a-broken")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "clear",
+            clear_image_scoped(&ctx, &update, "prod-s25a-broken", 1).await,
+        ),
+        (
+            "set",
+            set_image_scoped(&ctx, &update, "prod-s25a-broken", 1, &source, &root)
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(
+                res,
+                Err(BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Db,
+                    ..
+                })
+            ),
+            "{door} without product_images must surface as Db, got {res:?}"
+        );
+    }
+    assert_eq!(
+        s25a_store_count(&bridge, "SELECT COUNT(*) FROM image_push_queue"),
+        1,
+        "the push bookkeeping precedes the assignment; the orphan row is the deliberate cost"
+    );
+
+    // image_push_queue gone: the set must refuse WITHOUT leaving an
+    // assignment that will never sync to the cloud — and a refused
+    // REPLACEMENT must leave the previous assignment standing, not
+    // clear the slot the operator was told still holds the old photo.
+    let bridge = crate::testing::TestBridge::new();
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    s25a_seed_image_product(&bridge, "prod-s25a-noqueue", "SKU-S25A-NOQUEUE");
+    let ctx = bridge.ctx();
+    let first = set_image_scoped(&ctx, &update, "prod-s25a-noqueue", 1, &source, &root)
+        .await
+        .unwrap();
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE image_push_queue;").unwrap();
+    }
+    let other = term15_write_source(scratch.path(), "other.jpg", &tiny_jpeg_bytes());
+    let err = set_image_scoped(&ctx, &update, "prod-s25a-noqueue", 1, &other, &root)
+        .await
+        .expect_err("a set that cannot queue its push must refuse");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "broken image_push_queue surfaces as Db, got {err:?}"
+    );
+    let images = list_images_scoped(&ctx, &read, "prod-s25a-noqueue")
+        .await
+        .unwrap();
+    assert_eq!(images.len(), 1, "the previous assignment survives");
+    assert_eq!(
+        images[0].hash, first,
+        "a refused replacement restores the previous hash, never the unsyncable new one"
+    );
+    // Same for a slot that was empty: refused set leaves it empty.
+    let err = set_image_scoped(&ctx, &update, "prod-s25a-noqueue", 2, &other, &root)
+        .await
+        .expect_err("a set that cannot queue its push must refuse");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+    assert_eq!(
+        list_images_scoped(&ctx, &read, "prod-s25a-noqueue")
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "a refused set on an empty slot leaves no unsyncable assignment behind"
+    );
+}
+
+#[tokio::test]
+async fn s25a_ingest_refuses_directory_at_destination_and_cleans_temp() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s25a-fs");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    // Learn the content hash from a clean ingest into a probe root.
+    let probe_root = scratch.path().join("probe");
+    let ingested = ingest_to_store(&source, &probe_root).await.unwrap();
+    let hash = ingested.hash16.clone();
+
+    // A directory squatting at {hash}.webp is not a dedupe hit: the
+    // bytes are NOT stored there, so ingest must refuse rather than
+    // hand back a hash that resolves to a directory.
+    let root = scratch.path().join("media-dir-dest");
+    std::fs::create_dir_all(root.join("images").join(format!("{hash}.webp"))).unwrap();
+    let err = ingest_to_store(&source, &root)
+        .await
+        .expect_err("a directory at the destination must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("not a regular file")),
+        "directory destination refuses as Internal naming it, got {err:?}"
+    );
+
+    // A directory squatting at the temp path: creating the temp
+    // file faults as Internal and no destination file appears.
+    let root = scratch.path().join("media-temp-dir");
+    std::fs::create_dir_all(root.join("images").join(format!(".{hash}.tmp"))).unwrap();
+    let err = ingest_to_store(&source, &root)
+        .await
+        .expect_err("a blocked temp path must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("creating temp file")),
+        "blocked temp refuses as Internal naming it, got {err:?}"
+    );
+    assert!(
+        !root.join("images").join(format!("{hash}.webp")).exists(),
+        "no destination file appears past a refused ingest"
+    );
+
+    // A temp file that cannot be written (/dev/full through a
+    // symlink at the temp path — the create refuses on macOS, the
+    // write on Linux): Internal naming the temp file, temp removed.
+    #[cfg(unix)]
+    {
+        let root = scratch.path().join("media-dev-full");
+        let images = root.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        let temp = images.join(format!(".{hash}.tmp"));
+        std::os::unix::fs::symlink("/dev/full", &temp).unwrap();
+        let err = ingest_to_store(&source, &root)
+            .await
+            .expect_err("a temp write to /dev/full must refuse");
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("temp file")),
+            "blocked temp refuses as Internal naming it, got {err:?}"
+        );
+        assert!(!temp.exists(), "a refused ingest strands no temp file");
+        assert!(
+            !images.join(format!("{hash}.webp")).exists(),
+            "no destination file appears past a refused write"
+        );
+    }
+
+    // A rename that cannot land (images/ made read-only after the
+    // temp file is pre-created writable) faults as Internal. Temp
+    // cleanup is best-effort here — removing the temp needs the
+    // same directory write the rename was refused — so only the
+    // refusal and the absent destination are pinned.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch.path().join("media-readonly");
+        let images = root.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        let temp = images.join(format!(".{hash}.tmp"));
+        std::fs::write(&temp, b"stale").unwrap();
+        std::fs::set_permissions(&images, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = ingest_to_store(&source, &root)
+            .await
+            .expect_err("a rename into a read-only dir must refuse");
+        std::fs::set_permissions(&images, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("renaming image file")),
+            "blocked rename refuses as Internal naming it, got {err:?}"
+        );
+        assert!(
+            !images.join(format!("{hash}.webp")).exists(),
+            "no destination file appears past a refused rename"
+        );
+        let _ = std::fs::remove_file(&temp);
+    }
+}
+
+#[test]
+fn s25a_transcode_refuses_noise_that_cannot_reach_the_size_cap() {
+    // Deterministic per-pixel noise: WebP at the floor quality
+    // still cannot squeeze 512x512 of entropy under the 48 KiB cap,
+    // so every adaptive tier is tried and the transcode refuses
+    // instead of storing an over-cap image.
+    let mut state: u32 = 0x2545_F491;
+    let img = image::RgbaImage::from_fn(512, 512, |_, _| {
+        // xorshift32 — deterministic, no rand dependency.
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        image::Rgba([
+            (state >> 24) as u8,
+            (state >> 16) as u8,
+            (state >> 8) as u8,
+            255,
+        ])
+    });
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    let err = transcode_to_webp(&out).expect_err("noise over the cap must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("even at quality")),
+        "over-cap noise refuses naming the floor quality, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s25a_image_doors_exact_gates_and_slot_bounds() {
+    let bridge = crate::testing::TestBridge::new();
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    s25a_seed_image_product(&bridge, "prod-s25a-gates", "SKU-S25A-GATES");
+    let ctx = bridge.ctx();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s25a-gates");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let root = scratch.path().join("media");
+
+    // Slot 5 is the last valid slot and lands; slot 6 refuses
+    // before the source is even read (a missing source still gets
+    // the slot refusal, proving the gate order).
+    set_image_scoped(&ctx, &update, "prod-s25a-gates", 5, &source, &root)
+        .await
+        .unwrap();
+    let err = set_image_scoped(
+        &ctx,
+        &update,
+        "prod-s25a-gates",
+        6,
+        "/nonexistent/nope.png",
+        &root,
+    )
+    .await
+    .expect_err("slot 6 must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("slot must be")),
+        "slot refusal precedes the source read, got {err:?}"
+    );
+
+    // Exact gates: update cannot list, read cannot set or clear,
+    // and bogus tokens are InvalidSession on every door.
+    assert!(matches!(
+        list_images_scoped(&ctx, &update, "prod-s25a-gates").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        clear_image_scoped(&ctx, "bogus", "prod-s25a-gates", 5).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_images_scoped(&ctx, "bogus", "prod-s25a-gates").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    // The assignment survived every refusal above.
+    let images = list_images_scoped(&ctx, &read, "prod-s25a-gates")
+        .await
+        .unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].slot, 5);
+}
+
+#[test]
+fn s25a_transcode_refuses_header_valid_but_undecodable_png() {
+    // A PNG whose IHDR parses (dimensions read fine) but whose
+    // pixel data is corrupt: the dimension gate passes and the
+    // decode itself must refuse as Invalid, never panic or store.
+    let mut corrupt = tiny_png_bytes();
+    let idat = corrupt
+        .windows(4)
+        .position(|w| w == b"IDAT")
+        .expect("tiny PNG carries an IDAT chunk");
+    for byte in &mut corrupt[idat + 4..idat + 24] {
+        *byte = 0;
+    }
+    assert_eq!(sniff_format(&corrupt), Ok("png"));
+    let err = transcode_to_webp(&corrupt).expect_err("corrupt PNG must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("decoding image")),
+        "undecodable bytes refuse at decode, got {err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn s25a_ingest_refuses_unreadable_regular_file() {
+    use std::os::unix::fs::PermissionsExt;
+    // Metadata succeeds on a chmod-000 regular file; the open is
+    // what refuses, as Invalid naming the read — before any sniff.
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s25a-unreadable");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let root = scratch.path().join("media");
+    let err = ingest_to_store(&source, &root)
+        .await
+        .expect_err("an unreadable source must refuse");
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("reading source file")),
+        "unreadable source refuses as Invalid naming the read, got {err:?}"
+    );
+    assert!(
+        !root.join("images").exists(),
+        "nothing is stored past a refused read"
+    );
+}

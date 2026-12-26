@@ -515,6 +515,42 @@ fn ensure_tax_rates_resolvable(
     Ok(())
 }
 
+/// Refuse attribute values the core write would reject AFTER the
+/// main product write: a negative cost (`update_product_attributes`
+/// validates it, but `update_scoped` calls that last, so the
+/// rename/reprice/tax-clear had already landed when it refused) and
+/// a `default_supplier_id` naming no supplier (the FK on
+/// `products.default_supplier_id` fired in the same late position,
+/// as a raw Db fault). Validating first — the
+/// `ensure_tax_rates_resolvable` pattern — makes the refusal atomic
+/// from the caller's side; the errors are the same `Validation`
+/// core raises for cost and for a ghost category.
+fn ensure_product_attributes_resolvable(
+    store: &Store<'_>,
+    cost_minor: Option<i64>,
+    default_supplier_id: Option<&str>,
+) -> Result<(), BridgeError> {
+    if let Some(cost) = cost_minor
+        && cost < 0
+    {
+        return Err(kasirmu_core::CoreError::Validation {
+            field: "cost_minor",
+            message: format!("cost must be non-negative, got {cost}"),
+        }
+        .into());
+    }
+    if let Some(supplier_id) = default_supplier_id
+        && store.get_supplier(supplier_id)?.is_none()
+    {
+        return Err(kasirmu_core::CoreError::Validation {
+            field: "default_supplier_id",
+            message: "no supplier exists with that id".into(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// Create a product within the store resolved from a session token.
 ///
 /// ADR #7: the `user_id` for permission checks is read from the resolved
@@ -584,6 +620,11 @@ pub async fn create_scoped(
         };
 
         ensure_tax_rates_resolvable(&store, &args.tax_rate_ids)?;
+        ensure_product_attributes_resolvable(
+            &store,
+            Some(args.cost_minor),
+            args.default_supplier_id.as_deref(),
+        )?;
 
         store.create_product_with_attributes(
             &args.sku,
@@ -803,6 +844,13 @@ pub async fn update_scoped(
         };
 
         ensure_tax_rates_resolvable(&store, &args.tax_rate_ids)?;
+        ensure_product_attributes_resolvable(
+            &store,
+            args.cost_minor,
+            args.default_supplier_id
+                .as_ref()
+                .and_then(|supplier| supplier.as_deref()),
+        )?;
 
         store.update_product(
             &args.sku,

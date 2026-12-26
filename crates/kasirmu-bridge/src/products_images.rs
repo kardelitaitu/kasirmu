@@ -178,29 +178,56 @@ pub async fn ingest_to_store(
         .await
         .map_err(|e| BridgeError::Internal(format!("creating image store dir: {e}")))?;
 
-    // Only write if the file doesn't exist (dedupe hit).
-    if !tokio::fs::try_exists(&store_path).await.unwrap_or(false) {
-        // Write to a temp path first, then atomically rename
-        let temp_path = parent_dir.join(format!(".{hash16}.tmp"));
-        {
-            let mut tmp = tokio::fs::File::create(&temp_path)
-                .await
-                .map_err(|e| BridgeError::Internal(format!("creating temp file: {e}")))?;
-            tokio::io::AsyncWriteExt::write_all(&mut tmp, &webp_bytes)
-                .await
-                .map_err(|e| BridgeError::Internal(format!("writing temp file: {e}")))?;
+    // Only write if the file doesn't exist (dedupe hit). An existing
+    // destination that is not a regular file (a directory squatting
+    // at {hash16}.webp) is NOT a dedupe hit: the bytes are not
+    // stored there, so handing back the hash would point every
+    // reference at a directory. Refuse instead of claiming success.
+    match tokio::fs::metadata(&store_path).await {
+        Ok(existing) if existing.is_file() => {}
+        Ok(_) => {
+            return Err(BridgeError::Internal(format!(
+                "image store destination is not a regular file: {}",
+                store_path.display()
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let temp_path = parent_dir.join(format!(".{hash16}.tmp"));
+            let mut tmp = match tokio::fs::File::create(&temp_path).await {
+                Ok(tmp) => tmp,
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&temp_path).await;
+                    return Err(BridgeError::Internal(format!("creating temp file: {e}")));
+                }
+            };
+            if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut tmp, &webp_bytes).await {
+                drop(tmp);
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                return Err(BridgeError::Internal(format!("writing temp file: {e}")));
+            }
             // Flush + sync before the rename: dropping the handle alone
             // left a renamed-but-empty store file under CI load.
-            tokio::io::AsyncWriteExt::flush(&mut tmp)
-                .await
-                .map_err(|e| BridgeError::Internal(format!("flushing temp file: {e}")))?;
-            tmp.sync_all()
-                .await
-                .map_err(|e| BridgeError::Internal(format!("syncing temp file: {e}")))?;
+            if let Err(e) = tokio::io::AsyncWriteExt::flush(&mut tmp).await {
+                drop(tmp);
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                return Err(BridgeError::Internal(format!("flushing temp file: {e}")));
+            }
+            if let Err(e) = tmp.sync_all().await {
+                drop(tmp);
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                return Err(BridgeError::Internal(format!("syncing temp file: {e}")));
+            }
+            drop(tmp);
+            if let Err(e) = tokio::fs::rename(&temp_path, &store_path).await {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                return Err(BridgeError::Internal(format!("renaming image file: {e}")));
+            }
         }
-        tokio::fs::rename(&temp_path, &store_path)
-            .await
-            .map_err(|e| BridgeError::Internal(format!("renaming image file: {e}")))?;
+        Err(e) => {
+            return Err(BridgeError::Internal(format!(
+                "checking image store destination: {e}"
+            )));
+        }
     }
 
     Ok(IngestedImage {
@@ -259,12 +286,19 @@ pub async fn set_image_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
-    store.set_product_image(product_id, slot, &hash16)?;
-
-    // Enqueue for the cloud push scheduler (spec 0046b §3.6). The bytes are
-    // already transcoded + content-hashed; only the pending-upload bookkeeping
-    // happens here — the network leg never blocks the editor.
+    // Enqueue for the cloud push scheduler (spec 0046b §3.6) BEFORE
+    // the assignment: the bytes are already transcoded +
+    // content-hashed, and only the pending-upload bookkeeping
+    // happens here — the network leg never blocks the editor. The
+    // order is the invariant: an assignment without its queue row
+    // would never sync to the cloud, while a queue row whose
+    // assignment then refuses is one wasted upload of a
+    // content-addressed blob. The two writes cannot share one
+    // transaction (the core assignment opens its own), so the
+    // fallible bookkeeping goes first, as with the tax-rate
+    // pre-validation on the product doors.
     store.enqueue_image_push(&hash16, ingested.byte_len as i64)?;
+    store.set_product_image(product_id, slot, &hash16)?;
 
     tracing::info!(product_id, slot, hash = %hash16, "product image set");
     Ok(hash16)
@@ -399,12 +433,9 @@ pub fn transcode_to_webp(input_bytes: &[u8]) -> Result<Vec<u8>, BridgeError> {
         )));
     }
 
-    let pixels = width as u64 * height as u64;
-    if pixels > (MAX_DIMENSION as u64 * MAX_DIMENSION as u64) {
-        return Err(BridgeError::Invalid(format!(
-            "image has {pixels} pixels, exceeding MAX_DIMENSION²"
-        )));
-    }
+    // No separate pixel-count cap: width and height are each
+    // bounded by MAX_DIMENSION above, so their product is already
+    // bounded by MAX_DIMENSION².
 
     // Decode
     let img = image::load_from_memory(input_bytes)
