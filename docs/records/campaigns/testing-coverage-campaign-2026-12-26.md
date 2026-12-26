@@ -4963,3 +4963,80 @@ ui/src/__tests__/ProductEditorCurrencyEntry.test.tsx, report /tmp/addpcov5:
 (screenExtraction, featureCommentPaths, mockFactorySurface) 359/359; UI typecheck at
 exactly the standing 26 production errors with none from the test file; ESLint exit 0.
 Nothing pushed.
+
+## Round 82 — WorkspaceStorePosSettings: 78.2% -> 100% statements
+
+ui/src/features/settings/workspace-cards/WorkspaceStorePosSettings.tsx (87 statements,
+19 dark) is the Store/POS card a merchant uses to set paper width, which lines print on
+the receipt, tax rounding, the footer, and the terminal's printer and scanner. Its only
+suite was ui/src/__tests__/WorkspaceStorePosSettings.test.tsx (25 cases), and the whole
+settled shape of it was READ-ONLY: every rendering case, two save-payload cases and no
+case ever moved a switch, a select, or a hardware writer.
+
+PATH TRAP worth one line: the card lives one directory deeper than its siblings
+(workspace-cards/), so a glob on src/features/settings/*.tsx does not see it.
+
+### What was covered, and the discovery per region
+
+1. The five receipt writers (:251 paper width, :288 currency switch, :333 tax switch,
+   :379 table switch, :434 footer; the tax-rounding select was the only one with a case
+   already) — one case flips all of them and asserts the resulting payload, so a swapped
+   setter fails the case.
+2. The printer writers (:353 connection, :368 IP address, :434 paper size) and the
+   scanner writers (:453 mode, :487 device id). The IP field only renders when the
+   profile says 'network', and the MAC field only when it says 'bluetooth', so the
+   harness now MUTATES a stable profile object per case (and restores the shape in
+   beforeEach) instead of replacing it — replacing it would re-fire the card's effects on
+   every render.
+3. Both hardware-test refusals: printSalesReceipt answering printed:false and
+   openCashDrawerScoped answering opened:false each report the warning copy; a throwing
+   print reports 'Test print failed: ' + the localized fallback and a throwing drawer
+   reports 'Cash drawer kick failed: ' + the same fallback, with the raw backend text
+   never reaching the toast. Both were dark.
+4. The save FAILURE arm (:130) and the retry banner's handler (:487).
+
+### The bug the round found in its own harness
+
+The first five cases passed alone and failed together with a 'Save failed' toast on Test
+Print — a sign the card thought it had no session. Cause: I captured the default
+workspace mock with vi.mocked(useWorkspace).getMockImplementation?.() at MODULE scope and
+restored it from afterEach. The global setup mock has no implementation until the first
+import, so that capture yields an object with NO sessionToken; the afterEach then
+installed it, silently signing every later case out. The fix is to capture the live
+default inside the case that needs a signed-out card and restore it in a finally.
+The lesson generalizes: never capture a global mock's implementation at module scope.
+
+### Another harness gap closed
+
+The card gates its retry banner on hw.loadFailed, and the mock exposed only hw.error, so
+the banner and its Retry button had never rendered in any case; loadFailed is now part of
+the hoisted mock.
+
+### Measured
+
+Own-suite basis, report /tmp/wsps5:
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 68/87 = 78.2% | 87/87 = 100% |
+| lines | - | 100% |
+| functions | 23/27 | 27/27 = 100% |
+| branches | 65.2% | 66/72 = 91.66% |
+| cases | 25 | 37 |
+
+Two more branch arms were reachable and are pinned now: a save with no session writes an
+EMPTY token (sessionToken ?? '') instead of throwing, and a store with no currency tests
+its receipt in IDR (settings?.store?.currency || 'IDR').
+
+Ceilings (5 branch arms, proven by control flow): :115 'terminalId && hw.profile' needs a
+bound terminal with a null profile, which the harness keys on terminalId itself; and
+:332/:378/:433/:452 are the ?? 'auto' / ?? '80' fallbacks, which need a PARTIAL hardware
+row — the real hook answers null until the profile loads, never a half-filled one.
+
+### Verified
+
+37/37 tests green; the three guards that read these sources (screenExtraction,
+featureCommentPaths, mockFactorySurface) 359/359; UI typecheck back at exactly the
+standing 26 production errors (two TS2352/TS2493 from reading a parameterless vi.fn's
+calls were caught before commit and fixed with an explicit tuple cast); ESLint exit 0.
+Nothing pushed.
