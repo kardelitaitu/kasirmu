@@ -1641,7 +1641,7 @@ async fn pg_integration_delivery_ledger_scoping_and_all_delivered_close() {
 
 /// Connect to the test Postgres, or skip (loudly under `pg-tests`).
 async fn email_send_test_pool() -> Option<deadpool_postgres::Pool> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => Some(pool),
@@ -1684,7 +1684,7 @@ async fn smtp_stub() -> (u16, std::sync::Arc<std::sync::Mutex<SmtpCapture>>) {
                 let mut lines = BufReader::new(read).lines();
                 let _ = write.write_all(b"220 stub ESMTP\r\n").await;
                 let mut in_data = false;
-                let mut body = String::new();
+                let mut body = String::default();
                 while let Ok(Some(line)) = lines.next_line().await {
                     if in_data {
                         if line == "." {
@@ -1899,7 +1899,7 @@ async fn pg_integration_smtp_failure_releases_claim_then_retry_delivers() {
     let closed_port = {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         port
     };
     let period = seed_due_tenant(

@@ -513,7 +513,7 @@ async fn pg_gc_loop_runs_a_cycle_immediately_on_start() {
 /// for the refusal tests that must mutate schema/roles without touching
 /// the shared test database other PG tests sweep in parallel.
 async fn throwaway_pg_db(prefix: &str) -> Option<(String, String, deadpool_postgres::Pool)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let admin_pool = match crate::db::DbPool::connect_postgres(&url, false, 4, false).await {
         Ok(crate::db::DbPool::Postgres(p)) => p,
@@ -638,7 +638,7 @@ async fn pg_gc_cycle_refuses_under_a_role_that_cannot_see_all_refs() {
         "the refused cycle sweeps no rows either"
     );
 
-    drop(restricted);
+    drop(restricted); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     {
         let admin = pool.get().await.unwrap();
         admin
@@ -653,7 +653,7 @@ async fn pg_gc_cycle_refuses_under_a_role_that_cannot_see_all_refs() {
             .await
             .expect("restricted role cleanup");
     }
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&admin_pool, &db_name).await;
 }
 
@@ -714,6 +714,6 @@ async fn pg_gc_cycle_keeps_files_when_tenant_or_sweep_reads_fail() {
         "the orphaned row survives both failed cycles for a later retry"
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&admin_pool, &db_name).await;
 }

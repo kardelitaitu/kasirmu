@@ -1013,8 +1013,10 @@ async fn fanout_from_outcomes_swallows_store_failure() {
 // unreachable. Every test uses a fresh tenant id so parallel runs
 // against a shared database cannot see each other's rows.
 
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 async fn pg_pool() -> Option<deadpool_postgres::Pool> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     match crate::db::DbPool::connect_postgres(&url, false, 4, true).await {
         Ok(crate::db::DbPool::Postgres(p)) => Some(p),

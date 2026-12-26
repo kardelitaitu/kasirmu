@@ -2309,7 +2309,7 @@ async fn pg_rls_cutover_acceptance_builds_a_cluster_from_scripts() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_describe_pg_error_renders_server_detail_not_db_error() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match DbPool::connect_postgres(&url, false, 1, false).await {
         Ok(p) => p,

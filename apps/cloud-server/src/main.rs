@@ -163,9 +163,9 @@ const MAX_WORKER_THREADS: usize = 256;
 fn parse_worker_threads(raw: Result<String, std::env::VarError>) -> usize {
     match raw {
         Ok(v) => match v.trim().parse::<usize>() {
-            Ok(0) => std::thread::available_parallelism()
-                .map(|n| n.get().min(MAX_WORKER_THREADS))
-                .unwrap_or(2),
+            Ok(0) => {
+                std::thread::available_parallelism().map_or(2, |n| n.get().min(MAX_WORKER_THREADS))
+            }
             Ok(n) if n > MAX_WORKER_THREADS => {
                 tracing::warn!(
                     value = n,

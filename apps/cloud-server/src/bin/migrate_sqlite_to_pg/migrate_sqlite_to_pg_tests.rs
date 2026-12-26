@@ -662,7 +662,7 @@ fn migrate_args_refuse_vacuous_or_panicking_values() {
 fn migrate_args_empty_env_falls_back_instead_of_blank_values() {
     // Compose pass-through shape: exported-but-empty means unset.
     let args = parse_args_from(std::iter::empty(), |name| match name {
-        "OZ_DB_PATH" => Some(String::new()),
+        "OZ_DB_PATH" => Some(String::default()),
         "DATABASE_URL" => Some("  ".to_string()),
         _ => None,
     });
@@ -673,7 +673,7 @@ fn migrate_args_empty_env_falls_back_instead_of_blank_values() {
     let args = parse_args_from(
         ["--pg".to_string(), "postgres://h/db".to_string()].into_iter(),
         |name| match name {
-            "OZ_DB_PATH" => Some(String::new()),
+            "OZ_DB_PATH" => Some(String::default()),
             _ => None,
         },
     )

@@ -922,7 +922,7 @@ async fn pg_prune_cycle_fails_closed_when_no_connection_can_be_acquired() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_prune_loop_runs_a_cycle_immediately_on_start() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 4, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,

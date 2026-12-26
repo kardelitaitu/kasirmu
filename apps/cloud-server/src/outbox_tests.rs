@@ -818,10 +818,12 @@ fn backoff_deadline_saturates_for_huge_attempts() {
 /// Create a throwaway database, apply the schema, and return
 /// `(pool, db_name, admin_pool)`; the admin pool stays on the base DB
 /// so the caller can drop the throwaway. `None` = skip.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 async fn pg_throwaway_pool(
     prefix: &str,
 ) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection is raw (apply_schema = false): it only sweeps
     // stale throwaways and creates this one, so it must not re-apply
@@ -881,7 +883,7 @@ async fn pg_throwaway_pool(
         #[cfg(not(feature = "pg-tests"))]
         return None;
     }
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let (base, query) = match url.split_once('?') {
         Some((b, q)) => (b, Some(q)),
         None => (url.as_str(), None),
@@ -912,7 +914,7 @@ async fn pg_drop_throwaway(
     db_name: &str,
     admin_pool: deadpool_postgres::Pool,
 ) {
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.expect("admin client");
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))

@@ -1650,7 +1650,7 @@ async fn serve_refuses_a_port_that_is_already_bound() {
     // Hold the wildcard address serve() binds: holding only 127.0.0.1
     // would let the 0.0.0.0 bind succeed under SO_REUSEADDR and the
     // server would simply run.
-    let held = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap();
     let port = held.local_addr().unwrap().port();
     let mut config = test_config();
     config.port = port;
@@ -1888,7 +1888,8 @@ fn unreachable_pg_pool() -> deadpool_postgres::Pool {
 /// crate's pg-tests convention: unreachable is a skip locally and a
 /// loud failure when the feature says a server was promised.
 async fn live_pg_pool() -> Option<deadpool_postgres::Pool> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     match crate::db::DbPool::connect_postgres(&url, false, 4, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => Some(pool),
@@ -1925,7 +1926,8 @@ async fn connect_redis_falls_back_without_a_reachable_server() {
 /// shared rate limiter the operator configured.
 #[tokio::test]
 async fn connect_redis_returns_a_live_backend_when_reachable() {
-    let Ok(url) = std::env::var("OZ_TEST_REDIS_URL") else {
+    const OZ_TEST_REDIS_URL_ENV: &str = "OZ_TEST_REDIS_URL";
+    let Ok(url) = std::env::var(OZ_TEST_REDIS_URL_ENV) else {
         return;
     };
     let backend = connect_redis(Some(&url))
@@ -2030,7 +2032,7 @@ async fn pg_integration_health_reports_the_measured_rls_posture() {
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["db"], "postgres");
-    assert_eq!(json["db_connected"], true);
+    assert_eq!(json["db_connected"], serde_json::json!(true));
     assert_eq!(json["status"], "ok");
     let posture = json["rls_posture"].as_str().expect("posture is a string");
     assert_ne!(
@@ -2086,7 +2088,7 @@ async fn health_with_unreachable_postgres_reports_unknown_not_idle() {
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["db"], "postgres");
-    assert_eq!(json["db_connected"], false);
+    assert_eq!(json["db_connected"], serde_json::json!(false));
     assert_eq!(json["status"], "degraded");
     assert_eq!(json["rls_posture"], "unknown");
     assert!(json["rls_protected_tables"].is_null());
