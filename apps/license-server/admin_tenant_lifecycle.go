@@ -160,8 +160,6 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 		}
 		var req tenantUpdateRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		// Cap admin JSON at 64 KiB, matching the public handlers.
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
@@ -304,8 +302,6 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 		}
 		var req regionUpdateRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		// Cap admin JSON at 64 KiB, matching the public handlers.
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
@@ -493,8 +489,6 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 		}
 		var req grantSubscriptionRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		// Cap admin JSON at 64 KiB, matching the public handlers.
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
@@ -796,8 +790,6 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 		var req deleteTenantRequest
 		if e.Request.Body != nil {
 			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-			// Cap admin JSON at 64 KiB, matching the public handlers.
-			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
 			_ = json.NewDecoder(e.Request.Body).Decode(&req) // malformed/empty → confirm mismatch below
 		}
 		if normalizeEmail(req.ConfirmEmail) != tenant.GetString("email") {
