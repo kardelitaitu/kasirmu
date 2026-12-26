@@ -3290,3 +3290,87 @@ disappears between the render and the click. Recorded, not faked.
 
 13/13 in the new file; 53/53 across both suites; UI typecheck at the standing 26 production
 errors with none from the new file; eslint exit 0 on it.
+
+## Round 55 — FastPINOverlay: the lockout that could never sync, and the guards after a refusal
+
+Date: 2026-12-27 (Asia/Jakarta). Target: ui/src/components/FastPINOverlay.tsx (196 statements
+before the fix, 197 after), the operator quick-switch pad every shared terminal uses
+(ADR #6). Ranked 28 uncovered at 85.7% on the round-47 board.
+
+### Measurement
+
+| basis | statements | functions | branches |
+| --- | --- | --- | --- |
+| before (two sibling suites, report /tmp/pin1) | 168/196 = 85.71% | 40/45 = 88.89% | 91/114 = 79.82% |
+| after (union of three suites, report /tmp/pin4) | 194/197 = 98.48% | 45/45 = 100% | 109/116 = 93.97% |
+
+Run: npx vitest run src/__tests__/FastPINOverlay.test.tsx
+src/__tests__/FastPINOverlayKeyboard.test.tsx src/__tests__/fastPinOverlayLockout.test.tsx
+--coverage --coverage.include=src/components/FastPINOverlay.tsx (thresholds raised to 0).
+51 tests green.
+
+### Production defect found and fixed (commit d6d17dfd2)
+
+The catch tail parsed the server's retry window out of the DISPLAY string:
+
+    const message = plainErrorMessage(err, "PIN verification failed");
+    const lockoutMatch = message.match(/Try again in (\\d+)s/);
+
+plainErrorMessage does not pass an error's text through: it maps a typed AppError
+onto the static USER_ERROR_FALLBACKS table and otherwise returns the caller's
+fallback. No entry in that table contains 'Try again in Ns' (checked), so the
+regex could never match and setLockedUntil never ran. The consequence is
+operational: the bridge throttles a username and the pad kept inviting attempts
+instead of showing the cooldown the server had just imposed.
+
+Fix: read the hint from the RAW error while still displaying the sanitized text.
+
+    const rawMessage = err instanceof Error ? err.message : "";
+    const lockoutMatch = rawMessage.match(/Try again in (\\d+)s/);
+
+Detector proven: with the old line restored, exactly the two lockout cases fail
+('follows the server's retry window and freezes the pad while it runs', 'releases
+the lockout when its window elapses') and the other eight still pass.
+
+### New file (commit a387019da)
+
+ui/src/__tests__/fastPinOverlayLockout.test.tsx — 10 cases, 314 lines. The sibling
+suites own the happy path (username step, dots, backspace, clear, keyboard digits);
+this one drives everything that happens AFTER a refusal.
+
+  * the Confirm button sends the typed PIN and the success path swaps both the auth
+    session and the workspace token before closing;
+  * Enter submits only at four digits (two digits is silent);
+  * the zero key types a zero (the pad's ninth key is written separately from the
+    digit grid, so it had never been clicked);
+  * the pad follows the server's 30s window, shows the sanitized sentence rather
+    than the backend text, DISABLES the keys, and ignores digits and Backspace
+    typed on the hardware keyboard while the window runs (the keydown handler is
+    not gated on the lock; the digit handlers are);
+  * a fake-timer run releases the lockout when the window elapses;
+  * a 0s window clears on the next render instead of parking the pad on a timer
+    that can never fire;
+  * the backdrop cannot dismiss the overlay while a verification is in flight;
+  * a second attempt typed inside 500ms waits out MIN_ATTEMPT_INTERVAL_MS instead
+    of opening a second round trip;
+  * the pad caps at PIN_MAX_LENGTH (eight) — a ninth digit is refused;
+  * the page-session limiter refuses the sixteenth attempt of its five-minute
+    window without touching the bridge, and FORGETS the burst once the window has
+    moved on (a limiter that never expires would strand the terminal). That case
+    runs last and first jumps past the window, because the ledger is module state.
+
+### Ceilings (3 statements)
+
+  * :233 handleClose's 'if (loading) return': both callers already guard — the
+    backdrop checks !loading before calling and the close button is disabled while
+    loading — so the arm is defensive only.
+  * :283 attemptVerify's 'if (pin.length < PIN_MIN_LENGTH || isLocked) return': the
+    auto-submit effect requires a remembered length, Enter requires four digits and
+    the Confirm button is disabled below four; the locked half needs a lock with
+    four digits still on the pad, which a failed attempt cannot leave behind.
+  * :393 handlePinClear's 'if (isLocked) return': Clear is disabled while locked.
+
+### Verification
+
+51/51 across the three suites; UI typecheck at the standing 26 production errors;
+eslint clean on both changed files.

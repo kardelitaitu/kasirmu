@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 3293,
+   "lines": 3377,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16497,9 +16497,10 @@
     "Round 51 — CustomerManagementScreen: 87.50% → 97.35% statements",
     "Round 52 — TabletAppShell: the layout wrapper, the hash fallbacks and the boot gates (2026-12-27)",
     "Round 53 — TopologyInspectorDrawer: the inspector's field handlers (2026-12-27)",
-    "Round 54 — MenuEngineeringScreen: the chart props it hands out, and the two races"
+    "Round 54 — MenuEngineeringScreen: the chart props it hands out, and the two races",
+    "Round 55 — FastPINOverlay: the lockout that could never sync, and the guards after a refusal"
    ],
-   "keywords": "bindings both cabang case functions harga lanjutkan lines lokasi open outlet pelanggan pembayaran refund resume retur row specta src struk suite v8"
+   "keywords": "bindings both cabang case functions harga lanjutkan lines lokasi outlet pelanggan pembayaran refund resume retur row run sinkronisasi specta src struk suite v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
