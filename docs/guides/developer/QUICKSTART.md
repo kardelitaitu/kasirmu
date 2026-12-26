@@ -171,7 +171,7 @@ prints `1` for each.
 **Pre-push is the one place it does not block you**, and the distinction is worth knowing
 before you read a red push as a red build. `scripts/run-pre-push.py` runs the workspace-wide
 `cargo fmt --all -- --check` as an **advisory** task — its label is literally
-`cargo fmt --all --check (workspace, advisory)` (`scripts/run-pre-push.py:245`), and an
+`cargo fmt --all --check (workspace, advisory)` (`scripts/run-pre-push.py:255`), and an
 advisory failure is reported and never counted (`:186`). What the hook *enforces* is the
 diff-scoped copy: `rustfmt --check --edition 2024` over the batches of files the push
 touches (`scripts/run-pre-push.py:117`). That split exists for the same reason the
