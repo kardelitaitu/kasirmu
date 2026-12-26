@@ -49,6 +49,9 @@ next: none | perf: N/A
 /// JWT auth middleware and token generation.
 pub mod api_audit;
 pub mod auth;
+/// Network-door limits (body/timeout/concurrency/header/connection
+/// ceilings, admin-before-body gate) shared by every mount.
+pub mod door;
 /// Postgres data layer for the REST handlers (Phase 1.2).
 pub mod pg;
 /// Read-tier presets, READ_KEY_MAP, and read-gate middleware (0047 F2–F3).
@@ -349,9 +352,18 @@ pub fn router_with_openapi(
     // request in this process already sees it (no snapshot TTL wait).
     revocation::install_backend(&state.api_secret, revocation::state_backend(&state));
 
+    // Truly public: health, and the mint (which authenticates from its
+    // body — admin key OR terminal client-credentials — so it cannot be
+    // gated before extraction; the cloud mount rate-limits it per IP).
     let public = Router::new()
         .route("/api/v1/health", get(routes::health::health))
-        .route("/api/v1/tokens", post(routes::tokens::create_token_handler))
+        .route("/api/v1/tokens", post(routes::tokens::create_token_handler));
+    // Admin-only routes sit behind the admin middleware so the credential
+    // is checked BEFORE any body extractor runs. The handlers keep their
+    // own check as defence in depth; before this split that in-handler
+    // check was the only one, and axum extracted (buffered + parsed) the
+    // JSON body of an unauthenticated request first.
+    let admin = Router::new()
         .route(
             "/api/v1/terminals",
             post(routes::terminals::register_terminal_handler),
@@ -375,7 +387,11 @@ pub fn router_with_openapi(
         .route(
             "/api/v1/settings",
             get(routes::settings::get_settings_handler).put(routes::settings::put_settings_handler),
-        );
+        )
+        .layer(middleware::from_fn_with_state(
+            state.admin_key.clone(),
+            door::require_admin_middleware,
+        ));
     let public = match openapi_json {
         Some(spec) => public.route(
             "/api/openapi.json",
@@ -495,8 +511,24 @@ pub fn router_with_openapi(
 
     Router::new()
         .merge(public)
+        .merge(admin)
         .merge(protected)
         .with_state(state)
+        // Door limits (see `door`): shed past the in-flight ceiling,
+        // cut requests past the deadline, pin the body cap explicitly.
+        // Inside CORS/security-headers/trace so a 408/503/413 still
+        // carries the same headers as every other response.
+        .layer(middleware::from_fn_with_state(
+            door::concurrency_semaphore(door::MAX_CONCURRENT_REQUESTS),
+            door::concurrency_shed_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            door::REQUEST_TIMEOUT,
+            door::request_timeout_middleware,
+        ))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            door::MAX_REQUEST_BODY_BYTES,
+        ))
         .layer(cors)
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
@@ -528,7 +560,57 @@ fn validate_production_secrets(
     Ok(())
 }
 
-/// Start the server, binding to the port from `OZ_API_PORT` (default 3099).
+/// Resolve the standalone door's bind address from an `OZ_API_BIND`
+/// value. Unset/blank binds loopback only; an explicit IP is honoured
+/// verbatim. Pure so the resolution is testable without env mutation.
+pub fn resolve_bind_addr(env: Option<String>, port: u16) -> Result<std::net::SocketAddr, String> {
+    match env.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(std::net::SocketAddr::from(([127, 0, 0, 1], port))),
+        Some(raw) => raw
+            .parse::<std::net::IpAddr>()
+            .map(|ip| std::net::SocketAddr::new(ip, port))
+            .map_err(|_| {
+                format!(
+                    "OZ_API_BIND={raw:?} is not an IP address (expected e.g. 127.0.0.1 or 0.0.0.0)"
+                )
+            }),
+    }
+}
+
+/// Refuse a non-loopback standalone bind without real secrets.
+///
+/// `serve()` used to bind `0.0.0.0` unconditionally, and the secret gate
+/// only fired under `OZ_PRODUCTION=1` — so the zero-config door was a
+/// LAN-reachable plain-HTTP API with an open token mint and a publicly
+/// known JWT signing secret, one forgotten env var away. Loopback keeps
+/// the zero-config dev shape; reaching past it is an explicit
+/// `OZ_API_BIND` choice that must carry both secrets, production flag
+/// or not. (Plain HTTP past loopback still needs a TLS-terminating
+/// proxy in front — see the cloud mount's Caddy shape.)
+fn validate_bind_secrets(
+    addr: std::net::SocketAddr,
+    api_secret: Option<&str>,
+    admin_key: Option<&str>,
+) -> Result<(), String> {
+    if addr.ip().is_loopback() {
+        return Ok(());
+    }
+    if api_secret.is_none_or(|s| s.trim().is_empty()) {
+        return Err(format!(
+            "refusing non-loopback bind {addr} without OZ_API_SECRET (no dev-secret fallback past loopback)"
+        ));
+    }
+    if admin_key.is_none_or(|k| k.trim().is_empty()) {
+        return Err(format!(
+            "refusing non-loopback bind {addr} without OZ_ADMIN_KEY (no open token mint past loopback)"
+        ));
+    }
+    Ok(())
+}
+
+/// Start the server, binding to the port from `OZ_API_PORT` (default 3099)
+/// on loopback unless `OZ_API_BIND` names another address (which then
+/// requires `OZ_API_SECRET` + `OZ_ADMIN_KEY`; see `validate_bind_secrets`).
 ///
 /// Opens the SQLite database at `OZ_DB_PATH` (default `kasir.db`), runs
 /// migrations, and blocks on the server loop. Spawn in a background
@@ -550,8 +632,15 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             .unwrap_or(3099),
         cors_origins_from_env(),
     )?;
-    let port = state.port;
-    bind_and_serve(port, state).await
+    let addr = resolve_bind_addr(std::env::var("OZ_API_BIND").ok(), state.port)
+        .map_err(|e| format!("startup rejected: {e}"))?;
+    validate_bind_secrets(
+        addr,
+        Some(state.api_secret.as_str()).filter(|s| !s.trim().is_empty()),
+        state.admin_key.as_deref(),
+    )
+    .map_err(|e| format!("startup rejected: {e}"))?;
+    bind_and_serve(addr, state).await
 }
 
 /// Build the [`AppState`] `serve` runs with, from already-read env
@@ -592,8 +681,9 @@ fn build_serve_state(
         admin_key,
         api_secret: api_secret_env.unwrap_or_default(),
         allow_terminal_credentials: true,
-        // serve() binds 0.0.0.0, so the loopback premise does not hold:
-        // legacy tokens are read-only here (ADR-75).
+        // The standalone door may bind past loopback (OZ_API_BIND), so
+        // the loopback premise does not hold: legacy tokens are
+        // read-only here (ADR-75), even on the loopback default.
         multi_tenant: true,
         db_path,
         port,
@@ -602,22 +692,25 @@ fn build_serve_state(
     })
 }
 
-/// Bind `0.0.0.0:{port}` and serve the API router until the server
-/// exits. Split from `serve` so the bind refusal and a real socket
-/// round-trip are testable on an ephemeral port.
+/// Bind `addr` and serve the API router until the server exits, under
+/// the door limits (connection ceiling, header-read timeout — see
+/// [`door::serve_with_limits`], which also installs the peer address
+/// the mint rate limiter keys on). Split from `serve` so the bind
+/// refusal and a real socket round-trip are testable on an ephemeral
+/// port.
 async fn bind_and_serve(
-    port: u16,
+    addr: std::net::SocketAddr,
     state: AppState,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+    let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .map_err(|e| format!("failed to bind API port {port}: {e}"))?;
-    info!(port, "kasir.mu API server listening");
-    // Peer address available to middleware that keys on the client
-    // (the mint rate limiter; see CLOUD-RATELIMIT-XFF-KEYED-01).
-    axum::serve(
+        .map_err(|e| format!("failed to bind API address {addr}: {e}"))?;
+    info!(%addr, "kasir.mu API server listening");
+    door::serve_with_limits(
         listener,
-        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        router(state),
+        door::DoorLimits::new(256),
+        std::future::pending(),
     )
     .await
     .map_err(|e| format!("API server exited with error: {e}"))?;

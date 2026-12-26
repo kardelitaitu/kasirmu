@@ -20,6 +20,12 @@ rusqlite = { workspace = true }
 axum = { workspace = true }
 jsonwebtoken = { workspace = true }
 tower-http = { workspace = true }
+tower = { workspace = true }
+# Door accept loop (src/door.rs): hyper server builder with header-read
+# timeout / header caps that axum::serve does not expose. Versions match
+# the axum 0.8 stack already in Cargo.lock.
+hyper = { version = "1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["server-auto", "http1", "http2", "tokio", "service"] }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -45,6 +51,5 @@ pg-tests = []
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-tower = { workspace = true }
 http-body-util = { workspace = true }
 serde_json = { workspace = true }

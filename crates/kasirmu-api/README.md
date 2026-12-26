@@ -10,7 +10,9 @@ REST API server for kasir.mu. An axum HTTP API for third-party scripts, kitchen 
 ## Quick start
 
 ```rust
-// Standalone (binds 0.0.0.0, env-configured):
+// Standalone (loopback by default; OZ_API_BIND past loopback requires
+// OZ_API_SECRET + OZ_ADMIN_KEY, and plain HTTP there needs a
+// TLS-terminating proxy in front):
 kasirmu_api::serve().await?;
 
 // Embedded on loopback (what the desktop app does — never serve()):
@@ -19,7 +21,7 @@ let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
 axum::serve(listener, app).await?;
 ```
 
-Listens on `OZ_API_PORT` (default `3099`). DB path from `OZ_DB_PATH` (default `kasir.db`).
+Listens on `OZ_API_PORT` (default `3099`), bound to `127.0.0.1` unless `OZ_API_BIND` names another IP. DB path from `OZ_DB_PATH` (default `kasir.db`). Every mount serves under the door limits in `src/door.rs`: 2 MiB body cap, 30 s request deadline, in-flight shedding, header-read timeout and a connection ceiling.
 
 ## API routes
 
