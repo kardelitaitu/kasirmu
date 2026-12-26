@@ -71,6 +71,7 @@ from __future__ import annotations
 import argparse
 import io
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -104,6 +105,18 @@ class GitUnreadable(Exception):
     """
 
 
+def _git_exe() -> str:
+    """The absolute path of the git executable, or a refusal.
+
+    subprocess is never handed the bare name "git": a partial executable
+    path resolves through whatever PATH the caller inherited, which is
+    exactly the substitution a subject gate must not be open to.
+    """
+    exe = shutil.which("git")
+    if exe is None:
+        raise GitUnreadable("the git executable on PATH")
+    return exe
+
 def git(*args: str, root=None) -> str | None:
     """The stdout of a git command run in ROOT (or `root`, the r173 parameter
     that redirects every read at a fixture), or None when git could not produce it.
@@ -120,7 +133,11 @@ def git(*args: str, root=None) -> str | None:
     scripts/verify/verify-ftl-orphans.py.
     """
     root_path = ROOT if root is None else Path(root).resolve()
-    cmd = ["git", *args]
+    try:
+        cmd = [_git_exe(), *args]
+    except GitUnreadable as exc:
+        print(f"error: cannot read the commit corpus: {exc}", file=sys.stderr)
+        return None
     try:
         proc = subprocess.run(cmd, cwd=str(root_path), capture_output=True,
                               text=True, encoding="utf-8", errors="replace",
@@ -441,13 +458,12 @@ def self_test() -> int:
     # None (refusal) must stay distinct from '' (empty). Graded against a throwaway
     # repo; ROOT is rebound through globals() for the duration (self_test reads ROOT
     # earlier, so a global statement here would not compile) and restored in finally.
-    import shutil as _shutil
     import tempfile
     extra = 0
-    if _shutil.which("git"):
+    if shutil.which("git"):
         with tempfile.TemporaryDirectory() as td:
             g = Path(td)
-            subprocess.run(["git", "init", "-q"], cwd=g, capture_output=True, check=True)
+            subprocess.run([_git_exe(), "init", "-q"], cwd=g, capture_output=True, check=True)
             _saved_root = globals()["ROOT"]
             try:
                 globals()["ROOT"] = g
@@ -471,27 +487,27 @@ def self_test() -> int:
     # whose later commits are the corpus. The rule itself is the REAL hook,
     # copied in, so the extracted pattern is the one CI enforces.
     import contextlib as _ctxlib
-    if _shutil.which("git"):
+    if shutil.which("git"):
         def _mkrepo(subjects):
             g = Path(tempfile.mkdtemp())
-            subprocess.run(["git", "init", "-q"], cwd=g, capture_output=True, check=True)
-            subprocess.run(["git", "config", "user.email", "t@example.test"],
+            subprocess.run([_git_exe(), "init", "-q"], cwd=g, capture_output=True, check=True)
+            subprocess.run([_git_exe(), "config", "user.email", "t@example.test"],
                            cwd=g, capture_output=True, check=True)
-            subprocess.run(["git", "config", "user.name", "T"],
+            subprocess.run([_git_exe(), "config", "user.name", "T"],
                            cwd=g, capture_output=True, check=True)
             (g / ".githooks").mkdir()
             (g / ".githooks" / "commit-msg").write_text(
                 io.open(ROOT / HOOK, encoding="utf-8").read(), encoding="utf-8")
             def _c(msg):
-                subprocess.run(["git", "add", "-A"], cwd=g, capture_output=True, check=True)
-                subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", msg],
+                subprocess.run([_git_exe(), "add", "-A"], cwd=g, capture_output=True, check=True)
+                subprocess.run([_git_exe(), "commit", "-q", "--allow-empty", "-m", msg],
                                cwd=g, capture_output=True, check=True)
             _c("chore(hooks): add the commit-msg gate")
-            floor = subprocess.run(["git", "rev-parse", "HEAD"], cwd=g,
+            floor = subprocess.run([_git_exe(), "rev-parse", "HEAD"], cwd=g,
                                    capture_output=True, text=True, check=True).stdout.strip()
             for msg in subjects:
                 _c(msg)
-            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=g,
+            head = subprocess.run([_git_exe(), "rev-parse", "HEAD"], cwd=g,
                                   capture_output=True, text=True, check=True).stdout.strip()
             return g, floor, head
         def _shell(subjects, extra_argv=None, empty_range=False):
@@ -575,7 +591,6 @@ def shell_ladder() -> int:
 
 def _ladder_body() -> int:
     import contextlib
-    import shutil
     import tempfile
 
     cases = 0
@@ -657,15 +672,15 @@ def _ladder_body() -> int:
         # or None per commit, for the bot-pin rungs; default is the fixture
         # human T <t@example.test> as both author and committer.
         g = Path(tempfile.mkdtemp())
-        subprocess.run(["git", "init", "-q"], cwd=g, capture_output=True, check=True)
-        subprocess.run(["git", "config", "user.email", "t@example.test"],
+        subprocess.run([_git_exe(), "init", "-q"], cwd=g, capture_output=True, check=True)
+        subprocess.run([_git_exe(), "config", "user.email", "t@example.test"],
                        cwd=g, capture_output=True, check=True)
-        subprocess.run(["git", "config", "user.name", "T"], cwd=g, capture_output=True, check=True)
+        subprocess.run([_git_exe(), "config", "user.name", "T"], cwd=g, capture_output=True, check=True)
         (g / ".githooks").mkdir()
         (g / ".githooks" / "commit-msg").write_text(hook_text, encoding="utf-8")
         for i, msg in enumerate(subjects):
-            subprocess.run(["git", "add", "-A"], cwd=g, capture_output=True, check=True)
-            cmd = ["git", "commit", "-q", "--allow-empty", "-m", msg]
+            subprocess.run([_git_exe(), "add", "-A"], cwd=g, capture_output=True, check=True)
+            cmd = [_git_exe(), "commit", "-q", "--allow-empty", "-m", msg]
             env = None
             ident = identities[i] if identities else None
             if ident:
@@ -675,9 +690,9 @@ def _ladder_body() -> int:
                        "GIT_COMMITTER_NAME": "Fixture",
                        "GIT_COMMITTER_EMAIL": committer_email}
             subprocess.run(cmd, cwd=g, capture_output=True, env=env, check=True)
-        floor = subprocess.run(["git", "rev-parse", f"HEAD~{len(subjects) - 1}"],
+        floor = subprocess.run([_git_exe(), "rev-parse", f"HEAD~{len(subjects) - 1}"],
                                cwd=g, capture_output=True, text=True, check=True).stdout.strip()
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=g,
+        head = subprocess.run([_git_exe(), "rev-parse", "HEAD"], cwd=g,
                               capture_output=True, text=True, check=True).stdout.strip()
         return g, floor, head
 
