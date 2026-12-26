@@ -42,23 +42,35 @@ pub(super) fn remote_sync_admits(key: &str) -> bool {
 
 /// Payload for the `finalize_sale` sync action — the cloud webhook path
 /// enqueues `{"sale_id": …}` after payment capture so the pending sale
-/// An empty/whitespace sale_id names no sale: both sale arms would match
-/// zero rows and read that as "already satisfied", receipting a malformed
+/// An empty/whitespace or whitespace-padded sale_id names no sale:
+/// both sale arms would match zero rows and read that as "already satisfied", receipting a malformed
 /// payload as applied. Refuse permanently instead (same class as the
 /// empty-SKU product.deleted fix).
 pub(super) fn refuse_empty_sale_id(sale_id: &str) -> Result<(), CoreError> {
     refuse_empty_identity("sale_id", sale_id)
 }
 
-/// An empty/whitespace identity field names nothing: refund/payment arms
-/// read the resulting zero-row probe as "absent sale / already applied"
-/// and receipt a malformed payload as applied (the refund arm even
-/// credits stock). Refuse permanently, naming the field.
+/// An empty/whitespace identity field names nothing, and a
+/// whitespace-PADDED one names a row that does not exist: refund/payment
+/// arms read the resulting zero-row probe as "absent sale / already
+/// applied" and receipt a malformed payload as applied (the refund arm
+/// even credits stock), a padded settings key writes a row no reader
+/// exact-matches, and a padded sku deducts/adjusts nothing. No producer
+/// pads an identity it minted, so padding is payload drift, exactly like
+/// the padded tombstone identities `product_delete_sku` and
+/// `customer_erasure_identity` already refuse. Refuse permanently,
+/// naming the field.
 pub(super) fn refuse_empty_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
     if value.trim().is_empty() {
         return Err(CoreError::Validation {
             field,
             message: format!("{field} must not be empty"),
+        });
+    }
+    if value.trim() != value {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("{field} must not be whitespace-padded"),
         });
     }
     Ok(())

@@ -174,11 +174,16 @@ pub(super) fn refuse_empty_stock_movement_identity(
         ("item_id", payload.item_id.as_str()),
         ("store_id", payload.store_id.as_str()),
     ] {
-        if value.trim().is_empty() {
+        // Padded is the same drift as empty: ` mov-1 ` probes as a
+        // movement this terminal never applied, so the delta lands
+        // under an identity no redelivery of the real movement will
+        // ever match -- applied twice, receipted both times.
+        if value.trim().is_empty() || value.trim() != value {
             return Err(CoreError::Validation {
                 field: "payload",
                 message: format!(
-                    "invalid pull payload: stock.movement requires a non-empty {field}"
+                    "invalid pull payload: stock.movement requires a non-empty, \
+                     unpadded {field}"
                 ),
             });
         }

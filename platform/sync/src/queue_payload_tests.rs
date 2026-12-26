@@ -470,6 +470,145 @@ fn empty_identity_sweep_refuses_instead_of_silent_success() {
     }
 }
 
+#[test]
+fn padded_identity_sweep_refuses_instead_of_silent_success() {
+    // Padded-identity follow-up to the empty-identity sweep and the
+    // padded-tombstone fix: a whitespace-padded identity is not empty,
+    // so it passed the shared gate, matched no stored row, and the
+    // absent-tolerant arms receipted it as applied -- a padded refund
+    // sale_id credits stock against no sale, a padded payment inserts
+    // a tender no sale owns, a padded settings key writes a row no
+    // reader exact-matches, a padded sku deducts/adjusts nothing.
+    // Payload drift, not satisfaction: permanent Validation naming
+    // the field, no receipt, on BOTH dispatchers.
+    let refund = |id: &str, sale_id: &str| {
+        format!(
+            r#"{{"id":"{id}","sale_id":"{sale_id}","total_minor":350,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00Z","lines":[]}}"#
+        )
+    };
+    let payment = |id: &str, sale_id: &str, key: &str| {
+        format!(
+            r#"{{"id":"{id}","sale_id":"{sale_id}","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z","idempotency_key":{key}}}"#
+        )
+    };
+    let movement = |id: &str, item_id: &str, store_id: &str| {
+        format!(
+            r#"{{"id":"{id}","item_id":"{item_id}","delta":5,"store_id":"{store_id}","created_at":"2026-01-01T00:00:00Z"}}"#
+        )
+    };
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "finalize_sale",
+            r#"{"sale_id":" sale-1 "}"#.to_string(),
+            "sale_id",
+        ),
+        (
+            "void_sale",
+            r#"{"sale_id":"sale-1 "}"#.to_string(),
+            "sale_id",
+        ),
+        ("refund_sale", refund(" refund-1", "sale-absent"), "id"),
+        (
+            "refund_sale",
+            refund("refund-1", " sale-absent "),
+            "sale_id",
+        ),
+        (
+            "payment.recorded",
+            payment(" pay-1", "sale-absent", "null"),
+            "id",
+        ),
+        (
+            "payment.recorded",
+            payment("pay-1", " sale-absent", "null"),
+            "sale_id",
+        ),
+        (
+            "payment.recorded",
+            payment("pay-1", "sale-absent", r#"" key-1 ""#),
+            "idempotency_key",
+        ),
+        (
+            "settings.update",
+            r#"{"key":" store.name ","value":"x","terminal_id":"t1"}"#.to_string(),
+            "key",
+        ),
+        (
+            "settings.change",
+            r#"{"key":"store.name ","value":"x","terminal_id":"t1"}"#.to_string(),
+            "key",
+        ),
+        (
+            "complete_sale",
+            r#"{"sale_id":" sale-1","line_items":[]}"#.to_string(),
+            "sale_id",
+        ),
+        (
+            "complete_sale",
+            r#"{"sale_id":"sale-1","line_items":[{"sku":" COLA ","qty":1}]}"#.to_string(),
+            "sku",
+        ),
+        (
+            "stock.adjusted",
+            r#"{"sku":" COLA","delta":5}"#.to_string(),
+            "sku",
+        ),
+        (
+            "stock.adjusted",
+            r#"{"sku":"COLA","delta":5,"location_id":" loc-1 "}"#.to_string(),
+            "location_id",
+        ),
+        (
+            "stock.movement",
+            movement(" mov-1", "item-1", "store-1"),
+            "payload",
+        ),
+        (
+            "stock.movement",
+            movement("mov-1", " item-1 ", "store-1"),
+            "payload",
+        ),
+        (
+            "stock.movement",
+            movement("mov-1", "item-1", "store-1 "),
+            "payload",
+        ),
+    ];
+    for (i, (action, payload, want_field)) in cases.iter().enumerate() {
+        for legacy in [false, true] {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            let it = item(action, payload, &format!("p{i}-{legacy}"));
+            let result = if legacy {
+                #[allow(deprecated)]
+                queue.apply_remote(&store, &it).map(|_| ())
+            } else {
+                queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+            };
+            match result {
+                Err(CoreError::Validation { field, .. }) => assert_eq!(
+                    field, *want_field,
+                    "{action} payload {payload} (legacy={legacy})"
+                ),
+                other => panic!(
+                    "{action} padded {want_field} (legacy={legacy}): expected Validation, got {other:?}"
+                ),
+            }
+            assert_eq!(
+                count(&conn, "sync_applied_items"),
+                0,
+                "no receipt for a refusal ({action}, legacy={legacy})"
+            );
+            assert_eq!(
+                count(&conn, "payments"),
+                0,
+                "no tender from a padded identity ({action}, legacy={legacy})"
+            );
+        }
+    }
+}
+
 /// Mistyped fields must refuse, never coerce: a string/float/bool/null where
 /// the producer sends an integer or string is payload drift. Coercing it to
 /// a plausible default (0, "Unknown", "USD") creates real rows from garbage
