@@ -27,7 +27,10 @@
 //!   secrecy). Since format v2 the header block is bound in as
 //!   additional authenticated data, so its fields cannot be rewritten
 //!   undetected (B47). v1 archives predate that and remain readable,
-//!   but their header is NOT authenticated.
+//!   but their header is NOT authenticated: the parsed header therefore
+//!   carries `header_authenticated`, derived from the format version, so a
+//!   caller can label v1 metadata as unverified instead of presenting it as
+//!   fact (M10b).
 //! - zstd compression runs before encryption (optimal compression ratio).
 //! - Each export uses a fresh random salt and random nonce.
 //! - Import is BOUNDED (H4): the file size is capped before it is read,
@@ -127,6 +130,28 @@ pub struct KasirpkgHeader {
     pub nonce: String,
     /// Feature flags embedded as plaintext metadata.
     pub features: HashMap<String, String>,
+    /// Whether this header block is authenticated, as opposed to merely
+    /// readable.
+    ///
+    /// `true` only from format v2 on, where the padded header block is bound
+    /// into the AES-GCM tag as additional authenticated data, so any edit to
+    /// it fails decryption. `false` for a v1 archive: nothing protects
+    /// `store_name`, `app_version`, `created_at`, `data_types` or
+    /// `features`, so all of them may have been rewritten between export and
+    /// import.
+    ///
+    /// A separate field on purpose — never inferred from [`Self::version`] by
+    /// callers. The two answer different questions ("which layout?" vs "is
+    /// this metadata trustworthy?"), and a same-named `bool` cannot be
+    /// mistaken for the version number.
+    ///
+    /// DERIVED, never read from the file: exported headers omit it
+    /// (`skip_serializing`) and [`import_kasirpkg`] overwrites whatever a
+    /// hand-edited header JSON claims, so a v1 archive cannot promote itself
+    /// by carrying `"header_authenticated": true`. `default` keeps header
+    /// JSON written before this field existed deserialisable.
+    #[serde(default, skip_serializing)]
+    pub header_authenticated: bool,
 }
 
 // ── Payload types ─────────────────────────────────────────────────────
@@ -369,6 +394,11 @@ pub fn export_kasirpkg(
         salt: hex::encode(salt),
         nonce: hex::encode(nonce_bytes),
         features,
+        // This build only ever writes FORMAT_VERSION, whose step 6 below
+        // binds the header into the tag, so its own header is authenticated.
+        // The value is documentation, not file content: `skip_serializing`
+        // keeps it out of the bytes, and import re-derives it anyway.
+        header_authenticated: true,
     };
 
     let header_json = serde_json::to_vec(&header)
@@ -417,6 +447,11 @@ pub fn export_kasirpkg(
 ///
 /// Returns the header (plaintext metadata) and the decrypted payload.
 ///
+/// The returned header carries [`KasirpkgHeader::header_authenticated`]:
+/// `true` for a v2 package, whose header is bound into the tag, and `false`
+/// for a v1 one, whose metadata nothing protects (M10b). Decryption proves
+/// the payload is intact; it never proves the header is.
+///
 /// Import is bounded (H4): [`MAX_COMPRESSED_PACKAGE_BYTES`] on the file,
 /// [`MAX_DECOMPRESSED_BYTES`] on the decoded JSON, and
 /// [`MAX_ROWS_PER_COLLECTION`] on every collection.
@@ -461,7 +496,7 @@ pub(crate) fn import_kasirpkg_with_limits(
         .iter()
         .rposition(|&b| b != b' ')
         .map_or(0, |pos| pos + 1);
-    let header: KasirpkgHeader = serde_json::from_slice(&header_bytes[..trimmed_len])
+    let mut header: KasirpkgHeader = serde_json::from_slice(&header_bytes[..trimmed_len])
         .map_err(|e| CoreError::Internal(format!("invalid header: {e}")))?;
 
     // B47: v1 archives never authenticated the header block, so they are
@@ -469,15 +504,22 @@ pub(crate) fn import_kasirpkg_with_limits(
     // identically) and still open — users already hold v1 backups from
     // both the CLI and the desktop UI. v2 binds the padded header into
     // the tag. Any other version is rejected.
-    let aad: &[u8] = match header.version {
-        1 => &[],
-        FORMAT_VERSION => &data[..HEADER_LEN],
+    //
+    // M10b: the version also decides whether the header is authenticated,
+    // and that verdict is DERIVED HERE, from the version just matched —
+    // never from the header JSON. A v1 file is unauthenticated no matter
+    // what its own text claims; decryption succeeding later authenticates
+    // the PAYLOAD only, and must not be allowed to upgrade the header.
+    let (aad, header_authenticated): (&[u8], bool) = match header.version {
+        1 => (&[], false),
+        FORMAT_VERSION => (&data[..HEADER_LEN], true),
         other => {
             return Err(CoreError::Internal(format!(
                 "unsupported format version: {other} (expected {FORMAT_VERSION})"
             )));
         }
     };
+    header.header_authenticated = header_authenticated;
 
     // 2. Decode salt and nonce.
     let salt = hex::decode(&header.salt)

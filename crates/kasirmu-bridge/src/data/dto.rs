@@ -93,6 +93,20 @@ pub struct ImportPreviewResult {
     pub user_count: Option<usize>,
     /// Setting Count.
     pub setting_count: Option<usize>,
+    /// Whether the package's plaintext header is authenticated (M10b).
+    ///
+    /// `false` for a v1 `.kasirpkg`: its header — store name, app version,
+    /// creation timestamp and data types — is merely readable, and
+    /// anyone holding the file could have rewritten it before the import
+    /// opened it. The payload may still be authentic (decryption proves
+    /// that) but the header is not, and a successful decrypt must never be
+    /// read as verifying the metadata.
+    ///
+    /// Surfaced so a caller can label a v1 preview as unverified instead of
+    /// presenting those fields as facts. Additive: readers that do not know
+    /// it simply ignore the key, and `false` (unverified) is the safe reading
+    /// of any result that does not carry it.
+    pub header_authenticated: bool,
 }
 
 #[derive(Debug, Deserialize)]

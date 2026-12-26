@@ -81,6 +81,8 @@ fn archive_with_compressed(password: &str, version: u32, compressed: &[u8]) -> V
         salt: hex::encode(salt),
         nonce: hex::encode(nonce_bytes),
         features: HashMap::new(),
+        // The fixture's own verdict; import re-derives it from `version`.
+        header_authenticated: version >= 2,
     };
     let header_json = serde_json::to_vec(&header).expect("serialize fixture header");
     assert!(header_json.len() <= HEADER_LEN, "fixture header must fit");

@@ -30,7 +30,7 @@ use kasirmu_core::db::{Store, validate_candidate};
 use kasirmu_core::Settings;
 #[cfg(test)]
 use kasirmu_core::db::BACKUP_GENERATIONS;
-use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg, import_kasirpkg};
+use kasirmu_core::kasirpkg::{KasirpkgHeader, KasirpkgPayload, export_kasirpkg, import_kasirpkg};
 use kasirmu_core::permissions;
 use kasirmu_core::settings::{IngestPolicy, IngestPolicyKind};
 use kasirmu_core::subscription::{SubscriptionLifecycleState, TenantSubscription};
@@ -546,6 +546,28 @@ fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
     std::fs::read(path).map_err(|e| BridgeError::Internal(format!("reading file: {e}")))
 }
 
+/// M10b: report a package whose plaintext header is NOT authenticated.
+///
+/// A v1 `.kasirpkg` binds nothing but the payload into its AES-GCM tag, so
+/// the header — store name, app version, creation timestamp, data types — is
+/// merely readable, and anyone holding the file could have rewritten it
+/// before the import opened it. Decryption succeeding afterwards proves the
+/// PAYLOAD is intact; it proves nothing about the header, so this is never
+/// upgraded to "trusted" once the package opens. Both import doors call this
+/// helper so neither can go quiet about it.
+fn warn_if_header_unauthenticated(file_path: &str, header: &KasirpkgHeader) {
+    if header.header_authenticated {
+        return;
+    }
+    tracing::warn!(
+        file_path = %file_path,
+        format_version = header.version,
+        "importing a v1 .kasirpkg whose plaintext header is UNAUTHENTICATED: the store \
+         name, app version, creation time and data-type list may have been altered, and \
+         nothing in the file can tell"
+    );
+}
+
 /// Import preview.
 pub async fn import_preview(
     ctx: &BridgeCtx<'_>,
@@ -561,6 +583,9 @@ pub async fn import_preview(
     // refused on its metadata and never enters memory.
     let data = read_package_file(&args.file_path)?;
     let (header, payload) = import_kasirpkg(&data, &args.password)?;
+    // M10b: a v1 header is not authenticated, and the preview is the screen
+    // that shows those fields. Warn here, and carry the verdict to the caller.
+    warn_if_header_unauthenticated(&args.file_path, &header);
 
     // Same gates, same order, same messages as `import_data` — the preview's
     // whole job is to predict that call.
@@ -581,6 +606,7 @@ pub async fn import_preview(
         customer_count: payload.customers.as_ref().map(|c| c.len()),
         user_count: payload.users.as_ref().map(|u| u.len()),
         setting_count: payload.settings.as_ref().map(|s| s.len()),
+        header_authenticated: header.header_authenticated,
     })
 }
 
@@ -821,7 +847,11 @@ pub async fn import_data(
     // H4: bounded before the read, not after it — the preview door and
     // this one must refuse the same file for the same reason.
     let data = read_package_file(&args.file_path)?;
-    let (_header, payload) = import_kasirpkg(&data, &args.password)?;
+    let (header, payload) = import_kasirpkg(&data, &args.password)?;
+    // M10b: a v1 header is unauthenticated. The import still runs — the ruled
+    // scope is flag-and-warn, not a format rewrite — but the caller's log must
+    // say the metadata that just landed cannot be trusted.
+    warn_if_header_unauthenticated(&args.file_path, &header);
 
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);

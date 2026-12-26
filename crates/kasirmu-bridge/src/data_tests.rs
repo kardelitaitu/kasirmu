@@ -532,6 +532,7 @@ fn import_preview_result_debug() {
         customer_count: Some(20),
         user_count: Some(3),
         setting_count: None,
+        header_authenticated: true,
     };
     let d = format!("{result:?}");
     assert!(d.contains("My Store"));
@@ -551,10 +552,23 @@ fn import_preview_result_serialize() {
         customer_count: None,
         user_count: None,
         setting_count: None,
+        // M10b: a v1 package's header is unauthenticated.
+        header_authenticated: false,
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["store_name"], "S");
     assert!(json["sale_count"].is_null());
+
+    // M10b: the verdict reaches the caller additively, as a bool under its own
+    // key — never folded into a count or a version field where it would read as
+    // something else.
+    assert_eq!(
+        json["header_authenticated"],
+        serde_json::json!(false),
+        "a v1 preview must say its header is unauthenticated"
+    );
+    assert!(json["header_authenticated"].is_boolean());
+    assert!(json.get("headerAuthenticated").is_none());
 }
 
 // ── ImportDataArgs ──────────────────────────────────────────────────
@@ -4304,6 +4318,15 @@ async fn import_doors_refuse_before_reading_and_preview_counts_a_good_package() 
     assert_eq!(preview.customer_count, Some(1));
     assert_eq!(preview.sale_count, None);
     assert_eq!(preview.user_count, None);
+    // M10b: this fixture is written by the current exporter, so its header is
+    // bound into the tag. The flag on the DTO tracks the parsed header rather
+    // than being a constant: a v1 package reaches the same line as `false`
+    // (`kasirmu-core`'s `a_v1_archive_written_before_the_header_binding_still_imports`
+    // proves the parser's verdict; the bridge only forwards it).
+    assert!(
+        preview.header_authenticated,
+        "a v2 preview must report an authenticated header"
+    );
 }
 
 #[tokio::test]
