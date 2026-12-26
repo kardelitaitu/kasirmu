@@ -822,10 +822,15 @@ jobs:
       # exclusion is removed: excluding a floored crate would grade nothing.
       # Bridge carries no PG-gated case (0 files under crates/kasirmu-bridge
       # reference OZ_TEST_PG_URL), so including it needs no service change.
+      # The two Tauri shells were excluded here until 2026-12-26. They now
+      # carry their own floors (kasirmu-app / kasirmu-mobile -- see
+      # _ratchet_shells_2026_12_26 in scripts/coverage-floors.json) and are
+      # graded from this same report; the verifier excludes generated shell
+      # shims and *.generated.rs from the shell denominators (they are
+      # drift-graded by verify-shell-shims.py).
       - name: Coverage report
         run: |
           cargo llvm-cov nextest --workspace --all-features \
-            --exclude kasirmu-app --exclude kasirmu-mobile \
             --json --output-path coverage-probe.json
       - name: Grade against the floors
         run: python3 scripts/verify/verify-coverage-floors.py

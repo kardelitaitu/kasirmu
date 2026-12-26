@@ -167,6 +167,12 @@ CRATE_PREFIXES = {
     # Logging floor added 2026-12-26 (see _ratchet_logging_2026_12_26
     # in scripts/coverage-floors.json); previously unfloored.
     "kasirmu-logging": "crates/kasirmu-logging/",
+    # Tauri shell floors added 2026-12-26 (see _ratchet_shells_2026_12_26 in
+    # scripts/coverage-floors.json); previously excluded from the coverage
+    # run. Generated command shims and *.generated.rs are excluded from the
+    # denominator here -- they are drift-graded by verify-shell-shims.py.
+    "kasirmu-app": "apps/desktop-tauri/",
+    "kasirmu-mobile": "apps/mobile-tauri/",
 }
 
 
@@ -179,7 +185,39 @@ def load_floors(path: Path) -> dict[str, float]:
     return {k: float(v) for k, v in floors.items()}
 
 
-def crate_line_pct(report: dict, prefix: str) -> tuple[float, int, int] | None:
+def shell_shim_excludes(root: Path, prefix: str) -> tuple[str, ...]:
+    """Generated command files under a Tauri shell prefix, derived, never listed.
+
+    The two shells carry one file per manifest domain in
+    scripts/shell-shims/manifest.json, rendered verbatim by gen-shell-shims.py
+    and byte-diffed by verify-shell-shims.py. They are graded for drift, not for
+    coverage, so they stay out of the shell floor's denominator. A non-shell
+    prefix returns () without touching disk. A shell prefix whose manifest is
+    missing or unreadable raises -- the exclusion must not silently slip.
+    """
+    p = prefix.rstrip("/")
+    parts = p.split("/")
+    if len(parts) != 2 or parts[0] != "apps" or not parts[1].endswith("-tauri"):
+        return ()
+    manifest_path = root / "scripts" / "shell-shims" / "manifest.json"
+    doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    excludes = []
+    for domain in doc.get("domains", []):
+        module = domain.get("module") if isinstance(domain, dict) else None
+        if isinstance(module, str) and module:
+            excludes.append(f"{p}/src/commands/{module}.rs")
+    return tuple(excludes)
+
+
+def _is_generated_excluded(path: str, exclude: tuple[str, ...]) -> bool:
+    """True when a report file is generated shim output, not graded code."""
+    if path.endswith(".generated.rs"):
+        return True
+    return any(path == e or path.endswith("/" + e) for e in exclude)
+
+
+def crate_line_pct(report: dict, prefix: str,
+                   exclude: tuple[str, ...] = ()) -> tuple[float, int, int] | None:
     """Line coverage for one crate prefix, or None when nothing matched.
 
     Returns (percent, covered, total). None is deliberately distinct from 0.0:
@@ -190,6 +228,9 @@ def crate_line_pct(report: dict, prefix: str) -> tuple[float, int, int] | None:
     Summing covered/total across files rather than averaging per-file
     percentages is what makes a large uncovered file count proportionally. A
     mean-of-percentages would weight a 5-line file the same as a 5000-line one.
+
+    `exclude` names generated files (exact repo-relative paths); *.generated.rs
+    is always excluded. A excluded-everything match reads as None (refused).
     """
     covered = 0
     total = 0
@@ -197,6 +238,8 @@ def crate_line_pct(report: dict, prefix: str) -> tuple[float, int, int] | None:
     for f in report["data"][0].get("files", []):
         p = f["filename"].replace("\\", "/")
         if p.startswith(prefix) or f"/{prefix}" in p:
+            if _is_generated_excluded(p, exclude):
+                continue
             matched += 1
             lines = f["summary"]["lines"]
             covered += lines["covered"]
@@ -206,8 +249,10 @@ def crate_line_pct(report: dict, prefix: str) -> tuple[float, int, int] | None:
     return (100.0 * covered / total, covered, total)
 
 
-def grade(report: dict, floors: dict[str, float]) -> tuple[int, list[str]]:
+def grade(report: dict, floors: dict[str, float],
+          excludes: dict[str, tuple[str, ...]] | None = None) -> tuple[int, list[str]]:
     """Grade a report against the floors. Returns (exit_code, messages)."""
+    excludes = excludes or {}
     messages: list[str] = []
     failed = False
 
@@ -221,7 +266,7 @@ def grade(report: dict, floors: dict[str, float]) -> tuple[int, list[str]]:
             failed = True
             continue
 
-        measured = crate_line_pct(report, prefix)
+        measured = crate_line_pct(report, prefix, excludes.get(crate, ()))
         if measured is None:
             messages.append(
                 f"FAIL  {crate}: no files under {prefix!r} in the report -- "
@@ -404,6 +449,59 @@ def self_test(*, _ladder_owner=None) -> int:
             expect("a manifest declaring no floors is refused", False)
         except ValueError:
             expect("a manifest declaring no floors is refused, not read as 'nothing to gate'", True)
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # (8) generated shell shims are excluded by DERIVATION from the shim
+    #     manifest (never a hand-list), and *.generated.rs always; a shell
+    #     whose only files are generated must read as unmeasured, not 0%.
+    tmp = tempfile.mkdtemp(dir=fixture_root())
+    try:
+        base = Path(tmp)
+        (base / "scripts" / "shell-shims").mkdir(parents=True, exist_ok=True)
+        (base / "scripts" / "shell-shims" / "manifest.json").write_text(
+            json.dumps({"domains": [{"module": "alpha"}, {"module": "beta"}]}),
+            encoding="utf-8",
+        )
+        expect(
+            "shell_shim_excludes() derives both generated paths for a shell prefix",
+            shell_shim_excludes(base, "apps/desktop-tauri/") == (
+                "apps/desktop-tauri/src/commands/alpha.rs",
+                "apps/desktop-tauri/src/commands/beta.rs",
+            ),
+        )
+        expect(
+            "  ...and touches no manifest for a non-shell prefix",
+            shell_shim_excludes(base / "absent", "crates/kasirmu-core/") == (),
+        )
+        shim_report = _report(
+            {
+                "apps/desktop-tauri/src/commands/alpha.rs": (0, 100),
+                "apps/desktop-tauri/src/commands/reg.generated.rs": (0, 50),
+                "apps/desktop-tauri/src/main.rs": (90, 100),
+            }
+        )
+        measured = crate_line_pct(
+            shim_report, "apps/desktop-tauri/",
+            shell_shim_excludes(base, "apps/desktop-tauri/"),
+        )
+        expect(
+            "a generated shim and *.generated.rs cannot enter the shell denominator",
+            measured == (90.0, 90, 100),
+        )
+        expect(
+            "  ...and a shell whose only files are generated reads as unmeasured",
+            crate_line_pct(
+                shim_report, "apps/desktop-tauri/src/commands/",
+                ("apps/desktop-tauri/src/commands/alpha.rs",),
+            ) is None,
+        )
+        try:
+            shell_shim_excludes(base / "no-manifest", "apps/mobile-tauri/")
+            expect("a shell prefix with no manifest is refused", False)
+        except (OSError, ValueError):
+            expect("a shell prefix with no manifest is refused, not silently ignored", True)
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
@@ -738,9 +836,46 @@ def _shell_ladder_body() -> int:
             return 1
         shell += 1
 
+        # rung 6 -- a floored shell crate grades with its generated shims
+        # excluded through main(): a manifest-derived shim and a
+        # *.generated.rs file cannot depress the 90/100 handwritten lines.
+        six = build(base / "six", {
+            "scripts/coverage-floors.json": json.dumps({"floors": {"kasirmu-app": 80.0}}),
+            "scripts/shell-shims/manifest.json": json.dumps({"domains": [{"module": "alpha"}]}),
+            DEFAULT_REPORT: json.dumps(_report({
+                "apps/desktop-tauri/src/commands/alpha.rs": (0, 100),
+                "apps/desktop-tauri/src/commands/reg.generated.rs": (0, 50),
+                "apps/desktop-tauri/src/main.rs": (90, 100),
+            })),
+        })
+        rc, said = grade(six)
+        if rc != 0 or "ok    kasirmu-app: 90.0% >= 80.0%" not in said:
+            print("  x rung 6: a floored shell must grade over its handwritten "
+                  "lines with generated shims excluded (rc=%r said=%r)"
+                  % (rc, said[-400:]), file=sys.stderr)
+            return 1
+        shell += 1
+
+        # rung 7 -- a floored shell whose shim manifest is missing is a named
+        # refusal, never a silent pass or a crash.
+        seven = build(base / "seven", {
+            "scripts/coverage-floors.json": json.dumps({"floors": {"kasirmu-mobile": 80.0}}),
+            DEFAULT_REPORT: json.dumps(_report({
+                "apps/mobile-tauri/src/main.rs": (90, 100),
+            })),
+        })
+        rc, said = grade(seven)
+        if rc != 1 or "cannot read the shell shim manifest" not in said:
+            print("  x rung 7: a shell floor with no shim manifest must be "
+                  "refused by name (rc=%r said=%r)" % (rc, said[-400:]),
+                  file=sys.stderr)
+            return 1
+        shell += 1
+
     print("LADDER OK (%d shell rungs through main(): fixture default paths, "
           "fixture regression, relative argv, absolute argv, missing report, "
-          "nested --self-test)" % shell)
+          "generated-shim exclusion, missing shim manifest, nested --self-test)"
+          % shell)
     return 0
 
 
@@ -784,17 +919,30 @@ def main(argv=None, root=None) -> int:
         return 1
 
     try:
+        excludes = {
+            crate: shell_shim_excludes(base, prefix)
+            for crate, prefix in CRATE_PREFIXES.items()
+            if crate in floors
+        }
+    except (OSError, json.JSONDecodeError) as e:
+        print(
+            f"FAIL  cannot read the shell shim manifest for generated-file "
+            f"exclusion under {base / 'scripts' / 'shell-shims' / 'manifest.json'}: {e}",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
         report = json.loads(ns.json.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         print(
             f"FAIL  cannot read the coverage report {ns.json}: {e}\n"
             f"Generate one with:\n"
-            f"  cargo llvm-cov --workspace --all-features \\\n"
-            f"    --exclude kasirmu-app --exclude kasirmu-mobile \\\n"
+            f"  cargo llvm-cov nextest --workspace --all-features \\\n"
             f"    --json --output-path {ns.json}\n"
-            f"  Only the two Tauri shells are excluded; kasirmu-bridge is\n"
-            f"  included and floored since 2026-12-25 (see\n"
-            f"  _measured_bridge_2026_12_25 in scripts/coverage-floors.json).",
+            f"  All workspace members including the two Tauri shells are\n"
+            f"  covered; generated shell shims and *.generated.rs stay out of\n"
+            f"  the shell floor (see scripts/coverage-floors.json).",
             file=sys.stderr,
         )
         return 1
@@ -807,7 +955,7 @@ def main(argv=None, root=None) -> int:
         )
         return 1
 
-    code, messages = grade(report, floors)
+    code, messages = grade(report, floors, excludes)
     for m in messages:
         print(m)
     print()

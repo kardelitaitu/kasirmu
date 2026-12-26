@@ -612,7 +612,6 @@ if [ -n "${CHECK_FROM:-}" ] && [ "${CHECK_FROM}" -gt "$((step_counter + 1))" ]; 
         step "coverage floors self-test" "$PYTHON scripts/verify/verify-coverage-floors.py --self-test" true
     elif cargo llvm-cov nextest \
         --workspace --all-features \
-        --exclude kasirmu-app --exclude kasirmu-mobile \
         --json --output-path coverage-probe.json >/dev/null 2>&1; then
         step "coverage floors" "scripts/coverage-floors.json (ratchet)" "$PYTHON" scripts/verify/verify-coverage-floors.py
         step "coverage floors self-test" "$PYTHON scripts/verify/verify-coverage-floors.py --self-test" "$PYTHON" scripts/verify/verify-coverage-floors.py --self-test

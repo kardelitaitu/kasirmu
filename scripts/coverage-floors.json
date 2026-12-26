@@ -19,7 +19,7 @@
     "sequential_only": "Never run two llvm-cov/coverage runs concurrently in one checkout. llvm-cov-target is shared; a concurrent run (or a report regenerated against a partially cleaned target dir) can grade a different object set than the command implies, silently.",
     "clean_first": "cargo llvm-cov clean --profraw-only  (profraw only; does not touch build artifacts; do not add --workspace -- the two flags may not be combined and cargo-llvm-cov warns)",
     "per_crate_command": "cargo llvm-cov -p <crate> --all-features --json --summary-only --output-path /tmp/<crate>-coverage.json",
-    "workspace_command": "cargo llvm-cov --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --json --summary-only --output-path /tmp/workspace-coverage.json  (the canonical floor evidence; per-crate runs are diagnostics, and their denominators can differ from the workspace run under feature unification -- measure, do not assume)",
+    "workspace_command": "cargo llvm-cov nextest --workspace --all-features --json --summary-only --output-path /tmp/workspace-coverage.json  (the canonical floor evidence as CI runs it, including both Tauri shells since 2026-12-26; per-crate runs are diagnostics, and their denominators can differ from the workspace run under feature unification -- measure, do not assume)",
     "pin_dev_profile": "Default dev profile only: never --release, never a stray CARGO_PROFILE. The line denominator is spanned lines inside coverage regions -- in-function comment lines count -- and it shrinks under release inlining/strip. Measured 2026-12-25: platform-sync read 80.09% in release against 64.16% in dev with identical covered lines. A release number compared against these floors is not a pass; it is a different metric.",
     "no_report_regeneration": "Never use `cargo llvm-cov report` regeneration as evidence. It reads whatever objects/profdata happen to be in the shared target dir, which may not be the run you think you are grading.",
     "verify_repeatability": "When a number matters (setting or moving a floor, claiming a target met), run the measurement twice: denominators must match exactly. A mismatch means object-set contamination, not a coverage change -- find the contamination, do not average the two numbers.",
@@ -132,7 +132,9 @@
     "kasirmu-lan": 85.9,
     "kasirmu-hal": 88.2,
     "platform-startup": 93.9,
-    "kasirmu-cloud": 88.1
+    "kasirmu-cloud": 88.1,
+    "kasirmu-app": 13.2,
+    "kasirmu-mobile": 41.4
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -459,6 +461,19 @@
     },
     "repeatability": "Both runs in each crate identical in covered and total lines (core 33008/36538, inventory 198/214, sync 6069/6705, cloud 10314/11443). Kasirmu-core measured at HEAD 698e10375 with the cache Redis tests included (+156 covered lines). Modules-inventory and platform-sync measured twice at 16:36-16:37 WIB. Cloud: tests in 5d12a28f5 and 638d512f4 (webhook failure arms, fallback verdict arms, drainer spawn entry points) took it from 10093/11443 = 88.20% to 10314/11443 = 90.13%; measured with the dedicated database recreated per run.",
     "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators and the 2-point margin is the method-delta buffer. Kasirmu-cloud's per-crate margin above target is 0.13 points (15 lines) before the floor's 2-point buffer: a denominator change in CI is re-measured before any re-baseline, which stays a recorded act per _moving_a_floor."
+  },
+  "_ratchet_shells_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: first floors for the two Tauri shells, kasirmu-app 13.2 and kasirmu-mobile 41.4, each measured minus 2, rounded down. Both shells were excluded from the coverage run until this change (see the CRATE_PREFIXES entries added 2026-12-26); they carry no tier target, so these floors freeze the level reached and fire on regression.",
+    "method": "Per-crate protocol per _measurement_protocol: cargo llvm-cov -p <shell> --all-features --ignore-run-fail --json --summary-only, dev profile, sequential, isolated CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-shells-20261226, 'cargo llvm-cov clean --profraw-only' before each of two runs at 17:49-18:03 WIB, HEAD 69f9c41b4 -> f57517562 with no shell commits in the window. Mobile's dirty commands/hardware.rs and commands/sync.rs (mtime 04:47, another lane) were the tree state in both runs. Scope: every hand-written file under apps/<shell>-tauri/src/**, with the 15 manifest-generated command shims and *.generated.rs excluded in verify-coverage-floors.py (derived from scripts/shell-shims/manifest.json; they are drift-graded by verify-shell-shims.py). The grader's shell denominator is therefore 66 files / 7293 counted lines for desktop and 59 files / 8205 for mobile.",
+    "measured": {
+      "kasirmu-app": { "lines": "1110/7293", "line_pct": 15.22, "regions": "1436/8271 = 17.36", "functions": "114/1346 = 8.47", "floor": "none -> 13.2 (new floor; no tier target)" },
+      "kasirmu-mobile": { "lines": "3563/8205", "line_pct": 43.42, "regions": "4823/11178 = 43.15", "functions": "421/1341 = 31.39", "floor": "none -> 41.4 (new floor; no tier target)" }
+    },
+    "repeatability": "Twice identical in each shell: desktop 1110/7293 both runs; mobile 3563/8205 both runs; same file sets and covered counts. Phantom guard: zero graded file denominators exceed physical file lines; no deleted shim listed.",
+    "suite_caveat": "Suite NOT green at HEAD while measured (--ignore-run-fail): desktop 5 failing pin tests (3 registration_gate_tests: debt ceiling 93 vs 95 ungated registered commands, generated ledger missing security::get_key_rotation_info_scoped and security::rotate_encryption_key_scoped, three-way partition; 2 gate_audit command-census pins: desktop 12 of 71 and tablet 19 of 62 rows drifted) and mobile 1 failing pin test (picker_ticket session command no longer contains now_unix_secs() in commands/auth.rs). All are source-scanning pins unrelated to this change and present at HEAD; failures only depress covered lines, so the floors are conservative, but CI's coverage-floors job (cargo llvm-cov nextest --workspace --all-features, which aborts on any failing test) will stay red until the owning lanes fix them, as will the cargo-nextest shards.",
+    "scope_change": "Before this change the CI coverage command excluded both shells (--exclude kasirmu-app --exclude kasirmu-mobile in .github/workflows/dev-ci.yml, scripts/check.sh, scripts/dev/coverage.sh). Those excludes are removed, so the workspace coverage report now carries both shells and verify-coverage-floors.py grades the two new floors from the same report. Generated shims stay out of the shell floors only; the bridge code they delegate to is already floored under kasirmu-bridge.",
+    "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators. Full shell line coverage is low (desktop 15.22%, mobile 43.42%) because command bodies need a Tauri runtime; the floors are a regression ratchet, not a quality target. A floor that reds solely on method delta with covered lines unchanged is re-baselined as a recorded act per _moving_a_floor."
   },
   "_ratchet_ui_areas_2026_12_26": {
     "date": "2026-12-26",
