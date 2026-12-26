@@ -616,11 +616,21 @@ fn rls_evidence_is_fatal(evidence_available: bool, allow_rls_unenforced: bool) -
 ///
 /// Listens for SIGTERM (Docker/K8s) or Ctrl+C. On receiving the signal:
 /// 1. Stops accepting new connections
-/// 2. Drains in-flight connections with a 30-second timeout
-/// 3. Logs the shutdown and exits cleanly
+/// 2. Drains in-flight connections up to the door's drain deadline
+/// 3. Logs the shutdown and exits cleanly, without an extra fixed delay
 async fn serve(
     app: Router,
     config: config::CloudServerConfig,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_with_shutdown(app, config, shutdown::shutdown_signal()).await
+}
+
+/// [`serve`] with the shutdown future injected, so tests can drive a real
+/// bind/serve/shutdown cycle without sending the test process a signal.
+async fn serve_with_shutdown(
+    app: Router,
+    config: config::CloudServerConfig,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let port = config.port;
 
@@ -646,22 +656,16 @@ async fn serve(
         listener,
         app,
         kasirmu_api::door::DoorLimits::new(512),
-        shutdown::shutdown_signal(),
+        shutdown,
     )
     .await
     .map_err(|e| format!("server exited with error: {e}"))?;
 
-    // Drain in-flight connections with a grace period.
-    // After the shutdown signal, axum stops accepting new connections
-    // and waits for existing requests to complete. This additional
-    // sleep gives any last-second requests time to finish before the
-    // process exits and background tasks are dropped.
-    const DRAIN_TIMEOUT_SECS: u64 = 30;
-    info!(
-        drain_timeout_secs = DRAIN_TIMEOUT_SECS,
-        "server stopped accepting connections, draining in-flight requests"
-    );
-    tokio::time::sleep(std::time::Duration::from_secs(DRAIN_TIMEOUT_SECS)).await;
+    // The door has already drained in-flight connections up to its drain
+    // deadline before returning, so there is nothing left to wait for:
+    // return now instead of sleeping a fixed extra period that only
+    // delays process exit (and can outlive a supervisor's grace period,
+    // turning this clean shutdown into a SIGKILL).
     info!("graceful shutdown complete");
     Ok(())
 }

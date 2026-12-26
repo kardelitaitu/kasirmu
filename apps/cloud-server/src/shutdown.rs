@@ -10,6 +10,8 @@ next: none | perf: N/A
 //! SIGTERM (Unix) or Ctrl+C (all platforms). The returned future can be
 //! passed directly to `axum::serve(...).with_graceful_shutdown(...)`.
 
+use std::future::Future;
+
 use tracing::{info, warn};
 
 /// Wait for a shutdown signal (SIGTERM or Ctrl+C), then log and return.
@@ -32,33 +34,47 @@ pub async fn shutdown_signal() {
     // On failure we log a warning and fall back to a never-resolving future so
     // the process keeps running (and can still be terminated externally)
     // instead of panicking during startup.
-    let ctrl_c = async {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => info!("received Ctrl+C, starting graceful shutdown"),
-            Err(e) => {
-                warn!(error = %e, "failed to install Ctrl+C handler; graceful shutdown via Ctrl+C unavailable");
-                std::future::pending::<()>().await;
-            }
-        }
-    };
+    let ctrl_c = async { arm(tokio::signal::ctrl_c().await, "Ctrl+C").await };
 
     #[cfg(unix)]
     let terminate = async {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
             Ok(mut sig) => {
                 sig.recv().await;
-                info!("received SIGTERM, starting graceful shutdown");
+                arm(Ok(()), "SIGTERM").await;
             }
-            Err(e) => {
-                warn!(error = %e, "failed to install SIGTERM handler; graceful shutdown via SIGTERM unavailable");
-                std::future::pending::<()>().await;
-            }
+            Err(e) => arm(Err(e), "SIGTERM").await,
         }
     };
 
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
 
+    shutdown_when(ctrl_c, terminate).await;
+}
+
+/// One signal arm: a delivered signal resolves (the server shuts down); a
+/// handler that could not be installed never resolves, so a broken handler
+/// can neither shut the server down spuriously nor mask the other arm.
+async fn arm(result: std::io::Result<()>, label: &str) {
+    match result {
+        Ok(()) => info!(
+            signal = label,
+            "received signal, starting graceful shutdown"
+        ),
+        Err(e) => {
+            warn!(error = %e, signal = label, "failed to install signal handler; graceful shutdown via this signal unavailable");
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Resolve as soon as either signal arm resolves; stay pending while both do.
+async fn shutdown_when<C, T>(ctrl_c: C, terminate: T)
+where
+    C: Future<Output = ()>,
+    T: Future<Output = ()>,
+{
     tokio::select! {
         () = ctrl_c => {},
         () = terminate => {},

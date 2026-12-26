@@ -1665,6 +1665,63 @@ async fn serve_refuses_a_port_that_is_already_bound() {
     );
 }
 
+/// Once the shutdown signal fires and the door has drained in-flight
+/// connections, serve must return promptly. The door already waits out its
+/// drain deadline for live connections; an extra fixed sleep after it only
+/// delays process exit on every deploy -- under a supervisor grace period
+/// (30s by default in Kubernetes) that turns a clean shutdown into a
+/// SIGKILL.
+#[tokio::test]
+async fn serve_returns_promptly_once_shutdown_drains() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Reserve-then-release a free port for serve() to bind.
+    let port = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut config = test_config();
+    config.port = port;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_with_shutdown(Router::new(), config, async move {
+        let _ = shutdown_rx.await;
+    }));
+
+    // Prove the server is actually accepting before signalling shutdown.
+    let mut stream = None;
+    for _ in 0..100 {
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    }
+    let mut stream = stream.expect("server never started accepting");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    assert!(
+        response.starts_with(b"HTTP/1.1 404"),
+        "empty router must answer 404, got: {}",
+        String::from_utf8_lossy(&response)
+    );
+
+    shutdown_tx.send(()).unwrap();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("serve did not return within 5s of shutdown draining");
+    outcome
+        .unwrap()
+        .expect("serve must exit cleanly after graceful shutdown");
+}
+
 // ── RLS boot gate policy (report_rls_posture's decision, pure) ──────
 //
 // ADR-83 D2: the PostgreSQL tenant-isolation posture is mandatory in EVERY
