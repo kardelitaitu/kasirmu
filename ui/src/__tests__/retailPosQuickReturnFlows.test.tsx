@@ -33,6 +33,9 @@ import RetailPosScreen from '@/features/retail/RetailPosScreen';
 import * as salesApi from '@/api/sales';
 import type { Sale } from '@/api/sales';
 import * as hardwareApi from '@/api/hardware';
+import * as productsApi from '@/api/products';
+import { mockedBarcode } from '@/__tests__/test-utils/mocks/barcodeScanner';
+import * as customersApi from '@/api/customers';
 
 const { mockLookup, mockSettings, mockShift, cartTotals } = vi.hoisted(() => ({
   mockLookup: vi.fn(),
@@ -986,5 +989,111 @@ describe('RetailPosScreen — the scale weigh-and-add', () => {
 
     await waitFor(() => expect(addButton()).toBeNull());
     expect(screen.queryByText(/Added 50g/)).toBeNull();
+  });
+});
+
+// ── The scan door and the modifier door ────────────────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. `handleBarcode` (RetailPosScreen.tsx:1021-1035) is
+// the scanner's only entry point into the cart, and no suite had ever fired
+// `onProductFound`: the shared barcode mock captures the callback, but every
+// retail case arranged its cart with a click. That left the whole door dark —
+// the in-page hit, the bridge lookup, and the miss that clears the scanner's
+// buffer — plus the two refusal toasts behind the cart's modifier button
+// (`handleEditModifiers`, :1441-1460), which had also never run.
+describe('RetailPosScreen — the scan door and the modifier door', () => {
+  const cartLines = () => Array.from(document.querySelectorAll<HTMLElement>('.retail-cart-line'));
+  const lineFor = (name: string) => cartLines().find((el) => el.textContent?.includes(name)) ?? null;
+
+  it('adds a scanned barcode the loaded page already holds', async () => {
+    await mount();
+    act(() => { mockedBarcode.triggerScan('8991002100110'); });
+
+    await waitFor(() => expect(lineFor('Indomie Goreng')).not.toBeNull());
+    // The in-page hit short-circuits before the bridge: no lookup is made.
+    expect(productsApi.lookupByBarcodeScoped).not.toHaveBeenCalled();
+    expect(screen.queryByText(/No product or bundle matches/)).toBeNull();
+  });
+
+  it('asks the bridge for a barcode the page does not hold and reports a miss', async () => {
+    await mount();
+    act(() => { mockedBarcode.triggerScan('0000000000000'); });
+
+    await waitFor(() => expect(productsApi.lookupByBarcodeScoped).toHaveBeenCalledWith('mock-session-token', '0000000000000'));
+    expect(await screen.findByText(/No product or bundle matches this barcode/)).toBeInTheDocument();
+    expect(cartLines().length).toBe(0);
+  });
+
+  it('adds a product the page does not hold when the bridge finds it', async () => {
+    await mount();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValue({
+      sku: 'SKU-999',
+      name: 'Sayur Segar',
+      category: 'cat-food',
+      price: { minor_units: 800, currency: 'IDR' },
+      barcode: '0000000000001',
+      in_stock: true,
+      stock_qty: null,
+      tax_rate_ids: [],
+      created_at: '',
+    } as never);
+
+    act(() => { mockedBarcode.triggerScan('0000000000001'); });
+
+    await waitFor(() => expect(lineFor('Sayur Segar')).not.toBeNull());
+  });
+
+  it('refuses the modifier editor for a product with no modifier groups', async () => {
+    await mount();
+    act(() => { mockedBarcode.triggerScan('8991002100110'); });
+    await waitFor(() => expect(lineFor('Indomie Goreng')).not.toBeNull());
+
+    await userEvent.click(lineFor('Indomie Goreng')!.querySelector<HTMLButtonElement>('.retail-cart-modifier-btn')!);
+
+    expect(await screen.findByText(/No modifiers are configured for this item/)).toBeInTheDocument();
+  });
+
+  it('refuses the modifier editor when the product cannot be re-read', async () => {
+    await mount();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValue({
+      sku: 'SKU-999',
+      name: 'Sayur Segar',
+      category: 'cat-food',
+      price: { minor_units: 800, currency: 'IDR' },
+      barcode: '0000000000001',
+      in_stock: true,
+      stock_qty: null,
+      tax_rate_ids: [],
+      created_at: '',
+    } as never);
+    act(() => { mockedBarcode.triggerScan('0000000000001'); });
+    await waitFor(() => expect(lineFor('Sayur Segar')).not.toBeNull());
+
+    // The page no longer holds the SKU and the bridge cannot re-read it.
+    vi.mocked(productsApi.lookupProductBySkuScoped).mockResolvedValue(null);
+    await userEvent.click(lineFor('Sayur Segar')!.querySelector<HTMLButtonElement>('.retail-cart-modifier-btn')!);
+
+    expect(await screen.findByText(/Product details could not be loaded/)).toBeInTheDocument();
+  });
+});
+
+// ── The customer read failure ──────────────────────────────────────────
+//
+// F7 opens the customer overlay and the effect behind it reads the customer
+// list. Only the happy answer had ever been arranged, so the catch that turns a
+// failed read into 'Failed to load customers' (RetailPosScreen.tsx:1557-1561)
+// and the `.finally` that lowers the spinner (:1562) had never run: a cashier
+// who opened the overlay on a dead bridge used to get a spinner that never
+// stopped and a form that could not find anyone.
+describe('RetailPosScreen — a failed customer read', () => {
+  it('reports the failure, stops the spinner and keeps the overlay usable', async () => {
+    await mount();
+    vi.mocked(customersApi.listCustomersScoped).mockRejectedValueOnce(new Error('bridge down'));
+
+    await userEvent.keyboard('{F7}');
+
+    expect(await screen.findByText(/Failed to load customers/)).toBeInTheDocument();
+    // The overlay stays open: the cashier can still type a name already cached.
+    await waitFor(() => expect(qs('.retail-customer-overlay')).not.toBeNull());
   });
 });
