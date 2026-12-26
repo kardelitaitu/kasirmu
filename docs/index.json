@@ -3822,7 +3822,7 @@
    "path": "docs/operations/agent-gates.md",
    "class": "claims",
    "title": "Agent Ops Handbook",
-   "lines": 3583,
+   "lines": 3584,
    "headings": [
     "Agent Ops Handbook",
     "Which section to read when a gate surprises you",
@@ -4512,7 +4512,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1938,
+   "lines": 1940,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",

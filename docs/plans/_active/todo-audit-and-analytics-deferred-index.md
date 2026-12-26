@@ -1928,8 +1928,10 @@ Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).
   same way in this sweep. Pilot-plan archive-as-earned still awaits
   maintainer ratification of the expanded scope or a successor plan.
 - Coverage: §50's brief (13 floored / 21 unfloored, bridge floor 63.5) is
-  overtaken — `scripts/coverage-floors.json` now carries 36 floor entries
-  including kasirmu-bridge at 91.6 (ratcheted 2026-12-26), kasirmu-cloud
+  overtaken — `scripts/coverage-floors.json` now carries 38 floor entries
+  including kasirmu-bridge at 92.6 (ratcheted 2026-12-26, `becad4084`;
+  both Tauri shells floored the same day, kasirmu-app 13.2 /
+  kasirmu-mobile 41.4, `c3d1828b1`), kasirmu-cloud
   at 88.1 (phase-4 ratchet `59b958af1`, measured 90.13; the same commit
   raised kasirmu-core to 88.3, modules-inventory to 90.5 and
   platform-sync to 88.5) and kasirmu-security at 90.0, with

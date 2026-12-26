@@ -1240,13 +1240,13 @@ the sync daemon (`platform/sync/src/daemon.rs:464`, the `unwrap_or(false)` fallb
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :377; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:315`. Those three keys have a walkable ladder.
 `set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:702`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:818`) have **no production
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:839`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
-`crates/kasirmu-core/src/settings.rs:989` facade wrapper, tests and comments, and
+`crates/kasirmu-core/src/settings.rs:995` facade wrapper, tests and comments, and
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
-is `platform/core/src/settings/typed.rs:693` <!-- dead-ref: ok: verified 2026-12-26; :693 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
-`platform/core/src/settings/typed.rs:803`, inside setters nobody invokes, while both
+is `platform/core/src/settings/typed.rs:705` <!-- dead-ref: ok: verified 2026-12-26; :705 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
+`platform/core/src/settings/typed.rs:850`, inside setters nobody invokes, while both
 keys are refused by the generic funnel as manager-owned. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1
