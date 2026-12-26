@@ -1824,3 +1824,58 @@ Measured: 671/759 statements (**88.41%**), functions 137/167, branches 497/657 �
   round-30 inventory: the overlays are aria-modal dialogs, so the cascade stands down
   before it reaches them, and the resets fire only when a child throws.
 
+## Round 33 — the retail drawer, the document Escape ladder, and dead modal props
+
+Commit: `63ca32e1e` (ui/src/__tests__/retailPosQuickReturnFlows.test.tsx, +125).
+
+`ui/src/features/retail/RetailPosScreen.tsx`: **967/1203 → 991/1203 statements
+(80.38% → 82.38%)**, functions 193 → 204, branches 471 → 475. Three cases.
+
+### Why the ladder measured zero while the flows looked covered
+
+The screen owns its own Escape ladder at `:2007-2020`; `RetailModals` installs *separate*
+handlers. Every earlier retail case fired Escape AT the overlay element, so it reached the
+modal's handler, never this one. Dispatching on `document.body` is the only way in — and
+even then only ONE arm is reachable: the drawer. `isAnyModalOpen()` sits above the ladder,
+and every other overlay is an `aria-modal` dialog whose focus trap closes it first, so the
+ladder's `if` runs with all the flags already false. That is measured, not inferred: with
+three overlays opened and Escaped, `:2010/:2012` (sub-views) covered, `:2014-:2018` bodies
+stayed at zero, `:2019` (the drawer) covered.
+
+### The sidebar rows
+
+`:1938-1950` are one arrow per row, each closing the drawer and raising its surface. The
+drawer is a DRAWER: the rows exist only after `.retail-sidebar-toggle` is clicked, and the
+row must be looked up AFTER that click — looking it up first silently skipped four of the
+five navigation rows on the first attempt. Now covered: open shift, history, customers,
+stock, tables, kds, options, shortcuts. Not covered: close shift (`:1939`), which needs a
+mount with an OPEN shift — the shift is read once at mount, so flipping the mock afterwards
+never repaints the row.
+
+### Finding: five dead props in the RetailModals contract
+
+Measuring the prop-bag arrows at `:2431-2493` showed most of them could not be reached, and
+the reason is not the harness. Counted in `RetailModals.tsx`:
+
+```
+qtyPicker.onCancel/onConfirm          1 reader
+clearConfirm                          1 reader
+deleteHeldCartConfirm                 1 reader
+customer.onClose                      0 readers
+credit.onClose                        0 readers
+quickReturn.onClose                   0 readers
+heldCarts.onClose                     0 readers
+shortcuts.onClose                     0 readers
+```
+
+Those five arrows are created on every render and can never be called: each modal closes
+through its own `exit.requestClose` instead. That is dead surface in the prop contract — a
+cleanup candidate for the retail lane, not a behaviour bug, and it is recorded here rather
+than "covered" by a test that would have to call the prop directly and prove nothing.
+
+### Ceilings added
+
+- `:2014-:2018` — the ladder arms behind focus-trapped modals (see above).
+- `:1939` — Close Shift from the drawer (needs an open shift at mount).
+- `:2440-:2493` — the five dead `onClose` arrows; `:2456` (held-cart delete) is covered.
+
