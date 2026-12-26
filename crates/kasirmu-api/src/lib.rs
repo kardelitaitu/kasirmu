@@ -53,6 +53,9 @@ pub mod auth;
 pub mod pg;
 /// Read-tier presets, READ_KEY_MAP, and read-gate middleware (0047 F2–F3).
 pub mod read_tiers;
+/// Server-side token revocation (M3): the record, the store it lives in, and
+/// the check the bearer-token step makes on every authenticated request.
+pub mod revocation;
 /// Axum route handlers (health, tokens, products, categories, sales).
 pub mod routes;
 /// Shared OpenAPI 3.1 document (`x-oz-scope`-tagged) served by the cloud
@@ -304,6 +307,11 @@ impl AppState {
 /// sync-auth-hardening P2; open in dev mode):
 /// - `POST /api/v1/tokens`
 ///
+/// Revocation (M3, same admin-key gate):
+/// - `POST /api/v1/tokens/revoke` — deny one token id
+/// - `POST /api/v1/tokens/revoke-all` — revoke every token minted so far
+/// - `POST /api/v1/terminals/{terminal_id}/revoke` — revoke one device
+///
 /// Protected routes (JWT required):
 /// - `GET /api/v1/products`
 /// - `GET /api/v1/products/:sku`
@@ -336,6 +344,10 @@ pub fn router_with_openapi(
     let auth_state = auth::AuthState {
         secret: Arc::new(state.api_secret.clone()),
     };
+    // M3: tell the revocation module WHERE this mount persists its record, so a
+    // revoke through this process lands once and the very next authenticated
+    // request in this process already sees it (no snapshot TTL wait).
+    revocation::install_backend(&state.api_secret, revocation::state_backend(&state));
 
     let public = Router::new()
         .route("/api/v1/health", get(routes::health::health))
@@ -343,6 +355,18 @@ pub fn router_with_openapi(
         .route(
             "/api/v1/terminals",
             post(routes::terminals::register_terminal_handler),
+        )
+        .route(
+            "/api/v1/terminals/{terminal_id}/revoke",
+            post(routes::terminals::revoke_terminal_handler),
+        )
+        .route(
+            "/api/v1/tokens/revoke",
+            post(routes::tokens::revoke_token_handler),
+        )
+        .route(
+            "/api/v1/tokens/revoke-all",
+            post(routes::tokens::revoke_all_tokens_handler),
         )
         .route(
             "/api/v1/tenants/{tenant_id}/plan",

@@ -66,9 +66,18 @@ pub const SETTINGS_SECRET: &str = "local_api.secret";
 pub const SETTINGS_STORE: &str = "local_api.store_id";
 /// Default listen port — matches `OZ_API_PORT` in the standalone crate.
 pub const DEFAULT_PORT: u16 = 3099;
-/// Default token lifetime for UI-minted keys (30 days).
-pub const DEFAULT_TOKEN_HOURS: i64 = 720;
-/// Upper bound for UI-minted token lifetime (1 year).
+/// Default token lifetime for UI-minted keys (24 hours).
+///
+/// M3, 2026-12-26: this was 720 (30 days). A local-API script key is an
+/// ordinary (non-device) credential to the authoritative funnel in
+/// `kasirmu_api::auth`, which now clamps that class to 24 h — so a 30-day
+/// default would have been silently shortened to a day while this constant
+/// still advertised a month. Pinning the default to the ceiling means
+/// `mint_token` never promises a lifetime the mint will not honour. A device
+/// that genuinely needs a longer credential registers a terminal and gets a
+/// 7-day device token; a script key is re-minted daily.
+pub const DEFAULT_TOKEN_HOURS: i64 = 24;
+/// Upper bound for UI-minted token lifetime — the api funnel's own ceiling.
 ///
 /// THE SAME NUMBER EXISTS IN TWO CRATES, deliberately, and they answer different
 /// questions. `kasirmu_api::auth::MAX_TOKEN_HOURS` is the authoritative CEILING: it is
@@ -79,13 +88,22 @@ pub const DEFAULT_TOKEN_HOURS: i64 = 720;
 /// floor there "would break the legitimate use of this primitive to mint an ALREADY-EXPIRED
 /// token". So neither copy can simply become the other.
 ///
-/// They are kept in step by construction rather than by a constant reference:
-/// `mint_token` clamps to this value and then delegates to `kasirmu_api::auth::create_token_full`,
-/// which re-clamps to its own. The effective bound is therefore `min` of the two, and
-/// `mint_token_roundtrip_and_clamp` asserts the minted lifetime equals THIS constant --
-/// which fails if either copy moves in either direction. Verified by lowering the api copy
-/// to 24: the test fails, so the coupling is real.
-pub const MAX_TOKEN_HOURS: i64 = 8760;
+/// M3, 2026-12-26 — WHY THIS IS NOW A REFERENCE AND NOT A SECOND LITERAL.
+/// The copies used to be kept "in step by construction": `mint_token` clamped
+/// to this value and then delegated to `create_token_full`, which re-clamped to
+/// its own, so the effective bound was the `min` of two numbers a human had to
+/// keep equal. That construction broke as soon as the api copy dropped to 24 h
+/// to bound a leaked credential: the local clamp would still allow a year, the
+/// funnel would answer 24 h, and `mint_token_roundtrip_and_clamp` would assert
+/// this constant against a token living a day — a test that only passes while
+/// both copies agree, i.e. exactly the drift it was supposed to catch. One
+/// source of truth cannot drift.
+///
+/// The OPERATOR DOOR still clamps to `1..=MAX_TOKEN_HOURS`: a floor as well as a
+/// ceiling, because the IPC mint must refuse a zero-length token. The api funnel
+/// enforces the ceiling only and documents why (minting an already-expired token
+/// is a legitimate use of that primitive).
+pub const MAX_TOKEN_HOURS: i64 = kasirmu_api::auth::MAX_TOKEN_HOURS;
 
 /// A running local API server and the means to stop it.
 pub struct LocalApiHandle {

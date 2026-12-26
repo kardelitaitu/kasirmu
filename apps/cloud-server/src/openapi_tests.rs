@@ -717,8 +717,16 @@ fn security_coverage_walk_every_operation() {
     /// declared `401`.  `/metrics` joined the admin-key family in M4
     /// (eabf2e6e3); it is split out of `is_public` so that its gate — the
     /// part the document used to lie about — is asserted, not just tolerated.
+    ///
+    /// The three M3 revocation doors (2026-12-26) are graded the same way and
+    /// for the same reason: they are NOT JWT endpoints — the whole point is
+    /// that an operator can end a token without presenting one — so declaring
+    /// `bearerAuth` on them would document a credential they never read.
     fn is_admin_key_gated(path: &str) -> bool {
         path == "/metrics"
+            || path == "/api/v1/tokens/revoke"
+            || path == "/api/v1/tokens/revoke-all"
+            || path == "/api/v1/terminals/{terminal_id}/revoke"
     }
 
     let mut violations = Vec::new();
