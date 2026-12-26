@@ -8,13 +8,170 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=22 h2-closed=559 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 27 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=27 h2-closed=562 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
 - **Moved to [audit-closed-findings.md](./audit-closed-findings.md):** CRM-01–CRM-11 (`01-crm-module.md` — PARTIALLY REMEDIATED) — all closed 2026-08-31 (`7967cc2d`, `23b78594`, `841448ca`); the residual it names was found and fixed the same day.
 
 ---
+
+## `LAN-PIN-ENROLMENT-01` — PARTIAL (2026-12-26, Wave 6; doors landed, operator pinning pending)
+
+- **PARTIAL 2026-12-26** (`28f99c9f2`, `2802f6735`, `c778175c7`):
+  first-seen unpinned LAN peers are now reported for enrolment
+  instead of only refused. The pending-list contract
+  (`lan_server.noise_v2.pending_peers`, 7-day window from first
+  sighting, 256 caps, approve/reject moves) and a first-seen
+  callback seam report each unseen unpinned key once, before the
+  pin refusal, so a new terminal can be approved without reopening
+  enrolment; a pinned mismatch is still refused before any frame.
+  Bridge doors (`list_pending_lan_peers_scoped`,
+  `approve_lan_peer_scoped`, `reject_lan_peer_scoped`) are
+  session + `settings:edit` gated, prune expired entries on
+  read/write, and refuse approval after the 7-day window. Desktop
+  setup persists pending peers (dedup, cap, skip pinned, malformed
+  list left untouched) and registers the three doors.
+- **Residue, why not CLOSED:** the doors landed but operator
+  pinning is still pending — the settings UI does not call them
+  yet (they sit in the scoped-orphans allowlist until it does),
+  approved pins take effect on next start, and no catalogued
+  security-event action exists for LAN enrolment (the structured
+  log is the record). Close when the UI wires list/approve/reject
+  and an operator has pinned the live terminals.
+
+## `LAN-PASSPHRASE-STRENGTH-01` — PARTIAL (2026-12-26, Wave 6; set door gated, stored weak keys remain)
+
+- **PARTIAL 2026-12-26** (`f2da4f1b5`, `b34db33a3`): the LAN
+  passphrase is offline-guessable from a captured noise-psk-v2
+  handshake plus the non-secret salt, and Argon2id cannot rescue a
+  dictionary passphrase — yet `Settings::set_lan_server_psk`
+  accepted any value. A canonical validator in foundation (12+
+  chars, common-password list with decorated variants,
+  all-same-char, sequential runs, keyboard walks, 50-bit
+  charset-class entropy estimate with repeat penalties; typed
+  errors never echo the passphrase) now gates the set door: a weak
+  value is refused, nothing is written, and a refused rotation
+  keeps the working key. Empty/whitespace still clears the key
+  (unauthenticated LAN stays confined to loopback by the bind
+  guard).
+- **Residue, why not CLOSED:** reads/startup are deliberately not
+  gated, so a weak passphrase already on disk keeps working rather
+  than bricking a store LAN on upgrade. Those installs stay
+  offline-guessable until the operator rotates to a strong
+  passphrase. Close when stored weak keys are rotated or an
+  operator-facing prompt forces the rotation.
+
+## `IMAGE-HASH-DIMENSION-BOUNDS-01` — PARTIAL (2026-12-26, Wave 6; tablet dimension mirror in flight)
+
+- **PARTIAL 2026-12-26** (`709821b8b`, `a55bc6338`, `6ca614d93`):
+  three image doors bounded. (1) Hash grammar: a shared `Hash16`
+  newtype (16 lowercase hex) is parsed in every core setter that
+  stores an image hash (`ref_image`, `enqueue_image_push`,
+  `set_product_image`, `set_user_avatar`, profile writes, plus the
+  Postgres `ref_image` mirror), so traversal-shaped values are
+  refused at write time instead of reaching the `{hash}.webp`
+  paths and image URLs they are interpolated into; read-side
+  lookups stay lenient so legacy/synced rows answer absent.
+  (2) Dimension bomb: the cloud image doors checked only
+  RIFF/WEBP magic and the 32 KB byte cap, so a tiny WebP could
+  declare a 16383x16383 canvas and be stored and redistributed to
+  tablets; VP8/VP8L/VP8X dimension headers are now hand-parsed
+  (animated and malformed headers refused, VP8X inner chunk must
+  match the canvas) and anything over 512 px per side is rejected
+  at both the single and batch upload doors. (3) Mobile fail
+  closed: the image client fell back to an untimed default client
+  when the timed builder failed, the one path that could stall a
+  download slot forever; a cycle with no timed client now
+  downloads nothing.
+- **Residue, why not CLOSED:** the tablet-side dimension mirror
+  is still in flight in a sibling lane, so a tablet consuming an
+  oversize-dimension image from a source other than the gated
+  cloud doors is not yet bounded on-device. Close when that
+  mirror lands.
+
+## `RECEIPT-BOUNDS-01` — CLOSED (2026-12-26, Wave 6)
+
+- **CLOSED 2026-12-26** (`cffe65614`): `wrap_text` recursed once
+  per hard-split chunk and copied the remainder each level, so a
+  long unbroken note from sync/import was a stack-overflow abort
+  plus quadratic copying; it is now iterative over borrowed
+  slices with identical wrapping semantics. All three formatters
+  (sales receipt, EDC slip, kasbon slip) check `MAX_RECEIPT_*`
+  caps before building: 2000 items, 256 payments, 4 KiB per
+  field, 256 KiB total input, 10000 estimated lines, 1 MiB
+  estimated output (under the printer layer 4 MiB payload cap).
+  Oversize input prints a short refusal slip naming no items or
+  totals instead of a truncated receipt whose TOTAL the visible
+  lines would not reach; QR placeholder substitution is estimated
+  before building and skipped whole over the 65532-byte QR cap.
+
+## `MONEY-AMOUNT-CEILING-01` — PARTIAL (2026-12-26, Wave 6; follow-up doors in flight)
+
+- **PARTIAL 2026-12-26** (`dd97f6d18`): sign checks alone
+  accepted `i64::MAX` amounts at sale/product ingest, poisoning
+  every aggregate that summed the row, and several report folds
+  used bare `+=`/`.sum()` that wrap on poisoned rows.
+  `MAX_MINOR_UNITS` (1e12 minor units for one amount) is now an
+  ingest policy in foundation money, enforced at the shared sale
+  choke point, payment-split legs, and product/variant/bundle
+  price doors; the credit/deferred split sums, AR/AP aging,
+  shift report, category breakdown and EOD folds are checked
+  with refusal instead of saturation. Money itself stays signed
+  and lossless at i64 extremes; lifetime aggregates are checked,
+  not capped.
+- **Residue, why not CLOSED:** follow-up money doors are still
+  in flight in a sibling lane, so the ceiling is not yet proven
+  at every ingest door. Close when those doors land and the
+  door census is re-graded.
+
+## `PLUGIN-SCRIPT-TOCTOU-01` — CLOSED (2026-12-26, Wave 6, High)
+
+- **CLOSED 2026-12-26** (`56b4dd06b`): plugin scripts were read
+  three times — fingerprint, signature digest, and Lua execution
+  each re-read the path — so swapping a script between
+  verification and execution ran unsigned code under a valid
+  signature (proven red before the fix: a post-verification swap
+  hook made `validate_order` return the swapped script's error).
+  The loader now reads each declared script exactly once into a
+  buffer (containment checked before opening, size cap applied
+  during the read, Unix device/inode pinned across
+  canonicalise-to-open); fingerprint, signature digest and
+  execution all consume that one buffer and the path is
+  diagnostics only. Manifest, signature and grants were already
+  single-read parsed values.
+
+## `IPC-PARITY-UNSCOPED-SALES-01` — CLOSED (2026-12-26, Wave 6)
+
+- **CLOSED 2026-12-26** (`603707e30`): the UI's unscoped sales
+  fallback arms (`list_sales`, `get_sale` and the unscoped
+  export/report fallbacks) are retired; callers use the scoped,
+  session-bound doors only, and the parity allowlist rows those
+  fallbacks needed are deleted with them, so the IPC parity gate
+  is green without exempting them. Sibling of `IPC-CENSUS-01`
+  above: that entry classified the registered doors, this one
+  removes the client-side unscoped twins that bypassed them.
+
+## `FUZZ-NIGHTLY-CI-01` — PARTIAL (2026-12-26, Wave 6; first-run proof pending)
+
+- **PARTIAL 2026-12-26** (`80110d575`): the merge gate
+  typechecked all ten fuzz targets but never ran them
+  (libFuzzer + AddressSanitizer linking is Linux-only and a cold
+  instrumented build takes 15-25 minutes). A separate nightly
+  workflow (03:17 UTC schedule + manual dispatch, one matrix leg
+  per target, 300 s of fuzzing per target by default) now runs
+  them coverage-guided, with the original seven corpora seeded
+  under `tools/fuzz/corpus/`, the grown corpus carried between
+  runs by cache, and crash inputs uploaded as artifacts even
+  though the leg fails. It is deliberately not a required check
+  and renames nothing in the merge gate, whose job names the
+  branch ruleset keys on.
+- **Residue, why not CLOSED:** cargo-fuzz cannot link on the
+  maintainer's Mac, so the first scheduled/manual run is the
+  proof the targets execute; locally only the typecheck leg is
+  verified. Close after a green nightly run, with any crash
+  inputs promoted into the committed corpus alongside their
+  fixes.
 
 ## `PLUGIN-SQL-DDL-BYPASS-01` — CLOSED (2026-12-26, High)
 
@@ -163,7 +320,14 @@
   10/15min/IP) remain the enforced layer; the mint limiter also
   rejects non-IP forwarded values instead of minting a bucket per
   garbage string (`b83bfcba6`). Distributed LAN slowloris fairness
-  landed in the LAN lane (`3ef43cf96`, pre-auth handshake cap).
+  landed in the LAN lane (`3ef43cf96`): the 64 global / 16
+  per-address peer caps still let four hosts fill every slot with
+  silent pre-auth handshakes, so a separate handshake budget now
+  allows at most 16 concurrent pre-auth handshakes globally and 4
+  per source address while established peers keep the 64/16 caps;
+  the handshake permit is dropped the moment authentication
+  completes, reserving three quarters of the table for
+  authenticated peers.
 
 ## `IPC-CENSUS-01` — CLOSED (2026-12-26, High)
 
