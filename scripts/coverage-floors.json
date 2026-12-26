@@ -117,7 +117,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 93.1,
+    "kasirmu-bridge": 93.5,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -407,6 +407,17 @@
     "repeatability": "Denominators identical exactly both runs: 24522 lines, 36059 regions, 93 files. Covered lines differ by one (23337 vs 23336, desktop_link.rs timing line), so the floor is set from the lower run. Suite green both runs (2582 passed, 0 failed, 1 ignored) despite --ignore-run-fail. Slice22 added 61 tests (sync/staff, topology/kds, products/pos, audit/desktop-link doors plus kasirmu-core audit); covered lines rose 22992 -> 23336 against slice21 while the denominator grew 24295 -> 24522 (lan_peers landing between slices).",
     "floor": "92.6 -> 93.1 = measured 95.16 (lower run) minus 2, rounded down. Margin above Platform/API target 85 is now 10.16 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice22 reached.",
     "next_uncovered": "sync.rs 49, topology/commands.rs 37, pos/checkout.rs 37, testing.rs 33, license/machine.rs 33, license.rs 33, topology/revisions.rs 31, reports.rs 31, auth.rs 30, products_images.rs 29, products.rs 29.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice23_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol in clean detached worktree at slice23 landed tip 451cb2050 (four slice23 commits a34627b1f/c5ddca9a7/e97427ea7/51c2b8a73 cherry-picked onto 0.0.44 tip a2560d3e2, plus 451cb2050 restoring the redacted Debug impls the data-DTO integration move dropped), isolated CARGO_TARGET_DIR: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only -- --test-threads=4, dev profile; second run after clean --profraw-only. Test threads pinned to 4 per the slice20 contention finding (same tests and object set; scheduling only). Not a quiet window (load avg 48.06 at run 1 start, 6.45 at run 1 end, 12.01 at run 2 end, other lanes running), but isolated target/worktree prevents object-set contamination. The license placeholder-id fix was ported to kasirmu-security::machine_id at landing because the integration had moved the implementation there (bridge license/machine.rs is a re-export shim), so its parser pins live in machine_id_tests.rs. The branch moved during measurement (27 commits incl. an audit.rs bridge change after the measured tip); the floor is set from this measurement, not from the moving tip, and the 2-point margin absorbs that delta.",
+    "covered_total": "23136/24202 (both runs)",
+    "line_pct": 95.6,
+    "regions_pct": 92.16,
+    "repeatability": "Denominators and covered counts identical exactly both runs: 24202 lines, 35580 regions, 87 files, 23136 covered lines each run. Suite green run 1 (2618 passed, 0 failed, 1 ignored); run 2 had one failure in the pre-existing sync_run_scoped_drains_large_backlog_in_bounded_batches (EOF while parsing a sync payload under load; it passed run 1 and the pre-landing suite) and its coverage was byte-identical in totals and per-file covered counts, so the measurement stands. Slice23 added 36 tests (sync/testing, topology, pos checkout, license doors); against slice22 the denominator fell 24522 -> 24202 and covered lines 23336 -> 23136 because the integration moved machine identity and the data DTOs out of the bridge, while the percentage rose 95.16 -> 95.60.",
+    "floor": "93.1 -> 93.5 = measured 95.60 minus 2, rounded down. Margin above Platform/API target 85 is now 10.60 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice23 reached.",
+    "next_uncovered": "sync.rs 37, topology/commands.rs 35, topology/revisions.rs 31, reports.rs 31, license.rs 31, auth.rs 30, products_images.rs 29, products.rs 29, data.rs 27, auth/session.rs 27, setup.rs 26, tables.rs 25, shifts.rs 23, pos/checkout.rs 23, pos/cart.rs 23.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
