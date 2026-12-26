@@ -40,6 +40,7 @@ function makeError(overrides: Partial<TopologyValidationError> = {}): TopologyVa
 
 // ── Test utilities ─────────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluent(ui: React.ReactElement) {
   // Inside an <svg>: React 19 hoists a bare <title> to <head> as document
   // metadata, so the wire tooltip only exists in SVG context (as in the app).
@@ -47,6 +48,7 @@ async function renderWithFluent(ui: React.ReactElement) {
   await renderInAct(wrapped);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluentId(ui: React.ReactElement) {
   const wrapped = withFluentLocale('id', <svg>{ui}</svg>, sharedIdFtl, multiStoreIdFtl);
   await renderInAct(wrapped);

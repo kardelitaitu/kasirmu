@@ -2452,13 +2452,16 @@ describe('NodeTopologyEditor — input controller disarm and teardown', () => {
     // center — the whole point of zoom-to-cursor.
     const CX = 400;
     const CY = 300;
-    const contentAtCursor = (tx: string) => {
+    const contentAtCursor = (transform: string) => {
       // jsdom >= 31 CSSOM serializes translate(x, 0) as translate(x).
-      const m = /translate\(([-\d.]+)px(?:,\s*([-\d.]+)px)?\)\s*scale\(([-\d.]+)\)/.exec(tx);
-      if (!m) throw new Error('unparsable viewport transform: ' + tx);
+      const match = /translate\(([-\d.]+)px(?:,\s*([-\d.]+)px)?\)\s*scale\(([-\d.]+)\)/.exec(transform);
+      const [, translateX, translateY, scale] = match ?? [];
+      if (translateX === undefined || scale === undefined) {
+        throw new Error(`unparsable viewport transform: ${transform}`);
+      }
       return {
-        x: (CX - parseFloat(m[1]!)) / parseFloat(m[3]!),
-        y: (CY - parseFloat(m[2] ?? '0')) / parseFloat(m[3]!),
+        x: (CX - parseFloat(translateX)) / parseFloat(scale),
+        y: (CY - parseFloat(translateY ?? '0')) / parseFloat(scale),
       };
     };
 
@@ -2707,7 +2710,7 @@ describe('NodeTopologyEditor — viewport machinery characterization', () => {
     expect(btn).toHaveAttribute('aria-expanded', 'false');
     // The selection survives the keystroke: no 'Selection cleared' announce,
     // and the card is still the inspector's subject.
-    let cleared = false;
+    let cleared: boolean;
     try {
       await waitFor(() => expect(live()).toBe('Selection cleared'), { timeout: 600, interval: 50 });
       cleared = true;

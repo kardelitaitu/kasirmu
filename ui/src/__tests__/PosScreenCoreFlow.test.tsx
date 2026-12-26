@@ -3103,7 +3103,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     // The trim handler is registered by an effect keyed on the cart lines;
     // flush passive effects so the listener closing over the scanned line
     // is the one bound before the event fires.
-    await act(async () => {});
+    await act(async () => { await Promise.resolve(); });
 
     // Dispatch memory trim event
     act(() => {
@@ -3115,7 +3115,8 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     await waitFor(() => {
       const stored = localStorage.getItem(`pos-active-draft:${STORE_ID}`);
       expect(stored).not.toBeNull();
-      const parsed = JSON.parse(stored!);
+      if (stored === null) throw new Error('trim handler did not persist a draft');
+      const parsed = JSON.parse(stored);
       expect(parsed.lines.some((l: { sku: string }) => l.sku === 'ITEM-001')).toBe(true);
     });
 

@@ -112,7 +112,7 @@ export default function KioskScreen() {
   // then says the figure excludes tax and refuses to open a QRIS amount it
   // cannot verify, rather than printing a confident wrong number.
   const [payable, setPayable] = useState<Money | null>(null);
-  const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined); // skipcq: JS-W1042 -- React 19 useRef types require an explicit initial argument
   // KIOSK-DOUBLE-ORDER-01: synchronous one-order-at-a-time latch (see processOrder).
   const orderingRef = useRef(false);
   // KIOSK-NO-ATTEMPT-ID-01. complete_sale_scoped dedupes on attemptId

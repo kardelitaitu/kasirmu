@@ -224,6 +224,97 @@ export interface TopologyPointerDeps {
 /**
  * The canvas pointer core, with the same per-render identities the inline originals had.
  */
+type AlignmentGuides = ReturnType<typeof computeAlignmentGuides>;
+type AutoPanDelta = ReturnType<typeof edgeAutoPanDelta>;
+
+interface DragViewport {
+  panX: number;
+  panY: number;
+  zoom: number;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+/** Direction gate for edge auto-pan: only pan toward the edge the pointer is
+ *  pushing against. A drag drifting AWAY from the edge (or holding still)
+ *  must not scroll — proximity alone would pan while dragging toward the
+ *  diagram's interior near a corner. */
+const gatedAutoPanDelta = (
+  autoPan: AutoPanDelta,
+  lastPosition: { x: number; y: number } | null,
+  clientX: number,
+  clientY: number,
+): AutoPanDelta => {
+  if (!lastPosition) return autoPan;
+  const moveDeltaX = clientX - lastPosition.x;
+  const moveDeltaY = clientY - lastPosition.y;
+  const gatedX = autoPan.dx !== 0 && Math.sign(autoPan.dx) !== Math.sign(moveDeltaX) ? 0 : autoPan.dx;
+  const gatedY = autoPan.dy !== 0 && Math.sign(autoPan.dy) !== Math.sign(moveDeltaY) ? 0 : autoPan.dy;
+  return { dx: gatedX, dy: gatedY };
+};
+
+/** Clamped target position per dragged node. Dynamic edge clamp: every node
+ *  in the dragged group may travel north/west until its box nearly leaves
+ *  the visible canvas, but can never be pushed off-screen and lost. Pan/zoom
+ *  aware, so the reachable edge follows the current view. Each node clamps
+ *  independently; the group delta is otherwise identical (same raw cursor
+ *  to same per-node offset). */
+const clampedDragTargets = (
+  dragOffsets: Map<string, { x: number; y: number }>,
+  draggingNodeIds: Set<string>,
+  rawX: number,
+  rawY: number,
+  viewport: DragViewport,
+): Map<string, { x: number; y: number }> => {
+  const targets = new Map<string, { x: number; y: number }>();
+  for (const [nodeId, offset] of dragOffsets) {
+    if (!draggingNodeIds.has(nodeId)) continue;
+    targets.set(nodeId, clampNodeToViewport(rawX - offset.x, rawY - offset.y, {
+      panX: viewport.panX,
+      panY: viewport.panY,
+      zoom: viewport.zoom,
+      canvasW: viewport.canvasWidth,
+      canvasH: viewport.canvasHeight,
+    }));
+  }
+  return targets;
+};
+
+const alignmentGuideValue = (align: AlignmentGuides): { x?: number; y?: number } | null =>
+  align.x !== undefined || align.y !== undefined
+    ? { ...(align.x !== undefined ? { x: align.x } : {}), ...(align.y !== undefined ? { y: align.y } : {}) }
+    : null;
+
+interface MovedNodePositionArgs {
+  rawX: number;
+  rawY: number;
+  offset: { x: number; y: number };
+  viewport: DragViewport;
+  align: AlignmentGuides;
+  snapEnabled: boolean;
+  snap: (value: number) => number;
+}
+
+const movedNodePosition = (args: MovedNodePositionArgs): { x: number; y: number } => {
+  const clamped = clampNodeToViewport(args.rawX - args.offset.x, args.rawY - args.offset.y, {
+    panX: args.viewport.panX,
+    panY: args.viewport.panY,
+    zoom: args.viewport.zoom,
+    canvasW: args.viewport.canvasWidth,
+    canvasH: args.viewport.canvasHeight,
+  });
+  // The delta is the dragged axis MINUS the reference (pAxis - rAxis), so
+  // SUBTRACTING it lands the edge exactly on the line — a drag that raw-lands
+  // 3px off snaps onto it, never parking 2x the miss away.
+  let finalX = clamped.x - args.align.dx;
+  let finalY = clamped.y - args.align.dy;
+  if (args.snapEnabled) {
+    if (!args.align.alignedX) finalX = args.snap(finalX);
+    if (!args.align.alignedY) finalY = args.snap(finalY);
+  }
+  return { x: finalX, y: finalY };
+};
+
 export function useTopologyEditorPointer(deps: TopologyPointerDeps): {
   handleCanvasMouseMove: (e: React.MouseEvent) => void;
   handleCanvasMouseUp: () => void;
@@ -740,49 +831,39 @@ export function useTopologyEditorPointer(deps: TopologyPointerDeps): {
     // the edge (the never-lose-a-node invariant).
     const canvas = canvasRef.current;
     const rect = canvas?.getBoundingClientRect();
-    const curPan = panRef.current;
-    const curZoom = zoomRef.current;
-    let auto = edgeAutoPanDelta(
-      clientX - (rect?.left ?? 0),
-      clientY - (rect?.top ?? 0),
-      canvas?.clientWidth ?? 0,
-      canvas?.clientHeight ?? 0,
+    const rectLeft = rect?.left ?? 0;
+    const rectTop = rect?.top ?? 0;
+    const canvasWidth = canvas?.clientWidth ?? 0;
+    const canvasHeight = canvas?.clientHeight ?? 0;
+    const currentPan = panRef.current;
+    const currentZoom = zoomRef.current;
+    const autoPan = gatedAutoPanDelta(
+      edgeAutoPanDelta(clientX - rectLeft, clientY - rectTop, canvasWidth, canvasHeight),
+      lastDragMovePosRef.current,
+      clientX,
+      clientY,
     );
-    // Direction gate: only pan toward the edge the pointer is pushing
-    // against. A drag drifting AWAY from the edge (or holding still) must
-    // not scroll — proximity alone would pan while dragging toward the
-    // diagram's interior near a corner.
-    const lastPos = lastDragMovePosRef.current;
-    if (lastPos) {
-      const moveDx = clientX - lastPos.x;
-      const moveDy = clientY - lastPos.y;
-      if (auto.dx !== 0 && Math.sign(auto.dx) !== Math.sign(moveDx)) auto = { ...auto, dx: 0 };
-      if (auto.dy !== 0 && Math.sign(auto.dy) !== Math.sign(moveDy)) auto = { ...auto, dy: 0 };
-    }
     lastDragMovePosRef.current = { x: clientX, y: clientY };
-    const nextPan = auto.dx === 0 && auto.dy === 0
-      ? curPan
-      : { x: curPan.x + auto.dx, y: curPan.y + auto.dy };
-    if (nextPan !== curPan) setPan(nextPan);
-    const rawX = (clientX - (rect?.left ?? 0) - nextPan.x) / curZoom;
-    const rawY = (clientY - (rect?.top ?? 0) - nextPan.y) / curZoom;
-    // Dynamic edge clamp: every node in the dragged group may travel
-    // north/west until its box nearly leaves the visible canvas, but can
-    // never be pushed off-screen and lost. Pan/zoom aware, so the reachable
-    // edge follows the current view. Each node clamps independently; the
-    // group delta is otherwise identical (same raw cursor → same per-node
-    // offset).
-    const targets = new Map<string, { x: number; y: number }>();
-    for (const [id, off] of dragOffsetsRef.current) {
-      if (!draggingNodeIdsRef.current.has(id)) continue;
-      targets.set(id, clampNodeToViewport(rawX - off.x, rawY - off.y, {
-        panX: nextPan.x,
-        panY: nextPan.y,
-        zoom: curZoom,
-        canvasW: canvas?.clientWidth ?? 0,
-        canvasH: canvas?.clientHeight ?? 0,
-      }));
-    }
+    const nextPan = autoPan.dx === 0 && autoPan.dy === 0
+      ? currentPan
+      : { x: currentPan.x + autoPan.dx, y: currentPan.y + autoPan.dy };
+    if (nextPan !== currentPan) setPan(nextPan);
+    const rawX = (clientX - rectLeft - nextPan.x) / currentZoom;
+    const rawY = (clientY - rectTop - nextPan.y) / currentZoom;
+    const viewport: DragViewport = {
+      panX: nextPan.x,
+      panY: nextPan.y,
+      zoom: currentZoom,
+      canvasWidth,
+      canvasHeight,
+    };
+    const targets = clampedDragTargets(
+      dragOffsetsRef.current,
+      draggingNodeIdsRef.current,
+      rawX,
+      rawY,
+      viewport,
+    );
     // Figma-style COLLECTIVE alignment: every dragged node's edges/centers
     // snap to stationary nodes' edges/centers within a small threshold; the
     // closest match across the whole group wins per axis and the delta
@@ -793,32 +874,21 @@ export function useTopologyEditorPointer(deps: TopologyPointerDeps): {
     const align = targets.size > 0
       ? computeAlignmentGuides(targets, draggingNodeIdsRef.current, nodesRef.current)
       : { dx: 0, dy: 0, alignedX: false, alignedY: false };
-    setAlignmentGuide(
-      align.x !== undefined || align.y !== undefined
-        ? { ...(align.x !== undefined ? { x: align.x } : {}), ...(align.y !== undefined ? { y: align.y } : {}) }
-        : null,
-    );
+    setAlignmentGuide(alignmentGuideValue(align));
     setNodes((prev) =>
-      prev.map((n) => {
-        const off = dragOffsetsRef.current.get(n.id);
-        if (!off) return n;
-        const clamped = clampNodeToViewport(rawX - off.x, rawY - off.y, {
-          panX: nextPan.x,
-          panY: nextPan.y,
-          zoom: curZoom,
-          canvasW: canvas?.clientWidth ?? 0,
-          canvasH: canvas?.clientHeight ?? 0,
+      prev.map((node) => {
+        const offset = dragOffsetsRef.current.get(node.id);
+        if (!offset) return node;
+        const position = movedNodePosition({
+          rawX,
+          rawY,
+          offset,
+          viewport,
+          align,
+          snapEnabled,
+          snap,
         });
-        // The delta is the dragged axis MINUS the reference (pAxis − rAxis),
-        // so SUBTRACTING it lands the edge exactly on the line — a drag that
-        // raw-lands 3px off snaps onto it, never parking 2× the miss away.
-        let fx = clamped.x - align.dx;
-        let fy = clamped.y - align.dy;
-        if (snapEnabled) {
-          if (!align.alignedX) fx = snap(fx);
-          if (!align.alignedY) fy = snap(fy);
-        }
-        return { ...n, x: fx, y: fy };
+        return { ...node, x: position.x, y: position.y };
       }),
     );
   };

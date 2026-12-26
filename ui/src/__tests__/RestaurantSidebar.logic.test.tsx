@@ -67,7 +67,7 @@ function makeActions(overrides: Partial<RestaurantSidebarActions> = {}): Restaur
 interface HarnessProps {
   open?: boolean;
   cartActions?: RestaurantSidebarActions;
-  onRequestExit?: (() => void) | undefined;
+  onRequestExit?: (() => void) | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   isManager?: boolean;
   onOpenChange?: (open: boolean) => void;
   triggerRef?: React.RefObject<HTMLButtonElement | null>;

@@ -103,19 +103,19 @@ export interface RestaurantSidebarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sidebarRef: React.RefObject<HTMLDivElement | null>;
-  container?: HTMLElement | null | undefined;
-  cartActions?: RestaurantSidebarActions | undefined;
-  onRequestExit?: (() => void) | undefined;
-  triggerRef?: React.RefObject<HTMLButtonElement | null> | undefined;
+  container?: HTMLElement | null | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  cartActions?: RestaurantSidebarActions | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  onRequestExit?: (() => void) | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  triggerRef?: React.RefObject<HTMLButtonElement | null> | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   /** Cashier identity for the header. Absent = no header block. */
-  profile?: RestaurantSidebarProfile | undefined;
+  profile?: RestaurantSidebarProfile | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   /**
    * Opens the photo picker. Absent = the avatar renders as a static tile, so a
    * host with no upload path does not get a button that does nothing.
    */
-  onChangePhoto?: (() => void) | undefined;
+  onChangePhoto?: (() => void) | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   /** Override manager permissions (defaults to useAuth().isManager). */
-  isManager?: boolean | undefined;
+  isManager?: boolean | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
 }
 
 // ── Row glyphs ─────────────────────────────────────────────────────────

@@ -62,8 +62,8 @@ export default function Tooltip({
   const [visible, setVisible] = useState(false);
   const uid = useId();
   const tooltipId = `tooltip-${uid}`;
-  const showTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined); // skipcq: JS-W1042 -- React 19 useRef types require an explicit initial argument
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined); // skipcq: JS-W1042 -- React 19 useRef types require an explicit initial argument
   const triggerRef = useRef<HTMLElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);

@@ -158,6 +158,7 @@ function parseTopologyHash(): { branchId: string | null; create: boolean } {
  * not `active`. Location *viewing* stays operational (workspace picker,
  * dashboard); this screen is the management surface.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function TopologyScreen({ initialBranchId, openCreateOnMount }: TopologyScreenProps = {}) {
   const { locked } = useAdminGate();
   const { caps } = useSubscription();
@@ -188,6 +189,45 @@ export default function TopologyScreen({ initialBranchId, openCreateOnMount }: T
   );
 }
 
+
+interface DefaultBranchResolution {
+  nextBranchId: string | null;
+  consumeDeepLink: boolean;
+}
+
+const fallbackBranchId = (stores: LocationProfile[], resolvedStoreId: string): string | null =>
+  resolvedStoreId && stores.some((store) => store.id === resolvedStoreId)
+    ? resolvedStoreId
+    : stores[0]?.id ?? null;
+
+const resolveDeepLinkBranch = (
+  deepLinkId: string | null,
+  stores: LocationProfile[],
+  storesResolved: boolean,
+): DefaultBranchResolution => {
+  if (deepLinkId !== null && stores.some((store) => store.id === deepLinkId)) {
+    return { nextBranchId: deepLinkId, consumeDeepLink: true };
+  }
+  // Stale hint confirmed dead once the store list has resolved — consume it
+  // so a later store-list refresh cannot resurrect it over a healthy default.
+  return { nextBranchId: null, consumeDeepLink: deepLinkId !== null && storesResolved };
+};
+
+const resolveDefaultBranch = (
+  deepLinkId: string | null,
+  stores: LocationProfile[],
+  storesResolved: boolean,
+  resolvedStoreId: string,
+): DefaultBranchResolution => {
+  const deepLink = resolveDeepLinkBranch(deepLinkId, stores, storesResolved);
+  if (deepLink.nextBranchId !== null) return deepLink;
+  return {
+    nextBranchId: fallbackBranchId(stores, resolvedStoreId),
+    consumeDeepLink: deepLink.consumeDeepLink,
+  };
+};
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyScreenProps) {
   const { sessionToken, resolvedStoreId } = useWorkspace();
   const { session } = useAuth();
@@ -544,24 +584,18 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
       if (lastBranchRef.current === null) lastBranchRef.current = selectedBranchId;
       return;
     }
-    const deepLinkId = deepLinkBranchRef.current;
-    if (deepLinkId !== null && stores.some((s) => s.id === deepLinkId)) {
-      deepLinkBranchRef.current = null;
-      lastBranchRef.current = deepLinkId;
-      setSelectedBranchId(deepLinkId);
-      return;
-    }
-    if (deepLinkId !== null && storesResolvedRef.current) {
-      // Stale hint confirmed dead — drop it so a later store-list refresh
-      // cannot resurrect it over a healthy default.
+    const resolution = resolveDefaultBranch(
+      deepLinkBranchRef.current,
+      stores,
+      storesResolvedRef.current,
+      resolvedStoreId,
+    );
+    if (resolution.consumeDeepLink) {
       deepLinkBranchRef.current = null;
     }
-    const next = resolvedStoreId && stores.some((s) => s.id === resolvedStoreId)
-      ? resolvedStoreId
-      : stores[0]?.id ?? null;
-    if (next !== null) {
-      lastBranchRef.current = next;
-      setSelectedBranchId(next);
+    if (resolution.nextBranchId !== null) {
+      lastBranchRef.current = resolution.nextBranchId;
+      setSelectedBranchId(resolution.nextBranchId);
     }
   }, [resolvedStoreId, stores, selectedBranchId]);
 

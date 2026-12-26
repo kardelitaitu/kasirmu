@@ -54,10 +54,10 @@ export interface RetailSidebarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sidebarRef: RefObject<HTMLDivElement | null>;
-  triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
-  actions?: RetailSidebarActions | undefined;
+  triggerRef?: RefObject<HTMLButtonElement | null> | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  actions?: RetailSidebarActions | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   /** Cashier identity for the header. Absent = no header block. */
-  profile?: RetailSidebarProfile | undefined;
+  profile?: RetailSidebarProfile | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
 }
 
 // ── Roving keyboard navigation ─────────────────────────────────────────

@@ -598,6 +598,11 @@ def check_zone(tz: str, ui_dir: Path = UI) -> tuple[str, str, bool]:
              "--reporter=json", f"--outputFile={report_path}"],
             cwd=ui_dir, env=env, capture_output=True, text=True,
             encoding="utf-8", errors="replace",
+            # check=False is deliberate: a failing zone still writes a JSON
+            # report, and the parse below (plus r.returncode in the NO JSON
+            # summary) is what marks the zone failed -- raising here would
+            # lose the per-test failure titles the summary carries.
+            check=False,
         )
         out = Path(report_path).read_text(encoding="utf-8", errors="replace") \
             if os.path.getsize(report_path) else r.stdout

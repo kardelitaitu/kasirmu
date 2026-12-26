@@ -140,6 +140,7 @@ export interface LoyaltyTenderPanelProps {
 }
 
 /** The loyalty balance row, the Use Points affordance and the active redeem row. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function LoyaltyTenderPanel({
   loyaltyOffered,
   points,
@@ -152,22 +153,15 @@ export default function LoyaltyTenderPanel({
   onPointsChange,
   onRedeemCancel,
 }: LoyaltyTenderPanelProps) {
-  const { l10n } = useLocalization();
-
   if (!loyaltyOffered) return null;
 
   return (
               <div className="payment-loyalty-section">
-                <div className="payment-loyalty-balance">
-                  <span className="payment-loyalty-label">
-                    {requiredLocalized(l10n, 'payment-loyalty-points-label')}: {points}
-                  </span>
-                  <span className="payment-loyalty-value">
-                    {pointsWorthMinor !== null
-                      ? `(${formatMoney({ minor_units: pointsWorthMinor, currency } as Money)})`
-                      : '…'}
-                  </span>
-                </div>
+                <LoyaltyBalanceRow
+                  points={points}
+                  pointsWorthMinor={pointsWorthMinor}
+                  currency={currency}
+                />
                 {points > 0 && !redeemPoints && (
                   <Localized id="payment-loyalty-use-points">
                     <button
@@ -180,6 +174,60 @@ export default function LoyaltyTenderPanel({
                   </Localized>
                 )}
                 {redeemPoints && (
+                  <LoyaltyRedeemRow
+                    points={points}
+                    pointsToRedeem={pointsToRedeem}
+                    loyaltyDiscount={loyaltyDiscount}
+                    currency={currency}
+                    onPointsChange={onPointsChange}
+                    onRedeemCancel={onRedeemCancel}
+                  />
+                )}
+              </div>
+  );
+}
+
+interface LoyaltyBalanceRowProps {
+  points: number;
+  pointsWorthMinor: number | null;
+  currency: string;
+}
+
+const LoyaltyBalanceRow = ({ points, pointsWorthMinor, currency }: LoyaltyBalanceRowProps) => {
+  const { l10n } = useLocalization();
+  return (
+                <div className="payment-loyalty-balance">
+                  <span className="payment-loyalty-label">
+                    {requiredLocalized(l10n, 'payment-loyalty-points-label')}: {points}
+                  </span>
+                  <span className="payment-loyalty-value">
+                    {pointsWorthMinor !== null
+                      ? `(${formatMoney({ minor_units: pointsWorthMinor, currency } as Money)})`
+                      : '…'}
+                  </span>
+                </div>
+  );
+};
+
+interface LoyaltyRedeemRowProps {
+  points: number;
+  pointsToRedeem: number;
+  loyaltyDiscount: bigint;
+  currency: string;
+  onPointsChange: (points: number) => void;
+  onRedeemCancel: () => void;
+}
+
+const LoyaltyRedeemRow = ({
+  points,
+  pointsToRedeem,
+  loyaltyDiscount,
+  currency,
+  onPointsChange,
+  onRedeemCancel,
+}: LoyaltyRedeemRowProps) => {
+  const { l10n } = useLocalization();
+  return (
                   <div className="payment-loyalty-active">
                     <div className="payment-loyalty-input-row">
                       <Localized id="payment-loyalty-points-label"><span className="payment-loyalty-input-label">Points</span></Localized>
@@ -190,12 +238,12 @@ export default function LoyaltyTenderPanel({
                         // cleared so the next digits do not append to a
                         // re-rendered 0 ("0250").
                         value={pointsToRedeem === 0 ? '' : pointsToRedeem}
-                        onChange={(e) => {
+                        onChange={(event) => {
                           // Whole number only — ignore fractional in-progress input
                           // instead of silently truncating it via parseInt.
-                          const v = Number(e.target.value);
-                          if (e.target.value === '' || (Number.isInteger(v) && v >= 0)) {
-                            onPointsChange(e.target.value === '' ? 0 : v);
+                          const parsedValue = Number(event.target.value);
+                          if (event.target.value === '' || (Number.isInteger(parsedValue) && parsedValue >= 0)) {
+                            onPointsChange(event.target.value === '' ? 0 : parsedValue);
                           }
                         }}
                         min={0}
@@ -224,7 +272,5 @@ export default function LoyaltyTenderPanel({
                       </button>
                     </Localized>
                   </div>
-                )}
-              </div>
   );
-}
+};

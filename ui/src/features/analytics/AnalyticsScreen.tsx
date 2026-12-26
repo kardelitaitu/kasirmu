@@ -228,7 +228,7 @@ export default function AnalyticsScreen() {
    * skeleton while its query is in flight. The tick just re-renders the
    * grid so cards re-evaluate their (possibly now-cleared) queries.
    */
-  const startRecalculating = useRef<((force?: boolean) => void) | undefined>(undefined);
+  const startRecalculating = useRef<((force?: boolean) => void) | undefined>(undefined); // skipcq: JS-W1042 -- React 19 useRef types require an explicit initial argument
   startRecalculating.current = (force = false) => {
     if (force) {
       // Refresh also wipes the cached payloads so the data actually

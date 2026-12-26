@@ -1600,7 +1600,7 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
 
     render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
     fireEvent.click(screen.getByTestId('provision-mode-linked'));
-    await act(async () => {});
+    await act(async () => { await Promise.resolve(); });
     // The claim arrives on the second 3s poll.
     await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
 

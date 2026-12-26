@@ -226,6 +226,7 @@ beforeEach(() => {
 
 // ── Assertions shared by every surface ───────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function expectBannerOnSurface(surfaceProbe: () => HTMLElement) {
   await waitFor(() => {
     // The read must have fired through the real WorkspaceContext with the

@@ -1080,7 +1080,8 @@ describe('KdsScreen', () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('#101')).toBeDefined());
 
-    const kds = document.querySelector('.kds')!;
+    const kds = document.querySelector('.kds');
+    if (!kds) throw new Error('KDS board region did not render');
     // Start at second order. fireEvent, not a raw dispatchEvent: the raw
     // form lands outside act, so React 19 may not flush the selection
     // update before the next key reads it.

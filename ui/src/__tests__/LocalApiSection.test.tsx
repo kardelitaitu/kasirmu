@@ -370,7 +370,7 @@ describe('LocalApiSection', () => {
       render(<Wrapper><LocalApiSection /></Wrapper>);
       // act flushes the fetch resolution so the poll interval arms before
       // the fake clock advances (React 19 does not flush it for us here).
-      await act(async () => {});
+      await act(async () => { await Promise.resolve(); });
       expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(1);
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(2);
