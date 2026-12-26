@@ -411,9 +411,9 @@
       "note": "Single DELETE FROM offline_queue WHERE id IN (...), the per-batch prune. The comment at :728-733 states each DELETE runs as its own implicit transaction deliberately, so a crash mid-prune leaves the remainder for the next sweep. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "DELETE FROM offline_queue WHERE id IN ({placeholders})"
     },
-    "apps/desktop-tauri/src/state.rs:329:.execute": {
+    "apps/desktop-tauri/src/state.rs:334:.execute": {
       "fn": "fn new",
-      "note": "Single INSERT OR IGNORE INTO tenant_subscription at boot - the default-tenant reconcile, guarded by a has_default check and an && let Ok(written) chain at the call site :355. Idempotent by the OR IGNORE, so a retry is the repair. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
+      "note": "Single INSERT OR IGNORE INTO tenant_subscription at boot - the default-tenant reconcile, guarded by a has_default check and an && let Ok(written) chain at the call site :343. Idempotent by the OR IGNORE, so a retry is the repair. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status"
     },
     "crates/kasirmu-api/src/pg/exchange_rates.rs:212:.execute": {
