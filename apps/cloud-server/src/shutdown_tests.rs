@@ -42,7 +42,7 @@ async fn shutdown_stays_pending_without_a_signal() {
 /// fallback is "this signal is unavailable", not "shut down now".
 #[tokio::test]
 async fn failed_handler_install_never_resolves() {
-    let err = std::io::Error::new(std::io::ErrorKind::Other, "install refused");
+    let err = std::io::Error::other("install refused");
     let result = tokio::time::timeout(Duration::from_millis(50), arm(Err(err), "SIGTERM")).await;
     assert!(
         result.is_err(),
