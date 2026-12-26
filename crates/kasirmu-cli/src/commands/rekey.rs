@@ -92,6 +92,7 @@ use kasirmu_core::crypto::{
 };
 use kasirmu_core::export::cloud_destination::CLOUD_EXPORT_SETTINGS_KEY;
 use kasirmu_core::settings::{Settings, keys};
+use kasirmu_security::Keyring;
 use kasirmu_security::install_key::{
     INSTALL_KEY_PREV_ENTRY, begin_install_key_rotation, resume_install_key_rotation,
     retire_previous_install_key,
@@ -828,6 +829,19 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
 
     let keyring = kasirmu_security::default_keyring()
         .context("opening the OS keychain that holds the per-install at-rest key")?;
+    run_rekey_with_keyring(conn, args, keyring.as_ref())
+}
+
+/// [`run_rekey`] against an explicit keyring, so the report and refusal arms
+/// can be exercised without the host OS keychain. Production passes the
+/// platform keyring; the ordering and refusals below are the command's.
+pub(crate) fn run_rekey_with_keyring(
+    conn: &Connection,
+    args: &RekeyArgs,
+    keyring: &dyn Keyring,
+) -> Result<()> {
+    require_rekey_database(conn)?;
+
     let durable = keyring.is_durable();
     let parked = keyring
         .get_secret(INSTALL_KEY_PREV_ENTRY)
@@ -911,10 +925,9 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
     // is right to refuse a silent restart, but the operator would otherwise be
     // stuck with two keys on disk and no way to finish the sweep.
     let rotation = if parked.is_some() {
-        resume_install_key_rotation(keyring.as_ref())
-            .context("resuming the interrupted rotation")?
+        resume_install_key_rotation(keyring).context("resuming the interrupted rotation")?
     } else {
-        begin_install_key_rotation(keyring.as_ref()).context("beginning the rotation")?
+        begin_install_key_rotation(keyring).context("beginning the rotation")?
     };
 
     // CRITICAL ORDERING: `set_install_key` is first-call-wins for the whole
@@ -940,7 +953,7 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
     }
 
     let outcome = rotate_at_rest_rows(conn)?;
-    let retired = retire_previous_install_key(keyring.as_ref())
+    let retired = retire_previous_install_key(keyring)
         .context("retiring the outgoing key after a verified sweep")?;
 
     println!("ROTATED. The per-install at-rest key has been replaced.");
