@@ -109,7 +109,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 83.1,
+    "kasirmu-bridge": 85.6,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -331,6 +331,17 @@
     "regions_pct": 80.64,
     "repeatability": "Twice identical exactly: both runs 19981/23476 lines, 27824/34502 regions, 91 files, identical JSON hash; suite 2046 passed, 11 failed, 1 ignored both runs (10 pre-existing plugin-discount pos failures, 1 subscription server-status). Failures can only depress covered lines, so the figure is conservative.",
     "floor": "80.1 -> 83.1 = measured 85.11 minus 2, rounded down. Platform/API target 85 reached on this measurement; floor stays the ratchet.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice17_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol in clean detached worktree at slice17 tip 269c88241, isolated CARGO_TARGET_DIR: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only, dev profile; second run after clean --profraw-only. Not a quiet window (load avg 65-88, other lanes running incl. a concurrent isolated bridge measurement), but isolated target/worktree prevents object-set contamination.",
+    "covered_total": "20740/23663",
+    "line_pct": 87.65,
+    "regions_pct": 83.41,
+    "repeatability": "Twice identical exactly: both runs 20740/23663 lines, 29065/34846 regions, 91 files, identical JSON hash 2170a5d26a62. Suite not green under --ignore-run-fail (pre-existing failures); failures can only depress covered lines, so the figure is conservative.",
+    "floor": "83.1 -> 85.6 = measured 87.65 minus 2, rounded down. Margin above Platform/API target 85 is now 2.65 points.",
+    "next_uncovered": "topology/persistence.rs 136, workspaces.rs 136, data.rs 129, stock_transfers.rs 106, inventory.rs 101, auth/session.rs 98, customers.rs 96.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
