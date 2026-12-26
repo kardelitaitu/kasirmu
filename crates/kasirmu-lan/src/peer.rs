@@ -347,6 +347,7 @@ pub(crate) async fn handle_peer(
         table_provider,
         lease_provider,
         uplink_handler,
+        None,
     )
     .await;
 }
@@ -373,6 +374,7 @@ pub(crate) async fn handle_peer_with_auth(
     table_provider: Option<TableStateProvider>,
     lease_provider: Option<TableLeaseProvider>,
     uplink_handler: Option<UplinkHandler>,
+    handshake: Option<HandshakeSlot>,
 ) {
     let timeout_dur = std::time::Duration::from_secs(PSK_HANDSHAKE_TIMEOUT_SECS);
     // Per-peer kds-sync subscription; None = receive everything
@@ -516,6 +518,12 @@ pub(crate) async fn handle_peer_with_auth(
     } else {
         PeerTx::Plain(reader)
     };
+
+    // Authentication is done (or this is a plain loopback session, which
+    // never handshakes): return the pre-auth permit so the handshake
+    // budget only ever counts sockets that have not yet proved the PSK.
+    // Every early return above drops it with the task instead.
+    drop(handshake);
 
     // Phase 1: Handle discovery request (if enabled). KDS devices send
     // `{"op":"discover"}` after connecting to learn the Restaurant POS

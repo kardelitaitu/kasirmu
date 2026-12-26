@@ -309,13 +309,50 @@ pub(crate) const MAX_CONCURRENT_PEERS: usize = 64;
 /// the table for everyone else.
 pub(crate) const MAX_PEERS_PER_ADDRESS: usize = 16;
 
+/// How many of the peer slots may be in the pre-auth handshake at once.
+///
+/// The global and per-address caps alone still let a distributed
+/// slowloris fill the table: four hosts at 16 silent handshakes each
+/// take all 64 slots, each held for the selector plus handshake
+/// timeouts, and no legitimate terminal can join. Capping handshakes
+/// separately at a quarter of the table reserves the other three
+/// quarters for established (authenticated) peers: pre-auth sockets
+/// can never starve terminals that already proved the PSK, and the
+/// worst-case pre-auth task count drops from 64 to 16. A sustained
+/// flood can still saturate these 16 and delay *new* joins until a
+/// handshake times out — pre-auth, a legitimate terminal is
+/// indistinguishable from an attacker — but it cannot displace or
+/// block established peers.
+pub(crate) const MAX_CONCURRENT_HANDSHAKES: usize = 16;
+
+/// How many handshakes one source address may run at once.
+///
+/// Far below the established per-address cap: one terminal needs one
+/// handshake (a retry overlapping a dying attempt makes two), so four
+/// is generous, and saturating the global handshake budget now takes
+/// at least four distinct addresses instead of one host's 16 sockets
+/// counting four times over. Established peers keep the 16 cap above.
+pub(crate) const MAX_HANDSHAKES_PER_ADDRESS: usize = 4;
+
+/// Per-address slot accounting: every live peer, and the subset still
+/// in the pre-auth handshake.
+#[derive(Default)]
+struct AddressCounts {
+    total: usize,
+    handshaking: usize,
+}
+
 /// The connection slots a LAN server hands out, one per live peer.
 ///
 /// A slot is released when the peer task ends (the guard is owned by that
-/// task), so a crashed or disconnected peer never leaks capacity.
+/// task), so a crashed or disconnected peer never leaks capacity. Each
+/// slot starts life holding a handshake permit (see
+/// [`MAX_CONCURRENT_HANDSHAKES`]); the peer task returns that permit
+/// once authentication completes, via [`PeerSlot::take_handshake`].
 pub(crate) struct PeerSlots {
     semaphore: std::sync::Arc<tokio::sync::Semaphore>,
-    per_address: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>,
+    handshake_semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+    per_address: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, AddressCounts>>,
 }
 
 /// One held peer slot; dropping it frees the global and per-address counts.
@@ -323,57 +360,123 @@ pub(crate) struct PeerSlot {
     _permit: tokio::sync::OwnedSemaphorePermit,
     slots: std::sync::Arc<PeerSlots>,
     address: std::net::IpAddr,
+    handshake: Option<HandshakeSlot>,
+}
+
+/// The pre-auth half of a peer slot; dropping it frees one global and
+/// per-address handshake permit. Handed to the peer task separately so
+/// it can be dropped the moment authentication completes, while the
+/// peer slot itself lives for the whole connection.
+pub(crate) struct HandshakeSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    slots: std::sync::Arc<PeerSlots>,
+    address: std::net::IpAddr,
+}
+
+impl PeerSlot {
+    /// Detach the handshake permit so the peer task can release it
+    /// after authentication; `None` if already taken.
+    pub(crate) fn take_handshake(&mut self) -> Option<HandshakeSlot> {
+        self.handshake.take()
+    }
+
+    /// Release the handshake permit in place (authentication done).
+    #[cfg(test)]
+    pub(crate) fn finish_handshake(&mut self) {
+        self.handshake = None;
+    }
+}
+
+impl Drop for HandshakeSlot {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = self.slots.per_address.lock()
+            && let Some(count) = counts.get_mut(&self.address)
+        {
+            count.handshaking = count.handshaking.saturating_sub(1);
+            // When the peer slot dropped first (task ended mid-handshake)
+            // this is the last count standing; remove the entry so the
+            // map cannot grow with every distinct source address seen.
+            if count.total == 0 && count.handshaking == 0 {
+                counts.remove(&self.address);
+            }
+        }
+    }
 }
 
 impl Drop for PeerSlot {
     fn drop(&mut self) {
-        if let Ok(mut counts) = self.slots.per_address.lock() {
-            if let Some(count) = counts.get_mut(&self.address) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    counts.remove(&self.address);
-                }
+        // `handshake` drops after this, freeing its own count.
+        if let Ok(mut counts) = self.slots.per_address.lock()
+            && let Some(count) = counts.get_mut(&self.address)
+        {
+            count.total = count.total.saturating_sub(1);
+            if count.total == 0 && count.handshaking == 0 {
+                counts.remove(&self.address);
             }
         }
     }
 }
 
 impl PeerSlots {
-    /// Create `max` slots behind a shared handle.
+    /// Create `max` slots behind a shared handle. The handshake budget
+    /// scales down with a smaller table so it never exceeds it.
     pub(crate) fn new(max: usize) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(max)),
+            handshake_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_HANDSHAKES.min(max),
+            )),
             per_address: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
     /// Take one slot for `address` without waiting; `None` means the
-    /// server is at its global cap or this address is at its own.
+    /// server is at its global cap, this address is at its own, or the
+    /// pre-auth handshake budget (global or per-address) is spent.
     pub(crate) fn try_hold(
         self: &std::sync::Arc<Self>,
         address: std::net::IpAddr,
     ) -> Option<PeerSlot> {
         {
             let mut counts = self.per_address.lock().ok()?;
-            let count = counts.entry(address).or_insert(0);
-            if *count >= MAX_PEERS_PER_ADDRESS {
+            let count = counts.entry(address).or_default();
+            if count.total >= MAX_PEERS_PER_ADDRESS
+                || count.handshaking >= MAX_HANDSHAKES_PER_ADDRESS
+            {
                 return None;
             }
-            *count += 1;
+            count.total += 1;
+            count.handshaking += 1;
         }
-        match self.semaphore.clone().try_acquire_owned() {
-            Ok(permit) => Some(PeerSlot {
+        let permits = self
+            .semaphore
+            .clone()
+            .try_acquire_owned()
+            .and_then(|permit| {
+                self.handshake_semaphore
+                    .clone()
+                    .try_acquire_owned()
+                    .map(|handshake| (permit, handshake))
+            });
+        match permits {
+            Ok((permit, handshake_permit)) => Some(PeerSlot {
                 _permit: permit,
                 slots: std::sync::Arc::clone(self),
                 address,
+                handshake: Some(HandshakeSlot {
+                    _permit: handshake_permit,
+                    slots: std::sync::Arc::clone(self),
+                    address,
+                }),
             }),
             Err(_) => {
-                // Roll the per-address count back: no slot was handed out.
+                // Roll the per-address counts back: no slot was handed out.
                 if let Ok(mut counts) = self.per_address.lock()
                     && let Some(count) = counts.get_mut(&address)
                 {
-                    *count = count.saturating_sub(1);
-                    if *count == 0 {
+                    count.total = count.total.saturating_sub(1);
+                    count.handshaking = count.handshaking.saturating_sub(1);
+                    if count.total == 0 && count.handshaking == 0 {
                         counts.remove(&address);
                     }
                 }
@@ -595,7 +698,7 @@ impl LanEventForwarder {
 
                     // A host that keeps sockets open without speaking must not be
                     // able to grow the task table without bound.
-                    let Some(slot) = slots.try_hold(peer_addr.ip()) else {
+                    let Some(mut slot) = slots.try_hold(peer_addr.ip()) else {
                         tracing::warn!(
                             peer = %addr,
                             limit = MAX_CONCURRENT_PEERS,
@@ -618,6 +721,10 @@ impl LanEventForwarder {
                     let table_provider_clone = table_provider.clone();
                     let lease_provider_clone = lease_provider.clone();
                     let uplink_clone = uplink.clone();
+                    // The handshake permit travels with the task and is
+                    // dropped there once authentication completes; the
+                    // peer slot itself is held for the whole connection.
+                    let handshake = slot.take_handshake();
                     tokio::spawn(async move {
                         // Released when the peer task ends.
                         let _slot = slot;
@@ -634,6 +741,7 @@ impl LanEventForwarder {
                             table_provider_clone,
                             lease_provider_clone,
                             uplink_clone,
+                            handshake,
                         )
                         .await;
                     });

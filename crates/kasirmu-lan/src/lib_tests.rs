@@ -618,6 +618,7 @@ async fn spawn_psk_peer(
             None,
             None,
             None,
+            None,
         )
         .await;
     });
@@ -777,6 +778,7 @@ async fn plain_peer_refused_when_psk_required_even_without_material() {
             None,
             None,
             None,
+            None,
         )
         .await;
     });
@@ -828,6 +830,7 @@ async fn spawn_peer_with(
             require_psk,
             payload,
             kds_queue,
+            None,
             None,
             None,
             None,
@@ -1785,7 +1788,11 @@ async fn the_accept_loop_hands_out_no_more_slots_than_the_cap() {
     let slots = crate::PeerSlots::new(crate::MAX_CONCURRENT_PEERS);
     let mut held = Vec::new();
     for _ in 0..crate::MAX_PEERS_PER_ADDRESS {
-        held.push(slots.try_hold(ip).expect("within per-address cap"));
+        let mut slot = slots.try_hold(ip).expect("within per-address cap");
+        // Established peers: the handshake permit is returned, so the
+        // per-address handshake cap does not stop at four.
+        slot.finish_handshake();
+        held.push(slot);
     }
     assert!(
         slots.try_hold(ip).is_none(),
@@ -1876,5 +1883,113 @@ async fn one_host_cannot_fill_every_peer_slot() {
     assert!(
         closed >= 4,
         "20 connections from one host: only {closed} refused, per-address cap missing"
+    );
+}
+
+#[tokio::test]
+async fn silent_handshakes_from_one_host_are_capped_below_the_established_cap() {
+    // Distributed slowloris: the 16-per-address established cap still let
+    // four hosts fill all 64 slots with silent pre-auth handshakes. A
+    // separate, smaller handshake budget must refuse silent handshakes
+    // past 4 from one address while established peers keep their 16.
+    use tokio::io::AsyncReadExt;
+    let port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    // A PSK puts every peer in phase 0 awaiting its selector byte; a
+    // silent connection therefore holds a pre-auth handshake slot.
+    let forwarder =
+        LanEventForwarder::new(format!("127.0.0.1:{port}"), Some("test-psk".to_string()));
+    tokio::spawn(forwarder.run());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let mut conns = Vec::new();
+    for _ in 0..20 {
+        conns.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut closed = 0;
+    for conn in &mut conns {
+        let mut byte = [0u8; 1];
+        match tokio::time::timeout(std::time::Duration::from_millis(200), conn.read(&mut byte))
+            .await
+        {
+            Ok(Ok(0)) | Ok(Err(_)) => closed += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        closed >= 16,
+        "20 silent handshakes from one host: only {closed} refused, \
+         per-address handshake cap missing"
+    );
+}
+
+/// The pre-auth handshake budget is global, per-address, and separate
+/// from the established table: a distributed slowloris can spend the
+/// handshake budget but cannot touch the slots reserved for
+/// authenticated peers, and finishing a handshake returns its permit.
+#[tokio::test]
+async fn the_handshake_budget_is_global_per_address_and_reserves_established_slots() {
+    let slots = crate::PeerSlots::new(crate::MAX_CONCURRENT_PEERS);
+    let addr = |n: u8| -> std::net::IpAddr { format!("10.0.0.{n}").parse().unwrap() };
+
+    // Per-address: one host gets four concurrent handshakes, not sixteen.
+    let mut held = Vec::new();
+    for _ in 0..crate::MAX_HANDSHAKES_PER_ADDRESS {
+        held.push(slots.try_hold(addr(1)).expect("within handshake cap"));
+    }
+    assert!(
+        slots.try_hold(addr(1)).is_none(),
+        "a fifth concurrent handshake from one address must be refused"
+    );
+
+    // Global: three more hosts spend the rest of the 16-handshake
+    // budget; a fifth host is refused pre-auth even though 48 of the
+    // 64 peer slots are still free for established peers.
+    for n in 2..=4 {
+        for _ in 0..crate::MAX_HANDSHAKES_PER_ADDRESS {
+            held.push(slots.try_hold(addr(n)).expect("within handshake budget"));
+        }
+    }
+    assert_eq!(held.len(), crate::MAX_CONCURRENT_HANDSHAKES);
+    assert!(
+        slots.try_hold(addr(5)).is_none(),
+        "handshake budget spent: a new pre-auth socket must be refused"
+    );
+
+    // Finishing one handshake (peer authenticated) returns exactly one
+    // permit: the fifth host can now start, and the budget is spent
+    // again immediately after.
+    held[0].finish_handshake();
+    let mut admitted = slots
+        .try_hold(addr(5))
+        .expect("a returned handshake permit must be reusable");
+    assert!(
+        slots.try_hold(addr(6)).is_none(),
+        "the returned permit was spent by the admitted handshake"
+    );
+
+    // Established peers are not bounded by the handshake budget: with
+    // every handshake finished, the table fills to the full 64 across
+    // addresses at 16 established each.
+    admitted.finish_handshake();
+    held.push(admitted);
+    for slot in &mut held {
+        slot.finish_handshake();
+    }
+    // 17 established so far; fresh addresses fill the rest of the
+    // table at 16 established each, handshake budget notwithstanding.
+    for (n, take) in [(11u8, 16usize), (12, 16), (13, 15)] {
+        for _ in 0..take {
+            let mut slot = slots.try_hold(addr(n)).expect("established slot fits");
+            slot.finish_handshake();
+            held.push(slot);
+        }
+    }
+    assert_eq!(held.len(), crate::MAX_CONCURRENT_PEERS);
+    assert!(
+        slots.try_hold(addr(14)).is_none(),
+        "a full established table must refuse further peers"
     );
 }
