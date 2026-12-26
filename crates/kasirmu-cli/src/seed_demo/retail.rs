@@ -14,20 +14,58 @@ pub(crate) fn retail_payment_method(roll: u32) -> &'static str {
     }
 }
 
-/// Resolve the payment method for a restaurant order from a 0..100 roll.
-///
-/// Mirrors the distribution seeded by `seed_restaurant`: 40% cash, 30%
-/// QRIS, 20% debit, 10% split.
-pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
-    let mut rng = rand::rng();
-    let now = chrono::Utc::now().to_rfc3339();
+const RETAIL_PRODUCTS: &[(&str, &str, i64, &str, i64)] = &[
+    ("SKU-001", "Beras Premium 5kg", 75000, "cat-grocery", 50),
+    ("SKU-002", "Minyak Goreng 2L", 38000, "cat-grocery", 40),
+    ("SKU-003", "Gula Pasir 1kg", 16000, "cat-grocery", 60),
+    ("SKU-004", "Telur Ayam 10 butir", 28000, "cat-grocery", 30),
+    ("SKU-005", "Tepung Terigu 1kg", 12000, "cat-grocery", 45),
+    ("SKU-006", "Kopi Sachet 10pcs", 15000, "cat-beverages", 80),
+    ("SKU-007", "Teh Celup 25pcs", 8500, "cat-beverages", 70),
+    ("SKU-008", "Susu UHT 1L", 22000, "cat-beverages", 35),
+    ("SKU-009", "Air Mineral 600ml", 4000, "cat-beverages", 100),
+    ("SKU-010", "Minuman Soda 330ml", 8000, "cat-beverages", 90),
+    ("SKU-011", "Keripik Kentang 150g", 18000, "cat-snacks", 55),
+    ("SKU-012", "Coklat Batang 100g", 25000, "cat-snacks", 40),
+    ("SKU-013", "Biskuit Kaleng 200g", 32000, "cat-snacks", 30),
+    ("SKU-014", "Kacang Panggang 250g", 22000, "cat-snacks", 35),
+    ("SKU-015", "Sabun Mandi 100g", 5500, "cat-household", 120),
+    ("SKU-016", "Shampoo 200ml", 18000, "cat-household", 60),
+    ("SKU-017", "Pasta Gigi 150g", 15000, "cat-health", 50),
+    ("SKU-018", "Sikat Gigi 3pcs", 12000, "cat-health", 65),
+    ("SKU-019", "Deterjen 1kg", 20000, "cat-household", 40),
+    ("SKU-020", "Pembersih Lantai 1L", 16000, "cat-household", 35),
+    ("SKU-021", "Kaos Polos Dewasa", 55000, "cat-apparel", 25),
+    ("SKU-022", "Celana Pendek", 75000, "cat-apparel", 20),
+    ("SKU-023", "Sandal Jepit", 25000, "cat-apparel", 40),
+    ("SKU-024", "Handuk Mandi", 45000, "cat-household", 30),
+    ("SKU-025", "Charger HP USB-C", 65000, "cat-electronics", 15),
+    ("SKU-026", "Kabel Data 2m", 35000, "cat-electronics", 25),
+    ("SKU-027", "Earphone Wired", 45000, "cat-electronics", 20),
+    (
+        "SKU-028",
+        "Powerbank 10000mAh",
+        180000,
+        "cat-electronics",
+        10,
+    ),
+    ("SKU-029", "Pulpen 5pcs", 12000, "cat-stationery", 80),
+    ("SKU-030", "Buku Tulis A5", 8000, "cat-stationery", 100),
+    (
+        "SKU-031",
+        "Kertas HVS A4 100lmbr",
+        25000,
+        "cat-stationery",
+        50,
+    ),
+    ("SKU-032", "Sticky Notes", 10000, "cat-stationery", 60),
+    ("SKU-033", "Botol Minum 750ml", 35000, "cat-household", 35),
+    ("SKU-034", "Lilin Aromaterapi", 28000, "cat-household", 20),
+    ("SKU-035", "Vitamin C 100mg 30tbl", 35000, "cat-health", 30),
+];
 
-    // One transaction for the whole slice (AGENTS.md: SQLite writes live inside a
-    // rusqlite transaction). A refused insert halfway through used to leave the
-    // demo database populated but inconsistent -- categories and products in,
-    // half the sale graph missing.
-    let tx = conn.unchecked_transaction()?;
-
+/// Seed retail categories and the PPN tax rate + category links.
+fn seed_retail_categories(tx: &rusqlite::Transaction<'_>, now: &str) -> Result<()> {
     // ── Categories ──────────────────────────────────────────────
     let categories = [
         ("cat-electronics", "Electronics", "#3b82f6", "zap"),
@@ -66,64 +104,21 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
         )?;
     }
 
+    Ok(())
+}
+
+/// Seed retail products + opening inventory; returns product ids in
+/// `RETAIL_PRODUCTS` order.
+fn seed_retail_products(tx: &rusqlite::Transaction<'_>, now: &str) -> Result<Vec<String>> {
     // ── Products ────────────────────────────────────────────────
-    let products: &[(&str, &str, i64, &str, i64)] = &[
-        ("SKU-001", "Beras Premium 5kg", 75000, "cat-grocery", 50),
-        ("SKU-002", "Minyak Goreng 2L", 38000, "cat-grocery", 40),
-        ("SKU-003", "Gula Pasir 1kg", 16000, "cat-grocery", 60),
-        ("SKU-004", "Telur Ayam 10 butir", 28000, "cat-grocery", 30),
-        ("SKU-005", "Tepung Terigu 1kg", 12000, "cat-grocery", 45),
-        ("SKU-006", "Kopi Sachet 10pcs", 15000, "cat-beverages", 80),
-        ("SKU-007", "Teh Celup 25pcs", 8500, "cat-beverages", 70),
-        ("SKU-008", "Susu UHT 1L", 22000, "cat-beverages", 35),
-        ("SKU-009", "Air Mineral 600ml", 4000, "cat-beverages", 100),
-        ("SKU-010", "Minuman Soda 330ml", 8000, "cat-beverages", 90),
-        ("SKU-011", "Keripik Kentang 150g", 18000, "cat-snacks", 55),
-        ("SKU-012", "Coklat Batang 100g", 25000, "cat-snacks", 40),
-        ("SKU-013", "Biskuit Kaleng 200g", 32000, "cat-snacks", 30),
-        ("SKU-014", "Kacang Panggang 250g", 22000, "cat-snacks", 35),
-        ("SKU-015", "Sabun Mandi 100g", 5500, "cat-household", 120),
-        ("SKU-016", "Shampoo 200ml", 18000, "cat-household", 60),
-        ("SKU-017", "Pasta Gigi 150g", 15000, "cat-health", 50),
-        ("SKU-018", "Sikat Gigi 3pcs", 12000, "cat-health", 65),
-        ("SKU-019", "Deterjen 1kg", 20000, "cat-household", 40),
-        ("SKU-020", "Pembersih Lantai 1L", 16000, "cat-household", 35),
-        ("SKU-021", "Kaos Polos Dewasa", 55000, "cat-apparel", 25),
-        ("SKU-022", "Celana Pendek", 75000, "cat-apparel", 20),
-        ("SKU-023", "Sandal Jepit", 25000, "cat-apparel", 40),
-        ("SKU-024", "Handuk Mandi", 45000, "cat-household", 30),
-        ("SKU-025", "Charger HP USB-C", 65000, "cat-electronics", 15),
-        ("SKU-026", "Kabel Data 2m", 35000, "cat-electronics", 25),
-        ("SKU-027", "Earphone Wired", 45000, "cat-electronics", 20),
-        (
-            "SKU-028",
-            "Powerbank 10000mAh",
-            180000,
-            "cat-electronics",
-            10,
-        ),
-        ("SKU-029", "Pulpen 5pcs", 12000, "cat-stationery", 80),
-        ("SKU-030", "Buku Tulis A5", 8000, "cat-stationery", 100),
-        (
-            "SKU-031",
-            "Kertas HVS A4 100lmbr",
-            25000,
-            "cat-stationery",
-            50,
-        ),
-        ("SKU-032", "Sticky Notes", 10000, "cat-stationery", 60),
-        ("SKU-033", "Botol Minum 750ml", 35000, "cat-household", 35),
-        ("SKU-034", "Lilin Aromaterapi", 28000, "cat-household", 20),
-        ("SKU-035", "Vitamin C 100mg 30tbl", 35000, "cat-health", 30),
-    ];
 
     let mut product_ids: Vec<String> = Vec::new();
-    for (sku, name, price, cat_id, stock) in products {
+    for (sku, name, price, cat_id, stock) in RETAIL_PRODUCTS {
         tx.execute(
             "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',0,?5,'retail',?6,?6)",
             params![uuid::Uuid::now_v7().to_string(), sku, name, price, cat_id, now],
         )?;
-        let pid = existing_product_id_by_sku(&tx, sku)?
+        let pid = existing_product_id_by_sku(tx, sku)?
             .with_context(|| format!("demo product {sku} missing after its insert"))?;
         if *stock > 0 {
             // INSERT OR IGNORE: the inventory PK is product_id, so a re-run
@@ -136,8 +131,13 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
         }
         product_ids.push(pid);
     }
-    crate::output::status_line(format_args!("  ✅ {} products", products.len()));
+    crate::output::status_line(format_args!("  ✅ {} products", RETAIL_PRODUCTS.len()));
 
+    Ok(product_ids)
+}
+
+/// Seed demo customers, reusing existing rows by email; returns their ids.
+fn seed_retail_customers(tx: &rusqlite::Transaction<'_>, now: &str) -> Result<Vec<String>> {
     // ── Customers ───────────────────────────────────────────────
     let customer_data = [
         ("Budi Santoso", "budi@email.com", "081234567890"),
@@ -199,12 +199,23 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
     }
     crate::output::status_line(format_args!("  ✅ {} customers", customer_data.len()));
 
+    Ok(customer_ids)
+}
+
+/// Seed historical retail sales over `days`; returns the sale count.
+fn seed_retail_sales(
+    tx: &rusqlite::Transaction<'_>,
+    rng: &mut rand::rngs::ThreadRng,
+    days: u32,
+    product_ids: &[String],
+    customer_ids: &[String],
+) -> Result<u64> {
     // ── Staff — skipped (roles are seeded at runtime, not in migrations) ──
     let staff_ids: Vec<String> = vec!["owner".into()];
 
     // ── Sales over N days ───────────────────────────────────────
     let mut total_sales = 0u64;
-    let num_products = products.len();
+    let num_products = RETAIL_PRODUCTS.len();
 
     for day_offset in (0..days).rev() {
         let base = chrono::Utc::now();
@@ -247,7 +258,8 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
                 } else {
                     rng.random_range(0usize..num_products)
                 };
-                let (sku, _, price_minor, _, _) = products[idx];
+                let product = RETAIL_PRODUCTS[idx];
+                let (sku, price_minor) = (product.0, product.2);
                 let qty = rng.random_range(1i64..4);
                 let line_total = price_minor * qty;
                 total_minor += line_total;
@@ -298,6 +310,28 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
         }
     }
     crate::output::status_line(format_args!("  ✅ {total_sales} sales over {days} days"));
+
+    Ok(total_sales)
+}
+
+/// Resolve the payment method for a restaurant order from a 0..100 roll.
+///
+/// Mirrors the distribution seeded by `seed_restaurant`: 40% cash, 30%
+/// QRIS, 20% debit, 10% split.
+pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
+    let mut rng = rand::rng();
+    let now = chrono::Utc::now().to_rfc3339();
+
+    // One transaction for the whole slice (AGENTS.md: SQLite writes live inside a
+    // rusqlite transaction). A refused insert halfway through used to leave the
+    // demo database populated but inconsistent -- categories and products in,
+    // half the sale graph missing.
+    let tx = conn.unchecked_transaction()?;
+
+    seed_retail_categories(&tx, &now)?;
+    let product_ids = seed_retail_products(&tx, &now)?;
+    let customer_ids = seed_retail_customers(&tx, &now)?;
+    let _total_sales = seed_retail_sales(&tx, &mut rng, days, &product_ids, &customer_ids)?;
 
     // CLI-SEED-CUSTOMER-SPEND-01: the seeded sales carry `customer_id` on
     // ~40% of rows, but nothing ever accrued a completed sale into the

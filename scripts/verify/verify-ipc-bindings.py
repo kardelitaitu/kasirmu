@@ -157,11 +157,17 @@ def main() -> int:
     if args.regen and not errs:
         sh = shutil.which("sh")
         if sh is None:
-            print("ipc-bindings: regeneration failed (no sh on PATH)"); return 1
+            print("ipc-bindings: regeneration failed (no sh on PATH)")
+            return 1
         with tempfile.TemporaryDirectory() as td:
-            r = subprocess.run([sh, "scripts/dev/gen-ipc-bindings.sh", td], cwd=ROOT, check=False)
+            # argv is fully fixed (which-resolved sh, fixed repo script,
+            # TemporaryDirectory path); no external input reaches it.
+            r = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+                [sh, "scripts/dev/gen-ipc-bindings.sh", td], cwd=ROOT, check=False
+            )
             if r.returncode != 0:
-                print("ipc-bindings: regeneration failed"); return 1
+                print("ipc-bindings: regeneration failed")
+                return 1
             for name in ["desktop.ts", "tablet.ts"]:
                 if (pathlib.Path(td) / name).read_bytes() != (GEN / name).read_bytes():
                     errs.append(f"{name}: drift vs regenerated bindings (run scripts/dev/gen-ipc-bindings.sh)")

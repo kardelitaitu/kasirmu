@@ -244,18 +244,25 @@ pub async fn list_workspaces(
     };
 
     if has_empty {
-        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
-        let global_store = Store::new(&global_db);
-        let mut global_rows =
-            global_store.list_workspaces(&real_role_id, Some(&real_user_id), &store_id)?;
-        if global_rows.is_empty()
-            && store_id == "default"
-            && let Ok(Some(primary)) = global_store.get_primary_location()
-        {
-            global_rows =
-                global_store.list_workspaces(&real_role_id, Some(&real_user_id), &primary.id)?;
-        }
-        drop(global_db);
+        // Scoped so the global guard releases before the store-db repair.
+        let global_rows = {
+            let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> =
+                ctx.lock_global().await;
+            let global_store = Store::new(&global_db);
+            let mut global_rows =
+                global_store.list_workspaces(&real_role_id, Some(&real_user_id), &store_id)?;
+            if global_rows.is_empty()
+                && store_id == "default"
+                && let Ok(Some(primary)) = global_store.get_primary_location()
+            {
+                global_rows = global_store.list_workspaces(
+                    &real_role_id,
+                    Some(&real_user_id),
+                    &primary.id,
+                )?;
+            }
+            global_rows
+        };
 
         if !global_rows.is_empty() {
             repair_store_db_from_global_rows(&conn, &global_rows);
@@ -366,7 +373,6 @@ pub async fn list_workspace_screens(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.list_workspace_type_screens(&type_key)?;
-    drop(db);
     Ok(rows
         .into_iter()
         .map(|r| WorkspaceScreenDto {
@@ -424,7 +430,6 @@ pub async fn list_workspaces_scoped(
         &session.store_id,
         &sub,
     )?;
-    drop(db);
     // Scope-filter through the user's assignment (scoped-sessions follow-up):
     // global assignments and legacy users (no assignment) pass everything; a
     // scoped assignment keeps only instances whose store (branch) and
@@ -457,7 +462,6 @@ pub async fn get_workspace_instance_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let dto = store.get_workspace_instance(&instance_id, Some(&session.user_id))?;
-    drop(db);
     Ok(dto)
 }
 
@@ -514,7 +518,6 @@ pub async fn create_workspace_instance_scoped(
             .unwrap_or_else(|| "general".to_string()),
     })?;
     let dto = store.get_workspace_instance(&req.id, Some(&session.user_id))?;
-    drop(db);
     tracing::info!(
         instance_id = %req.id,
         type_key = %req.type_key,
@@ -554,7 +557,6 @@ pub async fn update_workspace_instance_scoped(
         description.as_deref(),
         colour.as_deref(),
     )?;
-    drop(db);
     tracing::info!(instance_id = %instance_id, "workspace instance updated (scoped)");
     Ok(())
 }
@@ -580,7 +582,6 @@ pub async fn archive_workspace_instance_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     store.archive_instance(&instance_id)?;
-    drop(db);
     tracing::info!(instance_id = %instance_id, "workspace instance archived (scoped)");
     Ok(())
 }
@@ -666,7 +667,6 @@ pub async fn recover_workspace_instances_scoped(
     let store = Store::new(&db);
     let effective = sub.effective_tier();
     let restored = store.auto_recover_instances(&target, &effective)?;
-    drop(db);
     tracing::info!(
         store_id = %target,
         caller_store = %session.store_id,
@@ -718,7 +718,6 @@ pub async fn suspend_surplus_workspace_instances_scoped(
     let store = Store::new(&db);
     let effective = sub.effective_tier();
     let suspended = store.suspend_surplus_instances(&target, &effective)?;
-    drop(db);
     tracing::info!(
         store_id = %target,
         caller_store = %session.store_id,
@@ -742,7 +741,6 @@ pub async fn list_workspace_screens_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.list_workspace_type_screens(&type_key)?;
-    drop(db);
     Ok(rows
         .into_iter()
         .map(|r| WorkspaceScreenDto {
@@ -773,7 +771,6 @@ pub async fn set_user_workspace_instances_scoped(
     let store = Store::new(&db);
     let ids: Vec<&str> = instance_ids.iter().map(|s| s.as_str()).collect();
     store.set_user_workspace_instances(&user_id, ids, default_instance_id.as_deref())?;
-    drop(db);
     tracing::info!(user_id = %user_id, count = %instance_ids.len(), "user workspace instance assignments updated (scoped)");
     Ok(())
 }
@@ -796,7 +793,6 @@ pub async fn get_user_workspace_instances_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let ids = store.get_user_workspace_instance_ids(&user_id)?;
-    drop(db);
     Ok(ids)
 }
 
@@ -860,17 +856,19 @@ pub async fn list_workspaces_for_store_scoped(
         .db_manager
         .open_store(&store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let mut rows = store.list_workspaces_with_entitlement(
-        &session.role_id,
-        Some(&session.user_id),
-        &store_id,
-        &sub,
-    )?;
-    drop(db);
+    // Scoped so the store guard releases before the read-repair below
+    // re-locks the same connection.
+    let mut rows = {
+        let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
+            .lock()
+            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        Store::new(&db).list_workspaces_with_entitlement(
+            &session.role_id,
+            Some(&session.user_id),
+            &store_id,
+            &sub,
+        )?
+    };
 
     // The same read-repair its sibling `list_workspaces` has had all along
     // (O-M77). Without it the terminal-management screen's cross-store picker
@@ -923,7 +921,6 @@ pub async fn list_all_workspaces_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.list_all_workspace_types()?;
-    drop(db);
     Ok(rows
         .into_iter()
         .map(|r| WorkspaceTypeDto {
