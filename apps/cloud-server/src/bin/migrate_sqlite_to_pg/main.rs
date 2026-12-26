@@ -243,7 +243,9 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 #[cfg(test)]
-pub(crate) use rows::{Cell, fnv1a, read_pg_rows, read_sqlite_rows, sqlite_columns};
+pub(crate) use rows::{
+    Cell, Row, WildcardNull, fnv1a, insert_pg_batch, read_pg_rows, read_sqlite_rows, sqlite_columns,
+};
 #[cfg(test)]
 pub(crate) use schema::topo_sort;
 
