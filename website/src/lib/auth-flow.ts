@@ -23,7 +23,6 @@ const SERVER_ERROR_KEYS: Record<string, string> = {
   'invalid email or password': 'login.errorLogin',
   'invalid or expired code': 'login.errorVerify',
   'email and 6-digit code are required': 'login.errorVerify',
-  'an account with this email already exists': 'signup.errorExists',
   'password must be at least 8 characters with at least 3 of: lowercase, uppercase, number, symbol':
     'signup.errorPasswordPolicy',
   'passwords do not match': 'password.mismatch',
@@ -41,7 +40,6 @@ export const AUTH_FLOW_LABELS = [
   'login.errorUnavailable',
   'login.errorVerify',
   'password.mismatch',
-  'signup.errorExists',
   'signup.errorPasswordPolicy',
 ] as const;
 

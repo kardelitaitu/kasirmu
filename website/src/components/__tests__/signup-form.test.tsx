@@ -149,7 +149,7 @@ describe('SignupForm — registration flow', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      assertText(container, 'We sent a verification code');
+      assertText(container, 'Check your inbox at');
       assertText(container, 'Use a different email');
     } finally {
       act(() => root.unmount());
@@ -157,8 +157,8 @@ describe('SignupForm — registration flow', () => {
     }
   });
 
-  it('shows "account exists" error on 409 response', async () => {
-    mockFetch(() => badRequest(409));
+  it('uniform 200 check-inbox advances even for an existing account (no enumeration)', async () => {
+    mockFetch(() => okJson({ status: 'ok' }));
     const { container, root } = await renderSignupForm('en');
     try {
       setEmail(container, 'existing@example.com');
@@ -168,7 +168,9 @@ describe('SignupForm — registration flow', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      assertText(container, 'An account with this email already exists');
+      assertText(container, 'Check your inbox at existing@example.com');
+      assertText(container, 'if you already have an account');
+      assertNoText(container, 'An account with this email already exists');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -533,7 +535,7 @@ describe('SignupForm — navigation', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      assertText(container, 'We sent a verification code');
+      assertText(container, 'Check your inbox at');
       clickButton(container, 'Use a different email');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
