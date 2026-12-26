@@ -3221,3 +3221,72 @@ FTL bundle is needed.
 - The translator arrow inside the type-select option map (:214) only runs if the stubbed
   `workspaceTypeLabel` actually CALLS the translator it is handed; a mock that ignores
   that argument leaves the arrow dark and the suite still green.
+
+## Round 54 — MenuEngineeringScreen: the chart props it hands out, and the two races
+
+Date: 2026-12-27 (Asia/Jakarta). Target: ui/src/features/reports/MenuEngineeringScreen.tsx (129
+statements), the file ranked 28-uncovered on the round-47 full-UI board at 78.3%.
+
+### Why the file was dark
+
+The screen's only suite (ui/src/__tests__/MenuEngineeringScreen.test.tsx) replaces recharts
+with null components. That is correct for asserting the DOM the screen owns, and it is why
+the props it HANDS to the chart were never called: the Y axis tickFormatter, the scatter
+dot shape, the tooltip content renderer and the legend formatter were all unreachable from
+any existing case.
+
+### Measurement
+
+| basis | statements | functions | branches |
+| --- | --- | --- | --- |
+| before (union with the sibling suite) | 101/129 = 78.29% | 34/41 = 82.93% | 53/83 = 63.86% |
+| after (union, report /tmp/me5) | 128/129 = 99.22% | 41/41 = 100% | 77/83 = 92.77% |
+
+Run: npx vitest run src/__tests__/MenuEngineeringScreen.test.tsx
+src/__tests__/menuEngineeringChartSeams.test.tsx --coverage
+--coverage.include=src/features/reports/MenuEngineeringScreen.tsx
+(thresholds raised to 0 so the probe reports rather than fails). 53 tests green.
+
+### New file
+
+ui/src/__tests__/menuEngineeringChartSeams.test.tsx — 13 cases, 489 lines, commit 095a9d91c.
+The recharts mock CAPTURES the props the screen passes and hands them back through a hoisted
+probe box, so the screen's formatting logic runs without a real chart in jsdom.
+
+Covered: the margin-axis compaction (2.0M / 1.5K / 12 — on a rupiah store the axis label is
+the only way to tell 1.5M from 1500); a placed dot rendering .menu-eng-scatter-dot and an
+unplaced one rendering nothing (recharts clones the element with cx/cy; the un-cloned
+element is the guard); the tooltip in the ROW's currency with an em dash for a free item;
+the legend colouring a known quadrant and tolerating an unknown one; the CSV export shape
+(headers, one row per product+currency, money in the row's code and exponent, em dash for a
+zero-priced row's food-cost cell, filename menu-engineering-<start>-<end>.csv); no export
+before rows; the §B admin lock returning before the report reads at all.
+
+The two races are driven through the SCREEN's own lifecycle rather than its interval: the
+window re-seeds the moment the store timezone resolves, so a mount with a late store profile
+puts two reads in flight with different windows. That is the real shape of the generation
+guard, and it keeps the date picker out of the picture — the screen renders the spinner, not
+the form, while a read is pending, so a second fireEvent.change cannot find its input.
+
+  * stale SUCCESS: the first read is released AFTER the second has painted; the table keeps
+    the newer rows and the older answer never repaints.
+  * stale FAILURE: the first read REJECTS after the newer one painted; no banner, table
+    intact.
+  * the genuine failure arm: a single read rejecting renders .menu-eng-error with the
+    localized sentence ('Failed to load menu engineering') and NOT err.message (ERR-05).
+  * one revenue KPI per currency: an answer with a USD row and an IDR row renders TWO
+    revenue cards, each labelled with its code, in sorted code order. Summing them would
+    print an amount that is money in neither code (the C22 rule the file documents).
+  * the end date moves the window (asserted on the IPC arguments).
+  * the hovered table row gains and loses the is-hovered class on .menu-eng-table-row.
+
+### Ceiling (1 statement)
+
+:286 — exportCsv's own 'if (!result) return;'. The Export button is disabled until a report
+has rows, and the handler is not reachable from anywhere else, so the arm needs a result that
+disappears between the render and the click. Recorded, not faked.
+
+### Verification
+
+13/13 in the new file; 53/53 across both suites; UI typecheck at the standing 26 production
+errors with none from the new file; eslint exit 0 on it.
