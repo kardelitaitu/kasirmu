@@ -965,8 +965,11 @@ async fn create_session_outside_pre_expiry_window_operates_locally() {
         res.is_ok(),
         "session creation succeeds locally outside the 3-day window"
     );
-    // The check never ran: check_license_status persists a hardware
-    // fingerprint before it can fail, and none was written.
+    // The check never ran, and no fingerprint was written. (Since
+    // slice24d an unactivated status check also writes none, so this
+    // assertion alone no longer separates the two doors; the window
+    // polling itself is pinned at the injected-future seam by the
+    // s21a_pre_expiry cases.)
     let db = app.ctx().lock_global().await;
     assert_eq!(
         Settings::get(&db, platform_core::settings::keys::HARDWARE_FINGERPRINT).unwrap(),
@@ -1015,16 +1018,18 @@ async fn create_session_inside_pre_expiry_window_fails_open_on_transport_failure
         res.is_ok(),
         "session creation fails open within the 3-day window when server is unreachable"
     );
-    // The check DID run (and failed open — no licence is activated in
-    // the harness): it persists the hardware fingerprint before the
-    // transport leg, which is the observable that separates "window
-    // entered" from "window skipped and minted anyway".
+    // No licence is activated in the harness, so the status check the
+    // window triggers refuses as unactivated — and since slice24d
+    // that refusal is side-effect free: it must not mint (and
+    // persist) a hardware fingerprint on the way out. The old
+    // observable here was exactly that mint; window entry itself is
+    // pinned at the injected-future seam by the s21a_pre_expiry
+    // cases, and this door pins fail-open plus the absent mint.
     let db = app.ctx().lock_global().await;
-    let fingerprint =
-        Settings::get(&db, platform_core::settings::keys::HARDWARE_FINGERPRINT).unwrap();
-    assert!(
-        fingerprint.is_some_and(|fp| !fp.is_empty()),
-        "inside the window the status check must have run"
+    assert_eq!(
+        Settings::get(&db, platform_core::settings::keys::HARDWARE_FINGERPRINT).unwrap(),
+        None,
+        "an unactivated status check inside the window must not mint a fingerprint"
     );
 }
 
