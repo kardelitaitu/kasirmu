@@ -1,7 +1,9 @@
 # Plan - Security remediation for the 2026-12-26 audit
 
-**Status:** IN PROGRESS - rulings accepted (ADR-81, ADR-82, ADR-83); 21 of 23 items landed,
-M3 in flight, L5 blocked on a red UI gate.
+**Status:** COMPLETE 2026-12-26 - all 24 items landed, every acceptance command run by the
+lead at the committed tree. Five residual decisions remain open (section 6); none of them is
+an unfinished fix. The file keeps its plan- prefix on purpose: moving it to _done/ is a
+rename in a shared checkout and belongs to the owner, not to the remediation lane.
 **Date:** 2026-12-26
 **Branch:** 0.0.43
 **Scope:** the findings of the 2026-12-26 read-only security audit, in severity and
@@ -9,9 +11,6 @@ file-conflict order.
 **Baseline:** audit only; no code changed. The working tree carried other sessions' edits in
 license-server, website and foundation/sales; every target file below was clean at
 2026-12-26 04:42 +07.
-
-The plan- token is intentional. done- is earned only when this file's acceptance commands
-have run and passed (AGENTS.md section 7.4).
 
 ## 1. Operating rules
 
@@ -36,14 +35,15 @@ rather than trusting the agent's report.
 
 | ID | Item | Sev | Wave | Status | Evidence / residual |
 |----|------|-----|------|--------|---------------------|
-| H1 | Master key must fail closed when present but malformed; zeroize; legacy writes retired | High | 0 | landed `3df76834e` | 19 writer call sites use `master_key_from_env_checked`; `MasterKeyBytes` zeroizes on drop (`crypto/src/lib.rs:216-236`). Residual: the health field `portable_derivation_uses_master_key` still reports false for a malformed key; belongs to the ADR-83 boot report. |
+| H1 | Master key must fail closed when present but malformed; zeroize; legacy writes retired | High | 0 | landed `3df76834e` | 19 writer call sites use `master_key_from_env_checked`; `MasterKeyBytes` zeroizes on drop (`crypto/src/lib.rs:216-236`). Follow-up below closes the health gap. |
+| H1b | A malformed master key refuses boot and is named on /health | High | 0 | landed `ca409cf6a` | `validate_master_key_posture` maps absent->non-fatal, malformed->fatal naming the variable (no waiver, ADR-83); `/health` gains `master_key_posture` and `posture_ok` is false for malformed. Boot state is passed through an axum Extension, never re-read from env, so health cannot disagree with the gate. |
 | H2 | Gift-card redemption inside settlement, capped by re-derived due, tender row written | High | 1 | landed `2f7857de8` + UI `a4bdc43fd` | Redemption moved inside the caller's transaction; guarded debit `WHERE current_balance_minor >= ?1`; legacy door refuses; the payment modal settles the card as a tender instead of voiding the sale afterwards. |
-| H3 | Staff writes scope-checked; caller must cover target and every granted scope | High | 1 | landed `2c5371836` | `enforce_staff_scope_policy` (`bridge/src/staff.rs:477`) on create and update. Residual: a caller with no assignment row is still allowed (`staff.rs:488-489`, spec 0048 ruling 5) - fail-open legacy hole needing a backfill migration and a deny default. |
-| H4 | Bounded decompression and JSON parse on .kasirpkg import | High | 1 | landed `adbf7199d` | 64 MiB compressed / 256 MiB decompressed / 1M rows per collection; `Read::take(cap+1)`. Residual: `crates/kasirmu-cli/src/commands/kasirpkg/import.rs:155` still reads the whole file (local CLI only). |
-| H5 | Admin key and RLS posture mandatory; OZ_PRODUCTION no longer gates guarantees | High | 2 | landed `6cc81911c` + docs `d17bd9d46` | `validate_posture` runs unconditionally; waivers `OZ_ALLOW_OPEN_MINT` / `OZ_ALLOW_RLS_UNENFORCED` are explicit and loud; `/health` reports `posture_ok`. Deploy consequence: Northflank must set `OZ_ADMIN_KEY` or the service refuses to boot. |
-| M1 | Entitlement from verified payload; degrade to free and revalidate (ADR-81) | Medium | 3 | landed `ab18acbfb` | Entitlement now derives from the stored signed payload, unverifiable rows degrade to Free, unsigned expiry rewrites refused; POS doors wired at `bridge/src/pos/checkout.rs:488` and `:852`. Consequence: `LICENSE_PUBLIC_KEY_PEM` rotation is a release event. |
+| H3 | Staff writes scope-checked; caller must cover target and every granted scope | High | 1 | landed `2c5371836` | `enforce_staff_scope_policy` (`bridge/src/staff.rs:477`) on create and update. Residual: a caller with no assignment row is still allowed (`staff.rs:488-489`, spec 0048 ruling 5). |
+| H4 | Bounded decompression and JSON parse on .kasirpkg import | High | 1 | landed `adbf7199d` | 64 MiB compressed / 256 MiB decompressed / 1M rows per collection; `Read::take(cap+1)`. Residual: the CLI import still reads the whole file (local CLI only). |
+| H5 | Admin key and RLS posture mandatory; OZ_PRODUCTION no longer gates guarantees | High | 2 | landed `6cc81911c` + docs `d17bd9d46` | `validate_posture` runs unconditionally; waivers `OZ_ALLOW_OPEN_MINT` / `OZ_ALLOW_RLS_UNENFORCED` are explicit and loud. Deploy consequence: Northflank must set `OZ_ADMIN_KEY` or the service refuses to boot. |
+| M1 | Entitlement from verified payload; degrade to free and revalidate (ADR-81) | Medium | 3 | landed `ab18acbfb` | Entitlement derives from the stored signed payload, unverifiable rows degrade to Free, unsigned expiry rewrites refused; POS doors wired at `bridge/src/pos/checkout.rs:488` and `:852`. Consequence: `LICENSE_PUBLIC_KEY_PEM` rotation is a release event. |
 | M2 | Webhook SSRF: no redirects, private-range rejection per hop, IP pinning | Medium | 2 | landed `49b927497` | `validate_destination` + `send_pinned` with `resolve_to_addrs`; every non-public answer fails; 64 KiB unlogged body. Behaviour change: deliveries bypass an egress proxy by design. |
-| M3 | Token revocation via terminal token_epoch; cap device-token lifetime | Medium | 3 | in flight | Agent restricted to a no-migration design (settings-held epoch/denylist) because migrations are owner-approval work; if only a global epoch is achievable it lands that and says so. |
+| M3 | Token revocation and a bounded device-token lifetime | Medium | 3 | landed `d7bfba781` | `MAX_WEB_TOKEN_HOURS = 24`, `MAX_TERMINAL_TOKEN_HOURS = 168`, enforced at mint AND validation (an over-long token is rejected as `token_expired` at its next request). Revocation is a JSON document in the existing settings store (`auth.token_revocations`: global cutoff, per-terminal cutoff, jti denylist) checked in `authenticate`, so it covers the desktop local API and the cloud routers. Three admin-key doors: `POST /api/v1/tokens/revoke`, `/revoke-all`, `/api/v1/terminals/{id}/revoke`, each audited. NO migration. Limits: cutoffs are one-second coarse and fail closed; a multi-process deployment sees a peer's revocation within 5 s; rotating `OZ_API_SECRET` is still required to kill a stolen signing key. |
 | M4 | /metrics authenticated; per-tenant label removed | Medium | 2 | landed `eabf2e6e3` + docs `db3707e18`, OpenAPI `a9997e468`, ops `22669f0a6` | `X-Admin-Key` checked in constant time, 401 with empty body, tenant label replaced by an aggregate gauge. |
 | M5 | Role authoring: grants subset of caller, Owner exempt, audit event | Medium | 3 | landed `93f7abbe3` | Every requested key must be one the caller holds; Owner exempt, Admin not; `role.create`/`role.update` audited with the delta. |
 | M6 | LAN PSK v2: Argon2id with per-store salt, per-device static key, v1 read-only | Medium | 3 | landed `fe9298a9e` | Argon2id v2 PSK with a per-store salt, per-device X25519 identity sealed under the store key, version bound into the prologue, v1 accepted read-only with a deprecation warning. NOT landed: paired-peer identity pinning/allowlist and any transport for the salt to a tablet - both need the pairing-flow redesign. |
@@ -57,11 +57,12 @@ rather than trusting the agent's report.
 | L2 | Loopback API Host validation and public-route rate limit | Low | 5 | landed `14bd42665` | Host allowlist (`127.0.0.1`, `localhost`, `[::1]`) with an optional port and one trailing dot; a missing Host is a 400. |
 | L3 | Login timing equalisation; server-issued device ids | Low | 5 | landed `fe261a98b` | Real argon2id dummy hash on the unknown and deactivated arms, a `PinVerifier` seam for the tests, device ids issued by the server and registry-capped per user. Residual: `auth.device_ids.<user_id>` is not in platform-core's device keys list (the registry carries no privilege). |
 | L4 | Backup requires session + DATA_EXPORT | Info | 5 | landed `d76a8ac39` | The gate itself already existed from `bda0832be`; this adds the `backup_created` audit event (actor, permission, size; no path). |
-| L5 | Unscoped opener grant replaced by URL scope | Low | 5 | pending | Blocked: the capability change needs `npm run typecheck` from `ui/`, and the UI tree is red from another lane's in-flight API migration. Will land when that tree compiles. |
+| L5 | Opener grant scoped to the product's own destinations | Low | 5 | landed `ba265d853` | Each of the three capability files now carries `{"identifier":"opener:allow-open-url","allow":[...]}` with four entries derived from the call sites (the dashboard origin, the GitHub releases page, the Google Images search path, and Google's OAuth consent path), the two `gen/schemas/capabilities.json` snapshots were re-serialized to match, and `scripts/checks/check-opener-scope.mjs` grades both directions with a 22-case self-test (desktop `capability_parity` 3/3 passes). CORRECTION to the audit's premise: a bare `opener:allow-open-url` is not an "open anything" grant - `tauri-plugin-opener` treats an empty allow list as DENY (`src/scope.rs:117-124`, `src/commands.rs:36-40`), so the real pre-fix effect was that every renderer-initiated open failed and `browser.ts` fell back to `window.open`, which the tablet WebView silently discards. The scope both closes the "enabled but unconstrained, one future scope entry widens it" hole and makes the tablet path work for those four destinations. |
 
 ## 3. Waves
 
-- **Wave 0 (pilot, one agent):** H1. Validates the commit protocol on a narrow, clean change.
+- **Wave 0 (pilot, one agent):** H1 (+H1b follow-up). Validates the commit protocol on a
+  narrow, clean change.
 - **Wave 1 (three agents, disjoint files):** H2, H3, H4.
 - **Wave 2 (serial, shared boot and router files):** H5, then M2, then M4.
 - **Wave 3 (parallel, per-crate):** M1, M3, M5, M6, M8, M9, M3c, M10b.
@@ -73,11 +74,17 @@ directory serializes on cargo's lock.
 
 ## 4. Acceptance for the plan as a whole
 
-- Every committed item has a test that fails before the fix and passes after it.
-- cargo check -p kasirmu-api -p kasirmu-core -p kasirmu-bridge -p kasirmu-cloud -p kasirmu-lan
-  passes.
-- The audit items not covered by wave 0-5 are listed with a reason in section 2 and were not
-  silently dropped.
+Run by the lead at the committed tree on 2026-12-26 evening.
+
+- Every committed item has a test that fails before the fix and passes after it. Verified per
+  item by re-running the item's own suite, not by reading the agent's report: crypto 57+1,
+  kasirpkg 52+56, cloud 611 (+18 openapi), bridge auth 112, bridge staff 166, core
+  subscription 159, lan 197, api 508 (22 revocation, 47 auth), local-api 40, core images
+  36+6, desktop capability parity 3.
+- `cargo check -p kasirmu-api -p kasirmu-core -p kasirmu-bridge -p kasirmu-cloud -p
+  kasirmu-lan` - PASS (19.81 s, no warnings).
+- The audit items not covered by waves 0-5 are listed with a reason in section 2 and section
+  6 and were not silently dropped.
 - No push. No branch. Version stays 0.0.43.
 
 ## 5. Non-goals
@@ -93,8 +100,11 @@ Each row is a decision the owner still has to make, not an oversight.
 1. **H3 row-less caller** - a staff caller with no assignment row is treated as unrestricted
    (`bridge/src/staff.rs:488-489`). Needs a backfill migration plus a deny default; the
    migration is owner-approval work.
-2. **M3 per-token vs global revocation** - see the M3 row; if only a global epoch lands, a
-   per-device revoke needs a `jti` denylist table, i.e. a migration.
+2. **M3 optional migration** - the settings-held revocation record needs no schema, but a
+   cheap per-device epoch would be
+   `ALTER TABLE sync_terminals ADD COLUMN token_epoch BIGINT NOT NULL DEFAULT 0;`
+   (plus the generated `20260813_init.pg.sql`). Today's limits: 1 s cutoff granularity and
+   a 5 s propagation window across processes.
 3. **M6 identity pinning** - v2 derives a strong PSK and each device has its own static key,
    but nothing persists an accepted-peer allowlist, so a passphrase holder can still complete
    a handshake with their own device key. Needs the pairing-flow redesign, plus a salt
@@ -103,6 +113,18 @@ Each row is a decision the owner still has to make, not an oversight.
    `init.pg.sql` is regenerated; the PG GC loop has no end-to-end test.
 5. **M10b UI** - `ui/src/api/data.ts` does not carry `header_authenticated` into the import
    preview, so the operator sees the CLI's silence rather than the warning.
-6. **H1 health flag** - `portable_derivation_uses_master_key` still reports false for a
-   malformed key instead of surfacing the boot refusal in `/health`.
-7. **Unscoped opener grant (L5)** - pending.
+6. **Docs drift left by the fixes** - `docs/decisions/2026-08-11-adr38-...md`,
+   `CHANGELOG.md` and the 2026-09-20 Android shell snapshot still describe the unscoped
+   opener grant; `apps/unified/README.md:25-31` still describes the old Caddy surface.
+
+## 7. External red observed during acceptance (not this plan's item)
+
+At HEAD during acceptance, `cargo test -p kasirmu-bridge pos::tests` reports 86 passed and
+**10 failed**, all `*plugin_discount*`. Cause is another lane's commit `59d9415e0`
+("scope queued discounts and sale table per sale/plugin", 05:57): `PluginManager::apply_discount`
+clears the pending-discount queue as it opens a new scope (`kasirmu-plugin/src/manager.rs:769-780`),
+so the checkout's apply -> fire -> drain sequence resolves no discount at all. Measured on the
+"labels the sale" test: the settled sale carries `discount_percent = 0` where 20 was expected,
+i.e. the failure direction is **inert plugins, not an unauthorised discount** - no money is
+taken off the bill that should not be. Still a red suite on the branch and it should be routed
+to the plugin lane; nothing in this plan touches `kasirmu-plugin` or `kasirmu-lua`.
