@@ -490,6 +490,31 @@ pub struct CreateProductResult {
     pub sku: String,
 }
 
+/// Refuse a tax-rate assignment list naming an unknown or archived
+/// rate BEFORE the caller mutates the product.
+///
+/// `Store::set_product_tax_rates` validates the same list (TAX-03),
+/// but both scoped doors call it AFTER the product write: a bad rate
+/// id then left a half-created product behind (the corrected retry
+/// died on the duplicate SKU) or a rename/reprice the operator was
+/// told had failed. Validating first makes the refusal atomic from
+/// the caller's side; the error is the same `NotFound` core raises.
+fn ensure_tax_rates_resolvable(
+    store: &Store<'_>,
+    tax_rate_ids: &[String],
+) -> Result<(), BridgeError> {
+    for id in tax_rate_ids {
+        if store.get_tax_rate(id)?.is_none() {
+            return Err(kasirmu_core::CoreError::NotFound {
+                entity: "tax_rate",
+                id: id.clone(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// Create a product within the store resolved from a session token.
 ///
 /// ADR #7: the `user_id` for permission checks is read from the resolved
@@ -557,6 +582,8 @@ pub async fn create_scoped(
             minor_units: args.price_minor,
             currency,
         };
+
+        ensure_tax_rates_resolvable(&store, &args.tax_rate_ids)?;
 
         store.create_product_with_attributes(
             &args.sku,
@@ -774,6 +801,8 @@ pub async fn update_scoped(
             minor_units: args.price_minor,
             currency,
         };
+
+        ensure_tax_rates_resolvable(&store, &args.tax_rate_ids)?;
 
         store.update_product(
             &args.sku,

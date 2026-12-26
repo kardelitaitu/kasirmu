@@ -6302,3 +6302,250 @@ async fn s20d_override_price_extreme_minor_units() {
         "qty 1 x i64::MAX is representable"
     );
 }
+
+// ── Slice 22c: checkout doors (shortfall reconstruction guards) ─────
+
+fn slice22c_sales_count(bridge: &crate::testing::TestBridge) -> i64 {
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    db.query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn slice22c_shortfall_door_persists_serial_numbers() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // The retry door accepts the same serial capture as the main
+    // door, so a serial-tracked item settled after a stock resolution
+    // must carry its serial onto the sale line — not silently drop
+    // the capture the cashier made.
+    let mut args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    args.serial_numbers = Some(vec![
+        SerialNumberArg {
+            sku: "REPLAY-COFFEE".into(),
+            serial: "SN-22C-1".into(),
+        },
+        SerialNumberArg {
+            sku: "NO-SUCH-SKU".into(),
+            serial: "SN-22C-GHOST".into(),
+        },
+    ]);
+    let settled = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap();
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let serial: Option<String> = db
+        .query_row(
+            "SELECT serial_number FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![settled.sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serial.as_deref(),
+        Some("SN-22C-1"),
+        "the matching line carries its captured serial; the ghost SKU is ignored"
+    );
+}
+
+#[tokio::test]
+async fn slice22c_shortfall_door_refuses_negative_price_blank_sku_and_empty_lines() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // A negative-priced ghost line beside a catalog line is a discount
+    // no gate approved: add_line refuses a negative unit price at
+    // creation, so the reconstruction door must refuse one too —
+    // otherwise 350 of coffee settles for 50.
+    let negative = slice19c_shortfall_args(
+        vec![
+            slice19c_line(1, None),
+            CartLineData {
+                sku: "GHOST-CREDIT".into(),
+                qty: 1,
+                unit_price_minor: -300,
+                unit_price_currency: None,
+                course: None,
+                modifiers_json: None,
+                note: None,
+            },
+        ],
+        "USD",
+    );
+    // A blank SKU reaches `Sku::new`, which panics on empty input:
+    // an IPC caller's bad line must be an error, never a panic
+    // (the F08 shape the qty guard already covers).
+    let blank_sku = slice19c_shortfall_args(
+        vec![CartLineData {
+            sku: "   ".into(),
+            qty: 1,
+            unit_price_minor: 100,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        }],
+        "USD",
+    );
+    // No lines at all is not a sale: the preview door refuses an
+    // empty cart, and this door must not mint a zero sale instead.
+    let empty = slice19c_shortfall_args(vec![], "USD");
+
+    for (args, needle) in [
+        (negative, "unit price"),
+        (blank_sku, "sku"),
+        (empty, "empty"),
+    ] {
+        let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::Invalid(ref m) if m.to_lowercase().contains(needle)),
+            "expected Invalid containing {needle:?}, got {err:?}"
+        );
+    }
+    assert_eq!(
+        slice22c_sales_count(&bridge),
+        0,
+        "no refused reconstruction may write a sale"
+    );
+}
+
+#[tokio::test]
+async fn slice22c_complete_sale_empty_cart_refuses_and_keeps_the_cart() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    let started = start_sale_scoped(
+        &ctx,
+        "replay-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Settling a cart with no lines refuses as Invalid, and the cart
+    // survives the refusal so the cashier can keep ringing into it —
+    // a second settle answers the same refusal, not "cart not found".
+    for _ in 0..2 {
+        let err = settle_replay_cart(&bridge, "replay-tok", started.cart_id, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::Invalid(ref m) if m.to_lowercase().contains("empty")),
+            "empty cart must refuse as empty, got {err:?}"
+        );
+    }
+    assert_eq!(slice22c_sales_count(&bridge), 0);
+}
+
+#[tokio::test]
+async fn slice22c_shortfall_negative_discount_percent_clamps_to_no_discount() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // A negative discount percent is clamped to zero at this door
+    // (the shared checkout clamp), never turned into a surcharge on
+    // top of the catalog total.
+    let mut args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    args.discount_percent = -50;
+    let settled = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap();
+    assert_eq!(
+        settled.total.map(|m| m.minor_units),
+        Some(350),
+        "negative discount settles at the undiscounted total"
+    );
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let stored: i64 = db
+        .query_row(
+            "SELECT discount_percent FROM sales WHERE id = ?1",
+            rusqlite::params![settled.sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 0, "no discount is stamped for a negative percent");
+}
+
+#[tokio::test]
+async fn slice22c_complete_sale_tax_estimated_claim_stamps_the_note() {
+    let bridge = replay_guard_bridge();
+
+    // F2-6: the client's tax-estimated claim crosses this door into
+    // the persisted stamp (claim + core's computed tax); without the
+    // claim no stamp is written.
+    let settle = |cart_id: CartId, tax_estimated: Option<bool>| {
+        let ctx = bridge.ctx();
+        async move {
+            complete_sale_scoped(
+                &ctx,
+                "replay-tok",
+                CompleteSaleScopedArgs {
+                    cart_id,
+                    payment_method: "cash".into(),
+                    tendered_minor: Some(5000),
+                    customer_id: None,
+                    payment_splits: None,
+                    customer_name: None,
+                    serial_numbers: None,
+                    base_currency: None,
+                    base_total_minor: None,
+                    tender_rate_millionths: None,
+                    tip_minor: None,
+                    service_charge_minor: None,
+                    promotion_ids: None,
+                    attempt_id: None,
+                    tax_estimated,
+                    document_kind: None,
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let claimed = settle(bridge_cart_350(&bridge).await, Some(true)).await;
+    let plain = settle(bridge_cart_350(&bridge).await, None).await;
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let note = |sale_id: &str| -> Option<String> {
+        db.query_row(
+            "SELECT tax_estimate_note FROM sales WHERE id = ?1",
+            rusqlite::params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let claimed_note = note(&claimed.sale_id).expect("claimed estimate is stamped");
+    assert!(
+        claimed_note.contains("\"estimated\":true"),
+        "stamp carries the claim: {claimed_note}"
+    );
+    assert!(
+        claimed_note.contains("\"computed_tax\":"),
+        "stamp carries core's computed tax: {claimed_note}"
+    );
+    assert_eq!(note(&plain.sale_id), None, "no claim, no stamp");
+}
