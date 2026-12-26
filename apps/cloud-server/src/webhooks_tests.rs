@@ -2494,3 +2494,428 @@ async fn square_duplicate_delivery_finalizes_once() {
     assert_eq!(json["status"], "already_processed");
     assert_eq!(finalize_queue_count(&state).await, 1);
 }
+
+// ── Failure-injection: Postgres and SQLite error arms ───────────────
+
+/// A pool whose backend refuses connections immediately: every `get()`
+/// fails, so each call site's `map_err` arm runs without a live database.
+fn unreachable_pg_pool() -> deadpool_postgres::Pool {
+    use deadpool_postgres::Manager;
+    use std::str::FromStr;
+
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .expect("valid dead pool URL");
+    let manager = Manager::new(config, tokio_postgres::NoTls);
+    deadpool_postgres::Pool::builder(manager)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .max_size(1)
+        .wait_timeout(Some(std::time::Duration::from_millis(200)))
+        .create_timeout(Some(std::time::Duration::from_millis(200)))
+        .build()
+        .expect("dead pool build")
+}
+
+fn dead_pg_state() -> CloudServerState {
+    let mut state = test_state();
+    state.pg = Some(unreachable_pg_pool());
+    state
+}
+
+#[tokio::test]
+async fn subscription_mapping_write_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let object = serde_json::json!({
+        "customer": "cus_dead_pg_write",
+        "metadata": { "tenant_id": "t-dead-pg-write" },
+    });
+    let (status, message) = resolve_subscription_tenant(&state, &object)
+        .await
+        .expect_err("an unreachable mapping store must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to record stripe customer mapping"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn subscription_mapping_lookup_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let object = serde_json::json!({ "customer": "cus_dead_pg_lookup" });
+    let (status, message) = resolve_subscription_tenant(&state, &object)
+        .await
+        .expect_err("an unreachable mapping store must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to look up stripe customer mapping"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn dedup_read_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let (status, message) = event_already_processed(&state, "evt_dead_pg_dedup")
+        .await
+        .expect_err("a dedup read that cannot connect must not answer like a new event");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to read the webhook dedup state"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn dedup_record_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let (status, message) = record_event_processed(
+        &state,
+        "evt_dead_pg_record",
+        "stripe",
+        Some("payment_intent.succeeded"),
+    )
+    .await
+    .expect_err("a dedup write that cannot connect must not answer as recorded");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to acquire database connection"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn sale_lookup_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let (status, message) = lookup_sale_by_gateway_reference(&state, "pi_dead_pg")
+        .await
+        .expect_err("a lookup that cannot connect must not answer as a missing sale");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to acquire database connection"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn enqueue_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let (status, message) = enqueue_finalize_sale(&state, "sale-dead-pg", "t-dead-pg")
+        .await
+        .expect_err("an enqueue that cannot connect must not answer as accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to enqueue finalize_sale"),
+        "got {message:?}"
+    );
+}
+
+#[test]
+fn base64_padding_in_data_positions_is_refused() {
+    // Padding only belongs in the last two positions of the final quartet;
+    // a '=' in a data position would silently decode as a zero sextet.
+    assert_eq!(decode_base64("=AAA"), None);
+    assert_eq!(decode_base64("A=AA"), None);
+    assert_eq!(decode_base64("A==="), None);
+    assert!(decode_base64("AAAA").is_some());
+    assert!(decode_base64("AA==").is_some());
+}
+
+#[tokio::test]
+async fn subscription_mapping_write_failure_sqlite_is_500() {
+    let state = test_state();
+    {
+        let conn = state.db.lock().await;
+        conn.execute("DROP TABLE stripe_customers", [])
+            .expect("drop stripe_customers");
+    }
+    let object = serde_json::json!({
+        "customer": "cus_sqlite_fail_write",
+        "metadata": { "tenant_id": "t-sqlite-fail" },
+    });
+    let (status, message) = resolve_subscription_tenant(&state, &object)
+        .await
+        .expect_err("a broken mapping write must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to record stripe customer mapping"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn subscription_mapping_lookup_failure_sqlite_is_500() {
+    let state = test_state();
+    {
+        let conn = state.db.lock().await;
+        conn.execute("DROP TABLE stripe_customers", [])
+            .expect("drop stripe_customers");
+    }
+    let object = serde_json::json!({ "customer": "cus_sqlite_fail_lookup" });
+    let (status, message) = resolve_subscription_tenant(&state, &object)
+        .await
+        .expect_err("a broken mapping read must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to look up stripe customer mapping"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn subscription_plan_update_failure_sqlite_is_500() {
+    let mut state = test_state();
+    state.stripe_pro_price_ids = vec!["price_pro_test".to_owned()];
+    {
+        let conn = state.db.lock().await;
+        conn.execute("DROP TABLE tenant_plans", [])
+            .expect("drop tenant_plans");
+    }
+    // No `customer` field: tenant resolution from metadata succeeds without
+    // touching `stripe_customers`, so the plan write is the failing step.
+    let event = StripeEvent {
+        id: "evt_sqlite_plan_fail".into(),
+        r#type: "customer.subscription.created".into(),
+        data: StripeEventData {
+            object: serde_json::json!({
+                "id": "sub_sqlite_plan_fail",
+                "status": "active",
+                "metadata": { "tenant_id": "t-sqlite-plan-fail" },
+                "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+            }),
+        },
+    };
+    let (status, message) = handle_subscription_event(&state, &event)
+        .await
+        .expect_err("a failed plan write must not answer accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to set tenant plan"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn enqueue_failure_sqlite_is_500() {
+    let state = test_state();
+    {
+        let conn = state.db.lock().await;
+        conn.execute("DROP TABLE offline_queue", [])
+            .expect("drop offline_queue");
+    }
+    let (status, message) = enqueue_finalize_sale(&state, "sale-sqlite-fail", "t-sqlite-fail")
+        .await
+        .expect_err("a failed enqueue must not answer accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to enqueue finalize_sale"),
+        "got {message:?}"
+    );
+}
+
+/// Postgres error arms that need real `pool.get()` success followed by a
+/// failing statement: one throwaway database with each table dropped in turn.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let admin_pool = match crate::db::DbPool::connect_postgres(&url, false, 5, false).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG webhook failure test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let admin = admin_pool.get().await.expect("admin client");
+
+    // Sweep stale throwaway DBs from crashed runs, excluding any this
+    // process is currently creating.
+    let own_prefix = format!("oz_wh_fail_{}_", std::process::id());
+    let stale: Vec<String> = admin
+        .query(
+            "SELECT d.datname FROM pg_database d
+             WHERE d.datname LIKE 'oz_wh_fail_%'
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = d.datname)",
+            &[],
+        )
+        .await
+        .expect("stale database query")
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .filter(|name| !name.starts_with(&own_prefix))
+        .collect();
+    for d in &stale {
+        let _ = admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {d} WITH (FORCE);"))
+            .await;
+    }
+
+    let db_name = format!(
+        "oz_wh_fail_{}_{}",
+        std::process::id(),
+        uuid::Uuid::now_v7().simple()
+    );
+    admin
+        .batch_execute(&format!("CREATE DATABASE {db_name}"))
+        .await
+        .expect("create throwaway database");
+    let (base, _old_db) = url
+        .rsplit_once('/')
+        .expect("OZ_TEST_PG_URL must carry a database path");
+    let db_url = format!("{base}/{db_name}");
+    let schema_pool = match crate::db::DbPool::connect_postgres(&db_url, false, 5, true).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        _ => unreachable!("schema pool is postgres"),
+    };
+    let state = CloudServerState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        pg: Some(schema_pool.clone()),
+        started_at: Instant::now(),
+        health_depth_cache: crate::HealthDepthCache::default(),
+        stripe_webhook_secret: Some("whsec_pg_fail".into()),
+        square_webhook_signature_key: None,
+        square_webhook_url: None,
+        midtrans_server_key: None,
+        midtrans_sandbox: false,
+        midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: vec!["price_pro_test".to_owned()],
+    };
+
+    // 1. Missing stripe_customers: the metadata write and the mapping read
+    //    must surface as 500 naming the operation, not as "no tenant".
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE stripe_customers")
+            .await
+            .expect("drop stripe_customers");
+    }
+    let write_object = serde_json::json!({
+        "customer": "cus_pg_fail_write",
+        "metadata": { "tenant_id": "t-pg-fail" },
+    });
+    let (status, message) = resolve_subscription_tenant(&state, &write_object)
+        .await
+        .expect_err("a failed mapping write must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to record stripe customer mapping"),
+        "got {message:?}"
+    );
+    let lookup_object = serde_json::json!({ "customer": "cus_pg_fail_lookup" });
+    let (status, message) = resolve_subscription_tenant(&state, &lookup_object)
+        .await
+        .expect_err("a failed mapping read must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to look up stripe customer mapping"),
+        "got {message:?}"
+    );
+
+    // 2. Missing tenant_plans: a resolved subscription must not report
+    //    "unchanged" when the plan write itself fails.
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE tenant_plans")
+            .await
+            .expect("drop tenant_plans");
+    }
+    let event = StripeEvent {
+        id: format!("evt_pg_fail_plan_{}", uuid::Uuid::now_v7()),
+        r#type: "customer.subscription.created".into(),
+        data: StripeEventData {
+            object: serde_json::json!({
+                "id": "sub_pg_fail",
+                "status": "active",
+                "metadata": { "tenant_id": "t-pg-fail-plan" },
+                "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+            }),
+        },
+    };
+    let (status, message) = handle_subscription_event(&state, &event)
+        .await
+        .expect_err("a failed plan write must not answer accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to set tenant plan"),
+        "got {message:?}"
+    );
+
+    // 3. Missing processed_webhooks: the dedup read and write both fail closed.
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE processed_webhooks")
+            .await
+            .expect("drop processed_webhooks");
+    }
+    let (status, message) = event_already_processed(&state, "evt_pg_fail_dedup")
+        .await
+        .expect_err("a failed dedup read must not answer like a new event");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to read the webhook dedup state"),
+        "got {message:?}"
+    );
+    let (status, message) = record_event_processed(
+        &state,
+        "evt_pg_fail_dedup",
+        "stripe",
+        Some("payment_intent.succeeded"),
+    )
+    .await
+    .expect_err("a failed dedup write must not answer as recorded");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to record the webhook event as processed"),
+        "got {message:?}"
+    );
+
+    // 4. Missing payments: the sale lookup is 500, not a permanent 404.
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE payments")
+            .await
+            .expect("drop payments");
+    }
+    let (status, message) = lookup_sale_by_gateway_reference(&state, "pi_pg_fail")
+        .await
+        .expect_err("a failed sale lookup must not answer as a missing sale");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to read the gateway reference mapping"),
+        "got {message:?}"
+    );
+
+    // 5. Missing offline_queue: the finalize enqueue failure is a 500.
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE offline_queue")
+            .await
+            .expect("drop offline_queue");
+    }
+    let (status, message) = enqueue_finalize_sale(&state, "sale-pg-fail", "t-pg-fail")
+        .await
+        .expect_err("a failed enqueue must not answer as accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to enqueue finalize_sale"),
+        "got {message:?}"
+    );
+
+    drop(state);
+    drop(schema_pool);
+    drop(admin_pool);
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database");
+}
