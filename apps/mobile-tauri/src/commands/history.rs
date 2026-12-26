@@ -67,7 +67,6 @@ pub async fn list_sales(state: State<'_, AppState>) -> Result<SaleListResponse, 
     sub.verify_signature()?;
     let days = sub.effective_tier().sales_history_days();
     let (sales, capped) = store.list_sales_with_history_cap(days)?;
-    drop(db);
     Ok(SaleListResponse {
         sales: sales
             .into_iter()
@@ -120,7 +119,6 @@ pub async fn get_sale(
         Some(s) => store.refunded_qty_by_sale_line(&s.id)?,
         None => std::collections::BTreeMap::new(),
     };
-    drop(db);
     Ok(sale.map(|s| SaleDetail {
         id: s.id,
         total: s.total,
@@ -155,7 +153,6 @@ pub async fn export_daily_summary(
     let db = state.db.lock().await;
     let store = Store::new(&db);
     let rows = store.export_daily_summary()?;
-    drop(db);
     Ok(rows)
 }
 
@@ -167,7 +164,6 @@ pub async fn export_sales_by_hour(
     let db = state.db.lock().await;
     let store = Store::new(&db);
     let rows = store.export_sales_by_hour()?;
-    drop(db);
     Ok(rows)
 }
 
@@ -185,7 +181,6 @@ pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown};
 pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, AppError> {
     let db = state.db.lock().await;
     let report = kasirmu_bridge::history::build_eod_report(&db)?;
-    drop(db);
     Ok(report)
 }
 
@@ -262,7 +257,6 @@ pub async fn list_sales_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let (sales, capped) = store.list_sales_with_history_cap_bounded(days, limit, offset)?;
-    drop(db_guard);
     Ok(SaleListResponse {
         sales: sales
             .into_iter()
@@ -309,7 +303,6 @@ pub async fn export_daily_summary_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let rows = store.export_daily_summary()?;
-    drop(db);
     Ok(rows)
 }
 
@@ -329,7 +322,6 @@ pub async fn export_sales_by_hour_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let rows = store.export_sales_by_hour()?;
-    drop(db);
     Ok(rows)
 }
 
