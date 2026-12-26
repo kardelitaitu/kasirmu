@@ -3829,6 +3829,196 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     expect(tablesSpies.releaseTableScoped).not.toHaveBeenCalled();
   });
 
+  // ── Choosing a table INSIDE management (handleSelectTableFromManagement) ──
+  //
+  // Table Management is not mocked in this harness, so its "Select for Order" button
+  // reaches PosScreen's own callback for real: the floor plan closes, the table number
+  // is claimed, and a best-effort reservation is written. None of that had ever run —
+  // the suite only opened the screen and escaped out of it.
+
+  /** The floor-plan tile whose label carries this table name. */
+  function tableTile(name: string): HTMLElement {
+    const tile = Array.from(document.querySelectorAll<HTMLElement>('.tables-table')).find(
+      (el) => (el.textContent ?? '').includes(name),
+    );
+    expect(tile, 'no floor-plan tile for ' + name).not.toBeUndefined();
+    return tile!;
+  }
+
+  async function openTablesFromSidebar(): Promise<void> {
+    await openSidebar();
+    await userEvent.click(await sidebarRow('restaurant-sidebar-tables'));
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).toBeNull());
+  }
+
+  it('claims an available table picked in management and reserves it on the server', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-7', name: 'Table 7', status: 'available' }),
+    ]);
+    tablesSpies.updateTableStatusScoped.mockClear().mockResolvedValue(undefined);
+
+    await renderPosScreenWithShift();
+    await openTablesFromSidebar();
+
+    await userEvent.click(await waitFor(() => tableTile('Table 7')));
+    await userEvent.click(await screen.findByTestId('tables-assign-to-order-btn'));
+
+    // No open bill sits on Table 7, so the claim is immediate and the sale view returns.
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    const tableInput = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    expect(tableInput?.value).toBe('Table 7');
+
+    // The floor plan is shared state: a table claimed on this till must be marked
+    // reserved for the other terminals, and only an AVAILABLE tile may be reserved.
+    await waitFor(() => {
+      expect(tablesSpies.updateTableStatusScoped).toHaveBeenCalledWith('t-7', 'reserved');
+    });
+  });
+
+  it('still claims the table locally when the reservation write fails', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-8', name: 'Table 8', status: 'available' }),
+    ]);
+    tablesSpies.updateTableStatusScoped.mockReset().mockRejectedValue(new Error('ipc down'));
+
+    await renderPosScreenWithShift();
+    await openTablesFromSidebar();
+
+    await userEvent.click(await waitFor(() => tableTile('Table 8')));
+    await userEvent.click(await screen.findByTestId('tables-assign-to-order-btn'));
+
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    // The reservation is best-effort: seating is not blocked, but the operator is told
+    // the two terminals may now disagree about the table. THIS harness's Fluent bundle
+    // carries no tables.ftl, so the toast shows the raw key — the real copy is
+    // 'Could not update this table.' (shared-ui/locales/tables.ftl:18).
+    await waitFor(() => expect(toastText()).toMatch(/tables-action-error|could not update this table/i));
+    const tableInput = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    expect(tableInput?.value).toBe('Table 8');
+  });
+
+  it('does not claim a table whose open tab refuses to resume', async () => {
+    // The defect this pins: setTableNumber used to run FIRST and unconditionally, so a
+    // declined resume left the PREVIOUS tab's lines sitting under a new table label.
+    wsState.activeWorkspace = 'restaurant-pos';
+    // The open-bill list is loaded only for a restaurant scope (usePosHeldCarts.ts:122,
+    // :140) — without the scope key the matching bill never reaches the screen and the
+    // case would prove nothing.
+    wsState.scopeTypeKey = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-9', name: 'Table 9', status: 'available' }),
+    ]);
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      {
+        id: 'bill-t9',
+        label: 'Table 9',
+        item_count: 1,
+        total_minor: 700,
+        currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ] as never);
+    // A refused resume: the held cart is not readable, so handleResumeOpenBill reports false.
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(null);
+
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await openTablesFromSidebar();
+
+    await userEvent.click(await waitFor(() => tableTile('Table 9')));
+    await userEvent.click(await screen.findByTestId('tables-assign-to-order-btn'));
+
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    const tableInput = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    expect(
+      tableInput?.value,
+      'the table was claimed even though its open tab refused to resume',
+    ).toBe('');
+  });
+
+  it('claims the table when its open tab DOES resume', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-4', name: 'Table 4', status: 'available' }),
+    ]);
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      {
+        id: 'bill-t4',
+        label: 'Table 4',
+        item_count: 1,
+        total_minor: 700,
+        currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({
+      id: 'bill-t4',
+      label: 'Table 4',
+      cart_data: JSON.stringify({ lines: [] }),
+      item_count: 1,
+      total_minor: 700,
+      currency: 'USD',
+      bill_type: 'open_bill',
+      customer_name: null,
+      created_at: '2026-01-01T00:00:00Z',
+    } as never);
+
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await openTablesFromSidebar();
+
+    await userEvent.click(await waitFor(() => tableTile('Table 4')));
+    await userEvent.click(await screen.findByTestId('tables-assign-to-order-btn'));
+
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    const tableInput = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    await waitFor(() => expect(tableInput?.value).toBe('Table 4'));
+    // The resume is what put the tab's content in the cart, and the table label
+    // followed it — the pair the refusal case above keeps apart.
+    expect(vi.mocked(salesApi.getHeldCartScoped)).toHaveBeenCalledWith('mock-session-token', 'bill-t4');
+  });
+
+  it('claims the save-tab button for Shift+T rather than racing its guards', async () => {
+    // The shortcut does not re-implement the hold: it finds the button and clicks it,
+    // so the inline guard that stops a tab being saved with no table runs unchanged.
+    wsState.activeWorkspace = 'restaurant-pos';
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku: 'ITEM-T',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    });
+
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    const tableInput = document.querySelector('.pos-cart-table-input');
+    expect(tableInput, 'the dine-in table field did not render').not.toBeNull();
+    fireEvent.change(tableInput!, { target: { value: 'Table 2' } });
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'T', shiftKey: true });
+    });
+
+    await waitFor(() => expect(vi.mocked(salesApi.holdCartScoped)).toHaveBeenCalled());
+  });
+
   it('opens the floor plan with Shift+L and comes back on Escape', async () => {
     wsState.activeWorkspace = 'restaurant-pos';
     await renderPosScreenWithShift();
