@@ -2692,3 +2692,76 @@ The money in this modal renders through the bundle locale, which prints comma de
 (measured row text: "Member Monday -10%" followed by a minus and "$ 0,60"), so a row
 assertion must use the RENDERED text, not a formatted decimal — my first draft
 asserted 0.60 and failed.
+
+---
+
+## Round 47 — a fresh full-UI board, and the tablet shell's Android back button
+
+**Commit:** (test) six cases appended to ui/src/__tests__/TabletAppShell.test.tsx.
+
+### The board was re-measured, not remembered
+
+A full UI coverage run at this tree: **934 files, 14,729 passed / 3 skipped / 1 todo, all
+green** (the round-28 run had been red and wrote no report). Total **39,075 / 42,294
+statements = 92.39%**, 412 files still carrying a gap. The largest remaining masses are now:
+
+| uncovered | file | % |
+|---|---|---|
+| 141 | src/features/retail/RetailPosScreen.tsx | 88.3 |
+| 87 | src/features/sales/PosScreen.tsx | 88.5 |
+| 70 | src/features/tables/TableManagementScreen.tsx | 92.9 |
+| 55 | src/features/sales/PaymentModal.tsx | 92.0 |
+| 40 | src/features/locations/NodeTopologyEditor.tsx | 93.8 |
+| 40 | src/app/tablet/TabletAppShell.tsx | 80.7 |
+| 35 | src/features/categories/CategoryManagementScreen.tsx | 83.6 |
+| 34 | src/features/sales/components/CartPanel.tsx | 87.4 |
+| 33 | src/features/customers/CustomerManagementScreen.tsx | 87.5 |
+| 31 | src/contexts/SettingsContext.tsx | 88.3 |
+
+The tablet shell was chosen because 80.7% is the weakest percentage on a whole
+APPLICATION SHELL rather than a screen: every store session on a tablet boots through it.
+
+### Result
+
+src/app/tablet/TabletAppShell.tsx, measured over its three suites (TabletAppShell,
+TabletAppShellWorkspaceRoute, TabletAppShellFeatureGateRoute):
+165 / 207 -> **180 / 207 statements (79.71% -> 86.96%)**, functions 38 / 44 ->
+40 / 44, branches 111 / 148 -> 119 / 148. 57 tests green; typecheck adds no error from
+the file; ESLint exit 0.
+
+### What the six cases pin
+
+`window.__onAndroidBackPressed` is installed by the shell and had never been called in
+any suite — the entire hardware back button was untested on the platform that has one.
+The arms are ordered by how much the user would lose if the wrong one won, and each is
+now pinned:
+
+1. **Root reports false** — returning true at the picker would swallow the press and
+   leave the user unable to exit by the normal gesture; false is what lets Android draw
+   its double-tap-to-exit hint.
+2. **A deep-link hash is cleared first** and the workspace is NOT touched — back from
+   #/settings/topology must undo the deep link, not eject the cashier.
+3. **An active workspace returns to the picker** — setActiveWorkspace(null), once.
+4. **An open dialog is dismissed with a synthesised Escape** on document, which is the
+   repo-wide close contract, and nothing deeper is touched.
+5. **The settings sheet** (see the ceiling below).
+6. **Provisioning hands back to identity** — first-run: activation -> wizard ->
+   onProvisioned -> staff login, with hasAnyUsers flipped so the merchant is not sent
+   back to create the owner they just created.
+
+### Ceiling found (with proof, not a guess)
+
+Step 2 of the back handler (`if (settingsModalOpen) setSettingsModalOpen(false)`) cannot
+run while the sheet is open: the real sheet renders aria-modal="true"
+(WorkspaceSettingsModal.tsx:206) and installs a focus trap whose onEscape calls
+exit.requestClose() (:135), so `isAnyAriaModalOpen()` is always true and step 1 wins,
+dispatching the Escape that closes it. The case therefore pins the ORDERING (back reports
+true, the sheet's aria-modal keeps the workspace underneath intact) instead of pretending
+to reach a dead arm.
+
+### Harness note
+
+The ProvisioningFlow stub had no callback, so the shell's whole post-provisioning
+transition was unreachable: the stub now renders an `onProvisioned` button. A stub that
+renders a screen but not the callback its parent wires hides exactly the behaviour the
+parent owns.
