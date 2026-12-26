@@ -184,6 +184,22 @@ describe("FastPINOverlay — the pad after a refusal", () => {
     expect(mockStaffLogin).toHaveBeenCalledTimes(1);
   });
 
+
+  it("arms the same window from a plain-object rejection, not just an Error", async () => {
+    // The bridge rejects with whatever the IPC layer serialised, and a plain object
+    // carrying `message` is a shape the previous `err instanceof Error ? err.message : ''`
+    // read dropped silently -- so a server-imposed window went unenforced. The read now
+    // goes through rejectionText(), the shared normalizer ERR-10 points at.
+    mockStaffLogin.mockRejectedValue({ message: "Too many attempts. Try again in 20s" });
+    await renderAtPin();
+
+    typeDigits("2222");
+    confirm();
+
+    await waitFor(() => expect(lockoutBanner()).not.toBeNull());
+    expect(screen.getByLabelText("1")).toBeDisabled();
+    expect(document.body.textContent).not.toContain("Try again in 20s");
+  });
   it("releases the lockout when its window elapses", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     mockStaffLogin.mockRejectedValue(new Error("Too many attempts. Try again in 30s"));
