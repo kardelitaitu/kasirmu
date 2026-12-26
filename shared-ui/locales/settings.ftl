@@ -1337,3 +1337,18 @@ sync-conflicts-payload-title = JSON Payload
 update-notes-title = Changelog
 data-mgmt-restore-unreadable = Could not read the backup generations beside the database.
 terminal-hardware-error-save-profile = Failed to save hardware profile
+
+# Wave 7 - LAN terminal pin enrolment (Settings -> Devices & Connectivity).
+settings-section-lan-peers = LAN terminals
+settings-lan-peers-intro = Terminals that connected with the shop passphrase but are not pinned yet wait here for your approval.
+settings-lan-peers-warning = An approved pin takes effect at the next desktop start. Approving the first terminal closes enrolment for other terminals at that restart — they will need approval here before they can connect.
+settings-lan-peers-empty = No terminals are waiting for approval.
+settings-lan-peers-approve = Approve
+settings-lan-peers-reject = Reject
+settings-lan-peers-approved = Terminal approved. The pin takes effect at the next desktop start.
+settings-lan-peers-rejected = Terminal rejected.
+settings-lan-peers-action-failed = Could not update the terminal.
+settings-lan-peers-load-failed = Could not load pending terminals.
+settings-lan-peers-desktop-only = LAN terminals are managed on the desktop app.
+settings-lan-peers-first-seen = First seen { $date }
+settings-lan-peers-last-seen = Last seen { $date }

@@ -1281,3 +1281,18 @@ sync-conflicts-payload-title = Muatan JSON
 update-notes-title = Catatan Perubahan
 data-mgmt-restore-unreadable = Gagal membaca generasi cadangan di samping basis data.
 terminal-hardware-error-save-profile = Gagal menyimpan profil perangkat keras
+
+# Wave 7 - LAN terminal pin enrolment (Settings -> Devices & Connectivity).
+settings-section-lan-peers = Terminal LAN
+settings-lan-peers-intro = Terminal yang terhubung dengan kata sandi toko tetapi belum dipin menunggu persetujuan Anda di sini.
+settings-lan-peers-warning = Pin yang disetujui berlaku pada saat aplikasi desktop berikutnya dimulai. Menyetujui terminal pertama menutup pendaftaran terminal lain pada saat mulai ulang tersebut — terminal lain harus disetujui di sini sebelum dapat terhubung.
+settings-lan-peers-empty = Tidak ada terminal yang menunggu persetujuan.
+settings-lan-peers-approve = Setujui
+settings-lan-peers-reject = Tolak
+settings-lan-peers-approved = Terminal disetujui. Pin berlaku pada saat aplikasi desktop berikutnya dimulai.
+settings-lan-peers-rejected = Terminal ditolak.
+settings-lan-peers-action-failed = Tidak dapat memperbarui terminal.
+settings-lan-peers-load-failed = Tidak dapat memuat terminal yang menunggu.
+settings-lan-peers-desktop-only = Terminal LAN dikelola di aplikasi desktop.
+settings-lan-peers-first-seen = Pertama terlihat { $date }
+settings-lan-peers-last-seen = Terakhir terlihat { $date }

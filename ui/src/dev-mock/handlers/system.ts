@@ -1371,6 +1371,13 @@ export const systemHandlers: Record<string, MockHandler> = {
   // remount for the page's lifetime.
   ...localApiHandlers,
 
+  // LAN peer pin enrolment (Settings -> Devices & Connectivity): desktop-only
+  // doors; the browser mock holds no listener, so the pending list is empty
+  // and approve/reject answer the same empty list the Rust doors return.
+  'list_pending_lan_peers_scoped': () => [],
+  'approve_lan_peer_scoped': () => [],
+  'reject_lan_peer_scoped': () => [],
+
   // Payment gateway configurations (Settings → Restaurant payments).
   ...paymentGatewayHandlers,
 
