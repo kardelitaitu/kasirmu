@@ -3079,6 +3079,15 @@ fn dev_plugin_manager(path: &std::path::Path) -> kasirmu_plugin::PluginManager {
 
 /// Write a one-plugin directory whose script is `lua` and whose manifest
 /// declares exactly `permissions`. Mirrors kasirmu-plugin's own fixture.
+///
+/// A discount a test wants the checkout to honour must be queued from inside a
+/// sale-scope event (`oz.register_hook("sale.before_complete", "fn")`), NOT at load time:
+/// since 59d9415e0 the manager opens a fresh queue scope when it evaluates the
+/// legacy hook, so a load-time `oz.apply_discount` is deliberately discarded as
+/// stale (kasirmu-plugin manager_tests::queued_discount_does_not_leak_across_sales).
+/// A discount *hook* must also be granted `cart:write` — `apply_discount` only
+/// consults plugins holding it (e14989ae7), which a `cart:read`-only fixture
+/// never reaches.
 fn plugin_dir(name: &str, lua: &str, permissions: &[&str]) -> tempfile::TempDir {
     // A `tempfile::TempDir` is the harness's contract here (`plugin_dir`
     // returns it and the three callers keep it alive across the plugin
@@ -3268,7 +3277,7 @@ async fn plugin_discount_without_sales_discount_is_refused() {
     // directory) discounted an order with no permission and no audit.
     let dir = plugin_dir(
         "discounter",
-        "oz.apply_discount(\"cart\", 20)\n",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
         &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
@@ -3300,7 +3309,7 @@ async fn plugin_discount_without_sales_discount_is_refused() {
 async fn plugin_discount_with_sales_discount_succeeds() {
     let dir = plugin_dir(
         "discounter",
-        "oz.apply_discount(\"cart\", 20)\n",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
         &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
@@ -3350,7 +3359,7 @@ async fn a_queued_plugin_discount_labels_the_sale_with_a_description_not_the_tar
     // to "Lua Rule"; this door must do the same.
     let dir = plugin_dir(
         "labeller",
-        "oz.apply_discount(\"cart\", 20)\n",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
         &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
@@ -3425,7 +3434,7 @@ async fn a_second_queued_plugin_discount_is_refused_not_silently_dropped() {
     // it was a silent loss.
     let dir = plugin_dir(
         "two-queued",
-        "oz.apply_discount(\"cart\", 10)\noz.apply_discount(\"cart\", 20)\n",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 10)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
         &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
@@ -3450,7 +3459,7 @@ async fn a_queued_discount_and_a_legacy_hook_discount_are_refused_not_silently_o
     // discarded — the same injury as the case above, through a different door.
     let dir = plugin_dir(
         "two-doors",
-        "function apply_discount(lines)\n    return { percent = 30, label = \"Legacy\" }\nend\noz.apply_discount(\"cart\", 20)\n",
+        "function apply_discount(lines)\n    return { percent = 30, label = \"Legacy\" }\nend\nfunction on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
         &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
@@ -3479,7 +3488,7 @@ async fn a_line_targeted_plugin_discount_is_refused_because_the_checkout_cannot_
     // silently is not an acceptable stand-in.
     let dir = plugin_dir(
         "line-target",
-        "oz.apply_discount(\"line:PLUGIN-COFFEE\", 20)\n",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"line:PLUGIN-COFFEE\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
         &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
@@ -3904,7 +3913,7 @@ async fn preview_charges_the_plugin_discount_the_checkout_will_apply() {
     // charged 20% less than the number the operator confirmed.
     let dir = plugin_dir(
         "preview-discounter",
-        "oz.apply_discount(\"cart\", 20)\n",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
         &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
@@ -3973,7 +3982,7 @@ async fn preview_does_not_consume_the_plugin_discount() {
     // Preview first, then complete, and the sale must still carry the 20%.
     let dir = plugin_dir(
         "preview-queue-keeper",
-        "oz.apply_discount(\"cart\", 20)\n",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
         &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
@@ -4132,7 +4141,7 @@ async fn lines_preview_charges_the_plugin_discount_and_honours_validation() {
     let dir = plugin_dir(
         "lines-preview-plugin",
         "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 10, label = \"House rule\" }\nend\n",
-        &["cart:read"],
+        &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
@@ -4200,7 +4209,7 @@ async fn shortfall_retry_door_charges_the_plugin_discount_and_honours_validation
     let dir = plugin_dir(
         "shortfall-doorkeeper",
         "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 20, label = \"House rule\" }\nend\n",
-        &["cart:read"],
+        &["cart:read", "cart:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     // sales:override_price: the 800 line below is under PLUGIN-COFFEE's

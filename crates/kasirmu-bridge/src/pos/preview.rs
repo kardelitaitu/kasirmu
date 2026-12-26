@@ -107,6 +107,22 @@ async fn apply_plugin_gates_to_cart(
                 let hook = plugins
                     .apply_discount(&lines)
                     .map_err(|e| BridgeError::Internal(e.to_string()))?;
+                // The checkout fires `sale.before_complete` between the legacy
+                // hook and the drain, and only a handler fired THERE can queue a
+                // discount (since 59d9415e0 `apply_discount` opens a fresh scope
+                // and discards anything queued earlier). The preview therefore
+                // fires the same event before it peeks, or it would predict the
+                // pre-discount payable the checkout never charges. It still
+                // SNAPSHOTS instead of draining: a read-only door that consumed
+                // the queue would leave the checkout nothing to apply.
+                plugins
+                    .fire_sale_before_complete(
+                        &lines,
+                        crate::pos::checkout::cart_total_minor_for_plugins(cart)?,
+                        &String::from_utf8_lossy(&cart.currency().0),
+                        &session.user_id,
+                    )
+                    .map_err(|e| BridgeError::Internal(e.to_string()))?;
                 resolve_plugin_discount(hook, plugins.pending_discounts_snapshot())?
             }
             None => None,
