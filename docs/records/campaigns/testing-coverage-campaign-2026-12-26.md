@@ -5302,3 +5302,42 @@ Third: the sound-off arm needs a stored 'false' under INTERACTION_SOUND_KEY befo
 
 39 tests green across src/__tests__/useSound.test.tsx, src/__tests__/interaction-real.test.ts and src/__tests__/interaction.test.ts (report /tmp/small4); 31 cases in the DevToolbar suite; UI typecheck at the standing 26 production errors and ESLint exit 0. Commits: 73e45141d (dev toolbar suite) and 8c1e88def (sound and interaction suites). Nothing pushed.
 
+## Round 87 — the chart policy, the chart formatters and the workspace provider
+
+Three more modules this round, picked the same way as round 86: by the percentage of statements that had never run, not by raw dark mass.
+
+### Canvas charts and the policy helpers
+
+| Module | Before | After |
+| --- | --- | --- |
+| components/charts/CanvasPieChart.tsx | 76/77 statements, 29/33 branches | 77/77, 8/8 fn, 33/33 branches, 100% lines |
+| components/charts/CanvasLineChart.tsx | 83/84 statements, 23/28 branches | 84/84, 9/9 fn, 26/28 branches |
+| utils/chart-policy.ts | 34/35 statements, 17/19 branches | unchanged, 2 arms proved dead |
+
+Pie arms closed by one case each: the >12-slice tail aggregation (the policy keeps max-1 and merges the rest, so 14 slices become eleven kept plus Other=3), the small-slice arms of both percentage labels (a 1000-vs-1s mix puts the small slices under 5 percent so neither label is drawn), and the no-formatter centre text (String(total) rather than an empty ring). Line arms: the caller's formatter for the Y axis and the accessible list, and the last-label arm, reachable only when the stride is above 1 and (n-1) modulo stride is non-zero (8 points over a 228px plot gives stride 2).
+
+Two branches in the policy are recorded as dead rather than chased, with the proof in the test file: downsampling only runs when data.length > max, so stride = (n-1)/(max-1) >= max/(max-1) > 1 and consecutive roundings can never collide — the dedupe arm and the final re-push of the last point cannot fire. The new case pins the PROPERTY they defend (first and last point survive any stride) so a future stride change would still be caught.
+
+The line chart's two remaining arms are ceilings with a control-flow proof: `range = maxVal - minVal || 1` can never take the `|| 1` because minVal includes 0 and maxVal at least 1; and `ctx.canvas ? ... : '#4f46e5'` cannot take its false arm because the next line dereferences ctx.canvas in getComputedStyle while useCanvasChart always supplies a canvas. Both are commented in the suite.
+
+### WorkspaceContext
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 217/252 = 86.1% | 252/252 = 100% |
+| functions | 41/50 | 50/50 |
+| branches | 76/108 = 70.4% | 107/108 = 99.1% |
+| cases | 35 | 61 |
+
+The finding of the round: `switchOrganization` was NEVER MOCKED in the suite's `@/api/staff` factory. The import resolved to undefined, so every call threw synchronously before the provider's own logic ran — the whole tenant re-scope path (SaaS-3 L194, a full PIN re-auth that replaces the session token) had zero coverage and no test could have caught a regression there. Adding the mock and one case closed ten statements.
+
+Other arms closed: the failed mint's three surfaces (durable sessionError, error toast, console.warn) with a ToastProvider ancestor so the toast queue is real; the retry lever re-minting for the SAME instance it failed on; a retry before any attempt doing nothing; switchOrganization refusing without a token, sending {sessionToken, orgId, pin} with one, adopting the new token and label without a teardown; switchStore repointing the boot store with no token to retire; a store switch with no picker ticket settling `loading` through its finally; the screens read's empty and refused answers; the mint's empty-ticket and failed-device-id fallbacks; the cancelled mint after unmount (both settle and reject); a failed re-mint retiring the superseded token AND reporting a refused retirement at error level; the org hint riding into one mint only; clearing the instance both from a key that matches nothing and from a null instance; and useWorkspace throwing outside a provider.
+
+A trap worth recording: the first version of the two unmount cases asserted state that was already true, because the mint had not been ISSUED yet — the effect awaits the device id first, so an immediate unmount trips the earlier cancelled guard and createSession is never called. Both cases now flush once, assert createSession was called, then unmount, then settle the deferred promise. Without that, the test passes while the arm it names stays dark.
+
+Ceilings: the toast's `...(detail ? { detail } : {})` alternate arm still reports zero while the case that rejects with null (errorDetail answers null) asserts the message surface — recorded as the V8 attribution caveat rather than guessed at.
+
+### Verification
+
+61 tests in the workspace suite; 77 across the six chart suites; UI typecheck back at the standing 26 production errors after one fix commit (a first commit read seven payload fields through their index signature and moved the count to 33 — the COUNT is the gate, and the follow-up commit 7 key reads); ESLint exit 0; guard suites 359/359. Commits: 3ee6e538f (charts), 669eb3478 and dd7b5f929 (workspace). Nothing pushed.
+
