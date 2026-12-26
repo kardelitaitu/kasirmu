@@ -1815,7 +1815,14 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       )}
 
       {/* ── Detail modal ────────────────────────────────────────── */}
-      {detailExit.shouldRender && detail && (
+      {/* The loading OR the open flag can carry this panel, not only the open flag.
+          A cold open sets `detailLoading` at once but cannot set `detail` until the
+          sale read answers, so gating on `detail` alone left the whole modal — header,
+          skeleton and all — unmounted for the length of that read: the operator tapped
+          a sale and nothing happened, with no difference between a slow answer and a
+          dead control. The skeleton exists for exactly that window; it was unreachable
+          until this gate let the panel open on the loading flag alone. */}
+      {(detailExit.shouldRender || detailLoading) && (
         <Localized id="sales-history-detail-overlay-aria" attrs={{ 'aria-label': true }}>
         <div className={`sales-history-overlay${detailExit.exiting ? ' sales-history-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('sale-detail-aria')}>
           <div ref={detailPanelRef} className={`sales-history-modal${detailExit.exiting ? ' sales-history-modal--exiting' : ''}`}>
@@ -1865,7 +1872,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
 </tbody>
                 </table>
               </div>
-            ) : (
+            ) : detail && (
               <div className="sales-history-modal-body">
                 <div className="sales-history-detail-meta">
                   <div>
