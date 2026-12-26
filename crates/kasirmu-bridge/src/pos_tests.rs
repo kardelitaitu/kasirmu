@@ -6849,3 +6849,645 @@ async fn slice23c_shortfall_caller_split_key_collision_refuses_without_a_second_
         "the collided retry writes no second sale"
     );
 }
+
+// ── Slice 25d: cart + checkout fault doors ───────────────────────────
+//
+// The slice-24 measurement left pos/cart.rs and pos/checkout.rs with 23
+// uncovered lines each, dominated by the fault arms every door carries
+// twice over: `opening store db` (a session store id that would escape
+// the data directory) and `store db lock` (a poisoned connection). A
+// fault swallowed as a ghost cart, an empty tax, or a settled sale —
+// or misreported as a permission/session denial — must fail here, on
+// every cart-authoring and checkout door, with the same observable the
+// reports sweep (slice 24c) pinned for its doors.
+
+fn s25d_complete_args(cart_id: CartId) -> CompleteSaleScopedArgs {
+    CompleteSaleScopedArgs {
+        cart_id,
+        payment_method: "cash".into(),
+        tendered_minor: Some(1000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        promotion_ids: None,
+        attempt_id: None,
+        tax_estimated: None,
+        document_kind: None,
+    }
+}
+
+fn s25d_shortfall_args() -> CompleteSaleWithResolvedShortfallsArgs {
+    CompleteSaleWithResolvedShortfallsArgs {
+        cart_id: CartId::new(),
+        payment_method: "cash".into(),
+        tendered_minor: Some(1000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        lines: vec![CartLineData {
+            sku: "S25D-ITEM".into(),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        }],
+        total_minor: 1000,
+        currency: "USD".into(),
+        discount_percent: 0,
+        discount_label: None,
+        resolutions: vec![],
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        promotion_ids: None,
+        attempt_id: None,
+    }
+}
+
+/// Every cart + checkout door, normalised to `Result<(), BridgeError>`
+/// so one fault posture can be asserted across all of them. The cart
+/// and line ids are real where the caller started a cart; under a fault
+/// that precedes the cart load they are never reached.
+async fn s25d_all_cart_checkout_doors(
+    bridge: &crate::testing::TestBridge,
+    cart_id: CartId,
+    line_id: LineId,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = bridge.ctx();
+    vec![
+        (
+            "set_cart_discount",
+            set_cart_discount_scoped(
+                &ctx,
+                "tok",
+                SetCartDiscountScopedArgs {
+                    cart_id,
+                    percent: 10,
+                    label: None,
+                },
+            )
+            .await,
+        ),
+        (
+            "start_sale",
+            start_sale_scoped(
+                &ctx,
+                "tok",
+                StartSaleArgs {
+                    currency: "USD".into(),
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "add_line",
+            add_line_scoped(
+                &ctx,
+                "tok",
+                AddLineArgs {
+                    cart_id,
+                    sku: Sku::new("S25D-ITEM"),
+                    qty: 1,
+                    unit_price_minor: 1000,
+                    unit_price_currency: None,
+                    course: None,
+                    modifiers_json: None,
+                    note: None,
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "override_line_price",
+            override_line_price_scoped(
+                &ctx,
+                "tok",
+                OverrideLinePriceScopedArgs {
+                    cart_id,
+                    line_id,
+                    new_price_minor: 750,
+                },
+            )
+            .await,
+        ),
+        (
+            "set_line_course",
+            set_line_course_scoped(
+                &ctx,
+                "tok",
+                SetLineCourseArgs {
+                    cart_id,
+                    line_id,
+                    course: Some("main".into()),
+                    coursing_status: None,
+                },
+            )
+            .await,
+        ),
+        (
+            "publish_course_fired",
+            publish_course_fired_scoped(
+                &ctx,
+                "tok",
+                PublishCourseFiredArgs {
+                    sale_id: "sale-s25d".into(),
+                    course_id: "main".into(),
+                    display_number: None,
+                    items: vec![PublishCourseFiredItem {
+                        sku: "S25D-ITEM".into(),
+                        qty: 1,
+                        name: "Item".into(),
+                    }],
+                },
+            )
+            .await,
+        ),
+        (
+            "override_deduction_location",
+            override_cart_deduction_location_scoped(&ctx, "tok", cart_id).await,
+        ),
+        (
+            "compute_cart_tax",
+            compute_cart_tax_scoped(
+                &ctx,
+                "tok",
+                vec![kasirmu_core::db::CartLineTaxInput {
+                    sku: "S25D-ITEM".into(),
+                    qty: 1,
+                    unit_price_minor: 1000,
+                }],
+                "USD".into(),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "get_deduction_location",
+            get_cart_deduction_location_scoped(&ctx, cart_id, "tok")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "complete_sale",
+            complete_sale_scoped(&ctx, "tok", s25d_complete_args(cart_id))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "complete_sale_shortfall",
+            complete_sale_with_resolved_shortfalls_scoped(&ctx, "tok", s25d_shortfall_args())
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s25d_unsafe_store_id_is_internal_for_every_cart_and_checkout_door() {
+    // A session store id that would escape the data directory refuses
+    // as Internal at the store open — never a file created outside it,
+    // never a ghost-cart Invalid, never a denial — on every door,
+    // including the two checkout doors whose entitlement check runs
+    // against the global DB first.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = crate::testing::TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "../s25d-escape".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let doors = s25d_all_cart_checkout_doors(&bridge, CartId::new(), LineId::new()).await;
+    assert_eq!(doors.len(), 11, "every cart + checkout door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25d_poisoned_store_lock_is_internal_for_every_cart_and_checkout_door() {
+    // A poisoned store connection is a fault (Internal naming the
+    // lock), never a permission/session refusal and never a success
+    // that silently dropped the discount, the line, or the sale.
+    let bridge = owner_bridge("s25d-poison");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    // Control: the same setup answers before the poison.
+    assert!(
+        get_cart_deduction_location_scoped(&bridge.ctx(), cart_id, "tok")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let store_conn = bridge.db_manager().open_store("s25d-poison").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    let doors = s25d_all_cart_checkout_doors(&bridge, cart_id, line_id).await;
+    assert_eq!(doors.len(), 11, "every cart + checkout door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn s25d_resolve_plugin_discount_refuses_ambiguous_discounts() {
+    // The sale model carries ONE discount. Every shape it cannot
+    // express refuses rather than silently resolving: two queued
+    // discounts (the first used to apply, the rest vanish), a
+    // line-targeted queue entry (used to discount the whole basket),
+    // and a hook discount beside a queued one (the queued one used to
+    // overwrite it). Slice 19c pinned the percent ranges; these are
+    // the ambiguity refusals.
+    use super::checkout::resolve_plugin_discount;
+
+    let hook = Some(kasirmu_lua::DiscountResult {
+        percent: 10,
+        label: None,
+    });
+    let queued = |target: &str, percent: i64| kasirmu_plugin::manager::PendingDiscount {
+        plugin_id: "s25d".into(),
+        target: target.into(),
+        percent,
+    };
+
+    let err =
+        resolve_plugin_discount(None, vec![queued("cart", 10), queued("cart", 25)]).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("holds 2 discounts") && m.contains("10%") && m.contains("25%")),
+        "two queued discounts must refuse naming both: {err:?}"
+    );
+
+    let err = resolve_plugin_discount(None, vec![queued("line:S25D-ITEM", 10)]).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("line:S25D-ITEM") && m.contains("whole-basket")),
+        "a line-targeted discount must refuse, not discount the basket: {err:?}"
+    );
+
+    let err = resolve_plugin_discount(hook, vec![queued("cart", 25)]).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("twice")),
+        "a hook discount beside a queued one must refuse: {err:?}"
+    );
+}
+
+fn s25d_bridge_with_instance(store_id: &str, instance_id: &str) -> crate::testing::TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = crate::testing::TestBridge::new().with_conn(conn);
+    {
+        let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES (?1, 'S25D Store', 0)",
+            rusqlite::params![format!("{store_id}-loc")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO workspace_instances (id, type_key, location_id, name)
+             VALUES (?1, 'store-pos', ?2, 'S25D Instance')",
+            rusqlite::params![instance_id, format!("{store_id}-loc")],
+        )
+        .unwrap();
+    }
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            store_id.into(),
+            instance_id.into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    bridge
+}
+
+async fn s25d_set_topology_route(
+    bridge: &crate::testing::TestBridge,
+    store_id: &str,
+    source_instance_id: &str,
+    target_instance_id: &str,
+) {
+    let plan = serde_json::json!({
+        "routes": [{
+            "source_instance_id": source_instance_id,
+            "target_instance_id": target_instance_id,
+            "from_port_id": "stock-out",
+            "to_port_id": "stock-in",
+            "relationship_type": "stock-routing"
+        }]
+    });
+    let ctx = bridge.ctx();
+    let global = ctx.lock_global().await;
+    kasirmu_core::Settings::set(
+        &global,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{store_id}"),
+        &plan.to_string(),
+    )
+    .unwrap();
+}
+
+fn s25d_store_exec(bridge: &crate::testing::TestBridge, store_id: &str, sql: &str) {
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+fn s25d_sales_count(bridge: &crate::testing::TestBridge, store_id: &str) -> i64 {
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    db.query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn s25d_manual_cart(bridge: &crate::testing::TestBridge, store_id: &str) -> CartId {
+    let mut cart = kasirmu_core::Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("S25D-ITEM"),
+        1,
+        price(1000),
+    ))
+    .unwrap();
+    let cart_id = cart.id();
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    Store::new(&db).save_active_cart(&cart, None).unwrap();
+    cart_id
+}
+
+#[tokio::test]
+async fn s25d_start_sale_resolver_fault_refuses_both_arms_and_saves_no_cart() {
+    // The deduction location is LOCKED on the cart row at start, so a
+    // resolver read failure must refuse rather than persist a guessed
+    // location for the cart's whole lifetime — on the plain arm and on
+    // the topology-routed arm alike. Unique instance ids keep the
+    // resolver's 30s cache from answering for a dropped table.
+    for (store_id, instance_id, target) in [
+        ("s25d-start-plain", "s25d-inst-plain", None),
+        (
+            "s25d-start-routed",
+            "s25d-inst-routed",
+            Some("s25d-warehouse-routed"),
+        ),
+    ] {
+        let bridge = s25d_bridge_with_instance(store_id, instance_id);
+        if let Some(target) = target {
+            s25d_set_topology_route(&bridge, store_id, instance_id, target).await;
+        }
+        s25d_store_exec(&bridge, store_id, "DROP TABLE workspace_instances;");
+        let err = start_sale_scoped(
+            &bridge.ctx(),
+            "tok",
+            StartSaleArgs {
+                currency: "USD".into(),
+            },
+        )
+        .await
+        .expect_err("a resolver fault must refuse start_sale, not guess a location");
+        assert!(
+            matches!(err, BridgeError::Core { .. }),
+            "{store_id}: expected a Core resolver fault, got {err:?}"
+        );
+        let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+        let db = store_conn.lock().unwrap();
+        let carts: i64 = db
+            .query_row("SELECT COUNT(*) FROM active_carts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(carts, 0, "{store_id}: no cart may be saved by the refusal");
+    }
+}
+
+#[tokio::test]
+async fn s25d_checkout_replay_guard_fault_refuses_both_doors() {
+    // With an attempt id supplied the replay guard reads payments
+    // before any write. A broken payments table must fault the
+    // submission — answering Fresh would settle a second sale for an
+    // attempt that may already have taken the money.
+    let bridge = owner_bridge("s25d-replay-fault");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s25d_store_exec(&bridge, "s25d-replay-fault", "DROP TABLE payments;");
+
+    let mut args = s25d_complete_args(cart_id);
+    args.attempt_id = Some("s25d-attempt-1".into());
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", args)
+        .await
+        .expect_err("a replay-guard fault must refuse the checkout");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg)
+            if msg.contains("counting re-keyed settlements")),
+        "the refusal must be the replay guard itself, not a later settlement fault: {err:?}"
+    );
+    // The guard runs before Lock 1, so the cart survives for a retry.
+    assert_eq!(
+        load_cart(&bridge, "s25d-replay-fault", &cart_id).line_count(),
+        1,
+        "the refused checkout must not consume the cart"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-replay-fault"), 0);
+
+    let mut shortfall = s25d_shortfall_args();
+    shortfall.attempt_id = Some("s25d-attempt-2".into());
+    let err = complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", shortfall)
+        .await
+        .expect_err("a replay-guard fault must refuse the shortfall retry");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg)
+            if msg.contains("counting re-keyed settlements")),
+        "the refusal must be the replay guard itself, not a later settlement fault: {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-replay-fault"), 0);
+}
+
+#[tokio::test]
+async fn s25d_checkout_tax_fault_refuses_both_doors_and_writes_no_sale() {
+    // The tax computation reads the location/entity tax scope inside
+    // the settlement lock. A fault there must refuse the sale outright —
+    // settling at a guessed rounding mode, or with no tax at all,
+    // writes money the ledger cannot explain.
+    let bridge = owner_bridge("s25d-tax-fault");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s25d_store_exec(
+        &bridge,
+        "s25d-tax-fault",
+        "ALTER TABLE locations RENAME TO s25d_locations_gone;",
+    );
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("a tax-step fault must refuse the checkout");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core tax fault, got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-tax-fault"), 0);
+
+    let bridge = owner_bridge("s25d-tax-fault-shortfall");
+    s25d_store_exec(
+        &bridge,
+        "s25d-tax-fault-shortfall",
+        "ALTER TABLE locations RENAME TO s25d_locations_gone;",
+    );
+    let err =
+        complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", s25d_shortfall_args())
+            .await
+            .expect_err("a tax-step fault must refuse the shortfall retry");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core tax fault, got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-tax-fault-shortfall"), 0);
+}
+
+#[tokio::test]
+async fn s25d_checkout_location_resolver_faults_refuse_and_write_no_sale() {
+    // Three resolver reads guard where stock comes from: the routed
+    // pre-check, the shortfall settlement loop, and the unrouted
+    // primary resolution inside the settlement lock. Each fault must
+    // refuse rather than deduct from a guessed location.
+    // Routed complete_sale: the pre-check resolves every target
+    // before the cart is touched.
+    let bridge = s25d_bridge_with_instance("s25d-loc-routed", "s25d-inst-loc-routed");
+    let cart_id = s25d_manual_cart(&bridge, "s25d-loc-routed");
+    s25d_set_topology_route(
+        &bridge,
+        "s25d-loc-routed",
+        "s25d-inst-loc-routed",
+        "s25d-warehouse-loc",
+    )
+    .await;
+    s25d_store_exec(
+        &bridge,
+        "s25d-loc-routed",
+        "DROP TABLE workspace_instances;",
+    );
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("a routed resolver fault must refuse the checkout");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core resolver fault, got {err:?}"
+    );
+    assert_eq!(
+        load_cart(&bridge, "s25d-loc-routed", &cart_id).line_count(),
+        1,
+        "the pre-check refusal must not consume the cart"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-loc-routed"), 0);
+
+    // Routed shortfall retry: targets resolve inside the settlement
+    // lock, after the replay guard and line scan have passed.
+    let bridge = s25d_bridge_with_instance("s25d-loc-shortfall", "s25d-inst-loc-shortfall");
+    s25d_set_topology_route(
+        &bridge,
+        "s25d-loc-shortfall",
+        "s25d-inst-loc-shortfall",
+        "s25d-warehouse-shortfall",
+    )
+    .await;
+    s25d_store_exec(
+        &bridge,
+        "s25d-loc-shortfall",
+        "DROP TABLE workspace_instances;",
+    );
+    let err =
+        complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", s25d_shortfall_args())
+            .await
+            .expect_err("a routed resolver fault must refuse the shortfall retry");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core resolver fault, got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-loc-shortfall"), 0);
+
+    // Unrouted complete_sale: the primary location resolves inside
+    // the settlement lock. The instance id is unique and was never
+    // resolved, so the resolver cache cannot answer for the dropped
+    // table.
+    let bridge = s25d_bridge_with_instance("s25d-loc-primary", "s25d-inst-loc-primary");
+    let cart_id = s25d_manual_cart(&bridge, "s25d-loc-primary");
+    s25d_store_exec(
+        &bridge,
+        "s25d-loc-primary",
+        "DROP TABLE workspace_instances;",
+    );
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("a primary resolver fault must refuse the checkout");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core resolver fault, got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-loc-primary"), 0);
+}
+
+#[tokio::test]
+async fn s25d_poisoned_lock_refuses_the_routed_checkout_precheck() {
+    // With a topology route set, complete_sale takes the store lock
+    // for the target pre-check before the replay guard. That first
+    // lock faults Internal exactly like every other door's, and the
+    // cart is not consumed by the refusal. (The cart row itself is
+    // unreadable under the poison, so the sale count is the state
+    // assertion that remains available — it too is behind the lock,
+    // so the error kind is the pin here.)
+    let bridge = s25d_bridge_with_instance("s25d-poison-routed", "s25d-inst-poison-routed");
+    let cart_id = s25d_manual_cart(&bridge, "s25d-poison-routed");
+    s25d_set_topology_route(
+        &bridge,
+        "s25d-poison-routed",
+        "s25d-inst-poison-routed",
+        "s25d-warehouse-poison",
+    )
+    .await;
+    let store_conn = bridge
+        .db_manager()
+        .open_store("s25d-poison-routed")
+        .unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("a poisoned pre-check lock must refuse the checkout");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("store db lock")),
+        "expected the poisoned-lock Internal, got {err:?}"
+    );
+}

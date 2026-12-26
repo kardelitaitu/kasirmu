@@ -424,3 +424,559 @@ async fn cash_payout_refuses_nonpositive_and_unknown_shift_then_lands_in_report(
     assert_eq!(report.gross_profit_minor, 0);
     assert_eq!(report.gross_margin_percent, 0.0);
 }
+
+// ── Slice 25d: fault doors, report DTO truth, gate asymmetry ─────────
+
+fn s25d_poison_store(bridge: &TestBridge, store_id: &str) {
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+}
+
+#[tokio::test]
+async fn s25d_poisoned_store_lock_is_internal_for_every_shift_door() {
+    // A poisoned store connection is a fault (Internal naming the lock),
+    // never a permission/session refusal and never an empty list / None
+    // active shift a till would read as "no shift open" and open a
+    // second drawer against. Every scoped shift door, including the
+    // deliberately ungated active-shift read.
+    let bridge = TestBridge::new();
+    let open = bridge.token_granting(permissions::SHIFTS_OPEN).await;
+    let close = bridge.token_granting(permissions::SHIFTS_CLOSE).await;
+    let view = bridge.token_granting(permissions::SHIFTS_VIEW_ANY).await;
+    let cash = bridge.token_granting(permissions::PAYMENTS_CASH).await;
+    // Control: the same setup answers before the poison.
+    assert!(
+        get_active_shift_scoped(&bridge.ctx(), &open)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    s25d_poison_store(&bridge, "store-pin");
+
+    let doors: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "open",
+            open_shift_scoped(
+                &bridge.ctx(),
+                &open,
+                &OpenShiftScopedArgs {
+                    terminal_id: None,
+                    opening_balance_minor: 100,
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "close",
+            close_shift_scoped(
+                &bridge.ctx(),
+                &close,
+                &CloseShiftScopedArgs {
+                    id: "s1".into(),
+                    closing_balance_minor: 100,
+                    notes: None,
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "get_active",
+            get_active_shift_scoped(&bridge.ctx(), &open)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list",
+            list_shifts_scoped(&bridge.ctx(), &view).await.map(|_| ()),
+        ),
+        (
+            "get",
+            get_shift_scoped(&bridge.ctx(), "s1", &view)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "payout",
+            create_cash_payout_scoped(
+                &bridge.ctx(),
+                &CreateCashPayoutArgs {
+                    shift_id: "s1".into(),
+                    amount_minor: 1,
+                    reason: "drop".into(),
+                },
+                &cash,
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "report",
+            get_shift_report_scoped(&bridge.ctx(), "s1", &view)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "expected_cash",
+            get_shift_expected_cash_scoped(
+                &bridge.ctx(),
+                &close,
+                &GetShiftExpectedCashArgs { id: "s1".into() },
+            )
+            .await
+            .map(|_| ()),
+        ),
+    ];
+    assert_eq!(doors.len(), 8, "every scoped shift door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25d_broken_shift_tables_fault_not_empty_for_every_shift_door() {
+    // With the shift tables gone every door faults as Core. An
+    // Ok(empty)/Ok(None) here would present a broken store DB as a
+    // quiet till with no shift open.
+    let bridge = TestBridge::new();
+    let open = bridge.token_granting(permissions::SHIFTS_OPEN).await;
+    let close = bridge.token_granting(permissions::SHIFTS_CLOSE).await;
+    let view = bridge.token_granting(permissions::SHIFTS_VIEW_ANY).await;
+    let cash = bridge.token_granting(permissions::PAYMENTS_CASH).await;
+    {
+        let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "DROP TABLE IF EXISTS cash_payouts;
+             DROP TABLE IF EXISTS shifts;",
+        )
+        .unwrap();
+    }
+    let doors: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "open",
+            open_shift_scoped(
+                &bridge.ctx(),
+                &open,
+                &OpenShiftScopedArgs {
+                    terminal_id: None,
+                    opening_balance_minor: 100,
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "close",
+            close_shift_scoped(
+                &bridge.ctx(),
+                &close,
+                &CloseShiftScopedArgs {
+                    id: "s1".into(),
+                    closing_balance_minor: 100,
+                    notes: None,
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "get_active",
+            get_active_shift_scoped(&bridge.ctx(), &open)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list",
+            list_shifts_scoped(&bridge.ctx(), &view).await.map(|_| ()),
+        ),
+        (
+            "get",
+            get_shift_scoped(&bridge.ctx(), "s1", &view)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "payout",
+            create_cash_payout_scoped(
+                &bridge.ctx(),
+                &CreateCashPayoutArgs {
+                    shift_id: "s1".into(),
+                    amount_minor: 1,
+                    reason: "drop".into(),
+                },
+                &cash,
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "report",
+            get_shift_report_scoped(&bridge.ctx(), "s1", &view)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "expected_cash",
+            get_shift_expected_cash_scoped(
+                &bridge.ctx(),
+                &close,
+                &GetShiftExpectedCashArgs { id: "s1".into() },
+            )
+            .await
+            .map(|_| ()),
+        ),
+    ];
+    assert_eq!(doors.len(), 8, "every scoped shift door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken shift tables must fault as Core: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25d_shift_gates_deny_the_rest_and_active_read_stays_ungated() {
+    // The permission matrix the earlier sweep left partial: close,
+    // report and expected-cash each deny a token holding an unrelated
+    // permission (a gate swapped for a weaker one must fail), an
+    // unknown token is InvalidSession at every door, and the
+    // active-shift read stays deliberately ungated — the session
+    // identity scopes the row, so an unrelated permission still reads
+    // its own (absent) shift rather than a denial.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    assert!(matches!(
+        close_shift_scoped(
+            &bridge.ctx(),
+            &token,
+            &CloseShiftScopedArgs {
+                id: "s1".into(),
+                closing_balance_minor: 0,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        get_shift_report_scoped(&bridge.ctx(), "s1", &token)
+            .await
+            .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        get_shift_expected_cash_scoped(
+            &bridge.ctx(),
+            &token,
+            &GetShiftExpectedCashArgs { id: "s1".into() },
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(
+        get_active_shift_scoped(&bridge.ctx(), &token)
+            .await
+            .unwrap()
+            .is_none(),
+        "the ungated active read answers for its own session"
+    );
+
+    let bad = "no-such-token";
+    assert!(matches!(
+        open_shift_scoped(
+            &bridge.ctx(),
+            bad,
+            &OpenShiftScopedArgs {
+                terminal_id: None,
+                opening_balance_minor: 0,
+            },
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+    assert!(matches!(
+        close_shift_scoped(
+            &bridge.ctx(),
+            bad,
+            &CloseShiftScopedArgs {
+                id: "s1".into(),
+                closing_balance_minor: 0,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+    assert!(matches!(
+        get_active_shift_scoped(&bridge.ctx(), bad)
+            .await
+            .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+    assert!(matches!(
+        list_shifts_scoped(&bridge.ctx(), bad).await.unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+    assert!(matches!(
+        get_shift_scoped(&bridge.ctx(), "s1", bad)
+            .await
+            .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+    assert!(matches!(
+        create_cash_payout_scoped(
+            &bridge.ctx(),
+            &CreateCashPayoutArgs {
+                shift_id: "s1".into(),
+                amount_minor: 1,
+                reason: "x".into(),
+            },
+            bad,
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+    assert!(matches!(
+        get_shift_report_scoped(&bridge.ctx(), "s1", bad)
+            .await
+            .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+    assert!(matches!(
+        get_shift_expected_cash_scoped(
+            &bridge.ctx(),
+            bad,
+            &GetShiftExpectedCashArgs { id: "s1".into() },
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+    // Empty-id validation precedes the session check at the doors that
+    // validate first, so a blank id is Invalid even with a bad token.
+    assert!(matches!(
+        get_shift_expected_cash_scoped(
+            &bridge.ctx(),
+            bad,
+            &GetShiftExpectedCashArgs { id: "  ".into() },
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
+}
+
+#[tokio::test]
+async fn s25d_negative_balances_refuse_and_leave_the_shift_untouched() {
+    // A negative float or counted drawer is a keypad slip, not money:
+    // both doors refuse, no shift is minted by the refused open, and
+    // the refused close leaves the shift open for a corrected count.
+    let bridge = TestBridge::new();
+    let open = bridge.token_granting(permissions::SHIFTS_OPEN).await;
+    let err = open_shift_scoped(
+        &bridge.ctx(),
+        &open,
+        &OpenShiftScopedArgs {
+            terminal_id: None,
+            opening_balance_minor: -100,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+    assert!(
+        get_active_shift_scoped(&bridge.ctx(), &open)
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused open must not mint a shift"
+    );
+    let shift = open_shift_scoped(
+        &bridge.ctx(),
+        &open,
+        &OpenShiftScopedArgs {
+            terminal_id: None,
+            opening_balance_minor: 5000,
+        },
+    )
+    .await
+    .unwrap();
+    let close = bridge.token_granting(permissions::SHIFTS_CLOSE).await;
+    let err = close_shift_scoped(
+        &bridge.ctx(),
+        &close,
+        &CloseShiftScopedArgs {
+            id: shift.id.clone(),
+            closing_balance_minor: -1,
+            notes: Some("slip".into()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+    let active = get_active_shift_scoped(&bridge.ctx(), &open)
+        .await
+        .unwrap()
+        .expect("the refused close leaves the shift open");
+    assert_eq!(active.id, shift.id);
+    assert_eq!(active.status, "open");
+    // The corrected close records the count, the notes and a zero
+    // difference against the untouched float.
+    let closed = close_shift_scoped(
+        &bridge.ctx(),
+        &close,
+        &CloseShiftScopedArgs {
+            id: shift.id,
+            closing_balance_minor: 5000,
+            notes: Some("counted twice".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(closed.closing_balance_minor, Some(5000));
+    assert_eq!(closed.expected_cash_minor, Some(5000));
+    assert_eq!(closed.cash_difference_minor, Some(0));
+    assert_eq!(closed.notes, "counted twice");
+}
+
+#[test]
+fn s25d_shift_report_dto_carries_every_breakdown_field() {
+    // Distinct values in every field: a swapped or dropped field in
+    // any From impl (payment/hourly breakdowns were only ever mapped
+    // from empty vecs) fails here, and the wire names stay camelCase.
+    let report = ShiftReport {
+        shift: Shift {
+            id: "shift-1".into(),
+            user_id: "user-1".into(),
+            terminal_id: Some("term-1".into()),
+            opened_at: "2026-01-01T08:00:00Z".into(),
+            closed_at: Some("2026-01-01T16:00:00Z".into()),
+            opening_balance_minor: 101,
+            closing_balance_minor: Some(202),
+            expected_cash_minor: Some(303),
+            cash_difference_minor: Some(-101),
+            total_sales_minor: 404,
+            total_cash_minor: 505,
+            total_card_minor: 606,
+            total_other_minor: 707,
+            total_voids_minor: 808,
+            total_refunds_minor: 909,
+            total_payouts_minor: 111,
+            notes: "note".into(),
+            status: "closed".into(),
+            created_at: "2026-01-01T08:00:00Z".into(),
+            updated_at: "2026-01-01T16:00:00Z".into(),
+        },
+        payment_breakdown: vec![
+            ShiftPaymentBreakdown {
+                method: "cash".into(),
+                count: 3,
+                total_minor: 1500,
+            },
+            ShiftPaymentBreakdown {
+                method: "card".into(),
+                count: 2,
+                total_minor: 2600,
+            },
+        ],
+        hourly_breakdown: vec![
+            ShiftSalesByHour {
+                hour: 9,
+                total_minor: 700,
+                sale_count: 1,
+            },
+            ShiftSalesByHour {
+                hour: 14,
+                total_minor: 3400,
+                sale_count: 4,
+            },
+        ],
+        cash_payouts: vec![CashPayout {
+            id: "pay-1".into(),
+            shift_id: "shift-1".into(),
+            amount_minor: 111,
+            reason: "safe drop".into(),
+            created_at: "2026-01-01T12:00:00Z".into(),
+        }],
+        sale_count: 5,
+        void_count: 1,
+        refund_count: 2,
+        cogs_minor: 1234,
+        gross_profit_minor: 2866,
+        gross_margin_percent: 69.9,
+    };
+    let dto = ShiftReportDto::from(report);
+    assert_eq!(dto.shift.opening_balance_minor, 101);
+    assert_eq!(dto.shift.closing_balance_minor, Some(202));
+    assert_eq!(dto.shift.expected_cash_minor, Some(303));
+    assert_eq!(dto.shift.cash_difference_minor, Some(-101));
+    assert_eq!(dto.shift.total_sales_minor, 404);
+    assert_eq!(dto.shift.total_cash_minor, 505);
+    assert_eq!(dto.shift.total_card_minor, 606);
+    assert_eq!(dto.shift.total_other_minor, 707);
+    assert_eq!(dto.shift.total_voids_minor, 808);
+    assert_eq!(dto.shift.total_refunds_minor, 909);
+    assert_eq!(dto.shift.total_payouts_minor, 111);
+    assert_eq!(dto.payment_breakdown.len(), 2);
+    assert_eq!(dto.payment_breakdown[0].method, "cash");
+    assert_eq!(dto.payment_breakdown[0].count, 3);
+    assert_eq!(dto.payment_breakdown[0].total_minor, 1500);
+    assert_eq!(dto.payment_breakdown[1].method, "card");
+    assert_eq!(dto.payment_breakdown[1].count, 2);
+    assert_eq!(dto.payment_breakdown[1].total_minor, 2600);
+    assert_eq!(dto.hourly_breakdown.len(), 2);
+    assert_eq!(dto.hourly_breakdown[0].hour, 9);
+    assert_eq!(dto.hourly_breakdown[0].total_minor, 700);
+    assert_eq!(dto.hourly_breakdown[0].sale_count, 1);
+    assert_eq!(dto.hourly_breakdown[1].hour, 14);
+    assert_eq!(dto.hourly_breakdown[1].total_minor, 3400);
+    assert_eq!(dto.hourly_breakdown[1].sale_count, 4);
+    assert_eq!(dto.cash_payouts[0].amount_minor, 111);
+    assert_eq!(dto.cash_payouts[0].reason, "safe drop");
+    assert_eq!(dto.sale_count, 5);
+    assert_eq!(dto.void_count, 1);
+    assert_eq!(dto.refund_count, 2);
+    assert_eq!(dto.cogs_minor, 1234);
+    assert_eq!(dto.gross_profit_minor, 2866);
+    assert_eq!(dto.gross_margin_percent, 69.9);
+    let json = serde_json::to_value(&dto).unwrap();
+    assert_eq!(json["paymentBreakdown"][1]["totalMinor"], 2600);
+    assert_eq!(json["hourlyBreakdown"][1]["saleCount"], 4);
+    assert_eq!(json["grossMarginPercent"], 69.9);
+
+    // The drawer-expectation DTO likewise: every term distinct, so a
+    // transposed refund/payout term cannot hide.
+    let exp = ShiftExpectedCashDto::from(kasirmu_core::db::ShiftExpectedCash {
+        opening_balance_minor: 1000,
+        total_cash_minor: 2000,
+        receivable_cash_minor: 300,
+        cash_refunds_minor: 40,
+        total_payouts_minor: 500,
+        expected_cash_minor: 2760,
+    });
+    assert_eq!(exp.opening_balance_minor, 1000);
+    assert_eq!(exp.total_cash_minor, 2000);
+    assert_eq!(exp.receivable_cash_minor, 300);
+    assert_eq!(exp.cash_refunds_minor, 40);
+    assert_eq!(exp.total_payouts_minor, 500);
+    assert_eq!(exp.expected_cash_minor, 2760);
+    let json = serde_json::to_value(&exp).unwrap();
+    assert_eq!(json["receivableCashMinor"], 300);
+    assert_eq!(json["cashRefundsMinor"], 40);
+}
