@@ -990,6 +990,60 @@ pub fn is_current_license_api_key_seal(value: &str) -> bool {
         .is_ok()
 }
 
+/// Re-wrap one stored licence api_key under the CURRENT install/master key, for a
+/// rotation sweep (M3c follow-up to the family sketch that recorded this one as
+/// out of scope).
+///
+/// [`AtRestFamily::LicenseApiKey`] cannot be driven through [`rewrap`]: its
+/// pre-M3c rows are sealed under the machine-id derivation, and the family's
+/// [`LegacyKeyFn`] has no way to carry the machine id. This is the licence-specific
+/// read a sweep uses instead, and it asks the SAME candidate chain a licence read
+/// asks ([`decrypt_license_api_key`]), so a row that is readable at all is
+/// migratable: the M3c family (install, previous install, portable legacy, master)
+/// and then the retired machine-id derivation.
+///
+/// Outcomes:
+///
+/// - `Ok(None)` — already sealed under the current writer's key
+///   ([`is_current_license_api_key_seal`]), so there is nothing to write and an
+///   interrupted sweep can resume without rewriting it;
+/// - `Ok(Some(new_value))` — readable (any candidate, or a legacy plaintext, which
+///   the licence reader itself passes through) and now a fresh envelope under the
+///   current key;
+/// - `Err(_)` — ciphertext-shaped and NO candidate opens it. Deliberately an error
+///   rather than `Ok(None)`: the licence credential is all-or-nothing for a
+///   rotation, because a row this sweep cannot move becomes undecryptable the
+///   moment the outgoing key is retired, and that breaks renewals and support on a
+///   live install. The caller must abort the rotation (nothing committed, no key
+///   retired) rather than report a clean sweep.
+///
+/// # Errors
+///
+/// The last candidate's [`CryptoError`] when no key opens a ciphertext-shaped
+/// value, or an encrypt-side refusal from [`encrypt_license_api_key`] — a
+/// malformed master key refuses the write instead of falling back to a
+/// derivation anyone can recompute.
+pub fn rewrap_license_api_key(
+    value: &str,
+    machine_id: Option<&str>,
+) -> Result<Option<String>, CryptoError> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if is_current_license_api_key_seal(value) {
+        return Ok(None);
+    }
+    match decrypt_license_api_key(value, machine_id.unwrap_or_default()) {
+        Ok(plaintext) => Ok(Some(encrypt_license_api_key(&plaintext)?)),
+        // A value in no envelope this crate writes is the pre-sealing plaintext the
+        // licence reader passes through (`unseal_api_key`), not corruption: sealing
+        // it is a migration, and leaving it would keep a cleartext credential at
+        // rest through the rotation.
+        Err(_) if !has_ciphertext_shape(value) => Ok(Some(encrypt_license_api_key(value)?)),
+        Err(e) => Err(e),
+    }
+}
+
 // ── Machine-bound legacy (pre-M3c licence writer / SMTP password) ────
 
 /// Encrypt a licence API key with the pre-M3c machine-bound key.
@@ -1273,21 +1327,20 @@ pub fn decrypt_payment_gateway_config(encrypted: &str) -> Result<String, CryptoE
 /// this crate — which is why a sweep is driven from here rather than from the
 /// caller.
 ///
-/// Deliberately does NOT include the licence api-key family. Since M3c its WRITES
-/// derive through the install/master key ([`encrypt_license_api_key`]), so a
-/// rotation DOES change the key its rows sit under — but its pre-M3c legacy arm is
-/// the machine-id derivation, and [`LegacyKeyFn`] cannot carry the machine id a
-/// sweep would need to open those rows. A sweep could therefore only rewrap the
-/// post-M3c half, and adding the family here without that legacy arm would
-/// misreport every pre-M3c row as unreadable. Until the sweep models the legacy
-/// arm, `oz rekey` does not rewrap a licence row, so a rotation retires the install
-/// key a post-M3c row was sealed under.
+/// The licence api-key family IS included (`LicenseApiKey`), because since M3c
+/// its WRITES derive through the install/master key ([`encrypt_license_api_key`])
+/// and a rotation therefore DOES change the key its rows sit under. It is the one
+/// variant whose legacy read arm is NOT expressible through [`LegacyKeyFn`]: a
+/// pre-M3c row is sealed under the machine-id derivation, which needs the machine
+/// id the sweep holds outside this crate. Driving it through [`rewrap`] would
+/// therefore misreport every legacy row as unreadable, so a rotation must call
+/// [`rewrap_license_api_key`] for this family instead — it asks the full licence
+/// candidate chain (machine id included) and REFUSES a row it cannot move.
 ///
-/// Neither does it include the genuinely machine-bound writers
-/// ([`encrypt_api_key`], now the migration-proof writer only, and
-/// [`encrypt_smtp_password`]): their key material is the installation
-/// fingerprint, so their ciphertext does not change meaning when the install key
-/// rotates and a rotation must not touch them.
+/// It also does not include the still machine-bound writer
+/// ([`encrypt_smtp_password`], no caller left in the tree): its key material is
+/// the installation fingerprint, so its ciphertext does not change meaning when
+/// the install key rotates and a rotation must not touch it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtRestFamily {
     /// `settings.sync_api_key`.
@@ -1311,6 +1364,14 @@ pub enum AtRestFamily {
     CloudExportAtRest,
     /// Gateway credentials in `payment_gateways.config_json`.
     PaymentGatewayAtRest,
+    /// `settings.license.api_key`, sealed by the install/master key family (M3c).
+    ///
+    /// The only family whose PRE-M3c rows are machine-bound rather than plaintext,
+    /// so it is rewrapped by [`rewrap_license_api_key`] during a rotation and not
+    /// through the generic [`rewrap`]. Its own writer is
+    /// [`encrypt_license_api_key`]; the machine-id derivation survives only as a
+    /// read candidate (`API_KEY_DOMAIN`).
+    LicenseApiKey,
 }
 
 /// The signature every install-key derivation closure in this crate shares: a
@@ -1324,8 +1385,9 @@ type LegacyKeyFn = fn(&[u8]) -> [u8; 32];
 impl AtRestFamily {
     /// The family's domain-separation prefix and its byte-identical legacy closure.
     ///
-    /// The two closures are **not** interchangeable (hazard H5): `SmtpAtRest` and
-    /// `ProfileAtRest` derive through [`derive_static_key`], the other six through
+    /// The two closures are **not** interchangeable (hazard H5): `SmtpAtRest`,
+    /// `ProfileAtRest`, `CloudExportAtRest` and `PaymentGatewayAtRest` derive
+    /// through [`derive_static_key`], the other seven through
     /// `derive_key(d, "static")`. Unifying them would change what existing
     /// ciphertext means.
     fn derivation(self) -> (&'static [u8], LegacyKeyFn) {
@@ -1340,6 +1402,7 @@ impl AtRestFamily {
             Self::ProfileAtRest => (PROFILE_AT_REST_DOMAIN, derive_static_key),
             Self::CloudExportAtRest => (CLOUD_EXPORT_AT_REST_DOMAIN, derive_static_key),
             Self::PaymentGatewayAtRest => (PAYMENT_GATEWAY_AT_REST_DOMAIN, derive_static_key),
+            Self::LicenseApiKey => (LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static")),
         }
     }
 

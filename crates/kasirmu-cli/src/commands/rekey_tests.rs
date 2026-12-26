@@ -34,11 +34,12 @@ use super::*;
 use rusqlite::{Connection, params};
 
 use kasirmu_core::crypto::{
-    AtRestFamily, decrypt_cloud_export_secret, decrypt_lan_psk, decrypt_local_api_secret,
-    decrypt_payment_gateway_config, decrypt_profile_field, decrypt_sync_api_key,
-    encrypt_cloud_export_secret, encrypt_lan_psk, encrypt_local_api_secret,
-    encrypt_payment_gateway_config, encrypt_profile_field, encrypt_smtp_at_rest,
-    encrypt_sync_api_key, opens_under_current_key_only, set_install_key,
+    AtRestFamily, decrypt_cloud_export_secret, decrypt_lan_psk, decrypt_license_api_key,
+    decrypt_local_api_secret, decrypt_payment_gateway_config, decrypt_profile_field,
+    decrypt_sync_api_key, encrypt_api_key, encrypt_cloud_export_secret, encrypt_lan_psk,
+    encrypt_license_api_key, encrypt_local_api_secret, encrypt_payment_gateway_config,
+    encrypt_profile_field, encrypt_smtp_at_rest, encrypt_sync_api_key,
+    opens_under_current_key_only, rewrap_license_api_key, set_install_key,
 };
 use kasirmu_core::export::cloud_destination::CLOUD_EXPORT_SETTINGS_KEY;
 use kasirmu_core::settings::keys;
@@ -146,18 +147,24 @@ fn family_label(family: AtRestFamily) -> &'static str {
         AtRestFamily::ProfileAtRest => "profile_column",
         AtRestFamily::CloudExportAtRest => "cloud_export_credential_field",
         AtRestFamily::PaymentGatewayAtRest => "payment_gateway_config",
+        AtRestFamily::LicenseApiKey => "license_api_key",
     }
 }
 
 // ── The family mapping ───────────────────────────────────────────────────────
 
-/// The six whole-row families map, and nothing else does.
+/// The seven whole-row families map, and nothing else does.
 ///
-/// `smtp_config` is the case worth pinning: it IS install-key-derived, but its
-/// value is a JSON blob rather than a whole-row ciphertext, so mapping it here
-/// would hand the sweep a blob to decrypt as if it were a sealed value.
+/// `license.api_key` is one of them as of the M3c follow-up: its writes are
+/// install-key-derived, so a rotation must reach it. It is rewrapped through the
+/// licence reader rather than the generic family path because its pre-M3c rows are
+/// machine-bound; that difference lives in the visitor, not in this mapping.
+///
+/// `smtp_config` is the case worth pinning the other way: it IS install-key-derived,
+/// but its value is a JSON blob rather than a whole-row ciphertext, so mapping it
+/// here would hand the sweep a blob to decrypt as if it were a sealed value.
 #[test]
-fn settings_family_maps_exactly_the_six_whole_row_families() {
+fn settings_family_maps_exactly_the_seven_whole_row_families() {
     for (key, family) in [
         (keys::SYNC_API_KEY, AtRestFamily::SyncApiKey),
         (keys::SYNC_TERMINAL_SECRET, AtRestFamily::SyncTerminalSecret),
@@ -165,6 +172,7 @@ fn settings_family_maps_exactly_the_six_whole_row_families() {
         (keys::RATE_SYNC_API_KEY, AtRestFamily::RateApiKey),
         (keys::LAN_SERVER_PSK, AtRestFamily::LanPsk),
         (keys::LOCAL_API_SECRET, AtRestFamily::LocalApiSecret),
+        (keys::LICENSE_API_KEY, AtRestFamily::LicenseApiKey),
     ] {
         assert_eq!(settings_family(key), Some(family), "{key} must map");
     }
@@ -172,7 +180,6 @@ fn settings_family_maps_exactly_the_six_whole_row_families() {
     for key in [
         keys::SMTP_CONFIG,
         CLOUD_EXPORT_SETTINGS_KEY,
-        keys::LICENSE_API_KEY,
         keys::STORE_NAME,
         "sync.auth_token",
         "smtp_config:tenant-a",
@@ -360,9 +367,9 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
         keys::SMTP_CONFIG,
         r#"{"host":"mail","password":"a-sealed-password"}"#,
     );
-    // Out of scope, and must not be walked: a machine-bound family whose key
-    // material is the installation fingerprint, and a plain non-credential key.
-    set_setting(&conn, keys::LICENSE_API_KEY, "machine-bound");
+    // In scope since the M3c follow-up: a licence row derives from the install key.
+    set_setting(&conn, keys::LICENSE_API_KEY, "a-whole-row-licence-value");
+    // Out of scope, and must not be walked: a plain non-credential key.
     set_setting(&conn, keys::STORE_NAME, "Kafe Lima");
     // A cloud export destination holding one sealed credential field, and two
     // payment gateways whose whole config column is sealed.
@@ -384,7 +391,14 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
     })
     .expect("the walk runs");
 
-    assert_eq!(tally.settings_rows, 6, "the six whole-row settings keys");
+    assert_eq!(
+        tally.settings_rows, 6,
+        "the six portable whole-row settings keys"
+    );
+    assert_eq!(
+        tally.license_rows, 1,
+        "the licence api_key is a whole-row family of its own"
+    );
     assert_eq!(tally.smtp_rows, 1, "the smtp_config password field");
     assert_eq!(
         tally.profile_rows, 2,
@@ -398,16 +412,17 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
         tally.gateway_rows, 2,
         "both payment_gateways config columns"
     );
-    assert_eq!(tally.total_rows(), 12);
-    assert_eq!(seen.len(), 12);
+    assert_eq!(tally.total_rows(), 13);
+    assert_eq!(seen.len(), 13);
 
     assert!(
-        !seen.iter().any(|target| matches!(
+        seen.iter().any(|target| matches!(
             target,
-            SweepTarget::SettingsValue { key, .. } if key == keys::LICENSE_API_KEY
+            SweepTarget::SettingsValue { key, family: AtRestFamily::LicenseApiKey }
+                if key == keys::LICENSE_API_KEY
         )),
-        "a machine-bound row must not be walked: its ciphertext does not change \
-         meaning when the install key rotates"
+        "the licence api_key MUST be walked: a rotation that skips it retires the \
+         install key its rows were sealed under"
     );
     assert!(
         !seen.iter().any(|target| matches!(
@@ -459,6 +474,7 @@ fn every_at_rest_family_is_reached_by_the_walk() {
         CLOUD_EXPORT_SETTINGS_KEY,
         &bigquery_export_blob("a-sealed-service-account-key"),
     );
+    set_setting(&conn, keys::LICENSE_API_KEY, "a-whole-row-licence-value");
     add_user(&conn, "u-1", Some("sealed-id"), None);
     add_gateway(&conn, "gw-1", "a-sealed-gateway-config");
 
@@ -480,6 +496,7 @@ fn every_at_rest_family_is_reached_by_the_walk() {
         vec![
             "cloud_export_credential_field",
             "lan_psk",
+            "license_api_key",
             "local_api_secret",
             "payment_gateway_config",
             "pg_sync_password",
@@ -563,6 +580,20 @@ fn the_sweep_re_encrypts_every_shape_under_the_installed_key() {
         &bigquery_export_blob(&legacy_bq),
     );
     add_gateway(&conn, "gw-1", &legacy_gateway);
+    // 1b. The licence api_key, in both shapes it can be found in: a row sealed
+    //     under the pre-install closure (what M3c writes with no install key) and
+    //     a PRE-M3c row sealed under the machine id, which only the licence
+    //     reader's candidate chain can open. Two rows because a settings key is
+    //     unique; the second is spelled in upper case, which the family lookup
+    //     folds, so a rotation reaches it without treating it as unrelated.
+    let legacy_licence =
+        encrypt_license_api_key("legacy-licence-key").expect("encrypt pre-install");
+    set_setting(&conn, keys::LICENSE_API_KEY, &legacy_licence);
+    let machine_id = "machine-fp-rotation-test";
+    let machine_bound =
+        encrypt_api_key("machine-bound-licence-key", machine_id).expect("encrypt machine-bound");
+    set_setting(&conn, "LICENSE.API_KEY", &machine_bound);
+    set_setting(&conn, keys::MACHINE_ID, machine_id);
 
     // 2. Install the key. This is what the boot path does, and it is what makes
     //    the rows above "pre-install".
@@ -580,12 +611,16 @@ fn the_sweep_re_encrypts_every_shape_under_the_installed_key() {
     let outcome = rotate_at_rest_rows(&conn).expect("the sweep runs and verifies");
 
     assert_eq!(outcome.swept.settings_rows, 3, "sync, local_api, lan");
+    assert_eq!(
+        outcome.swept.license_rows, 2,
+        "both licence api_key rows, canonical and variant spelling"
+    );
     assert_eq!(outcome.swept.smtp_rows, 1);
     assert_eq!(outcome.swept.profile_rows, 2);
     assert_eq!(outcome.swept.cloud_export_rows, 1);
     assert_eq!(outcome.swept.gateway_rows, 1);
     assert_eq!(
-        outcome.swept.rewritten, 8,
+        outcome.swept.rewritten, 10,
         "every in-scope row is rewritten, including the one already under the \
          current key"
     );
@@ -679,6 +714,36 @@ fn the_sweep_re_encrypts_every_shape_under_the_installed_key() {
         r#"{"server_key":"legacy-gw"}"#
     );
 
+    // 6d. The licence api_key — the M3c follow-up. Both shapes moved under the
+    //     installed key, and BOTH still read through the licence reader: the
+    //     machine-bound row is the migration this follow-up exists for, and an
+    //     unmigratable row would have refused the rotation above (see
+    //     `a_licence_row_that_cannot_be_re_sealed_refuses_the_rotation`).
+    let licence = read_setting(&conn, keys::LICENSE_API_KEY);
+    let migrated = read_setting(&conn, "LICENSE.API_KEY");
+    assert_ne!(
+        licence, legacy_licence,
+        "the pre-install licence row must move"
+    );
+    assert_ne!(
+        migrated, machine_bound,
+        "the pre-M3c machine-bound row must be MIGRATED, not left behind"
+    );
+    for (stored, expected) in [
+        (&licence, "legacy-licence-key"),
+        (&migrated, "machine-bound-licence-key"),
+    ] {
+        assert!(
+            opens_under_current_key_only(AtRestFamily::LicenseApiKey, stored),
+            "a licence row must open under the new install key alone, or retiring \
+             the old key makes it undecryptable"
+        );
+        assert_eq!(
+            decrypt_license_api_key(stored, machine_id).expect("read back"),
+            expected
+        );
+    }
+
     // 7. `national_id_hash` is not a sealed value and must be untouched by a
     //    rotation; here it was never set, and it must still be NULL rather than
     //    having been filled in with ciphertext.
@@ -723,6 +788,72 @@ fn an_unopenable_row_is_left_byte_identical_and_does_not_block_the_sweep() {
         damaged,
         "an unopenable row is left exactly as it was: destroying it would be worse \
          than leaving it, because a key restore could still read it"
+    );
+}
+
+/// The licence credential is ALL-OR-NOTHING: a row the sweep cannot re-seal
+/// refuses the rotation, and nothing is committed.
+///
+/// This is why the licence row is rewrapped through its own reader instead of the
+/// generic family path: the generic path reports an unopenable row and moves on
+/// (see `an_unopenable_row_is_left_byte_identical_and_does_not_block_the_sweep`),
+/// which is safe for a key that cannot change meaning. A licence row can also be
+/// machine-bound, so "unopenable" there may mean "still readable through the
+/// machine id" — failing to migrate it and then RETIRING the install key would
+/// leave a live credential undecryptable and break renewals. `run_rekey` retires
+/// the parked key only after this function returns Ok, so an error here is exactly
+/// what keeps the outgoing key alive.
+///
+/// Order-independent: the row is ciphertext-shaped but opens under no candidate,
+/// so it does not matter whether another test has installed the key.
+#[test]
+fn a_licence_row_that_cannot_be_re_sealed_refuses_the_rotation() {
+    let conn = fresh_db();
+    let damaged = "A".repeat(64);
+    set_setting(&conn, keys::LICENSE_API_KEY, &damaged);
+
+    let err = rotate_at_rest_rows(&conn)
+        .expect_err("an unmigratable licence row must refuse the rotation");
+    assert!(
+        err.to_string().contains(keys::LICENSE_API_KEY),
+        "the refusal must name the credential: {err}"
+    );
+    assert_eq!(
+        read_setting(&conn, keys::LICENSE_API_KEY),
+        damaged,
+        "the refused rotation must commit NOTHING: the row stays byte-identical"
+    );
+}
+
+/// The licence-specific rewrap migrates a PRE-M3c machine-bound row with the
+/// machine id, and fails loudly without it.
+///
+/// The generic family machinery cannot carry this: it has no machine id, so it
+/// would call such a row unreadable. The licence reader's candidate chain opens
+/// it; this helper then re-seals the plaintext under the portable install family.
+/// No current-key assertions here on purpose — the one install-key setter in this
+/// binary is the sweep test, and its install is first-call-wins.
+#[test]
+fn the_licence_rewrap_migrates_a_machine_bound_row_with_the_machine_id() {
+    let machine_id = "machine-fp-m3c-followup";
+    let stored = encrypt_api_key("licence-secret", machine_id).expect("encrypt the pre-M3c shape");
+
+    let migrated = rewrap_license_api_key(&stored, Some(machine_id))
+        .expect("a readable licence row must rewrap")
+        .expect("a machine-bound row is stale, not already current");
+    assert_ne!(migrated, stored, "migration must write new ciphertext");
+    assert_eq!(
+        decrypt_license_api_key(&migrated, machine_id).expect("read back"),
+        "licence-secret"
+    );
+
+    // Without the machine id the row does not open. That MUST be an error, not
+    // `Ok(None)`: the rotation's all-or-nothing rule treats "nothing to do" as
+    // success, so a silent skip here would retire a key that still decrypts a
+    // live credential.
+    assert!(
+        rewrap_license_api_key(&stored, None).is_err(),
+        "an unreadable licence row must refuse, not report itself current"
     );
 }
 

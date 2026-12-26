@@ -678,23 +678,19 @@ fn an_existing_file_with_no_tables_is_refused_by_the_second_guard_not_the_first(
     );
     drop(conn);
 }
-// -- The machine-bound blind spot: listed, not tested -----------------------
+// -- license.api_key is ASKED: the licence reader carries the machine id -----
 
-/// license.api_key is encrypted with the MACHINE-BOUND api_key family
-/// (crates/kasirmu-bridge/src/license.rs:151 passes the installation machine id into
-/// encrypt_api_key), so a portable-only classifier labelled the row CLEARTEXT
-/// with the note that no family can seal it — false, and it landed inside the
-/// cleartext headline, over-stating exposure on exactly the credential a real
-/// install is most likely to hold. Such a row is now listed and NOT tested: a
-/// tool that reads the fingerprint to decrypt credentials is a worse instrument
-/// than one that under-claims.
+/// license.api_key derives from the install/master family through the licence
+/// writer (M3c: sealed via portable_key_checked), so a portable classifier can
+/// ASK the licence reader instead of labelling the row machine-bound. A row that
+/// reader opens is ENCRYPTED — inside the sealed headline — and the blind spot
+/// that used to excuse it is gone.
 #[test]
-fn a_machine_bound_row_is_listed_as_untested_and_never_counted_cleartext() {
+fn a_sealed_licence_row_reads_encrypted_and_leaves_the_blind_spot_empty() {
     use kasirmu_core::settings::keys::LICENSE_API_KEY;
     let conn = fresh_db();
-    let sealed =
-        kasirmu_core::crypto::encrypt_api_key("license-key-never-printed", "machine-fp-demo")
-            .unwrap();
+    let sealed = kasirmu_core::crypto::encrypt_license_api_key("license-key-never-printed")
+        .expect("seal under the portable licence family");
     Settings::set(&conn, LICENSE_API_KEY, &sealed).unwrap();
 
     let rows = scan_credential_settings(&conn).unwrap();
@@ -702,20 +698,29 @@ fn a_machine_bound_row_is_listed_as_untested_and_never_counted_cleartext() {
     assert_eq!(rows[0].key, LICENSE_API_KEY);
     assert_eq!(
         rows[0].forms,
-        vec![(StoredForm::MachineBoundUntested, 1)],
-        "a machine-bound row must be UNTESTED, not INVALID or cleartext: {rows:?}"
+        vec![(StoredForm::Encrypted, 1)],
+        "a row the licence reader opens is ENCRYPTED, not untested: {rows:?}"
+    );
+    assert_eq!(total_cleartext_rows(&rows), 0);
+    assert_eq!(
+        total_untested_rows(&rows),
+        0,
+        "the family is classified now; the blind spot must not be re-labelled"
     );
     assert_eq!(
-        total_cleartext_rows(&rows),
-        0,
-        "the whole point: a machine-bound row must never reach the cleartext headline"
+        total_encrypted_rows(&rows),
+        1,
+        "the row is counted in the sealed bucket, not excluded from both"
     );
-    assert_eq!(total_untested_rows(&rows), 1);
-    assert_eq!(total_excluded_rows(&rows), 1);
+    assert_eq!(
+        total_excluded_rows(&rows),
+        0,
+        "an encrypted row is resolved, so nothing is excluded here"
+    );
     let line = &format_setting_counts(&rows)[0];
     assert!(
-        line.contains(LICENSE_API_KEY) && line.contains("UNTESTED-BY-THIS-TOOL"),
-        "the row is still LISTED, with its form: {line}"
+        line.contains(LICENSE_API_KEY) && line.contains("encrypted"),
+        "the row is listed with its true form: {line}"
     );
     assert!(
         !line.contains(&sealed) && !line.contains("license-key-never-printed"),
@@ -723,14 +728,13 @@ fn a_machine_bound_row_is_listed_as_untested_and_never_counted_cleartext() {
     );
 }
 
-/// The other half of the same blindness, and the half that keeps the first test
-/// honest: a genuinely plaintext license.api_key row — legal on an install
-/// predating the sealing, and the case license.rs:121 handles by falling back to
-/// legacy plaintext — is reported EXACTLY the same way. Telling those two rows
-/// apart needs the fingerprint, so the tool does not claim either, and the
-/// control proves that is a machine-bound rule rather than a blanket refusal.
+/// The other half, and the half that keeps the first test honest: a genuinely
+/// plaintext license.api_key row — legal on an install predating the sealing —
+/// reaches the headline as LEGACY-plaintext. The licence reader answers this from
+/// the value's shape alone, so no fingerprint is read and the row is claimed
+/// instead of excused.
 #[test]
-fn a_plaintext_machine_bound_row_reads_the_same_because_the_tool_cannot_tell() {
+fn a_plaintext_licence_row_reaches_the_headline_as_legacy_plaintext() {
     use kasirmu_core::settings::keys::LICENSE_API_KEY;
     let conn = fresh_db();
     Settings::set(&conn, LICENSE_API_KEY, "sk_live_handed_in_cleartext").unwrap();
@@ -738,31 +742,22 @@ fn a_plaintext_machine_bound_row_reads_the_same_because_the_tool_cannot_tell() {
     let rows = scan_credential_settings(&conn).unwrap();
     assert_eq!(
         rows[0].forms,
-        vec![(StoredForm::MachineBoundUntested, 1)],
-        "plaintext on a machine-bound key must not be reported as proof: {rows:?}"
+        vec![(StoredForm::LegacyPlaintext, 1)],
+        "plaintext on the licence key must be claimed as legacy plaintext: {rows:?}"
     );
     assert_eq!(
         total_cleartext_rows(&rows),
-        0,
-        "untested is not cleartext, and the headline under-claims on purpose"
+        1,
+        "legacy plaintext IS cleartext exposure and belongs in the headline"
     );
-    assert_eq!(total_untested_rows(&rows), 1);
+    assert_eq!(total_untested_rows(&rows), 0);
 
     // Control: a key with NO family anywhere is still claimed cleartext, so the
-    // exclusion above is the machine-bound rule and not the tool refusing to say
-    // anything at all.
+    // claim above is the licence reader and not a blanket rule.
     Settings::set(&conn, STRIPE_API_KEY, "sk_live_handed_in_cleartext").unwrap();
     let rows = scan_credential_settings(&conn).unwrap();
-    assert_eq!(
-        total_cleartext_rows(&rows),
-        1,
-        "stripe.api_key has no family in any lane, so its cleartext IS claimable"
-    );
-    assert_eq!(
-        total_untested_rows(&rows),
-        1,
-        "and only the machine-bound row is excluded"
-    );
+    assert_eq!(total_cleartext_rows(&rows), 2);
+    assert_eq!(total_untested_rows(&rows), 0);
 }
 
 /// The report has to say the excluded count is not zero and what exclusion
