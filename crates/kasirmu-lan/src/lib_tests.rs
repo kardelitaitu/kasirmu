@@ -619,6 +619,7 @@ async fn spawn_psk_peer(
             None,
             None,
             None,
+            None,
         )
         .await;
     });
@@ -779,6 +780,7 @@ async fn plain_peer_refused_when_psk_required_even_without_material() {
             None,
             None,
             None,
+            None,
         )
         .await;
     });
@@ -830,6 +832,7 @@ async fn spawn_peer_with(
             require_psk,
             payload,
             kds_queue,
+            None,
             None,
             None,
             None,
@@ -1991,5 +1994,162 @@ async fn the_handshake_budget_is_global_per_address_and_reserves_established_slo
     assert!(
         slots.try_hold(addr(14)).is_none(),
         "a full established table must refuse further peers"
+    );
+}
+
+// ── Pin enrolment: first-seen callback + pinned mismatch refusal ────
+
+/// Spawn one v2 peer connection with an enrolment observer attached.
+async fn spawn_enrolment_peer(
+    cfg: PskV2Config,
+    observer: Arc<LanPeerEnrolmentObserver>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    TcpStream,
+    broadcast::Sender<String>,
+) {
+    let (tx, rx) = broadcast::channel(16);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let buffer = OfflineReplayBuffer::new();
+    let server_handle = tokio::spawn(async move {
+        let (stream, peer_addr) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            peer_addr.to_string(),
+            rx,
+            buffer,
+            Some(Arc::new("enrolment-psk".to_string())),
+            Some(Arc::new(cfg)),
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(observer),
+        )
+        .await;
+    });
+    let client = TcpStream::connect(addr).await.unwrap();
+    (server_handle, client, tx)
+}
+
+fn recording_observer() -> (
+    Arc<LanPeerEnrolmentObserver>,
+    Arc<std::sync::Mutex<Vec<(String, String)>>>,
+) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&calls);
+    let observer = Arc::new(LanPeerEnrolmentObserver::new(Arc::new(
+        move |key: String, addr: String| {
+            sink.lock().unwrap().push((key, addr));
+        },
+    )));
+    (observer, calls)
+}
+
+#[tokio::test]
+async fn unpinned_peer_is_refused_before_frames_but_reported_for_enrolment() {
+    // Enrolment closed around a DIFFERENT device key: the stranger
+    // completes the handshake (it holds the passphrase), is reported
+    // once as pending, and is refused before any event frame.
+    let (host, _) = PskV2Config::generate("enrolment-psk").unwrap();
+    let closed = host.with_pinned_peers([[7u8; 32]]);
+    let (observer, calls) = recording_observer();
+    let secret = PskV2Config::fresh_static_secret_hex().unwrap();
+
+    let (server_handle, mut client, tx) = spawn_enrolment_peer(closed, Arc::clone(&observer)).await;
+    let _transport =
+        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
+            .await
+            .unwrap();
+    tx.send("{\"event\":\"must-not-arrive\"}".into()).unwrap();
+    drop(tx);
+    let mut buf = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf).await;
+    assert!(buf.is_empty(), "an unpinned peer must receive no frame");
+    server_handle.await.unwrap();
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "the refused key is reported exactly once");
+    assert_eq!(calls[0].0.len(), 64, "reported as 32-byte hex");
+    assert!(
+        calls[0].1.starts_with("127.0.0.1:"),
+        "with its peer address"
+    );
+}
+
+#[tokio::test]
+async fn first_seen_callback_fires_once_per_device_and_never_for_pinned() {
+    let secret = PskV2Config::fresh_static_secret_hex().unwrap();
+    let (observer, calls) = recording_observer();
+
+    // Open enrolment: the device is accepted and reported.
+    let (host, _) = PskV2Config::generate("enrolment-psk").unwrap();
+    let salt_hex = host.salt_hex();
+    let (server_handle, mut client, tx) = spawn_enrolment_peer(host, Arc::clone(&observer)).await;
+    let _transport =
+        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
+            .await
+            .unwrap();
+    drop(tx);
+    drop(client);
+    server_handle.await.unwrap();
+    let learned_key = {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        calls[0].0.clone()
+    };
+
+    // Same device reconnects (same static secret): no second report.
+    let host = PskV2Config::from_stored(
+        "enrolment-psk",
+        &salt_hex,
+        &PskV2Config::fresh_static_secret_hex().unwrap(),
+    )
+    .unwrap();
+    let (server_handle, mut client, tx) = spawn_enrolment_peer(host, Arc::clone(&observer)).await;
+    let _transport =
+        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
+            .await
+            .unwrap();
+    drop(tx);
+    drop(client);
+    server_handle.await.unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 1, "once per unseen key");
+
+    // Once pinned, the device is accepted with no enrolment report.
+    let learned: [u8; 32] = hex::decode(&learned_key).unwrap().try_into().unwrap();
+    let host = PskV2Config::from_stored(
+        "enrolment-psk",
+        &salt_hex,
+        &PskV2Config::fresh_static_secret_hex().unwrap(),
+    )
+    .unwrap()
+    .with_pinned_peers([learned]);
+    let (server_handle, mut client, tx) = spawn_enrolment_peer(host, Arc::clone(&observer)).await;
+    let mut transport =
+        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
+            .await
+            .unwrap()
+            .0;
+    tx.send("{\"event\":\"pinned-ok\"}".into()).unwrap();
+    let ct = read_frame(&mut client).await.unwrap();
+    let mut pt = vec![0u8; ct.len()];
+    let n = transport.read_message(&ct, &mut pt).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&pt[..n]).unwrap(),
+        "{\"event\":\"pinned-ok\"}",
+        "the pinned device receives events"
+    );
+    drop(tx);
+    drop(client);
+    server_handle.await.unwrap();
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "pinned keys are not reported"
     );
 }

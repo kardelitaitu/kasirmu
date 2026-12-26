@@ -41,6 +41,22 @@ use rand::RngCore;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 
+/// LAN passphrase strength gate for set/change doors.
+///
+/// Re-exported from `foundation::lan_passphrase`, where the canonical
+/// rules live: the typed setter in `platform-core` must apply the same
+/// gate and cannot depend on this crate (the edge would cycle through
+/// `kasirmu-core`), so the pure validator sits in the bottom tier and
+/// this module -- the transport whose captured handshake makes a weak
+/// passphrase offline-guessable -- is its public face. Derivation
+/// ([`PskV2Config::generate`], [`PskV2Config::from_stored`]) is
+/// deliberately NOT gated: a store already holding a weak passphrase
+/// must keep starting until the operator rotates it.
+pub use foundation::lan_passphrase::{
+    LAN_PASSPHRASE_MIN_CHARS, LAN_PASSPHRASE_MIN_ENTROPY_BITS, LanPassphraseError,
+    estimate_lan_passphrase_entropy_bits, validate_lan_passphrase,
+};
+
 /// Noise-PSK-v1 protocol selector byte, retained only so the refusal
 /// path (and its tests) can name it. Serving v1 was dropped 2026-12-26;
 /// a peer presenting this byte is refused with an upgrade message.
@@ -399,6 +415,13 @@ impl PskV2Config {
     /// The configured pins as lowercase hex, for the startup log.
     pub fn pinned_peers_hex(&self) -> Vec<String> {
         self.pinned.iter().map(hex::encode).collect()
+    }
+
+    /// Whether the given key is on the pin list. The enrolment observer uses
+    /// this to report only unpinned keys as pending; an empty pin
+    /// list pins nothing, so every key is unpinned (enrolment open).
+    pub fn is_pinned(&self, key: &[u8; 32]) -> bool {
+        self.pinned.contains(key)
     }
 
     /// Whether this store has closed enrolment.

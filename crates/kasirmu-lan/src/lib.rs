@@ -160,6 +160,8 @@ use tokio::sync::broadcast;
 
 pub mod client;
 pub mod crdt_sync;
+/// LAN peer pin enrolment: pending list, expiry, first-seen observer.
+pub mod enrolment;
 mod handlers;
 mod kds_sync;
 mod noise;
@@ -194,6 +196,7 @@ pub use crdt_sync::{
     CRDT_EVENT_TAG_PREFIX, CrdtDeltaBroadcast, CrdtSyncEvent, CrdtSyncHandler,
     EVENT_CRDT_DELTA_BROADCAST,
 };
+pub use enrolment::{FirstSeenLanPeerCallback, LanPeerEnrolmentObserver, PendingLanPeer};
 pub use handlers::{CourseFiredHandler, SaleCompletedHandler};
 pub use kds_sync::{
     EVENT_LINE_ITEM_BUMPED, EVENT_ORDER_PLACED, EVENT_ORDER_READY, EVENT_ORDER_RECALLED,
@@ -201,7 +204,10 @@ pub use kds_sync::{
     KdsQueueProvider, KdsQueueSnapshot, KdsQueueTicket, KdsSyncEvent, KdsSyncHandler,
     PeerSubscription, TableLeaseProvider, TableStateProvider, event_station_scope, should_deliver,
 };
-pub use noise::{PskV2Config, PskV2Error};
+pub use noise::{
+    LAN_PASSPHRASE_MIN_CHARS, LAN_PASSPHRASE_MIN_ENTROPY_BITS, LanPassphraseError, PskV2Config,
+    PskV2Error, estimate_lan_passphrase_entropy_bits, validate_lan_passphrase,
+};
 #[doc(hidden)]
 pub use peer::fuzz_parse_discover_msg;
 pub use table_sync::{
@@ -530,6 +536,10 @@ pub struct LanEventForwarder {
     lease_provider: Option<TableLeaseProvider>,
     /// Optional handler for processing uplink messages from connected peers.
     uplink_handler: Option<UplinkHandler>,
+    /// Pin-enrolment seam: reports each first-seen unpinned device
+    /// key once (see [`LanPeerEnrolmentObserver`]). `None` keeps the
+    /// log-only enrolment record.
+    enrolment_observer: Option<Arc<LanPeerEnrolmentObserver>>,
 }
 
 /// Callback for processing uplink lines received from connected LAN peers.
@@ -559,6 +569,7 @@ impl LanEventForwarder {
             table_provider: None,
             lease_provider: None,
             uplink_handler: None,
+            enrolment_observer: None,
         }
     }
 
@@ -633,6 +644,18 @@ impl LanEventForwarder {
         self
     }
 
+    /// Attach the pin-enrolment callback: invoked once per first-seen
+    /// unpinned device key with `(key_hex, peer_addr)`, after the
+    /// handshake proves the key and before any pin refusal, so a new
+    /// terminal can be approved from the pending list without
+    /// reopening enrolment. The seen set is capped
+    /// ([`enrolment::MAX_SEEN_LAN_PEER_KEYS`]); the callback runs in
+    /// the peer task and must not block.
+    pub fn with_first_seen_peer_callback(mut self, callback: FirstSeenLanPeerCallback) -> Self {
+        self.enrolment_observer = Some(Arc::new(LanPeerEnrolmentObserver::new(callback)));
+        self
+    }
+
     /// Return a handle for registering event bus subscribers.
     pub fn handle(&self) -> LanForwarderHandle {
         LanForwarderHandle {
@@ -688,6 +711,7 @@ impl LanEventForwarder {
         let table_provider = self.table_provider.clone();
         let lease_provider = self.lease_provider.clone();
         let uplink = self.uplink_handler.clone();
+        let enrolment_observer = self.enrolment_observer.clone();
 
         let slots = PeerSlots::new(MAX_CONCURRENT_PEERS);
         loop {
@@ -721,6 +745,7 @@ impl LanEventForwarder {
                     let table_provider_clone = table_provider.clone();
                     let lease_provider_clone = lease_provider.clone();
                     let uplink_clone = uplink.clone();
+                    let enrolment_clone = enrolment_observer.clone();
                     // The handshake permit travels with the task and is
                     // dropped there once authentication completes; the
                     // peer slot itself is held for the whole connection.
@@ -742,6 +767,7 @@ impl LanEventForwarder {
                             lease_provider_clone,
                             uplink_clone,
                             handshake,
+                            enrolment_clone,
                         )
                         .await;
                     });

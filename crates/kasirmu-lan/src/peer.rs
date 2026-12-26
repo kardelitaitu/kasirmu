@@ -348,6 +348,7 @@ pub(crate) async fn handle_peer(
         lease_provider,
         uplink_handler,
         None,
+        None,
     )
     .await;
 }
@@ -375,6 +376,7 @@ pub(crate) async fn handle_peer_with_auth(
     lease_provider: Option<TableLeaseProvider>,
     uplink_handler: Option<UplinkHandler>,
     handshake: Option<HandshakeSlot>,
+    enrolment_observer: Option<Arc<LanPeerEnrolmentObserver>>,
 ) {
     let timeout_dur = std::time::Duration::from_secs(PSK_HANDSHAKE_TIMEOUT_SECS);
     // Per-peer kds-sync subscription; None = receive everything
@@ -438,6 +440,18 @@ pub(crate) async fn handle_peer_with_auth(
                 .await
                 {
                     Ok(Ok((state, remote))) => {
+                        // Pin enrolment: report a first-seen unpinned
+                        // key BEFORE the pin refusal below, so a new
+                        // terminal can be approved from the pending
+                        // list without reopening enrolment. The
+                        // handshake has proved the key; nothing else
+                        // about the peer is trusted yet, and a refused
+                        // peer still gets no frame.
+                        if let (Some(observer), Some(key)) = (&enrolment_observer, &remote)
+                            && !cfg.is_pinned(key)
+                        {
+                            observer.observe(key, &peer_addr);
+                        }
                         // Accepted-peer pinning (M6 residual): the handshake
                         // proves the peer knows the passphrase and the salt; it
                         // does not prove WHICH device it is. With a pin list, a
@@ -472,7 +486,8 @@ pub(crate) async fn handle_peer_with_auth(
                                 tracing::info!(
                                     peer = %peer_addr,
                                     remote_static = %hex::encode(key),
-                                    "LAN noise-psk-v2 peer enrolled while the pin list is empty — pin this key"
+                                    "LAN noise-psk-v2 peer accepted while the pin list is empty — \
+                                     recorded as pending pin enrolment"
                                 );
                             }
                             None => tracing::debug!(
