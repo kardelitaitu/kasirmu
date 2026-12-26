@@ -536,3 +536,29 @@ fn overlong_postal_code_is_refused_at_parse() {
         "10-char boundary parses"
     );
 }
+
+#[test]
+fn oversize_payload_is_refused_before_parse() {
+    // An otherwise-valid payload padded past the total-size cap with
+    // distinct unknown tags (each at the 99-byte TLV ceiling) and a
+    // correct CRC. Without a total cap this parses, so a crafted
+    // multi-megabyte string buys unbounded CRC/TLV work and an
+    // unbounded `extra` vec from every caller that hands us a string.
+    let mut partial = minimal_partial();
+    for tag in (2..=25u8).chain(64..=99) {
+        partial.push_str(&format!("{tag:02}99{}", "A".repeat(99)));
+    }
+    let forged = reforge(&partial);
+    assert!(
+        forged.len() > 4096,
+        "fixture must exceed the cap: {}",
+        forged.len()
+    );
+    let err = QrisPayload::parse(&forged).expect_err("oversize payload must refuse");
+    assert!(
+        matches!(err, QrisError::TooLong { max: 4096, got } if got == forged.len()),
+        "got {err:?}"
+    );
+    assert!(!is_valid_qris(&forged));
+    assert!(!QrisPayload::is_valid_crc(&forged));
+}

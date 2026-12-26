@@ -9,6 +9,15 @@ use crate::{
     tlv,
 };
 
+/// Largest QRIS payload [`QrisPayload::parse`] will look at, in bytes.
+///
+/// A real QRIS string is a few hundred bytes, and even the densest QR
+/// symbol (version 40, lowest error correction) holds under 3,000
+/// bytes — so nothing scannable is refused. The cap exists so an
+/// untrusted multi-megabyte string is refused by length alone, before
+/// CRC verification or TLV parsing spend work proportional to it.
+pub const MAX_QRIS_PAYLOAD_BYTES: usize = 4096;
+
 /// A convenience-fee block embedded in tags 55–57.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -105,6 +114,7 @@ impl QrisPayload {
     ///
     /// # Errors
     /// - [`QrisError::TooShort`] — fewer than 8 characters
+    /// - [`QrisError::TooLong`] — more than [`MAX_QRIS_PAYLOAD_BYTES`] bytes
     /// - [`QrisError::CrcMismatch`] — CRC does not match
     /// - [`QrisError::MissingTag`] — a mandatory tag (00, 01, 52, 53, 58,
     ///   59, 60, 63, or 54 on a dynamic payload) is absent
@@ -113,6 +123,12 @@ impl QrisPayload {
     /// - [`QrisError::NoMerchantAccount`] — no tags 26–51 found
     /// - [`QrisError::MissingNmid`] — sub-tag 02 absent in slot 0
     pub fn parse(input: &str) -> Result<Self, QrisError> {
+        if input.len() > MAX_QRIS_PAYLOAD_BYTES {
+            return Err(QrisError::TooLong {
+                max: MAX_QRIS_PAYLOAD_BYTES,
+                got: input.len(),
+            });
+        }
         crc::verify(input)?;
         let tlvs = tlv::parse_tlvs(input)?;
         Self::from_tlvs(tlvs)
@@ -372,7 +388,7 @@ impl QrisPayload {
     ///
     /// Useful as a pre-filter before calling `parse`.
     pub fn is_valid_crc(input: &str) -> bool {
-        crc::verify(input).is_ok()
+        input.len() <= MAX_QRIS_PAYLOAD_BYTES && crc::verify(input).is_ok()
     }
 
     // ── Internal ──────────────────────────────────────────────────────────

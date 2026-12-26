@@ -105,7 +105,7 @@ pub use error::QrisError;
 pub use merchant::{AdditionalData, MerchantAccountInfo};
 pub use nmid::NmidInfo;
 pub use notification::{BankNotification, MatchResult, QrisMatchEngine, parse_notification};
-pub use payload::{QrisPayload, Tip, is_valid_qris};
+pub use payload::{MAX_QRIS_PAYLOAD_BYTES, QrisPayload, Tip, is_valid_qris};
 pub use tag::InitiationMethod;
 
 // ── Top-level utility functions ───────────────────────────────────────────────
