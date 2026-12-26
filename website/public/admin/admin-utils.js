@@ -1006,21 +1006,6 @@
     return wrap;
   }
 
-  // exchangeUrlFrom validates the /exchange-issue response and builds the
-  // redirect URL. B13 fix: login.js concatenated body.code unguarded — a
-  // 200 response without a code sent the browser to /?code=undefined, the
-  // worker's consume failed, and it bounced back to login: a silent loop.
-  /** @param {unknown} body @returns {string} */
-  function exchangeUrlFrom(body) {
-    var b = /** @type {{code?: unknown}|null|undefined} */ (body);
-    if (!b || typeof b.code !== 'string' || b.code === '') {
-      var err = new Error('exchange-issue returned no code');
-      (/** @type {any} */ (err)).exchangeFailed = true;
-      throw err;
-    }
-    return '/?code=' + encodeURIComponent(/** @type {string} */ (b.code));
-  }
-
   // isLockoutActive reports whether a button currently carries a running
   // startLockoutCountdown timer. B14: login.js setAuthMode must not
   // overwrite the countdown label mid-lockout.
@@ -1103,20 +1088,22 @@
     var o = opts || {}; var sig = timeoutSignal(timeoutMs, 15000); if (sig) o.signal = sig;
     return (fetchImpl || fetch)(url, o);
   }
-  // Revoke the server session before the cookie is cleared: clearing the
-  // cookie alone left the token live server-side. No token = nothing to
-  // revoke (true); any failure = false so the caller can surface + retry
-  // instead of silently stranding a live session.
-  /** @param {typeof fetch|undefined} fetchImpl @param {string} api @returns {Promise<boolean>} */
-  async function serverLogout(fetchImpl, api) {
+  // Worker-orchestrated logout: POST /__oz/logout revokes the licence
+  // session with the cookie Bearer server-side, then clears the cookie
+  // and 302s. Revocation failure is 502 with the cookie kept — return
+  // null so the caller surfaces it and stays put for retry. Success
+  // returns the redirect Location (manual redirect: fetch must not
+  // follow into the SPA before the caller navigates).
+  /** @param {typeof fetch|undefined} fetchImpl @returns {Promise<string|null>} */
+  async function serverLogout(fetchImpl) {
     try {
-      var sess = await fetchWithTimeout(/** @type {any} */ (fetchImpl), '/__oz/session', undefined, 3e3);
-      var token = (await readJsonBody(sess)).token;
-      if (!token) return true;
-      var res = await fetchWithTimeout(/** @type {any} */ (fetchImpl), api + '/api/v1/web/logout',
-        { method: 'POST', headers: { Authorization: 'Bearer ' + token } }, 3e3);
-      return !!res.ok;
-    } catch { return false; }
+      var res = await fetchWithTimeout(/** @type {any} */ (fetchImpl), '/__oz/logout',
+        { method: 'POST', redirect: 'manual', headers: { 'X-Oz-Bff': '1' } }, 5e3);
+      if (res.status === 302 || res.type === 'opaqueredirect') {
+        return (res.headers && res.headers.get('Location')) || '/';
+      }
+      return null;
+    } catch { return null; }
   }
 
   // mountModal: backdrop + dialog, backdrop/ESC close, returned close().
@@ -1666,7 +1653,6 @@
     'login.emailDeliveryNotConfigured': 'Email delivery is not configured on server',
     'login.accessDeniedOrigin': 'Access denied: origin not allowed',
     'login.couldNotConnect': 'Could not connect to authentication server',
-    'login.exchangeFailed': 'Sign-in succeeded but the session handoff failed. Please try again.',
     // B16: human labels for the server status enum (PocketBase
     'status.active': 'Active',
     'status.expired': 'Expired',
@@ -1776,7 +1762,6 @@
     serverLogout: serverLogout,
     readJsonBody: readJsonBody,
     retryAfterSeconds: retryAfterSeconds,
-    exchangeUrlFrom: exchangeUrlFrom,
     isLockoutActive: isLockoutActive,
     setNavActive: setNavActive,
     statusLabel: statusLabel,

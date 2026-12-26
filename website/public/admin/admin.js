@@ -82,7 +82,7 @@ var mountModal;
 var flashMessage;
 /** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
 var fetchWithTimeout;
-/** @type {(fetchImpl: typeof fetch | undefined, api: string) => Promise<boolean>} */
+/** @type {(fetchImpl: typeof fetch | undefined) => Promise<string|null>} */
 var serverLogout;
 /** @type {(btns: ArrayLike<HTMLElement>, activeBtn: HTMLElement | null | undefined) => void} */
 var setNavActive;
@@ -91,14 +91,13 @@ var isAuthDenied;
 /** @type {(path: string) => Error} */
 var authDeniedError;
 
-    const API = ((/** @type {any} */ (window)).__OZ_CONFIG__ && (/** @type {any} */ (window)).__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu';
-    // Revoke server-side first, then POST cookie logout (CSRF); follow
-    // 302. Failure surfaces and stays put so the admin can retry — the
-    // old path cleared only the cookie and stranded a live token.
+    // Worker-orchestrated logout (revoke + cookie clear). Failure
+    // surfaces and stays put so the admin can retry — the old path
+    // cleared only the cookie and stranded a live token.
     async function postLogout() {
-      if (!(await serverLogout(undefined, API))) { flash(t('auth.logoutFailed')); return; }
-      try { window.location.href = (await fetchWithTimeout(undefined, '/__oz/logout', { method: 'POST' }, 1e3)).url || '/'; }
-      catch { flash(t('auth.logoutFailed')); }
+      const target = await serverLogout(undefined);
+      if (!target) { flash(t('auth.logoutFailed')); return; }
+      window.location.href = target;
     }
     let currentTab = 'dashboard';
     // Health-tab auto-refresh handles; cleared on tab switch.
@@ -117,13 +116,13 @@ var authDeniedError;
 
     /** @param {string} path @param {string} [body] @param {string} [method] @returns {Promise<any>} */
     async function api(path, body, method) {
-      // B12: both fetches timed (un-timed awaits hung the render).
+      // BFF: relative /api/v1/admin/* — the Worker injects Bearer from
+      // the httpOnly cookie; no session probe, no token in JS. X-Oz-Bff
+      // is the CSRF custom header mutations require. Timed (B12).
       // Third arg sets PATCH/DELETE; body ⇒ POST, no body ⇒ GET.
-      const sess = await fetchWithTimeout(undefined, '/__oz/session');
-      const token = (await sess.json()).token;
-      const opts = /** @type {RequestInit} */ ({ headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
+      const opts = /** @type {RequestInit} */ ({ headers: { 'X-Oz-Bff': '1', 'Content-Type': 'application/json' } });
       if (body) { opts.method = method || 'POST'; opts.body = body; }
-      const res = await fetchWithTimeout(undefined, API + path, opts);
+      const res = await fetchWithTimeout(undefined, path, opts);
       if (isAuthDenied(res.status)) {
         // P3: DOM API (textContent), never innerHTML for i18n text.
         const card = el('div', 'card');
