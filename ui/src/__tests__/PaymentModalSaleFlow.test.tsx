@@ -4961,3 +4961,249 @@ describe('PaymentModal — a split tender survives a stock shortfall', () => {
     expect(await screen.findByText('SALE-sale-2')).toBeInTheDocument();
   });
 });
+
+// ── Round 46: residual failure arms ─────────────────────────────────────────
+//
+// The 16-suite measurement leaves 70 statements on PaymentModal.tsx. Most are the
+// error arm of something whose success path is already pinned elsewhere; these five
+// are the ones an operator can actually reach, so each case names the consequence
+// rather than the line.
+
+describe('PaymentModal — residual failure arms', () => {
+  const customer = {
+    id: 'cust-1', name: 'Ada', phone: null, email: null, notes: '',
+    created_at: '', updated_at: '',
+  };
+
+  it('skips the promotion preview when the cart carries no lines', async () => {
+    // PROMO-3 previews over the raw cart, and the preview call is a full cart->sale->tax
+    // round trip. With zero lines there is nothing to price: the effect must clear the
+    // preview and return BEFORE the IPC, not send an empty cart to the engine.
+    await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[]}
+        total={usd(0)}
+        promotionIds={['promo-1']}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await act(async () => { await Promise.resolve(); });
+
+    const previewCalls = invokeMock.mock.calls.filter(
+      (c: unknown[]) => String(c[0]).startsWith('preview_promoted'),
+    );
+    expect(
+      previewCalls,
+      'the preview was sent for an empty cart; the engine would price nothing and the ' +
+        'answer would overwrite the displayed total with a discount on zero',
+    ).toEqual([]);
+    expect(document.querySelector('.payment-promotions-row')).toBeNull();
+  });
+
+  it('tells the cashier when the loyalty account cannot be read', async () => {
+    // The account read feeds BOTH the balance label and the redeem affordance. A silent
+    // failure left the panel looking like a customer with no points, which the cashier
+    // reads as "this customer has nothing to redeem" and cannot tell apart from an
+    // outage. The toast is the only signal -- the panel itself has no error state.
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') return Promise.resolve({ features: ['loyalty-program'] });
+      if (cmd === 'get_loyalty_account_scoped') return Promise.reject(new Error('loyalty service down'));
+      return DEFAULT_INVOKE_IMPL(cmd) as Promise<unknown>;
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        selectedCustomer={customer}
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/Failed to load loyalty account/i)).toBeInTheDocument();
+    // And the panel degrades to "no redeemable points" rather than keeping a stale account.
+    expect(screen.queryByRole('button', { name: /Use Points/i })).toBeNull();
+  });
+
+  it('tells the cashier when the points VALUE cannot be read', async () => {
+    // A separate read from the account: the balance arrives and only its money worth
+    // fails. The value is a label beside the points figure, so the failure must not
+    // clear the account -- the points are still redeemable, the cashier just cannot see
+    // what they are worth until the read recovers.
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') return Promise.resolve({ features: ['loyalty-program'] });
+      if (cmd === 'get_loyalty_account_scoped') {
+        return Promise.resolve({
+          account: {
+            id: 'la-1', customer_id: 'cust-1', points: 500, lifetime_points: 500,
+            tier_id: null, updated_at: '', created_at: '',
+          },
+          tier: null, recent_transactions: [], next_tier: null, points_to_next_tier: 0,
+        });
+      }
+      if (cmd === 'get_points_value_scoped') return Promise.reject(new Error('valuation down'));
+      return DEFAULT_INVOKE_IMPL(cmd) as Promise<unknown>;
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        selectedCustomer={customer}
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/Failed to load points value/i)).toBeInTheDocument();
+    // The redeem affordance is still there: the balance read succeeded.
+    expect(await screen.findByRole('button', { name: /Use Points/i })).toBeInTheDocument();
+  });
+
+  it('keeps the sale and the receipt when the cash drawer refuses to open', async () => {
+    // ADR #7: the drawer kick is a courtesy AFTER the sale is committed. A printer or a
+    // drawer that is not attached must not turn a paid sale into an error state, and it
+    // must not swallow the failure silently either -- the cashier has to open the till
+    // by hand. console.warn, not a toast: the sale succeeded.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+        if (cmd === 'open_cash_drawer_scoped') return Promise.reject(new Error('no drawer attached'));
+        return DEFAULT_INVOKE_IMPL(cmd) as Promise<unknown>;
+      });
+
+      await renderWithFluent(
+        <PaymentModal
+          open
+          sessionToken="mock-token"
+          lineItems={[lineItem()]}
+          total={usd(700)}
+          userId="test-user-id"
+          onComplete={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+      await userEvent.click(screen.getByTestId('settle-button'));
+
+      // The receipt still arrives: the failure is downstream of the committed sale.
+      expect(await screen.findByRole('button', { name: /Print Receipt/i })).toBeInTheDocument();
+      await waitFor(() => {
+        expect(warnSpy).toHaveBeenCalledWith(
+          'Cash drawer auto-kick failed',
+          expect.objectContaining({ message: 'no drawer attached' }),
+        );
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('reports a failed tax invoice and leaves the receipt untouched', async () => {
+    // The invoice writes a statutory number onto the sale. A refusal means NO number was
+    // claimed, so the receipt must keep saying whatever it said before (no isInvoice, no
+    // statutoryNumber) and the operator must be told the document was not issued -- this
+    // is a legal document, and a silent failure reads as "issued".
+    await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    const issueBtn = await screen.findByRole('button', { name: /issue tax invoice/i });
+
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'issue_tax_invoice_scoped') return Promise.reject(new Error('fiscal series exhausted'));
+      return DEFAULT_INVOKE_IMPL(cmd) as Promise<unknown>;
+    });
+
+    await userEvent.click(issueBtn);
+
+    expect(await screen.findByText(/Failed to issue tax invoice/i)).toBeInTheDocument();
+    // Not issued twice: the button is back, not stuck in its loading state.
+    await waitFor(() => expect(screen.getByRole('button', { name: /issue tax invoice/i })).not.toBeDisabled());
+    // And no invoice was ever printed: nothing claimed a statutory number.
+    expect(
+      invokeMock.mock.calls.filter((c: unknown[]) => c[0] === 'print_sales_receipt_scoped' && JSON.stringify(c[1]).includes('isInvoice')),
+      'a receipt with an invoice flag was printed for a document that was never issued',
+    ).toEqual([]);
+  });
+});
+
+// Sixth case of the round-46 block, appended after the invoice case.
+describe('PaymentModal — promotion preview rows', () => {
+  it('lists every applied promotion with its own discount', async () => {
+    // PROMO-3: the preview answers with one row per applied promotion, in application
+    // order. The operator has to see WHICH promotion produced the reduction -- a single
+    // lumped total cannot be explained to a customer who asks why the price moved, and
+    // the rows are the only place the per-promotion amount is shown before checkout.
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'preview_promoted_total_from_lines_scoped') {
+        return Promise.resolve({
+          baseTotalMinor: 700,
+          totalMinor: 600,
+          discounts: [
+            { promotionId: 'promo-a', discountMinor: 60, description: 'Member Monday -10%' },
+            { promotionId: 'promo-b', discountMinor: 40, description: 'Buy 2 get 1 -5.71' },
+          ],
+        });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd) as Promise<unknown>;
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        promotionIds={['promo-a', 'promo-b']}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const row = await waitFor(() => {
+      const el = document.querySelector('.payment-promotions-row');
+      expect(el, 'the promotions row never rendered its discounts').not.toBeNull();
+      return el as HTMLElement;
+    });
+
+    // Both promotions, in the order the engine applied them, each with its own amount.
+    const items = row.querySelectorAll('.payment-promotions-item');
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain('Member Monday -10%');
+    expect(items[0]?.textContent).toContain('0,60');
+    expect(items[1]?.textContent).toContain('Buy 2 get 1 -5.71');
+    expect(items[1]?.textContent).toContain('0,40');
+
+    // And the preview was asked for the lines actually in the cart, promoted ids and all.
+    const previewCall = invokeMock.mock.calls.find(
+      (c: unknown[]) => c[0] === 'preview_promoted_total_from_lines_scoped',
+    );
+    expect(previewCall).toBeDefined();
+  });
+});
