@@ -17,6 +17,10 @@
 
 use super::*;
 
+/// One process-wide warning for an open v2 enrolment, so a busy LAN cannot
+/// flood the log with a line per accepted peer.
+static UNPINNED_PEER_WARNING: std::sync::Once = std::sync::Once::new();
+
 // ── Uplink identity binding (G2) ────────────────────────────────────
 
 /// Top-level fields by which an uplink event claims a terminal identity.
@@ -193,6 +197,25 @@ struct DiscoverMsg {
     station_ids: Vec<String>,
     #[serde(default)]
     device_id: Option<String>,
+}
+
+/// Fuzz seam for the private [`DiscoverMsg`] deserialization
+/// (tools/fuzz `lan_parse`): parse one wire line exactly as phase 1
+/// does — deserialize, require `op == "discover"`, normalise the
+/// subscription — and report `(want_queue, want_tables, subscription)`.
+/// `None` is every refusal phase 1 treats as "not a discover line".
+/// Doc-hidden and side-effect free; production code must use the
+/// peer handler, not this.
+#[doc(hidden)]
+pub fn fuzz_parse_discover_msg(
+    text: &str,
+) -> Option<(bool, bool, Option<crate::PeerSubscription>)> {
+    let d = serde_json::from_str::<DiscoverMsg>(text).ok()?;
+    if d.op != "discover" {
+        return None;
+    }
+    let subscription = subscription_from_discover(d.station_ids, d.device_id);
+    Some((d.want_queue, d.want_tables, subscription))
 }
 
 /// Build the subscription one `discover` line negotiates.
@@ -449,14 +472,47 @@ pub(crate) async fn handle_peer_with_auth(
                 .await
                 {
                     Ok(Ok((state, remote))) => {
-                        if let Some(key) = remote {
-                            tracing::debug!(
+                        // Accepted-peer pinning (M6 residual): the handshake
+                        // proves the peer knows the passphrase and the salt; it
+                        // does not prove WHICH device it is. With a pin list, a
+                        // key that is not on it is refused here — before any
+                        // frame is exchanged.
+                        if !cfg.peer_key_allowed(remote.as_ref()) {
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                remote_static = %remote.map(hex::encode).unwrap_or_else(|| "missing".to_string()),
+                                "LAN noise-psk-v2 peer static key is not pinned — refusing; add it to {}",
+                                PskV2Config::PINNED_PEERS_SETTING
+                            );
+                            return;
+                        }
+                        match remote {
+                            Some(key) if cfg.requires_pinning() => tracing::debug!(
                                 peer = %peer_addr,
                                 remote_static = %hex::encode(key),
-                                "LAN noise-psk-v2 handshake accepted (per-device static key)"
-                            );
-                        } else {
-                            tracing::debug!(peer = %peer_addr, "LAN noise-psk-v2 handshake accepted");
+                                "LAN noise-psk-v2 handshake accepted (pinned device key)"
+                            ),
+                            Some(key) => {
+                                // Enrolment is still open: the key is logged so
+                                // an operator can copy it into the pin list.
+                                UNPINNED_PEER_WARNING.call_once(|| {
+                                    tracing::warn!(
+                                        "LAN noise-psk-v2 has NO pinned peers: any holder of the \
+                                         passphrase AND the store salt can connect. Pin device keys in {} \
+                                         (each handshake logs its key below)",
+                                        PskV2Config::PINNED_PEERS_SETTING
+                                    );
+                                });
+                                tracing::info!(
+                                    peer = %peer_addr,
+                                    remote_static = %hex::encode(key),
+                                    "LAN noise-psk-v2 peer enrolled while the pin list is empty — pin this key"
+                                );
+                            }
+                            None => tracing::debug!(
+                                peer = %peer_addr,
+                                "LAN noise-psk-v2 handshake accepted (no peer static key reported)"
+                            ),
                         }
                         PeerTx::new_noise(reader, state)
                     }

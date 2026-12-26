@@ -197,6 +197,9 @@ pub enum PskV2Error {
     /// The at-rest seal/open (the portable_key_checked family) refused.
     #[error("noise-psk-v2 at-rest seal failed: {0}")]
     Seal(String),
+    /// The pinned-peer setting is not a JSON array of 32-byte hex keys.
+    #[error("lan_server.noise_v2.pinned_peers must be a JSON array of 32-byte hex keys")]
+    PinList,
 }
 
 /// The cached noise-psk-v2 PSK for one store.
@@ -287,6 +290,11 @@ impl DeviceStaticKey {
 pub struct PskV2Config {
     material: LanPskV2,
     static_key: DeviceStaticKey,
+    /// The peer static keys this store accepts, as a pin list. Empty means
+    /// 'enrolment still open': [peer_key_allowed](Self::peer_key_allowed)
+    /// accepts then, and the accept path logs the learned key so an operator
+    /// can pin it.
+    pinned: Vec<[u8; 32]>,
 }
 
 impl PskV2Config {
@@ -311,6 +319,7 @@ impl PskV2Config {
         let config = Self {
             material: LanPskV2::derive(passphrase, salt)?,
             static_key: DeviceStaticKey::from_slice(&keypair.private)?,
+            pinned: Vec::new(),
         };
         Ok((config, hex::encode(&keypair.public)))
     }
@@ -336,6 +345,7 @@ impl PskV2Config {
         Ok(Self {
             material: LanPskV2::derive(passphrase, salt)?,
             static_key: DeviceStaticKey::from_slice(&secret)?,
+            pinned: Vec::new(),
         })
     }
 
@@ -343,6 +353,80 @@ impl PskV2Config {
     /// the startup log so an operator can verify both terminals agree).
     pub fn salt_hex(&self) -> String {
         hex::encode(self.material.salt)
+    }
+
+    /// Settings key an operator writes to pin peer identities.
+    ///
+    /// A JSON array of lowercase-hex X25519 public keys. It is public
+    /// material, so it lives OUTSIDE the sealed blob: an operator has to be
+    /// able to read and edit it without the master key.
+    pub const PINNED_PEERS_SETTING: &'static str = "lan_server.noise_v2.pinned_peers";
+
+    /// Adopt a pin list (see [Self::PINNED_PEERS_SETTING]).
+    ///
+    /// Duplicates are folded and order is not significant — the list is a set.
+    #[must_use]
+    pub fn with_pinned_peers<I>(mut self, peers: I) -> Self
+    where
+        I: IntoIterator<Item = [u8; 32]>,
+    {
+        for key in peers {
+            if !self.pinned.contains(&key) {
+                self.pinned.push(key);
+            }
+        }
+        self
+    }
+
+    /// The configured pins as lowercase hex, for the startup log.
+    pub fn pinned_peers_hex(&self) -> Vec<String> {
+        self.pinned.iter().map(hex::encode).collect()
+    }
+
+    /// Whether this store has closed enrolment.
+    pub fn requires_pinning(&self) -> bool {
+        !self.pinned.is_empty()
+    }
+
+    /// Whether the peer that just completed a handshake may proceed.
+    ///
+    /// An empty pin list accepts — enrolment is still open, and the accept
+    /// path logs the learned key so the operator can pin it. With a pin list,
+    /// only a listed key proceeds, and a handshake that yielded no remote
+    /// static key is refused because it cannot be checked at all.
+    pub fn peer_key_allowed(&self, remote: Option<&[u8; 32]>) -> bool {
+        if self.pinned.is_empty() {
+            return true;
+        }
+        matches!(remote, Some(key) if self.pinned.contains(key))
+    }
+
+    /// Parse the value of [Self::PINNED_PEERS_SETTING].
+    ///
+    /// A missing or blank value is an empty list (enrolment open). Anything
+    /// else must be a JSON array of 32-byte hex keys; a malformed entry refuses
+    /// the whole list rather than silently pinning less than the operator asked
+    /// for.
+    ///
+    /// # Errors
+    ///
+    /// [PskV2Error::PinList] for a non-array, a non-hex entry, or an entry that
+    /// is not exactly 32 bytes.
+    pub fn parse_pinned_peers(raw: Option<&str>) -> Result<Vec<[u8; 32]>, PskV2Error> {
+        let Some(raw) = raw else {
+            return Ok(Vec::new());
+        };
+        if raw.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries: Vec<String> = serde_json::from_str(raw).map_err(|_| PskV2Error::PinList)?;
+        entries
+            .iter()
+            .map(|key| {
+                let bytes = hex::decode(key).map_err(|_| PskV2Error::PinList)?;
+                bytes.as_slice().try_into().map_err(|_| PskV2Error::PinList)
+            })
+            .collect()
     }
 
     /// Seal the salt + static secret for at-rest storage.

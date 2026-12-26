@@ -1061,3 +1061,93 @@ fn sealed_v2_material_is_not_plaintext_and_round_trips() {
     let tampered = String::from_utf8(bytes).expect("ascii");
     assert!(PskV2Config::unseal(V2_PASS, &tampered).is_err());
 }
+#[test]
+fn the_pin_list_parses_only_a_json_array_of_32_byte_hex_keys() {
+    assert!(PskV2Config::parse_pinned_peers(None).unwrap().is_empty());
+    assert!(
+        PskV2Config::parse_pinned_peers(Some("   "))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        PskV2Config::parse_pinned_peers(Some("[]"))
+            .unwrap()
+            .is_empty()
+    );
+    let key_hex = hex::encode([9u8; 32]);
+    let parsed = PskV2Config::parse_pinned_peers(Some(&format!("[\"{key_hex}\"]"))).unwrap();
+    assert_eq!(parsed, vec![[9u8; 32]]);
+    assert!(PskV2Config::parse_pinned_peers(Some("\"not-an-array\"")).is_err());
+    assert!(PskV2Config::parse_pinned_peers(Some("[\"zz\"]")).is_err());
+    assert!(
+        PskV2Config::parse_pinned_peers(Some("[\"0011\"]")).is_err(),
+        "a key that is not 32 bytes must refuse, not be padded"
+    );
+}
+
+#[test]
+fn peer_key_policy_is_open_until_a_pin_exists() {
+    let (config, public_hex) = PskV2Config::generate(V2_PASS).expect("config");
+    assert!(
+        config.peer_key_allowed(None),
+        "an empty pin list is the enrolment mode and must not block"
+    );
+    assert!(!config.requires_pinning());
+
+    let key: [u8; 32] = hex::decode(public_hex).unwrap().try_into().unwrap();
+    let pinned = config.with_pinned_peers([key]);
+    assert!(pinned.requires_pinning());
+    assert!(
+        pinned.peer_key_allowed(Some(&key)),
+        "the pinned key is accepted"
+    );
+    assert!(
+        !pinned.peer_key_allowed(Some(&[7u8; 32])),
+        "a different device key must be refused once the list is closed"
+    );
+    assert!(
+        !pinned.peer_key_allowed(None),
+        "a handshake that reports no peer static key cannot be checked and must be refused"
+    );
+}
+
+#[tokio::test]
+async fn a_closed_pin_list_distinguishes_the_two_real_device_identities() {
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let salt_hex = host.salt_hex();
+    let trusted =
+        PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("trusted");
+    let stranger =
+        PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("stranger");
+
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let srv = tokio::spawn(async move { serve_v2(&mut server, &host).await });
+    let (trusted_state, _) = noise_handshake_initiator_v2(&mut client, &trusted)
+        .await
+        .expect("trusted handshake");
+    let (_, trusted_key) = srv.await.expect("join").expect("responder");
+    let trusted_key = trusted_key.expect("the responder learns the trusted device key");
+
+    let closed = PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex())
+        .expect("host again")
+        .with_pinned_peers([trusted_key]);
+    assert!(closed.peer_key_allowed(Some(&trusted_key)));
+
+    let host2 =
+        PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("host two");
+    let (mut client2, mut server2) = tokio::io::duplex(8192);
+    let srv2 = tokio::spawn(async move { serve_v2(&mut server2, &host2).await });
+    let (stranger_state, _) = noise_handshake_initiator_v2(&mut client2, &stranger)
+        .await
+        .expect("stranger handshake");
+    let (_, stranger_key) = srv2.await.expect("join").expect("responder two");
+    let stranger_key = stranger_key.expect("the responder learns the stranger key");
+
+    assert_ne!(stranger_key, trusted_key, "two devices, two identities");
+    assert!(
+        !closed.peer_key_allowed(Some(&stranger_key)),
+        "the pinned store must refuse a second device identity"
+    );
+    drop(trusted_state);
+    drop(stranger_state);
+}
