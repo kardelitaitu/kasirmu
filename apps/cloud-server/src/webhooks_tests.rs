@@ -404,7 +404,7 @@ async fn stripe_webhook_valid_signature_happy_path() {
 
     let app = webhooks_router(state.clone());
 
-    let payload = br#"{"id":"evt_test_happy","type":"payment_intent.succeeded","data":{"object":{"id":"pi_3NcdefghIJklmnOPQRSTUvwx","amount":1000,"currency":"usd","status":"succeeded"}}}"#;
+    let payload = br#"{"id":"evt_test_happy","type":"payment_intent.succeeded","data":{"object":{"id":"pi_3NcdefghIJklmnOPQRSTUvwx","amount":1000,"amount_received":1000,"currency":"usd","status":"succeeded"}}}"#;
     let signature = stripe_signature(payload, secret);
 
     let req = Request::builder()
@@ -554,14 +554,14 @@ async fn stripe_amount_or_currency_mismatch_never_finalizes() {
         (
             "evt_amount_low",
             serde_json::json!({
-                "id": "pi_amount_gate", "amount": 1,
+                "id": "pi_amount_gate", "amount": 1, "amount_received": 1,
                 "currency": "usd", "status": "succeeded",
             }),
         ),
         (
             "evt_currency_wrong",
             serde_json::json!({
-                "id": "pi_amount_gate", "amount": 1000,
+                "id": "pi_amount_gate", "amount": 1000, "amount_received": 1000,
                 "currency": "eur", "status": "succeeded",
             }),
         ),
@@ -572,6 +572,60 @@ async fn stripe_amount_or_currency_mismatch_never_finalizes() {
         assert_eq!(json["status"], "ignored", "{event_id} must be ignored");
     }
     assert_eq!(finalize_queue_count(&state).await, 0);
+}
+
+#[tokio::test]
+async fn stripe_partial_capture_intent_never_finalizes_the_full_sale() {
+    // A PaymentIntent's `amount` is the authorised total; the money
+    // actually collected is `amount_received`. Kasirmu's own Stripe
+    // driver creates manual-capture intents, so a partial capture
+    // (operator/dashboard/API) reaches `succeeded` with
+    // `amount_received` below `amount` -- the same hazard the
+    // charge.captured arm already guards via `amount_captured`.
+    // Reading `amount` here would finalise a sale that was only
+    // part-paid; a missing `amount_received` must not default to the
+    // authorised amount either.
+    let state = test_state_with_stripe("whsec_pi_partial_capture");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_partial_capture", "sale-pi-partial-capture");
+    }
+    // Seeded payment row is 1000 USD.
+    for (event_id, object) in [
+        (
+            "evt_pi_partial",
+            serde_json::json!({
+                "id": "pi_partial_capture", "amount": 1000,
+                "amount_received": 400,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+        (
+            "evt_pi_no_received",
+            serde_json::json!({
+                "id": "pi_partial_capture", "amount": 1000,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+    ] {
+        let (status, json) =
+            post_stripe_payment_object(&state, event_id, "payment_intent.succeeded", object).await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+        assert_eq!(json["reason"], "amount_currency_mismatch");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    let full = serde_json::json!({
+        "id": "pi_partial_capture", "amount": 1000, "amount_received": 1000,
+        "currency": "usd", "status": "succeeded",
+    });
+    let (status, json) =
+        post_stripe_payment_object(&state, "evt_pi_full", "payment_intent.succeeded", full).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(json["sale_id"], "sale-pi-partial-capture");
+    assert_eq!(finalize_queue_count(&state).await, 1);
 }
 
 // ── Subscription lifecycle → tenant plan (ADR sync-plan-gating) ──
@@ -1454,7 +1508,7 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
 
     // ── Proof 2: payment webhook — resolve sale → enqueue under tenant ──
     let payload = format!(
-        r#"{{"id":"{event_id}","type":"payment_intent.succeeded","data":{{"object":{{"id":"{gateway_ref}","amount":700,"currency":"usd","status":"succeeded"}}}}}}"#
+        r#"{{"id":"{event_id}","type":"payment_intent.succeeded","data":{{"object":{{"id":"{gateway_ref}","amount":700,"amount_received":700,"currency":"usd","status":"succeeded"}}}}}}"#
     );
     let signature = stripe_signature(payload.as_bytes(), secret);
     let req = Request::builder()
@@ -1914,7 +1968,7 @@ async fn post_stripe_event(
     let payload = serde_json::json!({
         "id": event_id,
         "type": "payment_intent.succeeded",
-        "data": { "object": { "id": payment_id, "amount": 1000, "currency": "usd", "status": "succeeded" } },
+        "data": { "object": { "id": payment_id, "amount": 1000, "amount_received": 1000, "currency": "usd", "status": "succeeded" } },
     });
     let bytes = serde_json::to_vec(&payload).unwrap();
     let signature = stripe_signature(&bytes, &secret);

@@ -783,17 +783,23 @@ async fn stripe_webhook_handler(
     //    is not payment for this sale.
     let (sale_id, tenant_id, expected_minor, expected_currency) =
         lookup_sale_by_gateway_reference(&state, &payment_id).await?;
-    // For a charge capture the paid amount is `amount_captured`, and
-    // only when `captured` is true; `amount` alone would let a partial
-    // capture finalise the full sale. Anything else reads as no amount
-    // and falls into the mismatch arm below.
+    // The paid amount is the money actually collected, never the
+    // authorised total: for a charge capture that is
+    // `amount_captured`, and only when `captured` is true; for a
+    // PaymentIntent it is `amount_received`. Kasirmu creates
+    // manual-capture intents, so a partial capture reaches
+    // `succeeded` with `amount_received` below `amount` -- reading
+    // `amount` on either shape would let a partial capture finalise
+    // the full sale. A missing collected-amount field reads as no
+    // amount and falls into the mismatch arm below, never as the
+    // authorised amount.
     let event_amount = if event.r#type == "charge.captured" {
         match object.get("captured").and_then(|v| v.as_bool()) {
             Some(true) => object.get("amount_captured").and_then(|v| v.as_i64()),
             _ => None,
         }
     } else {
-        object.get("amount").and_then(|v| v.as_i64())
+        object.get("amount_received").and_then(|v| v.as_i64())
     };
     let event_currency = object.get("currency").and_then(|v| v.as_str());
     if event_amount != Some(expected_minor)
