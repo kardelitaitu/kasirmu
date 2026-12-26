@@ -3434,3 +3434,55 @@ row.
 
 26/26 green; UI typecheck at the standing 26 production errors; eslint exit 0; the
 screenExtraction and userActionTokenGuardReports guards 328/328.
+
+## Round 57 — RecipeEditorModal: 80.86% to 99.38% statements
+
+Date: 2026-12-27 (Asia/Jakarta). Target: ui/src/features/products/RecipeEditorModal.tsx (533
+lines, 162 statements) — the dish bill-of-materials editor, ranked 31-uncovered at 80.9% on
+the round-47 board, and the file that decides which ingredients the deduction engine removes
+at checkout.
+
+### Measurement
+
+| basis | statements | functions | branches |
+| --- | --- | --- | --- |
+| before (6 cases, report /tmp/rec1) | 131/162 = 80.86% | 35/36 = 97.22% | 59/84 = 70.24% |
+| after (21 cases, report /tmp/rec3) | 161/162 = 99.38% | 36/36 = 100% | 74/84 = 88.10% |
+
+Run: npx vitest run src/__tests__/RecipeEditorModal.test.tsx --coverage
+--coverage.include=src/features/products/RecipeEditorModal.tsx (thresholds raised to 0).
+Commit 38f4fbd31 (15 new cases appended to the existing suite, so the six happy-path cases
+and the harness stay one file).
+
+### What the 15 cases pin
+
+  * the parent id comes from the prop when it is given (a dish whose SKU is not in the
+    catalog still resolves), and from the SKU fallback when the catalog read fails;
+  * mounting closed reads nothing;
+  * three cancelled-arm cases: a catalog that RESOLVES after unmount, a catalog that
+    REJECTS after unmount, and a recipe read that resolves after unmount — all three bare
+    'if (cancelled) return' statements that no rendering can reach;
+  * a failed catalog read shows the menu-editor error and the recipe read still happens;
+  * the unanswered-recipe read shows its own role=alert message and does NOT also claim
+    'No ingredients added yet' (rows=[] is a statement about configuration, the failure is a
+    statement about the read — the distinction the file documents at :155-158);
+  * Save on an EMPTY list deletes the recipe (and a failed delete toasts without closing);
+  * the three validations: empty ingredient, quantity zero, duplicate (the last was already
+    covered);
+  * a failed save keeps the rows and the modal open;
+  * a failed clear leaves the confirmation up and toasts 'Failed to delete';
+  * cancelling the clear confirmation deletes nothing;
+  * Save with no session writes nothing (the popup footer renders the button regardless).
+
+### Ceiling (1 statement)
+
+:306 handleConfirmClear's 'if (!sessionToken || !resolvedParentId) return'. The clear button
+only renders with rows on screen, rows only load with a token, and resolvedParentId falls
+back to productSku (which the load effect already requires) — so the arm needs a token that
+lapses while the confirmation is open, and sessionToken is a PROP here, not context.
+
+### Verification
+
+21/21 green; UI typecheck back at the standing 26 production errors after two deferred-box
+annotations were typed to the real resolvers (ProductDto[] / RecipeItemDto[] — a `(v: unknown)
+=> void` box does not accept them); eslint exit 0.

@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 3437,
+   "lines": 3489,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16499,7 +16499,8 @@
     "Round 53 — TopologyInspectorDrawer: the inspector's field handlers (2026-12-27)",
     "Round 54 — MenuEngineeringScreen: the chart props it hands out, and the two races",
     "Round 55 — FastPINOverlay: the lockout that could never sync, and the guards after a refusal",
-    "Round 56 — ThresholdConfigScreen: 76.36% to 100% statements and branches"
+    "Round 56 — ThresholdConfigScreen: 76.36% to 100% statements and branches",
+    "Round 57 — RecipeEditorModal: 80.86% to 99.38% statements"
    ],
    "keywords": "bindings both cabang case functions harga lanjutkan lines lokasi open outlet pelanggan pembayaran refund resume retur row sinkronisasi specta src struk suite v8"
   },
