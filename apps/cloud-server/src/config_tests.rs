@@ -151,6 +151,15 @@ fn with_boot_env(vars: &[(&str, Option<&str>)], f: impl FnOnce()) {
     let mut all: Vec<(&str, Option<&str>)> = vec![
         ("OZ_PRODUCTION", None),
         ("OZ_ADMIN_KEY", Some("test-admin-key")),
+        // The at-rest master key is part of the boot posture since ADR-83
+        // (H1 follow-up), so the fixtures must not inherit the developer's
+        // shell: a malformed value there would refuse every boot below.
+        // Clearing it here is best-effort — the crypto crate resolves the key
+        // once per process behind a `OnceLock`, so nothing after the first
+        // read in this binary can change the answer (which is also why the
+        // master-key gate is tested through the injected seam, not `set_var`).
+        ("KASIRMU_MASTER_KEY", None),
+        ("OZ_MASTER_KEY", None),
         ("OZ_ALLOW_OPEN_MINT", None),
         ("OZ_ALLOW_RLS_UNENFORCED", None),
         ("OZ_ALLOW_INERT_RLS", None),
@@ -672,4 +681,122 @@ fn production_with_both_secrets_still_boots_at_full_posture() {
     assert!(config.posture().ok());
     assert!(config.posture().open_mint_banner().is_none());
     assert!(config.posture().rls_unenforced_banner().is_none());
+}
+
+// ── Malformed master key (ADR-83, H1 follow-up) ─────────────────────
+//
+// The crypto crate resolves `KASIRMU_MASTER_KEY` once per process behind a
+// `OnceLock`, so these cases cannot be driven by `set_var`: the write would
+// race that single read instead of steering it, and the first read anywhere in
+// this binary freezes the answer for every test. They pin the gate through
+// `from_lookup_with_master_key` instead — the same call `from_env` makes,
+// carrying the crypto crate's own `MasterKeyError`, so the variable name and
+// the reason in the message stay the crypto crate's and no hex rule is copied.
+
+/// ADR-83: present-but-unusable is a POSTURE FAILURE. The boot is refused, and
+/// the error names the variable and says what a usable key looks like — exactly
+/// the shape a missing `OZ_ADMIN_KEY` produces.
+#[test]
+fn malformed_master_key_refuses_the_boot() {
+    let err = CloudServerConfig::from_lookup_with_master_key(
+        lookup_of(&[("OZ_ADMIN_KEY", "test-admin-key")]),
+        Err(kasirmu_core::crypto::MasterKeyError::Malformed {
+            var: "KASIRMU_MASTER_KEY",
+        }),
+    )
+    .expect_err("a malformed at-rest master key must refuse the boot");
+
+    assert!(
+        err.contains("KASIRMU_MASTER_KEY"),
+        "must name the variable: {err}"
+    );
+    assert!(
+        err.contains("64 hexadecimal"),
+        "must say what a valid key looks like: {err}"
+    );
+    assert!(
+        err.contains("refusing to boot"),
+        "must state the decision, not just the diagnosis: {err}"
+    );
+}
+
+/// The variable name is the error's, not a hardcoded one: a deployment still on
+/// the legacy spelling is told about `OZ_MASTER_KEY`, the variable it set.
+#[test]
+fn malformed_legacy_alias_is_named_by_the_crypto_error() {
+    let err = CloudServerConfig::from_lookup_with_master_key(
+        lookup_of(&[("OZ_ADMIN_KEY", "test-admin-key")]),
+        Err(kasirmu_core::crypto::MasterKeyError::Malformed {
+            var: "OZ_MASTER_KEY",
+        }),
+    )
+    .expect_err("the legacy alias is judged by the same rule");
+
+    assert!(err.contains("OZ_MASTER_KEY"), "got: {err}");
+}
+
+/// The H1 rule this change must NOT undo: an ABSENT key keeps booting. It is
+/// the documented legacy writer, and the resolved state reports as `absent` —
+/// the value that stays distinguishable from `malformed` precisely because
+/// this call succeeds.
+#[test]
+fn absent_master_key_is_not_an_error() {
+    let config = CloudServerConfig::from_lookup_with_master_key(
+        lookup_of(&[("OZ_ADMIN_KEY", "test-admin-key")]),
+        Ok(false),
+    )
+    .expect("the documented absence must keep booting");
+
+    assert_eq!(config.master_key_posture, MasterKeyPosture::Absent);
+    let posture = config.posture();
+    assert_eq!(posture.master_key_posture.as_str(), "absent");
+    assert!(
+        posture.ok(),
+        "an absent key is the documented dev default, not a weakened posture"
+    );
+}
+
+/// A well-formed key boots and is reported as `valid` — the third state, so
+/// the wire field can never be read as a boolean in disguise.
+#[test]
+fn valid_master_key_boots_and_is_reported() {
+    let config = CloudServerConfig::from_lookup_with_master_key(
+        lookup_of(&[("OZ_ADMIN_KEY", "test-admin-key")]),
+        Ok(true),
+    )
+    .expect("a well-formed key must boot");
+
+    assert_eq!(config.master_key_posture, MasterKeyPosture::Valid);
+    assert_eq!(config.posture().master_key_posture.as_str(), "valid");
+    assert!(config.posture().ok());
+}
+
+/// The pure constructor sees no process environment, so it resolves the
+/// documented absence. This is what every `from_lookup` fixture in this file
+/// builds — no test result here depends on the developer's shell.
+#[test]
+fn from_lookup_resolves_the_documented_absence() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ADMIN_KEY", "test-admin-key")]))
+        .expect("full posture boots");
+
+    assert_eq!(config.master_key_posture, MasterKeyPosture::Absent);
+}
+
+/// `posture_ok` is false for a malformed key even when every waiver is off:
+/// the state whose writes fail must never be reported as the full posture.
+#[test]
+fn malformed_master_key_is_not_the_full_posture() {
+    let mut config =
+        CloudServerConfig::from_lookup(lookup_of(&[("OZ_ADMIN_KEY", "test-admin-key")]))
+            .expect("full posture boots");
+    config.master_key_posture = MasterKeyPosture::Malformed;
+
+    let posture = config.posture();
+    assert_eq!(posture.master_key_posture.as_str(), "malformed");
+    assert!(!posture.open_mint_waived);
+    assert!(!posture.rls_unenforced_waived);
+    assert!(
+        !posture.ok(),
+        "a malformed master key is a posture failure, not a waiver"
+    );
 }

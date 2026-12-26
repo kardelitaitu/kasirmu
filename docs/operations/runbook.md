@@ -47,6 +47,11 @@ because the *local variable* that feeds it is called `db_kind` (`:693`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
+`master_key_posture` is the boot-resolved state of `KASIRMU_MASTER_KEY` (legacy
+alias `OZ_MASTER_KEY`): `"valid"`, `"absent"`, or `"malformed"`. A malformed key
+refuses the boot and clears `posture_ok` (ADR-83) — the distinction
+`portable_derivation_uses_master_key` cannot make, since it is false for both.
+
 ### `GET /metrics` (Prometheus text, admin-key gated)
 
 Since the M4 hardening (`eabf2e6e3`) an open scrape is no longer possible: the

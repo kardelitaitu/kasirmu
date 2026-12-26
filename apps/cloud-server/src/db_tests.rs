@@ -1511,6 +1511,7 @@ fn test_cloud_config() -> crate::config::CloudServerConfig {
         // shape config loading actually permits.
         allow_open_mint: true,
         allow_rls_unenforced: false,
+        master_key_posture: crate::config::MasterKeyPosture::Absent,
         enforce_plans: false,
         sync_min_app_version: None,
         production: false,

@@ -37,6 +37,15 @@ pub(super) fn build_cloud_schemas() -> Value {
                     "description": "Which portable at-rest key derivation this process selected: true = master-key path, false = legacy static path. Reports the derivation only: no key material is exposed, and false means this process is not using a master key, not that no such variable was set.",
                     "example": false
                 },
+                // ADR-83 / H1 follow-up: the boot-resolved master-key state.
+                // `portable_derivation_uses_master_key` is false for BOTH an
+                // absent key and a malformed one, so this field names which.
+                "master_key_posture": {
+                    "type": "string",
+                    "description": "Boot-resolved state of the at-rest master key (KASIRMU_MASTER_KEY, legacy alias OZ_MASTER_KEY): 'valid' (a well-formed 64-hex key, so the master-key derivation is the writer), 'absent' (no key configured, so the legacy derivation is the writer - the documented local-development default), or 'malformed' (present but not 64 hex characters). A malformed key refuses the boot (ADR-83) and clears posture_ok, so a running process reports 'valid' or 'absent'.",
+                    "enum": ["valid", "absent", "malformed"],
+                    "example": "absent"
+                },
                 // Whether PostgreSQL row-level security actually applies to
                 // this process's connection. See 'HealthResponse' in main.rs.
                 "rls_posture": {

@@ -78,6 +78,9 @@ fn test_config() -> config::CloudServerConfig {
         // then sees a REAL booted shape rather than an impossible one.
         allow_open_mint: true,
         allow_rls_unenforced: false,
+        // No at-rest master key in a fixture: the documented absence, which
+        // is non-fatal. A test that needs another state sets the field.
+        master_key_posture: config::MasterKeyPosture::Absent,
         enforce_plans: false,
         sync_min_app_version: None,
         production: false,
@@ -533,6 +536,47 @@ async fn cloud_health_reports_the_security_posture_and_its_waivers() {
     assert_eq!(json["rls_unenforced_waived"], true);
     // The database verdict is a separate question and stays independent.
     assert_eq!(json["rls_posture"], "not_applicable");
+}
+
+/// ADR-83 / H1 follow-up: `/health` must DISTINGUISH a malformed master key
+/// from an absent one. `portable_derivation_uses_master_key` cannot — it is
+/// `false` for both — which is exactly the half-visibility H1 left behind, so
+/// the payload carries the boot-resolved `master_key_posture` alongside it.
+///
+/// Config loading now refuses a malformed key, so no booted process can reach
+/// that state through `from_env`. The posture is therefore built directly, the
+/// same way the waiver tests below vary the config: this pins the REPORTING
+/// contract that the boot gate and this endpoint share.
+#[tokio::test]
+async fn cloud_health_distinguishes_a_malformed_master_key_from_an_absent_one() {
+    // Absent: the documented dev default, and still the full posture.
+    let mut absent = test_config();
+    absent.admin_key = Some("test-admin-key".into());
+    absent.allow_open_mint = false;
+    absent.master_key_posture = config::MasterKeyPosture::Absent;
+    let json = health_json(test_app_with(absent)).await;
+    assert_eq!(json["master_key_posture"], "absent");
+    assert_eq!(json["posture_ok"], true);
+
+    // Malformed: present but unusable. Never the full posture.
+    let mut malformed = test_config();
+    malformed.admin_key = Some("test-admin-key".into());
+    malformed.allow_open_mint = false;
+    malformed.master_key_posture = config::MasterKeyPosture::Malformed;
+    let json = health_json(test_app_with(malformed)).await;
+    assert_eq!(
+        json["master_key_posture"], "malformed",
+        "the two states must not read the same"
+    );
+    assert_eq!(
+        json["posture_ok"], false,
+        "a malformed master key is a posture failure"
+    );
+
+    // And every waiver is off in both: the difference above is the master key
+    // alone, not a second weakened control.
+    assert_eq!(json["open_mint_waived"], false);
+    assert_eq!(json["rls_unenforced_waived"], false);
 }
 
 #[tokio::test]

@@ -694,6 +694,21 @@ struct HealthResponse {
     /// credential families stopped decrypting.
     portable_derivation_uses_master_key: bool,
 
+    /// Which at-rest master-key state the boot resolved (ADR-83, H1
+    /// follow-up): `"valid"`, `"absent"` or `"malformed"`.
+    ///
+    /// The distinction `portable_derivation_uses_master_key` cannot make, and
+    /// the reason H1's fix stayed half-visible: that bool is `false` both when
+    /// no key is configured and when the configured key is unusable, so an
+    /// operator could not tell "no key" from "broken key" before writes began
+    /// failing. A malformed key now REFUSES the boot
+    /// (`config::validate_master_key_posture`), so a running process reports
+    /// only the first two — and this field is the boot decision's own answer,
+    /// not a fresh read of the environment, so it cannot disagree with the gate
+    /// that let the process start. A hand-built configuration that carries
+    /// `malformed` also reports `posture_ok:false`.
+    master_key_posture: &'static str,
+
     /// Whether this process booted at the FULL posture (ADR-83): true only
     /// when every mandatory control is at full strength, i.e. neither
     /// `open_mint_waived` nor `rls_unenforced_waived` is set.
@@ -960,6 +975,9 @@ async fn health_handler(
         // Read per request, never cached: the answer describes the process
         // that is answering, and it costs one env read plus one hex decode.
         portable_derivation_uses_master_key: kasirmu_core::crypto::master_key_derivation_active(),
+        // The boot-resolved master-key state, from the same extension the
+        // boot gate used. A malformed key never reaches a served process.
+        master_key_posture: posture.master_key_posture.as_str(),
         // ADR-83: the posture report an operator reads after setting a
         // deployment flag. Ops' check is `posture_ok: true` together with
         // `rls_posture: "enforced"`.
