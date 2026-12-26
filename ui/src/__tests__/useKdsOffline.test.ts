@@ -832,9 +832,16 @@ describe('useKdsOffline', () => {
 
   describe('edge cases', () => {
     it('handles localStorage setItem throwing (quota exceeded)', async () => {
-      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      // jsdom exposes localStorage's methods as OWN properties, so a prototype
+      // spy is silently ignored on this host: the case passed while the write
+      // it claimed to refuse succeeded. Cover both shapes (see OFF-08 above).
+      const fail = () => {
         throw new Error('QuotaExceededError');
-      });
+      };
+      const protoSpy = typeof Storage !== 'undefined' && localStorage instanceof Storage
+        ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(fail)
+        : null;
+      const setItemSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(fail);
 
       const { result } = renderHook(() => useKdsOffline());
 
@@ -850,16 +857,17 @@ describe('useKdsOffline', () => {
       expect(result.current.cachedOrders).toEqual([insertedOrder]);
 
       setItemSpy.mockRestore();
+      protoSpy?.mockRestore();
     });
 
     it('handles localStorage getItem throwing', () => {
-      // Mock localStorage.getItem to throw once, then restore
-      const originalGetItem = Storage.prototype.getItem;
+      // The live store's own getItem is the one the hook calls (see OFF-08).
+      const originalGetItem = localStorage.getItem.bind(localStorage);
       let callCount = 0;
-      const getItemMock = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      const getItemMock = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
         callCount++;
         if (callCount <= 3) throw new Error('Storage error');
-        return originalGetItem.call(localStorage, '');
+        return originalGetItem('');
       });
 
       const { result } = renderHook(() => useKdsOffline());

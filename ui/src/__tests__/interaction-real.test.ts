@@ -87,7 +87,9 @@ describe('interaction utilities (real implementation)', () => {
   });
 
   it('treats a storage that refuses to be read as the defaults', () => {
-    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    // jsdom exposes localStorage's methods as OWN properties, so the prototype
+    // spy this case used to install never intercepted the call at all.
+    const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
       throw new Error('storage denied');
     });
     try {

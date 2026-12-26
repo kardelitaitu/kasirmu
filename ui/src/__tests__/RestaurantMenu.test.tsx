@@ -246,7 +246,9 @@ describe('RestaurantMenu', () => {
   });
 
   it('keeps card actions usable when menu persistence storage is unavailable', async () => {
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    // jsdom exposes localStorage's methods as OWN properties; a prototype spy
+    // would leave the real write in place and this case would pass vacuously.
+    const setItemSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError');
     });
     try {
