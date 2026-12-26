@@ -3486,3 +3486,84 @@ lapses while the confirmation is open, and sessionToken is a PROP here, not cont
 21/21 green; UI typecheck back at the standing 26 production errors after two deferred-box
 annotations were typed to the real resolvers (ProductDto[] / RecipeItemDto[] — a `(v: unknown)
 => void` box does not accept them); eslint exit 0.
+
+## Round 58 — VoidOrdersScreen: 80.82% to 96.69%, and two unnamed fields fixed
+
+Date: 2026-12-27 (Asia/Jakarta). Target: ui/src/features/sales/VoidOrdersScreen.tsx (890
+lines, 151 statements) — the order-void trail screen, ranked 28-uncovered at 80.8% on the
+round-47 board and probed once in round 51 without becoming a round.
+
+### Measurement (union of the three suites that mount it)
+
+| basis | statements | functions | branches |
+| --- | --- | --- | --- |
+| before (report /tmp/void2, 23 tests) | 118/146 = 80.82% | 25/34 = 73.53% | 80/107 = 74.77% |
+| after (report /tmp/void8, 35 tests) | 146/151 = 96.69% | 35/35 = 100% | 96/109 = 88.07% |
+
+Commits 3a0198f0d (the production fix) and 026e75873 (new suite
+ui/src/__tests__/voidOrdersFlows.test.tsx, 12 cases).
+
+### The defect: both text fields had no accessible name
+
+The suite's first draft reached for the reason field by its FTL name and failed with
+"Unable to find a label with the text of: Custom void reason". The input carries no
+aria-label at all, and the search field is in the same state. Cause:
+
+  <Localized id="...-aria" attrs={{ 'aria-label': true }}>
+  <Localized id="...-placeholder" attrs={{ placeholder: true }}>
+    <input ... />
+  </Localized>
+  </Localized>
+
+A Localized hands its attrs to the ONE element it CLONES. When that child is another
+Localized, the attr is bound as a prop of a component that does not forward it, so the
+aria-label is dropped while the placeholder lands. The fields then have a placeholder and
+no name — a placeholder is a hint, not an accessible name (WCAG 4.1.2), and a screen
+reader announces an unnamed search box and an unnamed text field. Both FTL keys were
+present and referenced, which is exactly why no bundle or orphan gate flagged it.
+
+Repair: attribute-only messages (a message whose value is empty and whose only content is
+.aria-label) cannot be read with l10n.getString either, so a module helper reads the bundle
+the way ui/src/app/ThemeToggle.tsx:17-24 does:
+
+  function attributeLabel(l10n: ReactLocalization, id: string): string | undefined {
+    const bundle = l10n.getBundle(id);
+    const attr = bundle?.getMessage(id)?.attributes?.['aria-label'];
+    return attr ? bundle?.formatPattern(attr, null, []) : undefined;
+  }
+
+and both inputs now take aria-label={searchAriaLabel} / {reasonAriaLabel}, each wrapped only
+by its placeholder Localized. Detector proven: before the fix the a11y case failed on both
+fields; after it, getByLabelText('Search orders') and ('Custom void reason') resolve.
+
+### What the 12 cases pin
+
+  * a pending request badges as Pending (statusBadgeVariant's third arm) and never as
+    'Unknown status';
+  * a failed list read shows 'Failed to load orders' — never 'No orders recorded yet.',
+    which would be a claim about the database made from a failed read — and its Retry
+    re-reads (two calls, then rows);
+  * a failed DETAIL read reports the failure instead of claiming 'Order not found.', and
+    its 'Go back' returns to the list;
+  * Back to Orders clears the detail as well as the mode (a stale sale would repaint the
+    void form on the next open before its read lands);
+  * search matches an order id, then a payment method, then reports 'No orders match the
+    current filters.' for a query that matches nothing;
+  * the row VOID action opens the same detail as VIEW (a second openDetail call site);
+  * an 'other' reason is written TRIMMED ('   Spilled drink   ' -> 'Spilled drink'), and
+    Confirm Void stays disabled until the field has text;
+  * the pager walks 51 rows across two pages (50 + 1), with Prev disabled on page 1 and
+    Next disabled on page 2;
+  * a status chip that empties the set drops the pager entirely (page reset);
+  * an already-voided order shows its notice and no void form;
+  * a null payment method prints an em dash in the detail meta, never 'null'.
+
+### Ceilings (2 statements after the V8 check)
+
+:268 the '!activeSaleId || !detail' re-entry guard and :272-273 the missing-reason error
+both sit behind a Confirm Void button whose disabled attribute is computed from the same
+two values, so no click can reach them.
+
+The report still listed :175 (setSales) and :201-204 (the detail read's success set) at zero
+while the cases that render those rows pass — the round-51 V8 attribution caveat, confirmed
+again: the smallest covering statement and the behaviour both say the lines ran.
