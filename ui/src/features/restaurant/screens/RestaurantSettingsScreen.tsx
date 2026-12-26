@@ -442,7 +442,10 @@ export function RestaurantSettingsScreen({ onSaved, onBack }: RestaurantSettings
     if (!onBack) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if ((e.target as HTMLElement)?.closest('[role="dialog"]')) return;
+      // An Element, not a cast: a keydown dispatched on `document` (or any non-Element
+      // target) has no closest(), and the unguarded call threw inside the listener.
+      const target = e.target;
+      if (target instanceof Element && target.closest('[role="dialog"]')) return;
       e.preventDefault();
       e.stopPropagation();
       handleRequestBack();

@@ -987,7 +987,10 @@ export default function RestaurantMenuEditorScreen({
         setCategoryModal(null);
         return;
       }
-      if ((e.target as HTMLElement)?.closest('[role="dialog"]')) return;
+      // An Element, not a cast: a keydown dispatched on `document` (or any non-Element
+      // target) has no closest(), and the unguarded call threw inside the listener.
+      const target = e.target;
+      if (target instanceof Element && target.closest('[role="dialog"]')) return;
       // The open ITEM FORM is a plain <form>, not a dialog, so the guard above
       // cannot see it. Abandoning the form is the correct response to Escape here —
       // the operator is one layer in, and dropping the whole editor would discard
