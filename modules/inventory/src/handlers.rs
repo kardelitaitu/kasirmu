@@ -71,6 +71,17 @@ impl InventoryStockHandler {
     ) -> Result<(), InventoryError> {
         use rusqlite::params;
 
+        // A non-positive quantity is not a sale line: deducting it
+        // would ADD stock (qty - (-n)) or silently succeed as a
+        // no-op. Refuse before any lookup so the whole deduction
+        // rolls back.
+        if qty <= 0 {
+            return Err(InventoryError::validation(
+                "qty",
+                format!("sale quantity for SKU {sku} must be positive, got {qty}"),
+            ));
+        }
+
         // O-M65: Fold product ID and product_type lookups into one query by SKU.
         let mut prod_stmt =
             tx.prepare_cached("SELECT id, product_type FROM products WHERE sku = ?1")?;
@@ -198,7 +209,17 @@ impl InventoryStockHandler {
             }
         } else {
             for (ingredient_product_id, quantity_required, ingredient_sku) in ingredients {
-                let deduct_qty = qty * quantity_required;
+                // Checked: an overflowing total wraps to a negative
+                // deduction, which would credit the ingredient
+                // instead of debiting it.
+                let deduct_qty = qty.checked_mul(quantity_required).ok_or_else(|| {
+                    InventoryError::validation(
+                        "quantity_required",
+                        format!(
+                            "recipe quantity for SKU {sku} overflows: {qty} x {quantity_required}"
+                        ),
+                    )
+                })?;
                 // O-M64: same SQL text as the simple-product arm above, so this takes
                 // the already-prepared statement out of the connection's cache instead
                 // of preparing it once per ingredient.
