@@ -119,28 +119,17 @@ fn parse_retry_after(value: &str, now_epoch_secs: u64) -> Option<u64> {
     // "Wed, 01 Jan 2098 00:00:00 GMT"
     let mut parts = value.split_whitespace();
     let weekday = parts.next()?;
-    if !matches!(
-        weekday,
-        "Mon," | "Tue," | "Wed," | "Thu," | "Fri," | "Sat," | "Sun,"
-    ) {
+    if !["Mon,", "Tue,", "Wed,", "Thu,", "Fri,", "Sat,", "Sun,"].contains(&weekday) {
         return None;
     }
     let day: u32 = parts.next()?.parse().ok()?;
-    let month = match parts.next()? {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
-    };
+    let month_name = parts.next()?;
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|name| *name == month_name)? as i64
+        + 1;
     let year: i64 = parts.next()?.parse().ok()?;
     let mut time = parts.next()?.split(':');
     let hour: u64 = time.next()?.parse().ok()?;
