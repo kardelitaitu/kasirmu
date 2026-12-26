@@ -5923,3 +5923,62 @@ None. All 102 statements, 13 functions and 129 branches execute: the three symbo
 ### Lesson
 
 A percentage on a full-run board is a UNION figure. Before picking a target from it, measure the file against its OWN suite — the gap between the two is where whole symbols hide, and a module whose union figure looks healthy can still have two exported functions at zero executions.
+## Round 105 — two panels: the inventory adjustments' dead buttons, and the sync guards a frozen mock hid
+
+**Date:** 2026-12-27. **Targets:** `ui/src/features/inventory/InventoryAdjustmentScreen.tsx` and `ui/src/features/settings/SyncConflictsPanel.tsx`, both picked from the round-98 percentage board (84.7% and 85.7% union figures).
+
+### Measurement (own-suite basis)
+
+| module | metric | before | after |
+|---|---|---|---|
+| InventoryAdjustmentScreen.tsx | statements | 94 / 111 = 84.7% | 106 / 111 = 95.5% |
+| | functions | 19 / 22 | 22 / 22 |
+| | branches | 75 / 92 | 84 / 92 |
+| SyncConflictsPanel.tsx | statements | 76 / 91 = 83.5% | 91 / 91 = 100% |
+| | functions | 13 / 17 | 17 / 17 |
+| | branches | 44 / 60 | 59 / 60 |
+
+Reports `/tmp/cand1` (both baselines) and `/tmp/inv3`, `/tmp/sync7` (after).
+
+### InventoryAdjustmentScreen — nothing had ever been clicked
+
+Every case in the existing suite asserted RENDERED state. `handleClearSelection` had zero hits on both of its call sites, so neither the Change button nor the step-2 Cancel had ever been pressed; the write's `catch` had never run because the mock always resolved; and the stock-status helper only ever saw a product between its two thresholds, so 'Stock tracking off' and the out-of-stock pill were written but never painted.
+
+Seven cases added to `ui/src/__tests__/InventoryAdjustmentScreen.test.tsx`:
+
+- Change clears the selection AND the form — reselecting the same product shows an empty quantity, which is what distinguishes a real reset from an unmount.
+- Step-2 Cancel does the same through the same handler.
+- A refused adjustment prints the localized fallback (never `db is locked`) and the operator's retry is a REAL second write — proving the re-entry latch is released in `finally` rather than on success only.
+- A product with `stock_qty: null` renders 'Stock tracking off' and the neutral pill; a zero-stock product renders the out-of-stock pill.
+- A removal travels as a negative delta with its reason, and flipping back to Stock In restores the Apply Restock label.
+- The Other reason withholds Apply until a custom reason is typed, and the payload carries it TRIMMED.
+
+Ceilings (5 statements, argued from the source): `:146` `if (!selectedProduct) return;`, `:150-151` the quantity validation and `:156-157` the reason validation. Each duplicates a condition in the Apply button's own `disabled` expression character for character (`!quantity || !Number.isInteger(Number(quantity)) || Number(quantity) <= 0 || !reason || (reason === 'other' && !customReason.trim())`), and the handler is reachable only through that button.
+
+### SyncConflictsPanel — a frozen token made three guards unreachable
+
+The suite's `@/contexts/WorkspaceContext` mock returned a literal `{ sessionToken: 'test-token' }`. A frozen mock cannot produce a token that lapses, so the list read's no-session return (`:53-54`), the per-row requeue guard (`:78`) and the batch guard (`:99`) were unreachable BY CONSTRUCTION — the same defect class as the round-56 ThresholdConfig harness. The mock now reads a hoisted `wsBox.token`, and the cases lapse it after the list has loaded and force a re-render through a control the panel owns (expanding a payload), because a click handler keeps the token captured at render time.
+
+Seven cases added to `ui/src/features/settings/__tests__/SyncConflictsPanel.test.tsx`: no-session mount issues no read and still leaves the spinner; a lapsed token refuses both the row and the batch requeue without any write; a replayed row tap inside one `act()` batch sends exactly one requeue (the ref, not the disabled attribute, is what stops it); a throwing host callback is reported by the localized copy and the batch latch is released; a non-JSON payload renders verbatim and an empty one as an em dash; copy writes the INDENTED payload to the clipboard and the label reverts after two seconds; a refused clipboard leaves the label alone.
+
+Three more followed the first measurement: a `null` answer from the list read (`result ?? []`), a row whose `lastError` is null (the em-dash arm), and a second copy that leaves an earlier row's timer holding the NEWER id (`:153`'s else arm).
+
+Ceiling (1 branch arm): `:149` `typeof navigator !== 'undefined'` cannot take its false arm under jsdom, where `navigator` always exists.
+
+### Harness lessons this round
+
+- `userEvent.setup()` installs its OWN `navigator.clipboard`. A clipboard failure planted before the setup call is silently replaced, and the test then asserts the stub it no longer exercises. Plant it after.
+- The payload viewer is SINGLE-EXPAND (`setExpandedPayloadId(curr => curr === id ? null : id)`), so a case that copies two rows must copy the first, then open the second (which closes the first) — the first row's 2s timer still fires against the newer id, which is exactly the arm under test.
+- A behaviour that proves a batch latch was released needs the reload to answer rows again: with an empty answer the Requeue All button unmounts and the re-assertion fails for the wrong reason.
+- The accessible names on the retry and requeue buttons are `aria-label`s, so `getByText` on them matches nothing; query by role.
+
+### Verification
+
+- 18/18 inventory cases, 21/21 across the two sync-panel suites, 365/365 with `screenExtraction`.
+- UI typecheck back at the standing 26 production errors — the count caught one unused `user` binding (`TS6133`) the green suite did not.
+- ESLint exit 0 on both files.
+
+### Commit
+
+- `87e51fe48` — `test(inventory): cover the adjustment clearing, refusal and status arms and the sync panel guards` (2 files, 480 insertions, 3 deletions).
+- this record.
