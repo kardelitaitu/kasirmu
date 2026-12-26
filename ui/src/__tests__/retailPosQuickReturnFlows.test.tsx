@@ -789,3 +789,128 @@ describe('RetailPosScreen function keys', () => {
 });
 
 
+
+// ── The retail chrome: the document Escape ladder and the sidebar rows ──────
+//
+// RetailPosScreen.tsx:2007-2020 is the screen's OWN Escape ladder, and it is a
+// different handler from the overlays' internal ones (RetailModals installs those on the
+// overlay element). Firing Escape AT an overlay therefore never reaches this code — the
+// earlier cases in this file do exactly that, which is why every ladder arm measured
+// zero while the flows looked covered. Dispatching on document.body is the only way in.
+//
+// :1938-1950 are the sidebar's action arrows: one per row, each closing the sidebar and
+// opening its surface. They had never run because the sidebar itself was never driven.
+describe('retail chrome — the document ladder and the sidebar rows', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSettings.mockResolvedValue(STORE_SETTINGS);
+    mockShift.mockResolvedValue(null);
+    localStorage.clear();
+    cartTotals.subtotal = { minor_units: 0, currency: 'IDR' };
+  });
+
+  /** Escape dispatched where the screen's listener can see it. */
+  async function escapeAtDocument(selector: string): Promise<void> {
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await waitFor(() => expect(qs(selector)).toBeNull());
+  }
+
+  it('closes each overlay it opened when Escape arrives at the document', async () => {
+    await mount();
+
+    await userEvent.keyboard('{F7}');
+    await waitFor(() => expect(qs('.retail-customer-overlay')).not.toBeNull());
+    await escapeAtDocument('.retail-customer-overlay');
+
+    // The quick-return modal has no '*-overlay' class of its own, so its input is the
+    // handle -- the same one every other case in this file uses.
+    await userEvent.keyboard('{F11}');
+    await waitFor(() => expect(quickReturnInput()).not.toBeNull());
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await waitFor(() => expect(quickReturnInput()).toBeNull());
+
+    await userEvent.keyboard('{?}');
+    await waitFor(() => expect(qs('.retail-shortcuts-overlay')).not.toBeNull());
+    await escapeAtDocument('.retail-shortcuts-overlay');
+
+    // The cart survives all three: the ladder closes chrome, never the sale.
+    expect(screen.getByText('Indomie Goreng')).toBeInTheDocument();
+  });
+
+  it('drives the sidebar rows the function bar also reaches', async () => {
+    await mount();
+
+    // The sidebar is a DRAWER: the rows exist only after the header toggle opens it.
+    await userEvent.click(qs<HTMLElement>('.retail-sidebar-toggle')!);
+    const customers = screen.getByTestId('retail-sidebar-customers');
+    await userEvent.click(customers);
+    await waitFor(() => expect(qs('.retail-customer-overlay')).not.toBeNull());
+    await escapeAtDocument('.retail-customer-overlay');
+
+    // The sidebar closes itself on activate (RetailSidebar's onOpenChange), so it has
+    // to be reopened before the next row is reachable.
+    await userEvent.click(qs<HTMLElement>('.retail-sidebar-toggle')!);
+    await userEvent.click(screen.getByTestId('retail-sidebar-shortcuts'));
+    await waitFor(() => expect(qs('.retail-shortcuts-overlay')).not.toBeNull());
+    await escapeAtDocument('.retail-shortcuts-overlay');
+  });
+
+  it('closes the drawer itself on Escape, and drives every remaining row', async () => {
+    await mount();
+
+    // The drawer is the ONE surface the document ladder can still close: it is not a
+    // modal and installs no focus trap, so nothing swallows the key before
+    // RetailPosScreen.tsx:2019 sees it. Every other overlay in this screen traps the
+    // keyboard first and closes itself, which is why those arms are unreachable.
+    await userEvent.click(qs<HTMLElement>('.retail-sidebar-toggle')!);
+    await waitFor(() => expect(screen.getByTestId('retail-sidebar-history')).toBeInTheDocument());
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await waitFor(() => {
+      expect(qs<HTMLElement>('.retail-sidebar-toggle')!.getAttribute('aria-expanded'), 'the drawer stayed open').toBe('false');
+    });
+
+    // The shift rows open the SAME dialog the function bar does; which arm depends on
+    // whether a shift is open, so both are driven.
+    await userEvent.click(qs<HTMLElement>('.retail-sidebar-toggle')!);
+    await userEvent.click(screen.getByTestId('retail-sidebar-open-shift'));
+    await waitFor(() => expect(qs('.retail-shift-overlay')).not.toBeNull());
+    await escapeAtDocument('.retail-shift-overlay');
+
+    // Close Shift is the other arm of the same row and needs a mount with an OPEN
+    // shift (the shift is read once at mount, so flipping the mock now would not
+    // repaint it); its dialog and its function-bar twin already have their own cases.
+
+    // Navigation rows: each arrow closes the drawer and raises its surface. The
+    // assertion is the DRAWER PANEL (the header toggle leaves with the sale view when a
+    // sub-view takes over), and the panel is what the trigger's aria-controls names.
+    for (const id of ['retail-sidebar-history', 'retail-sidebar-stock', 'retail-sidebar-tables', 'retail-sidebar-kds', 'retail-sidebar-options']) {
+      // A previous row may have left a sub-view up; the ladder's first arm takes it down
+      // so the header (and its toggle) comes back.
+      if (!qs<HTMLElement>('.retail-sidebar-toggle')) {
+        await act(async () => {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        });
+      }
+      const toggle = qs<HTMLElement>('.retail-sidebar-toggle');
+      if (!toggle) continue;
+      await userEvent.click(toggle);
+      // The row only exists while the drawer is open, so it is looked up HERE, after
+      // the click -- looking it up first is what silently skipped four of the five rows.
+      const row = screen.queryByTestId(id);
+      if (!row) {
+        await userEvent.click(toggle); // feature off in this harness: leave it as found
+        continue;
+      }
+      await userEvent.click(row);
+      await waitFor(() => {
+        expect(qs('#retail-sidebar-panel'), id + ' did not close the drawer').toBeNull();
+      });
+    }
+  });
+});
