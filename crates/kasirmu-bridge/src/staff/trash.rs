@@ -21,8 +21,8 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 use super::{
-    RoleDto, StaffMemberDto, invalidate_user_sessions_except, require_permission_for_user,
-    role_dto, to_staff_dto,
+    RoleDto, StaffMemberDto, enforce_role_authoring_grants, enforce_staff_scope_policy,
+    invalidate_user_sessions_except, require_permission_for_user, role_dto, to_staff_dto,
 };
 
 /// Move a staff member to the trash (the soft delete, 90-day window).
@@ -56,6 +56,9 @@ pub async fn delete_staff_scoped(
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_DELETE)?;
+    // H3 reach: staff:delete via an authored role must not let a
+    // branch-scoped caller trash accounts outside their own scope.
+    enforce_staff_scope_policy(&store, &session.user_id, Some(id), None)?;
     let user = store.soft_delete_user(id)?;
     // Recorded after the row is trashed, exactly as `create_staff_scoped`
     // records its event after the account exists: `soft_delete_user` commits
@@ -102,6 +105,8 @@ pub async fn restore_staff_scoped(
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_DELETE)?;
+    // H3 reach, same as delete: restoring is a staff write on that account.
+    enforce_staff_scope_policy(&store, &session.user_id, Some(id), None)?;
     let user = store.restore_user(id)?;
     record_security_event(
         &store,
@@ -184,6 +189,23 @@ pub async fn restore_role_scoped(
         .await?;
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
+    // Restoring resurrects the role grant set wholesale, so it takes the
+    // same ceiling as authoring it: write only what you hold. A missing
+    // trash row falls through to restore_role NotFound unchanged.
+    if let Some(trashed) = store
+        .list_trashed_roles()?
+        .into_iter()
+        .find(|entry| entry.role.id == id)
+    {
+        // An unreadable grant set cannot be proven a subset: refuse.
+        let grants: Vec<String> =
+            serde_json::from_str(&trashed.role.permissions).map_err(|_| {
+                BridgeError::PermissionDenied(
+                    "trashed role grants cannot be read; restore refused".into(),
+                )
+            })?;
+        enforce_role_authoring_grants(&store, &session.user_id, &grants)?;
+    }
     let role = store.restore_role(id)?;
     let dto = role_dto(&store, role)?;
     drop(db);

@@ -571,3 +571,89 @@ async fn a_real_scope_change_records_the_assignment_changed_event() {
         "the classifier names the change: {details}"
     );
 }
+
+// -- trash doors: same reach rule as create/update --
+
+/// Manager scoped to store-a but holding staff:delete + staff:manage_roles
+/// via an authored role (presets keep those owner/admin-side; a custom role
+/// can hand them to a branch-scoped caller, which is the case H3 must hold).
+fn trash_manager_bridge() -> TestBridge {
+    let conn = seeded_conn();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            (\x27role-branch-admin\x27, \x27Branch Admin\x27, \x27scoped\x27,
+             \x27[\"staff:delete\",\"staff:manage_roles\",\"staff:read\"]\x27,
+             \x272026-07-31T00:00:00.000Z\x27, \x272026-07-31T00:00:00.000Z\x27);
+         UPDATE users SET role_id = \x27role-branch-admin\x27 WHERE id = \x27user-manager\x27;
+         UPDATE users SET is_active = 0 WHERE id IN (\x27user-insider\x27, \x27user-outsider\x27);",
+    )
+    .unwrap();
+    scope_to(
+        &conn,
+        "user-manager",
+        "role-branch-admin",
+        false,
+        &["store-a"],
+    );
+    bridge_for(conn, MANAGER_TOKEN, "user-manager", "role-branch-admin")
+}
+
+#[tokio::test]
+async fn branch_manager_cannot_delete_staff_in_another_branch() {
+    let bridge = trash_manager_bridge();
+    let ctx = bridge.ctx();
+    let err = crate::staff::delete_staff_scoped(&ctx, "user-outsider", MANAGER_TOKEN)
+        .await
+        .expect_err("out-of-scope delete must refuse");
+    assert!(is_scope_refusal(&err), "got {err:?}");
+    // Insider delete still works.
+    crate::staff::delete_staff_scoped(&ctx, "user-insider", MANAGER_TOKEN)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn branch_manager_cannot_restore_staff_in_another_branch() {
+    let bridge = trash_manager_bridge();
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        let store = Store::new(&db);
+        store.soft_delete_user("user-outsider").unwrap();
+        store.soft_delete_user("user-insider").unwrap();
+    }
+    let err = crate::staff::restore_staff_scoped(&ctx, "user-outsider", MANAGER_TOKEN)
+        .await
+        .expect_err("out-of-scope restore must refuse");
+    assert!(is_scope_refusal(&err), "got {err:?}");
+    crate::staff::restore_staff_scoped(&ctx, "user-insider", MANAGER_TOKEN)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn branch_manager_cannot_restore_a_role_above_own_grants() {
+    let bridge = trash_manager_bridge();
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at, deleted_at) VALUES
+                (\x27role-powerful\x27, \x27Powerful\x27, \x27x\x27, \x27[\"sales:refund\"]\x27,
+                 \x272026-12-20T00:00:00.000Z\x27, \x272026-12-20T00:00:00.000Z\x27, \x272026-12-20T00:00:00.000Z\x27),
+                (\x27role-modest\x27, \x27Modest\x27, \x27x\x27, \x27[\"staff:read\"]\x27,
+                 \x272026-12-20T00:00:00.000Z\x27, \x272026-12-20T00:00:00.000Z\x27, \x272026-12-20T00:00:00.000Z\x27);",
+        )
+        .unwrap();
+    }
+    let err = crate::staff::restore_role_scoped(&ctx, "role-powerful", MANAGER_TOKEN)
+        .await
+        .expect_err("restoring grants the caller lacks must refuse");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+    crate::staff::restore_role_scoped(&ctx, "role-modest", MANAGER_TOKEN)
+        .await
+        .unwrap();
+}
