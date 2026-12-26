@@ -4275,8 +4275,9 @@ describe('PaymentModal — settlement failure arms', () => {
 
   it('reports a void that also failed, because the pending sale is still open', async () => {
     const restore = withCommand('finalize_sale', () => Promise.reject(new Error('db busy')));
-    let restoreVoid: () => void = () => {};
-    restoreVoid = withCommand('void_pending_sale', () => Promise.reject(new Error('locked')));
+    const restoreVoid = withCommand('void_pending_sale', () =>
+      Promise.reject(new Error('locked')),
+    );
     const view = await mount();
     try {
       await payQrisGateway();
@@ -4320,8 +4321,7 @@ describe('PaymentModal — settlement failure arms', () => {
 
   it('tells the cashier the kitchen ticket failed while the gateway sale still completes', async () => {
     const restore = withCommand('finalize_sale', () => Promise.resolve(null));
-    let restoreKds: () => void = () => {};
-    restoreKds = withCommand('create_kds_order_from_sale_scoped', () =>
+    const restoreKds = withCommand('create_kds_order_from_sale_scoped', () =>
       Promise.reject(new Error('kds offline')),
     );
     const view = await mount();

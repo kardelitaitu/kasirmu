@@ -284,7 +284,7 @@ git add ui/src/features/demo.tsx shared-ui/locales/main.ftl \
 # WT-only dirt in OTHER files (another lane's in-flight work):
 printf 'good-key = Bagus\ngood-key = Duplikat\n' > shared-ui/locales/main.id.ftl
 printf '{"docs":["STALE"]}\n' > docs/index.json
-printf 'package main\n\nimport "fmt"\n\n// VETBAD\nfunc other() { fmt.Printf("%d\\n", "x") }\n' \
+printf 'package main\n\nimport "fmt"\n\n// VETBAD\nfunc other() { fmt.Printf("%%d\\n", "x") }\n' \
   > apps/license-server/other.go
 printf 'fn other( ) { } // BADFMT\n' > src/other.rs
 # ...and the staged rs file itself dirtied in WT after staging:
