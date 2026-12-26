@@ -4684,3 +4684,73 @@ async fn pg_integration_fallback_materialize_failure_classification() {
 
     pg_drop_throwaway_db(pool, &db_name).await;
 }
+
+/// SQLSTATE class `42` (syntax error or access rule violation:
+/// `42501` insufficient_privilege, `42P01` undefined_table, `42703`
+/// undefined_column) is a property of the server/schema/permissions,
+/// never of the row being pushed. It must classify as a store failure
+/// (page aborted, handler 500, terminal keeps items pending) — not as
+/// a per-item terminal `Rejected`, which strands the queued sale
+/// forever when e.g. a migration or grant is missing.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_class42_error_aborts_page_not_terminal_reject() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG class-42 test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let store = SyncStore::postgres(pool.clone());
+    let suffix = uuid::Uuid::now_v7().simple().to_string();
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION class42_guard_{suffix}() RETURNS trigger AS $$
+                 BEGIN
+                     IF NEW.payload LIKE '%noperm%' THEN
+                         RAISE EXCEPTION 'permission denied for table offline_queue'
+                             USING ERRCODE = '42501';
+                     END IF;
+                     IF NEW.payload LIKE '%notable%' THEN
+                         RAISE EXCEPTION 'relation offline_queue does not exist'
+                             USING ERRCODE = '42P01';
+                     END IF;
+                     RETURN NEW;
+                 END; $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER class42_guard_{suffix}_trg
+                     BEFORE INSERT ON offline_queue
+                     FOR EACH ROW EXECUTE FUNCTION class42_guard_{suffix}();"
+            ))
+            .await
+            .unwrap();
+    }
+
+    for (marker, label) in [("noperm", "42501"), ("notable", "42P01")] {
+        let tenant = format!("pg-class42-{label}-{}", uuid::Uuid::now_v7());
+        let mut item = sample_item(&format!("pg-class42-{label}-{tenant}"));
+        item.payload = format!(r#"{{"{marker}":true}}"#);
+        let err = store
+            .push_batch(&[item], &tenant)
+            .await
+            .expect_err("a class-42 store failure must abort the page, not reject the item");
+        assert!(
+            err.contains("offline_queue insert aborted"),
+            "{label} must abort as a store failure, got: {err}"
+        );
+        let client = pool.get().await.unwrap();
+        let queued: i64 = client
+            .query_one(
+                "SELECT COUNT(*) FROM offline_queue WHERE tenant_id = $1",
+                &[&tenant],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(queued, 0, "{label}: an aborted page commits nothing");
+    }
+
+    pg_drop_throwaway_db(pool, &db_name).await;
+}
