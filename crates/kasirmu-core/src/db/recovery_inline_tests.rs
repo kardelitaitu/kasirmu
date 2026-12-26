@@ -834,3 +834,90 @@ fn recovery_successful_restore_leaves_no_staged_or_snapshot_sidecars() {
     );
     assert!(pre_restore_snapshot_path(&live).is_file());
 }
+
+// ── Restore atomicity at the edges ───────────────────────────────
+
+#[test]
+fn recovery_restore_onto_an_absent_live_path_creates_it_without_a_snapshot() {
+    let scratch = Scratch::new("absent_live");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&candidate, "candidate");
+
+    let outcome = restore_from(&candidate, &live).unwrap();
+    assert!(outcome.verdict.is_restorable());
+    assert_eq!(marker(&live), "candidate");
+    assert!(
+        !pre_restore_snapshot_path(&live).exists(),
+        "no live database existed, so no pre-restore snapshot may be invented"
+    );
+}
+
+#[test]
+fn recovery_restore_into_a_missing_directory_rolls_back_to_absent() {
+    let scratch = Scratch::new("missing_parent");
+    let candidate = scratch.join("candidate.db");
+    live_db(&candidate, "candidate");
+    let live = scratch.join("no-such-dir/live.db");
+
+    let err = restore_from(&candidate, &live).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("removed as it was before"),
+        "the rollback outcome must be reported honestly: {msg}"
+    );
+    assert!(!live.exists(), "nothing may be left at the destination");
+    assert!(
+        !scratch.join("no-such-dir").exists(),
+        "a failed restore must not create directories"
+    );
+}
+
+#[test]
+fn recovery_snapshot_path_that_is_a_directory_refuses_before_touching_live() {
+    let scratch = Scratch::new("snapshot_is_dir");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&live, "live");
+    live_db(&candidate, "candidate");
+    hot_sidecars(&live);
+    let before = sha256(&live);
+    std::fs::create_dir(pre_restore_snapshot_path(&live)).unwrap();
+
+    let err = restore_from(&candidate, &live).unwrap_err();
+    assert!(
+        err.to_string().contains("pre-restore snapshot"),
+        "the error must name the snapshot path: {err}"
+    );
+    assert_eq!(sha256(&live), before, "the live database must be untouched");
+    assert!(
+        sidecar_path(&live, "-wal").exists() && sidecar_path(&live, "-shm").exists(),
+        "sidecars are deleted only after a snapshot exists"
+    );
+    assert_eq!(marker(&live), "live");
+}
+
+#[test]
+fn recovery_live_database_target_recognises_sidecar_aliases_only() {
+    let scratch = Scratch::new("target_alias");
+    let live = scratch.join("live.db");
+    live_db(&live, "live");
+
+    assert!(path_targets_live_database(&live, &live));
+    assert!(path_targets_live_database(
+        &live,
+        &scratch.join("./live.db-wal")
+    ));
+    assert!(path_targets_live_database(
+        &live,
+        &scratch.join("./live.db-shm")
+    ));
+    assert!(!path_targets_live_database(
+        &live,
+        &scratch.join("backup.db")
+    ));
+    assert!(!path_targets_live_database(
+        &live,
+        &scratch.join("live.db.pre-restore.db")
+    ));
+}

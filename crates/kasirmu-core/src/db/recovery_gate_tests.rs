@@ -277,3 +277,133 @@ fn validate_candidate_admits_core_tables_with_an_allowlisted_trigger() {
         report.reason
     );
 }
+
+// ── Candidate shapes the gate must refuse before touching anything ──
+
+/// A core-tables candidate whose migration ids cannot decode. The older
+/// unreadable-migration case above carries NO core tables, so the schema
+/// audit refuses it before `applied_migration_ids` runs; this shape reaches
+/// the id read itself and must still refuse rather than read as oldest.
+fn candidate_core_tables_plus(path: &Path, extra: &str) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, pin_hash TEXT, role_id TEXT);",
+    )
+    .unwrap();
+    conn.execute_batch(extra).unwrap();
+}
+
+#[test]
+fn validate_candidate_refuses_undecodable_migration_ids_behind_core_tables() {
+    let s = Scratch::new("blob_ids_core");
+    let candidate = s.join("candidate.db");
+    candidate_core_tables_plus(
+        &candidate,
+        "CREATE TABLE schema_migrations (id BLOB NOT NULL);
+         INSERT INTO schema_migrations (id) VALUES (x'deadbeef');",
+    );
+
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::Corrupt,
+        "{}",
+        report.reason
+    );
+    assert!(
+        report.reason.contains("schema_migrations"),
+        "the reason must name what could not be read: {}",
+        report.reason
+    );
+    assert!(!report.verdict.is_restorable());
+}
+
+#[test]
+fn validate_candidate_refuses_a_missing_core_column() {
+    let s = Scratch::new("missing_column");
+    let candidate = s.join("candidate.db");
+    let conn = Connection::open(&candidate).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, role_id TEXT);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::Corrupt,
+        "{}",
+        report.reason
+    );
+    assert!(
+        report.reason.contains("pin_hash"),
+        "the reason must name the missing column: {}",
+        report.reason
+    );
+}
+
+#[test]
+fn validate_candidate_refuses_a_missing_path_and_a_directory() {
+    let s = Scratch::new("not_a_file");
+    for path in [s.join("absent.db"), s.join(".")] {
+        let report = validate_candidate(&path);
+        assert_eq!(
+            report.verdict,
+            CandidateVerdict::Corrupt,
+            "{}: {}",
+            path.display(),
+            report.reason
+        );
+        assert_eq!(report.candidate_schema, None);
+        // The refusal converts to a field-named validation error, not Ok.
+        let err = report.into_result(&path).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "restore candidate",
+                    ..
+                }
+            ),
+            "expected a restore-candidate validation error, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn validate_candidate_treats_only_non_date_migration_ids_as_oldest() {
+    let s = Scratch::new("non_date_ids");
+    let candidate = s.join("candidate.db");
+    candidate_core_tables_plus(
+        &candidate,
+        "CREATE TABLE schema_migrations (id TEXT NOT NULL);
+         INSERT INTO schema_migrations (id) VALUES ('init'), ('seed-roles');",
+    );
+
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::OlderButAcceptable,
+        "{}",
+        report.reason
+    );
+    assert_eq!(report.candidate_schema, None);
+    assert!(report.build_schema.is_some());
+}
+
+#[test]
+fn candidate_sha256_pins_content_and_refuses_a_missing_file() {
+    let s = Scratch::new("sha256");
+    let candidate = s.join("candidate.db");
+    std::fs::write(&candidate, b"abc").unwrap();
+    // The well-known SHA-256 of "abc": the pin must be of the file's bytes,
+    // not of its path or metadata.
+    assert_eq!(
+        candidate_sha256(&candidate).unwrap(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert!(candidate_sha256(&s.join("absent.db")).is_err());
+}
