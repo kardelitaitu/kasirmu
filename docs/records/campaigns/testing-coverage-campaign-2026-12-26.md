@@ -3921,3 +3921,54 @@ test side.
 
 **Verification:** 13/13 suite green; guard group 381/381 green; UI typecheck back at exactly the
 standing 26 production errors with none from the file; ESLint exit 0.
+
+---
+
+## Round 65 — TaxConfigurationScreen: 88.17% -> 98.09%, and every failure arm it owed
+
+**Date:** 2026-12-27. Own-suite basis (`src/__tests__/TaxConfigurationScreen.test.tsx`, 38 cases before).
+
+| metric | before | after |
+|---|---|---|
+| statements | 231/262 = 88.17% | 257/262 = 98.09% |
+| functions | 57/69 = 82.61% | 67/69 = 97.10% |
+| branches | 169/203 = 83.25% | 171/203 = 84.24% |
+
+**Why the branch figure moved so little:** the file's remaining branches are the dialog `open=`
+conjunctions and per-field conditionals that the suite already drives; the missing mass was
+whole handler bodies (six of them), not arms inside bodies it had.
+
+**Six cases added, all failure or consent paths:**
+
+1. a refused dependency-count read still opens the delete dialog on its generic copy and the
+   delete then lands — the counts are deliberately best-effort, and a look-up failure must not
+   be able to block a delete the operator is entitled to perform;
+2. a plain (non-Validation) delete rejection toasts `tax-config-delete-error` and the row
+   survives; only `kind: 'invalid'` takes the replacement path, because there is no remedy to
+   offer for a disk error;
+3. a tier-move write that fails after the operator approved the consent toasts
+   `tax-config-save-error` instead of closing silently — the write happens only after consent,
+   so a silent close would read as success;
+4. a failed category assignment toasts `tax-config-cat-save-error` and leaves the popup open,
+   so the operator's ticked boxes are still the intent they expressed;
+5. the create modal's controls the read-only cases never touched: both tax-type radios
+   (`aria-checked`) and the set-as-default checkbox, plus the scope-cause rule — typing a legal
+   entity CLEARS a location id, because the two tiers are exclusive (TAX-02);
+6. both dialog cancels (delete confirmation and the delete-refusal), asserting no write and
+   that the guard resets so the next delete asks again rather than reopening the old refusal.
+
+**Harness facts:** the suite drives the real `invoke` through a module-level `invokeMock`, so a
+one-shot failure is `invokeMock.mockRejectedValueOnce(...)` queued AFTER the list read but BEFORE
+the click that triggers the command — the initial fan-out must still resolve or the screen never
+renders. The tier-move consent is the only dialog carrying
+`[data-testid="confirm-dialog-confirm"]`; the edit popup does not. `getByLabelText(/rate/i)`
+matches several labels (rate, rate type, rounding), so the rate and name inputs are addressed by
+id (`tax-field-rate`, `tax-field-name`).
+
+**Ceilings, all four confirmed by reading rather than guessed:** `:379` (`if (!pendingTierMove)`),
+`:428` (`if (!pendingDelete)`) and `:479` (`if (!editingCatId)`) guard handlers that only exist
+inside dialogs gated on exactly those values, and `:1060`/`:1073` are JSX attribute expressions
+of those dialog props.
+
+**Verification:** 44/44 suite green; guard group 407/407 green; UI typecheck at exactly the
+standing 26 production errors with none from the file; ESLint exit 0.
