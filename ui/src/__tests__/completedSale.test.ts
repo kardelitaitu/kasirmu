@@ -164,7 +164,7 @@ describe('buildCompletedSaleReceipt', () => {
         { method: 'CARD', amount: { minorUnits: 27000, currency: 'IDR' }, change: null },
       ],
     });
-    expect((receipt.payments ?? []).map((p) => p.amount.minorUnits)).toEqual([20000, 27000]);
+    expect((receipt.payments ?? []).map((p) => (p.amount.minorUnits ?? p.amount.minor_units))).toEqual([20000, 27000]);
   });
 
   it('omits the per-line tax column ENTIRELY when the read-back is short', () => {
@@ -217,7 +217,7 @@ describe('buildCompletedSaleReceipt', () => {
       fallbackTotalMinor: 47000,
       payments: [makePayment('cash', 40000)],
     });
-    expect((receipt.payments ?? []).reduce((sum, p) => sum + p.amount.minorUnits, 0)).toBe(40000);
+    expect((receipt.payments ?? []).reduce((sum, p) => sum + (p.amount.minorUnits ?? p.amount.minor_units), 0)).toBe(40000);
     expect(receipt.total.minorUnits).toBe(47000);
     expect('outstandingBalance' in receipt).toBe(false);
   });

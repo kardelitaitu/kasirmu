@@ -22,7 +22,9 @@ pub const CLASS_PRINTER: u8 = 7;
 pub const CLASS_VENDOR_SPECIFIC: u8 = 0xFF;
 
 /// The category of a discovered USB device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, specta::Type,
+)]
 pub enum DeviceCategory {
     /// Barcode scanner.
     Scanner,
@@ -35,7 +37,7 @@ pub enum DeviceCategory {
 }
 
 /// Static metadata about a discovered USB device.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 pub struct UsbDeviceInfo {
     /// USB vendor ID (hex).
     pub vid: u16,

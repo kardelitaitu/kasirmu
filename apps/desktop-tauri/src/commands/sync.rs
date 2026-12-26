@@ -41,6 +41,7 @@ pub use kasirmu_bridge::sync::{
 
 /// Get sync settings resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_sync_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -86,6 +87,7 @@ pub fn settings_changed_sink(sink: Option<Arc<dyn EventSink>>) -> SettingsChange
 
 /// Update sync settings (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn update_sync_settings_scoped(
     args: UpdateSyncSettingsArgs,
     session_token: String,
@@ -99,6 +101,7 @@ pub async fn update_sync_settings_scoped(
 
 /// Get PG sync settings (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_pg_sync_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -118,6 +121,7 @@ pub async fn get_pg_sync_settings_scoped(
 
 /// Update PG sync settings (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn update_pg_sync_settings_scoped(
     args: UpdatePgSyncSettingsArgs,
     session_token: String,
@@ -131,6 +135,7 @@ pub async fn update_pg_sync_settings_scoped(
 
 /// PG sync status (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn pg_sync_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -141,6 +146,7 @@ pub async fn pg_sync_status_scoped(
 
 /// PG sync start (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn pg_sync_start_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -164,6 +170,7 @@ pub async fn pg_sync_start_scoped(
 
 /// PG sync stop (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn pg_sync_stop_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -185,6 +192,7 @@ pub async fn pg_sync_stop_scoped(
 
 /// Request a sync token (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn request_sync_token_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -197,6 +205,7 @@ pub async fn request_sync_token_scoped(
 
 /// Get sync plan (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_sync_plan_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -212,6 +221,7 @@ pub async fn get_sync_plan_scoped(
 /// probe URL when no URL is saved, so the login screen's sync indicator
 /// works out of the box.
 #[tauri::command]
+#[specta::specta]
 pub async fn test_sync_connection(
     state: State<'_, AppState>,
 ) -> Result<sync_client::PingResult, AppError> {
@@ -223,6 +233,7 @@ pub async fn test_sync_connection(
 
 /// Test sync connection (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn test_sync_connection_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -235,6 +246,7 @@ pub async fn test_sync_connection_scoped(
 
 /// Sync run (scoped — 3-phase with auth refresh).
 #[tauri::command]
+#[specta::specta]
 pub async fn sync_run_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -255,6 +267,7 @@ pub async fn sync_run_scoped(
 /// `StoreDatabaseManager::store_db_path`) and is deleted on success or
 /// retained one-per-store on failure — see `kasirmu_bridge::sync::dispose_pre_pull_backup`.
 #[tauri::command]
+#[specta::specta]
 pub async fn sync_pull_scoped(
     args: SyncPullArgs,
     session_token: String,
@@ -281,6 +294,7 @@ pub use kasirmu_bridge::sync::{
 
 /// List conflicts flagged for manager review (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_sync_conflicts_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -295,6 +309,7 @@ pub async fn list_sync_conflicts_scoped(
 /// Record a manager's decision on a conflict (scoped). Returns
 /// `false` when the row was not open; every other refusal is an `Err`.
 #[tauri::command]
+#[specta::specta]
 pub async fn resolve_sync_conflict_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -308,6 +323,7 @@ pub async fn resolve_sync_conflict_scoped(
 
 /// Settings changed sink (scoped — no-op for session-validated callers).
 #[tauri::command]
+#[specta::specta]
 pub async fn settings_changed_sink_scoped(
     _key: String,
     _value: Option<String>,

@@ -50,7 +50,6 @@ function stubListRows(rows: SyncConflictDto[]) {
 function makeConflict(overrides: Partial<SyncConflictDto> = {}): SyncConflictDto {
   return {
     id: 'sc-1',
-    tenant_id: 'tenant-1',
     entity_type: 'stock.adjusted',
     entity_id: 'SKU-42',
     local_terminal_id: 'T-A',

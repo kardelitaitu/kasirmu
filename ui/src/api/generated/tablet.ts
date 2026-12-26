@@ -10,7 +10,7 @@
 // gift-cards + tax + history + branding + refunds
 // tables + inventory-counts + kds + offline + desktop-link
          // health + data + memo + kds-device + local-api + payables + email + security
-         // terminals + license + workspaces
+         // terminals + license + workspaces + updater
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -2360,6 +2360,12 @@ export const commands = {
 	 *  because of a stale binding.
 	 */
 	resolveBootStore: (deviceId: string | null) => __TAURI_INVOKE<BootResolution_Serialize>("resolve_boot_store", { deviceId }),
+	/**  Query release manifest and check for available Android updates. */
+	checkAppUpdate: (sessionToken: string, customManifestUrl: string | null) => __TAURI_INVOKE<UpdateCheckResult_Serialize>("check_app_update", { sessionToken, customManifestUrl }),
+	/**  Download APK streaming with resume and SHA-256 verification. */
+	startApkDownload: (sessionToken: string, url: string, expectedSha256: string, fileName: string, expectedSizeBytes: number) => __TAURI_INVOKE<string>("start_apk_download", { sessionToken, url, expectedSha256, fileName, expectedSizeBytes }),
+	/**  Create safety SQLite backup snapshot before installing update. */
+	prepareAndLaunchUpdate: (sessionToken: string, apkPath: string) => __TAURI_INVOKE<PrepareUpdateResult_Serialize>("prepare_and_launch_update", { sessionToken, apkPath }),
 };
 
 /** Events */
@@ -5392,6 +5398,25 @@ export type DocumentNumberSequence = {
 	createdAt: string,
 	/**  Last update timestamp (RFC 3339). */
 	updatedAt: string,
+};
+
+/**
+ *  Download progress payload emitted via `update-download-progress`.
+ *  camelCase on the wire: the renderer listener (UpdateSettingsCard.tsx) reads
+ *  speedBytesPerSec and divides it, so a snake_case payload rendered the
+ *  literal string "NaN MB/s".
+ */
+export type DownloadProgressPayload = {
+	/**  Number of bytes received so far. */
+	receivedBytes: number,
+	/**  Total expected file size in bytes. */
+	totalBytes: number,
+	/**  Percentage downloaded (0.0 to 100.0). */
+	percentage: number | null,
+	/**  Instantaneous speed in bytes per second. */
+	speedBytesPerSec: number,
+	/**  Estimated time to completion in seconds. */
+	etaSeconds: number,
 };
 
 /**  Result of a card-present sale/refund/void/inquiry. */
@@ -8673,6 +8698,45 @@ export type PoLineInput = {
 	qty: number,
 	/**  Unit Cost Minor. */
 	unit_cost_minor: number,
+};
+
+/**
+ *  Result of preparing an update (after pre-update backup).
+ * 
+ *  camelCase on the wire, matching ui/src/api/updater.ts.
+ */
+export type PrepareUpdateResult = PrepareUpdateResult_Serialize | PrepareUpdateResult_Deserialize;
+
+/**
+ *  Result of preparing an update (after pre-update backup).
+ * 
+ *  camelCase on the wire, matching ui/src/api/updater.ts.
+ */
+export type PrepareUpdateResult_Deserialize = {
+	/**  Whether preparation and backup succeeded. */
+	ready: boolean,
+	/**  Local filesystem path to the verified APK. */
+	apkPath: string,
+	/**  Path to the pre-update SQLite backup snapshot. */
+	backupPath?: string | null,
+	/**  Version string before applying update. */
+	previousVersion: string,
+};
+
+/**
+ *  Result of preparing an update (after pre-update backup).
+ * 
+ *  camelCase on the wire, matching ui/src/api/updater.ts.
+ */
+export type PrepareUpdateResult_Serialize = {
+	/**  Whether preparation and backup succeeded. */
+	ready: boolean,
+	/**  Local filesystem path to the verified APK. */
+	apkPath: string,
+	/**  Path to the pre-update SQLite backup snapshot. */
+	backupPath: string | null,
+	/**  Version string before applying update. */
+	previousVersion: string,
 };
 
 /**  One cart line for the lines-based promotion preview. */
@@ -13514,6 +13578,134 @@ export type UpdateCategoryArgs = {
 export type UpdateCategoryResult = {
 	/**  Unique identifier. */
 	id: string,
+};
+
+/**
+ *  Result returned to frontend upon update check.
+ * 
+ *  camelCase on the wire, because this struct exists only to be handed to the
+ *  renderer and ui/src/api/updater.ts types the answer that way. It used to
+ *  serialise snake_case while the TypeScript declared camelCase, so the tablet
+ *  card read undefined for every field: the check reported "Your application
+ *  is up to date." with an update published, and the download button had no URL.
+ *  updater_tests.rs pins the keys now.
+ * 
+ *  The field NAMES also moved to meet the UI (notes -> release_notes,
+ *  size_bytes -> file_size_bytes, target_platform -> abi_matched) rather than
+ *  making the renderer learn a second vocabulary for the same three facts.
+ */
+export type UpdateCheckResult = UpdateCheckResult_Serialize | UpdateCheckResult_Deserialize;
+
+/**
+ *  Result returned to frontend upon update check.
+ * 
+ *  camelCase on the wire, because this struct exists only to be handed to the
+ *  renderer and ui/src/api/updater.ts types the answer that way. It used to
+ *  serialise snake_case while the TypeScript declared camelCase, so the tablet
+ *  card read undefined for every field: the check reported "Your application
+ *  is up to date." with an update published, and the download button had no URL.
+ *  updater_tests.rs pins the keys now.
+ * 
+ *  The field NAMES also moved to meet the UI (notes -> release_notes,
+ *  size_bytes -> file_size_bytes, target_platform -> abi_matched) rather than
+ *  making the renderer learn a second vocabulary for the same three facts.
+ */
+export type UpdateCheckResult_Deserialize = {
+	/**  Whether a strictly newer version is available. */
+	updateAvailable: boolean,
+	/**  Current running app version. */
+	currentVersion: string,
+	/**  Latest version reported by the remote manifest. */
+	latestVersion: string,
+	/**  Remote release date. */
+	releaseDate?: string | null,
+	/**  Remote changelog and release notes. */
+	releaseNotes?: string | null,
+	/**  Download URL for the resolved device ABI. */
+	downloadUrl?: string | null,
+	/**  Size of the APK binary in bytes. */
+	fileSizeBytes?: number | null,
+	/**  Expected SHA-256 digest of the APK. */
+	sha256?: string | null,
+	/**  Matched platform key (e.g. "android-arm64-v8a"). */
+	abiMatched?: string | null,
+	/**  Minimum version the release still supports, echoed from the manifest. */
+	minSupportedVersion?: string | null,
+	/**
+	 *  True when the running build is BELOW `min_supported_version`.
+	 * 
+	 *  This is the manifest's force-upgrade signal, and it was dead: the
+	 *  generator emitted the field, `mergeManifest` kept the lowest value across
+	 *  fragments, and this struct parsed it into `min_supported_version` — and
+	 *  then nothing read it. A tablet below the floor was told "up to date" like
+	 *  any other, so a release that genuinely needed a reinstall could not say so.
+	 *  It is computed here rather than in the renderer so the two shells (and the
+	 *  dev-mock) cannot disagree about it.
+	 */
+	belowMinSupported: boolean,
+	/**
+	 *  True when a newer release exists but carries no asset for this device's
+	 *  ABI — so there is nothing installable here, and "up to date" would be
+	 *  false. Distinct from `update_available: false`, which most often means
+	 *  the running build IS current.
+	 */
+	releaseWithoutAsset: boolean,
+};
+
+/**
+ *  Result returned to frontend upon update check.
+ * 
+ *  camelCase on the wire, because this struct exists only to be handed to the
+ *  renderer and ui/src/api/updater.ts types the answer that way. It used to
+ *  serialise snake_case while the TypeScript declared camelCase, so the tablet
+ *  card read undefined for every field: the check reported "Your application
+ *  is up to date." with an update published, and the download button had no URL.
+ *  updater_tests.rs pins the keys now.
+ * 
+ *  The field NAMES also moved to meet the UI (notes -> release_notes,
+ *  size_bytes -> file_size_bytes, target_platform -> abi_matched) rather than
+ *  making the renderer learn a second vocabulary for the same three facts.
+ */
+export type UpdateCheckResult_Serialize = {
+	/**  Whether a strictly newer version is available. */
+	updateAvailable: boolean,
+	/**  Current running app version. */
+	currentVersion: string,
+	/**  Latest version reported by the remote manifest. */
+	latestVersion: string,
+	/**  Remote release date. */
+	releaseDate: string | null,
+	/**  Remote changelog and release notes. */
+	releaseNotes: string | null,
+	/**  Download URL for the resolved device ABI. */
+	downloadUrl: string | null,
+	/**  Size of the APK binary in bytes. */
+	fileSizeBytes: number | null,
+	/**  Expected SHA-256 digest of the APK. */
+	sha256: string | null,
+	/**  Matched platform key (e.g. "android-arm64-v8a"). */
+	abiMatched: string | null,
+	/**  Minimum version the release still supports, echoed from the manifest. */
+	minSupportedVersion: string | null,
+	/**
+	 *  True when the running build is BELOW `min_supported_version`.
+	 * 
+	 *  This is the manifest's force-upgrade signal, and it was dead: the
+	 *  generator emitted the field, `mergeManifest` kept the lowest value across
+	 *  fragments, and this struct parsed it into `min_supported_version` — and
+	 *  then nothing read it. A tablet below the floor was told "up to date" like
+	 *  any other, so a release that genuinely needed a reinstall could not say so.
+	 *  It is computed here rather than in the renderer so the two shells (and the
+	 *  dev-mock) cannot disagree about it.
+	 */
+	belowMinSupported: boolean,
+	/**
+	 *  True when a newer release exists but carries no asset for this device's
+	 *  ABI — so there is nothing installable here, and "up to date" would be
+	 *  false. Distinct from `update_available: false`, which most often means
+	 *  the running build IS current.
+	 */
+	releaseWithoutAsset: boolean,
 };
 
 /**  Arguments for updating a stock-count line. */

@@ -1316,6 +1316,7 @@ export const systemHandlers: Record<string, MockHandler> = {
     updateAvailable: false,
     currentVersion: pkg.version,
     latestVersion: pkg.version,
+    releaseDate: null,
     releaseNotes: '### Updates\nNo update available in mock mode.',
     downloadUrl: null,
     sha256: null,

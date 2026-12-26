@@ -262,18 +262,18 @@ export function buildCompletedSaleReceipt({
   // balance the paper has to show; credit sales are excluded because their
   // shortfall is already explained by the credit-terms block.
   const receiptPayments = payments.map((payment) =>
-    payment.change && payment.change.minorUnits > 0
+    payment.change && (payment.change.minorUnits ?? payment.change.minor_units) > 0
       ? {
           ...payment,
           amount: {
-            minorUnits: payment.amount.minorUnits + payment.change.minorUnits,
+            minorUnits: (payment.amount.minorUnits ?? payment.amount.minor_units) + (payment.change.minorUnits ?? payment.change.minor_units),
             currency: payment.amount.currency,
           },
         }
       : payment,
   );
   const receiptTotalMinor = saleTotal?.minor_units ?? fallbackTotalMinor;
-  const tenderedMinor = receiptPayments.reduce((sum, p) => sum + p.amount.minorUnits, 0);
+  const tenderedMinor = receiptPayments.reduce((sum, p) => sum + (p.amount.minorUnits ?? p.amount.minor_units), 0);
   const isCreditSale =
     outstandingBalance != null || payments.some((p) => p.method.toLowerCase() === 'pay_later');
   const balanceDueMinor = isCreditSale ? 0 : Math.max(0, receiptTotalMinor - tenderedMinor);

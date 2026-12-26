@@ -312,7 +312,7 @@ export function UpdateSettingsCard() {
         (event) => {
           const payload = event.payload;
           setDownloadProgress({
-            percentage: Math.round(payload.percentage),
+            percentage: Math.round(payload.percentage ?? 0),
             speedMb: (payload.speedBytesPerSec / (1024 * 1024)).toFixed(1),
             etaSeconds: payload.etaSeconds,
             receivedMb: formatBytes(payload.receivedBytes),

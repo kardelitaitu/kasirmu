@@ -125,7 +125,7 @@ describe('receipt discount row — the preview', () => {
   });
 
   it('renders no discount row on a receipt without one', async () => {
-    await render(receiptArgs({ subtotal: dto(90_000), total: dto(90_000), discount: undefined }));
+    await render(receiptArgs({ subtotal: dto(90_000), total: dto(90_000), discount: null }));
     expect(screen.queryByText('DISCOUNT:')).toBeNull();
   });
 });

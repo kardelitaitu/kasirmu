@@ -49,7 +49,7 @@ describe('useDevicesConnection', () => {
 
   it('reads connected when the bus reports devices', async () => {
     vi.mocked(discoverHardwareScoped).mockResolvedValue([
-      { vendor_id: 1, product_id: 2 },
+      { vid: 1, pid: 2, manufacturer: 'm', product: 'p', serial: 's', interface_number: 0, endpoint_in: 1, endpoint_out: null, category: 'Scanner', label: 'scanner' },
     ] as never);
     const { result } = renderHook(() => useDevicesConnection());
     await flush();
@@ -80,7 +80,7 @@ describe('useDevicesConnection', () => {
 
     useWorkspaceMock.mockReturnValue({ sessionToken: 'tok-1' });
     vi.mocked(discoverHardwareScoped).mockResolvedValue([
-      { vendor_id: 1, product_id: 2 },
+      { vid: 1, pid: 2, manufacturer: 'm', product: 'p', serial: 's', interface_number: 0, endpoint_in: 1, endpoint_out: null, category: 'Scanner', label: 'scanner' },
     ] as never);
     rerender();
     await flush();

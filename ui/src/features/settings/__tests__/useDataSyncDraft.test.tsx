@@ -94,7 +94,7 @@ const SEEDED: SyncSettingsDto = {
 const OK_TOKEN = { ok: true, token: 'fresh-token', status: 'Token generated', expiresAt: null };
 const OK_PING = { ok: true, status: 'pong', latencyMs: 12 };
 const OK_ATTEMPT = { synced: 3, failed: 0, error: null };
-const OK_PULL = { productsPulled: 1, taxRatesPulled: 2, usersPulled: 3, error: null };
+const OK_PULL = { products_pulled: 1, tax_rates_pulled: 2, users_pulled: 3, error: null };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -326,8 +326,8 @@ describe('actions', () => {
     await waitFor(() => expect(result.current.syncServerUrl).toBe('https://sync.example.com'));
 
     await expect(result.current.testSyncConnection()).resolves.toEqual({ ok: false, status: '', latencyMs: null });
-    await expect(result.current.syncRun()).resolves.toEqual({ synced: 0, failed: 0, error: null });
-    await expect(result.current.syncPull({ confirmDestructive: false })).resolves.toEqual({ productsPulled: 0, taxRatesPulled: 0, usersPulled: 0, error: null });
+    await expect(result.current.syncRun()).resolves.toEqual({ synced: 0, failed: 0, error: null, plan_required: false });
+    await expect(result.current.syncPull({ confirmDestructive: false })).resolves.toEqual({ products_pulled: 0, tax_rates_pulled: 0, users_pulled: 0, error: null });
     await expect(result.current.requestSyncToken()).resolves.toEqual({ ok: false, token: null, status: '', expiresAt: null });
   });
 

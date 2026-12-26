@@ -54,7 +54,7 @@ pub use crate::daemon::PENDING_COUNT_UNKNOWN;
 /// [`PgSyncDaemon::status`]. Serialized camelCase for the Tauri command
 /// boundary (the desktop client's `pg_sync_status` IPC returns this
 /// directly, matching the app's DTO convention).
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PgDaemonStatus {
     /// Whether the daemon is currently running.

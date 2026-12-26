@@ -6,7 +6,7 @@ import './ReceiptPreview.css';
 
 /** Convert a MoneyDto (camelCase from IPC) to a Money (snake_case domain type). */
 function dtoToMoney(dto: MoneyDto): Money {
-  return { minor_units: dto.minorUnits, currency: dto.currency };
+  return { minor_units: dto.minorUnits ?? dto.minor_units, currency: dto.currency };
 }
 
 export interface ReceiptPreviewProps {
@@ -56,7 +56,7 @@ export default function ReceiptPreview({
   const qrUrl = paymentLinkTemplate
     ? paymentLinkTemplate
         .replace('{receipt}', receipt.receiptNumber)
-        .replace('{amount}', String(receipt.total.minorUnits))
+        .replace('{amount}', String(receipt.total.minorUnits ?? receipt.total.minor_units))
     : null;
 
   return (
@@ -177,7 +177,7 @@ export default function ReceiptPreview({
               {formatMoney(dtoToMoney(receipt.subtotal))}
             </span>
           </div>
-          {receipt.discount && receipt.discount.minorUnits > 0 && (
+          {receipt.discount && (receipt.discount.minorUnits ?? receipt.discount.minor_units) > 0 && (
             <div className="receipt-preview-total-line">
               <span className="receipt-preview-total-label">
                 {l10n.getString('receipt-preview-discount', null, 'DISCOUNT:')}
@@ -201,7 +201,7 @@ export default function ReceiptPreview({
               </span>
             </div>
           )}
-          {receipt.tip && receipt.tip.minorUnits > 0 && (
+          {receipt.tip && (receipt.tip.minorUnits ?? receipt.tip.minor_units) > 0 && (
             <div className="receipt-preview-total-line">
               <span className="receipt-preview-total-label">
                 {l10n.getString('receipt-preview-tip', null, 'TIP:')}
@@ -211,7 +211,7 @@ export default function ReceiptPreview({
               </span>
             </div>
           )}
-          {receipt.serviceCharge && receipt.serviceCharge.minorUnits > 0 && (
+          {receipt.serviceCharge && (receipt.serviceCharge.minorUnits ?? receipt.serviceCharge.minor_units) > 0 && (
             <div className="receipt-preview-total-line">
               <span className="receipt-preview-total-label">
                 {l10n.getString('receipt-preview-service-charge', null, 'SERVICE CHARGE:')}

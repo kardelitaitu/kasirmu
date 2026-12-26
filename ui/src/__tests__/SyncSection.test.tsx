@@ -340,7 +340,7 @@ describe('SyncSection', () => {
   it('shows pull result block after a pull', () => {
     renderSection({
       sync: { serverUrl: 'https://sync.example.com', hasApiKey: true, enabled: true, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' },
-      pullResult: { productsPulled: 10, taxRatesPulled: 2, usersPulled: 1, error: undefined },
+      pullResult: { products_pulled: 10, tax_rates_pulled: 2, users_pulled: 1, error: undefined },
     });
     expect(document.querySelector('.settings-sync-result-block')).toBeInTheDocument();
   });
@@ -572,15 +572,15 @@ describe('SyncSection', () => {
     });
   });
 
-  it('shows the localized plan-required toast when syncRun reports planRequired', async () => {
-    // A free tenant's sync_run returns error + planRequired:true. The toast
+  it('shows the localized plan-required toast when syncRun reports plan_required', async () => {
+    // A free tenant's sync_run returns error + plan_required:true. The toast
     // must surface the localized upgrade prompt — never the raw backend
     // string "cloud sync requires a paid plan" (ADR sync-plan-gating).
     const syncRun = vi.fn().mockResolvedValue({
       synced: 0,
       failed: 0,
       error: 'cloud sync requires a paid plan',
-      planRequired: true,
+      plan_required: true,
     });
     const addToast = vi.fn();
     renderSection({
@@ -623,7 +623,7 @@ describe('SyncSection', () => {
   // an off-design, unlocalized OS dialog and blocks the event loop.
 
   const SYNCED = { serverUrl: 'https://sync.example.com', hasApiKey: true, enabled: true, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' };
-  const PULL_OK = { productsPulled: 5, taxRatesPulled: 0, usersPulled: 0, error: undefined };
+  const PULL_OK = { products_pulled: 5, tax_rates_pulled: 0, users_pulled: 0, error: undefined };
 
   it('asks for consent in the designed dialog, never via window.confirm', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -683,7 +683,7 @@ describe('SyncSection', () => {
   });
 
   it('shows success toast on successful pull', async () => {
-    const syncPull = vi.fn().mockResolvedValue({ productsPulled: 5, taxRatesPulled: 1, usersPulled: 0, error: undefined });
+    const syncPull = vi.fn().mockResolvedValue({ products_pulled: 5, tax_rates_pulled: 1, users_pulled: 0, error: undefined });
     const addToast = vi.fn();
     renderSection({ sync: SYNCED, syncPull, addToast });
 

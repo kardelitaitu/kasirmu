@@ -84,7 +84,7 @@ pub async fn store_linked_terminal(
 }
 
 /// Get the current sync configuration settings.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncSettingsDto {
     /// Server Url.
@@ -104,7 +104,7 @@ pub struct SyncSettingsDto {
 }
 
 /// Update sync settings.
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSyncSettingsArgs {
     /// Server Url.
@@ -193,7 +193,7 @@ pub fn update_sync_settings_data(
 /// PostgreSQL sync configuration (the PG transport's connection settings).
 /// `has_password` reports whether a secret is stored — the password itself
 /// is never echoed back to the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PgSyncSettingsDto {
     /// Whether PostgreSQL sync is enabled.
@@ -226,7 +226,7 @@ pub fn run_get_pg_sync_settings(conn: &Connection) -> Result<PgSyncSettingsDto, 
 }
 
 /// Update PG sync settings.
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePgSyncSettingsArgs {
     /// Whether PostgreSQL sync is enabled.
@@ -392,7 +392,7 @@ pub fn resolve_sync_probe_url(
 }
 
 /// Arguments for `sync_pull`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPullArgs {
     /// Must be `true` to proceed with the destructive pull.
@@ -1041,7 +1041,7 @@ pub async fn settings_changed_sink_scoped(
 // tablet reads the session's scoped store. Preserved, not collapsed.
 
 /// Filters accepted by [`list_sync_conflicts_scoped`].
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 pub struct ListSyncConflictsArgs {
     /// `open` | `resolved` | `dismissed`; omitted means every status.
     pub status: Option<String>,
@@ -1050,7 +1050,7 @@ pub struct ListSyncConflictsArgs {
 }
 
 /// Arguments for [`resolve_sync_conflict_scoped`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 pub struct ResolveSyncConflictArgs {
     /// Row to resolve.
     pub id: String,
@@ -1059,7 +1059,7 @@ pub struct ResolveSyncConflictArgs {
 }
 
 /// One flagged divergence, as returned by the cloud.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct SyncConflictDto {
     /// Row id.
     pub id: String,

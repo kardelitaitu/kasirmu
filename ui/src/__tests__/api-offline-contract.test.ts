@@ -71,7 +71,7 @@ describe('offline.ts IPC contract', () => {
   // ── SYNC-03: destructive pull consent contract ──────────────
 
   it('syncPullScoped invokes "sync_pull_scoped" with confirmDestructive: true', async () => {
-    const pulled: PullResult = { productsPulled: 3, taxRatesPulled: 1, usersPulled: 0, error: null };
+    const pulled: PullResult = { products_pulled: 3, tax_rates_pulled: 1, users_pulled: 0, error: null };
     mockInvoke.mockResolvedValue(pulled);
     await syncPullScoped('tok', { confirmDestructive: true });
     expect(mockInvoke).toHaveBeenCalledWith('sync_pull_scoped', {
@@ -84,7 +84,7 @@ describe('offline.ts IPC contract', () => {
     // The TS signature requires the flag, but the wire contract must still
     // forward the value as-is so the backend's consent gate is the source of
     // truth (false/missing is rejected server-side).
-    const refused: PullResult = { productsPulled: 0, taxRatesPulled: 0, usersPulled: 0, error: 'no consent' };
+    const refused: PullResult = { products_pulled: 0, tax_rates_pulled: 0, users_pulled: 0, error: 'no consent' };
     mockInvoke.mockResolvedValue(refused);
     await syncPullScoped('tok', { confirmDestructive: false });
     expect(mockInvoke).toHaveBeenCalledWith('sync_pull_scoped', {
@@ -112,7 +112,7 @@ describe('offline.ts IPC contract', () => {
   // ── sync_run / settings / connection helpers ─────────────────
 
   it('syncRunScoped invokes "sync_run_scoped"', async () => {
-    const run: SyncAttemptResult = { synced: 1, failed: 0, error: null };
+    const run: SyncAttemptResult = { synced: 1, failed: 0, error: null, plan_required: false };
     mockInvoke.mockResolvedValue(run);
     await syncRunScoped('tok');
     expect(mockInvoke).toHaveBeenCalledWith('sync_run_scoped', { sessionToken: 'tok' });
@@ -291,6 +291,7 @@ describe('offline.ts PG sync IPC contract', () => {
       dbname: null,
       user: null,
       hasPassword: false,
+      requireTls: false,
     });
     await getPgSyncSettingsScoped('tok');
     expect(mockInvoke).toHaveBeenCalledWith('get_pg_sync_settings_scoped', { sessionToken: 'tok' });
@@ -326,7 +327,9 @@ describe('offline.ts PG sync IPC contract', () => {
       lastPushed: 5,
       lastPulled: 3,
       lastError: null,
+      idleReason: null,
       pendingCount: 10,
+      deadLetterCount: 0,
     });
     await pgSyncStatusScoped('tok');
     expect(mockInvoke).toHaveBeenCalledWith('pg_sync_status_scoped', { sessionToken: 'tok' });

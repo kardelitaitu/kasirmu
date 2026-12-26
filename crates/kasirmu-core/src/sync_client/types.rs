@@ -74,7 +74,7 @@ pub fn is_duplicate_id_rejection(reason: &str) -> bool {
 }
 
 /// Result of a single sync attempt.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct SyncAttemptResult {
     /// Number of items successfully synced.
     pub synced: usize,
@@ -367,7 +367,7 @@ pub(crate) fn classify_http_status(status: u16, body: &str) -> SyncHttpError {
 /// populated when the entire pull failed at the network or decode
 /// stage — partial successes are surfaced as `Ok` with the per-domain
 /// counts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct PullResult {
     /// Number of products upserted from the server snapshot.
     pub products_pulled: usize,
@@ -380,7 +380,7 @@ pub struct PullResult {
 }
 
 /// Result of a health-check ping to the cloud server.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PingResult {
     /// Whether the server responded successfully.

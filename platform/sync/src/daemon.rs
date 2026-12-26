@@ -228,7 +228,7 @@ pub const PENDING_COUNT_UNKNOWN: i64 = -1;
 /// Enabled-but-incomplete configuration is deliberately NOT an idle
 /// reason on either daemon — the operator asked for sync and it
 /// cannot run, which is an error naming the missing setting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncIdleReason {
     /// HTTP sync is disabled (`sync_enabled` is not set).

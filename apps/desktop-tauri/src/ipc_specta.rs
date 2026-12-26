@@ -10,7 +10,7 @@
 //! product-variants / gift-cards / tax / history / branding / refunds /
 //! tables / inventory-counts / kds / offline / desktop-link /
 //! health / data / memo / kds-device / local-api / payables / email / security /
-//! terminals / license / workspaces).
+//! terminals / license / workspaces / hardware / sync).
 //! Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
@@ -502,6 +502,34 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "list_workspaces_for_store_scoped",
     "list_all_workspaces_scoped",
     "resolve_boot_store",
+    "print_edc_settlement_slip_scoped",
+    "print_kasbon_settlement_slip_scoped",
+    "print_sales_receipt_scoped",
+    "open_cash_drawer_scoped",
+    "print_receipt_scoped",
+    "list_scanners_scoped",
+    "start_scanner_scoped",
+    "stop_scanner_scoped",
+    "list_displays_scoped",
+    "display_show_scoped",
+    "discover_hardware_scoped",
+    "display_clear_scoped",
+    "get_sync_settings_scoped",
+    "update_sync_settings_scoped",
+    "get_pg_sync_settings_scoped",
+    "update_pg_sync_settings_scoped",
+    "pg_sync_status_scoped",
+    "pg_sync_start_scoped",
+    "pg_sync_stop_scoped",
+    "request_sync_token_scoped",
+    "get_sync_plan_scoped",
+    "test_sync_connection",
+    "test_sync_connection_scoped",
+    "sync_run_scoped",
+    "sync_pull_scoped",
+    "list_sync_conflicts_scoped",
+    "resolve_sync_conflict_scoped",
+    "settings_changed_sink_scoped",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -1007,6 +1035,34 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::workspaces::list_workspaces_for_store_scoped,
             commands::workspaces::list_all_workspaces_scoped,
             commands::workspaces::resolve_boot_store,
+            commands::hardware::print_edc_settlement_slip_scoped,
+            commands::hardware::print_kasbon_settlement_slip_scoped,
+            commands::hardware::print_sales_receipt_scoped,
+            commands::hardware::open_cash_drawer_scoped,
+            commands::hardware::print_receipt_scoped,
+            commands::hardware::list_scanners_scoped,
+            commands::hardware::start_scanner_scoped,
+            commands::hardware::stop_scanner_scoped,
+            commands::hardware::list_displays_scoped,
+            commands::hardware::display_show_scoped,
+            commands::hardware::discover_hardware_scoped,
+            commands::hardware::display_clear_scoped,
+            commands::sync::get_sync_settings_scoped,
+            commands::sync::update_sync_settings_scoped,
+            commands::sync::get_pg_sync_settings_scoped,
+            commands::sync::update_pg_sync_settings_scoped,
+            commands::sync::pg_sync_status_scoped,
+            commands::sync::pg_sync_start_scoped,
+            commands::sync::pg_sync_stop_scoped,
+            commands::sync::request_sync_token_scoped,
+            commands::sync::get_sync_plan_scoped,
+            commands::sync::test_sync_connection,
+            commands::sync::test_sync_connection_scoped,
+            commands::sync::sync_run_scoped,
+            commands::sync::sync_pull_scoped,
+            commands::sync::list_sync_conflicts_scoped,
+            commands::sync::resolve_sync_conflict_scoped,
+            commands::sync::settings_changed_sink_scoped,
         ])
         // apply_topology_diff is deliberately NOT collected: it takes
         // twelve parameters (eleven wire args + State) and specta
@@ -1052,7 +1108,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // gift-cards + tax + history + branding + refunds\n\
-         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces\n\
+         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces + hardware + sync\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

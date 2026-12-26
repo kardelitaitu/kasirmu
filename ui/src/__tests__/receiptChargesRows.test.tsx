@@ -134,7 +134,7 @@ describe('receipt tip and service rows — the preview', () => {
   });
 
   it('renders no charge rows on a receipt without them', async () => {
-    await render(receiptArgs({ subtotal: dto(100_000), total: dto(100_000), tip: undefined, serviceCharge: undefined }));
+    await render(receiptArgs({ subtotal: dto(100_000), total: dto(100_000), tip: null, serviceCharge: null }));
     expect(screen.queryByText('TIP:')).toBeNull();
     expect(screen.queryByText('SERVICE CHARGE:')).toBeNull();
   });

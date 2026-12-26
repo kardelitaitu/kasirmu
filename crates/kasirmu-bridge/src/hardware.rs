@@ -44,7 +44,7 @@ use crate::error::BridgeError;
 
 // ── Cash drawer ─────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Opencashdrawerargs.
 pub struct OpenCashDrawerArgs {
     /// Optional device id; defaults to "default" which is the mock drawer
@@ -52,7 +52,7 @@ pub struct OpenCashDrawerArgs {
     pub device_id: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Opencashdrawerresult.
 pub struct OpenCashDrawerResult {
     /// Opened.
@@ -81,7 +81,7 @@ pub async fn open_cash_drawer(
 
 // ── Raw text receipt (legacy) ───────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Printreceiptargs.
 pub struct PrintReceiptArgs {
     /// Raw receipt text (lines separated by '\n'). ESC/POS commands are
@@ -90,7 +90,7 @@ pub struct PrintReceiptArgs {
     pub body: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Printreceiptresult.
 pub struct PrintReceiptResult {
     /// Printed Lines.
@@ -141,7 +141,7 @@ pub async fn print_receipt(
 
 // ── Structured sales receipt ────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Printsalesreceiptargs.
 pub struct PrintSalesReceiptArgs {
@@ -225,7 +225,7 @@ pub struct PrintSalesReceiptArgs {
     pub tenders_unavailable_note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Lineitemdto.
 pub struct LineItemDto {
@@ -245,7 +245,7 @@ pub struct LineItemDto {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Paymentdto.
 pub struct PaymentDto {
@@ -265,7 +265,7 @@ pub struct PaymentDto {
 
 pub use crate::money::MoneyDto;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Printsalesreceiptresult.
 pub struct PrintSalesReceiptResult {
     /// Printed.
@@ -666,7 +666,7 @@ pub async fn run_print_receipt_inner(
 
 // ── Barcode scanner ──────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Scannerinfo.
 pub struct ScannerInfo {
     /// Unique identifier.
@@ -675,7 +675,7 @@ pub struct ScannerInfo {
 
 // ── Customer Display ───────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Displayshowargs.
 pub struct DisplayShowArgs {
     /// ID of the associated display.
@@ -757,7 +757,7 @@ pub async fn print_receipt_scoped(
 }
 
 /// Print an EDC settlement slip on the default receipt printer.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PrintEdcSettlementArgs {
     /// Settlement summary data.
@@ -857,7 +857,7 @@ pub async fn print_edc_settlement_slip_scoped(
 }
 
 /// Arguments for printing a Kasbon / receivable settlement slip.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PrintKasbonSettlementArgs {
     /// Formatted date string for the settlement slip.

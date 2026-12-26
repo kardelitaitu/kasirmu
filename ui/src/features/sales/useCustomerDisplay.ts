@@ -99,7 +99,7 @@ export function useCustomerDisplay({
     const content = `${line1}|${line2}`;
     if (content === lastContentRef.current) return; // skip redundant updates
 
-    displayShowScoped(sessionToken, { displayId: dId, line1, line2 }).catch(() => {
+    displayShowScoped(sessionToken, { display_id: dId, line1, line2 }).catch(() => {
       // Display hardware may be disconnected — best-effort.
     });
     lastContentRef.current = content;

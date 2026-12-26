@@ -10,7 +10,7 @@
 //! product-variants / gift-cards / tax / history / branding / refunds /
 //! tables / inventory-counts / kds / offline / desktop-link /
 //! health / data / memo / kds-device / local-api / payables / email / security /
-//! terminals / license / workspaces).
+//! terminals / license / workspaces / updater).
 //! Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
@@ -436,6 +436,9 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "list_workspace_screens",
     "list_all_workspaces_scoped",
     "resolve_boot_store",
+    "check_app_update",
+    "start_apk_download",
+    "prepare_and_launch_update",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -875,11 +878,18 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::workspaces::list_workspace_screens,
             commands::workspaces::list_all_workspaces_scoped,
             commands::workspaces::resolve_boot_store,
+            commands::updater::check_app_update,
+            commands::updater::start_apk_download,
+            commands::updater::prepare_and_launch_update,
         ])
         // ProcessRefundArgs is reachable from no registered command
         // (only the scoped twin is); typ-export it so ui/src/api/sales.ts
         // keeps the generated shape under its existing name.
         .typ::<kasirmu_bridge::refunds::ProcessRefundArgs>()
+        // DownloadProgressPayload rides the update-download-progress
+        // event, unreachable from any command; typ-export it so
+        // ui/src/api/updater.ts keeps the generated shape.
+        .typ::<commands::updater::DownloadProgressPayload>()
         .events(tauri_specta::collect_events![
             KdsOrdersChangedEvent,
             KdsCourseFiredEvent,
@@ -911,7 +921,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // gift-cards + tax + history + branding + refunds\n\
-         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces\n\
+         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces + updater\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

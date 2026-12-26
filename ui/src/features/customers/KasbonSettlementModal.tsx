@@ -198,7 +198,7 @@ export default function KasbonSettlementModal({
               minorUnits: Math.max(0, payingTarget.balance.minor_units - minorUnits),
               currency: payingTarget.amount.currency,
             },
-            note: paymentNote.trim() || undefined,
+            note: paymentNote.trim() || null,
           });
           addToast({
             message: l10n.getString('kasbon-toast-print-success', null, 'Settlement receipt printed successfully'),

@@ -19,7 +19,7 @@ use crate::error::CoreError;
 #[path = "sync_auth_tests.rs"]
 mod tests;
 /// Result of requesting a new API token from the cloud server.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenResult {
     /// Whether the token was successfully obtained.
@@ -47,7 +47,7 @@ impl std::fmt::Debug for TokenResult {
 /// The plan string is `free` | `pro`, or `None` when the read failed or the
 /// server is unreachable — the UI falls back to showing nothing rather than
 /// guessing.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantPlanResult {
     /// Whether the server responded successfully.
@@ -533,7 +533,7 @@ pub fn persist_refreshed_api_key(conn: &Connection, key: &str) -> Result<(), Cor
 ///
 /// This carries the *second*, credential-bearing question so the two can be
 /// rendered as the different things they are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncAuthHealth {
     /// No credential is stored — the device was never linked.

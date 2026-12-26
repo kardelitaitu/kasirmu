@@ -87,8 +87,8 @@ const EMPTY_SYNC: SyncSettingsDto = {
 
 /** A failed call is not an answered one: these carry no data and no false claim. */
 const FAILED_PING: PingResult = { ok: false, status: '', latencyMs: null };
-const FAILED_ATTEMPT: SyncAttemptResult = { synced: 0, failed: 0, error: null };
-const FAILED_PULL: PullResult = { productsPulled: 0, taxRatesPulled: 0, usersPulled: 0, error: null };
+const FAILED_ATTEMPT: SyncAttemptResult = { synced: 0, failed: 0, error: null, plan_required: false };
+const FAILED_PULL: PullResult = { products_pulled: 0, tax_rates_pulled: 0, users_pulled: 0, error: null };
 const FAILED_TOKEN: TokenResult = { ok: false, token: null, status: '', expiresAt: null };
 
 /**

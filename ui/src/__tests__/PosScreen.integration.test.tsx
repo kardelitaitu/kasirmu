@@ -2415,9 +2415,9 @@ describe('PosScreen — a cart restored on mount still reaches the pole display'
 
     await waitFor(() => {
       const pushes = vi.mocked(hardwareApi.displayShowScoped).mock.calls;
-      const readable = pushes.map(([, args]) => args as { displayId: string; line2: string });
+      const readable = pushes.map(([, args]) => args as { display_id: string; line2: string });
       expect(
-        readable.some((p) => p.displayId === 'display-1' && p.line2.trim() === '2 items'),
+        readable.some((p) => p.display_id === 'display-1' && p.line2.trim() === '2 items'),
         `the pole display never received the restored cart; pushes were ${JSON.stringify(readable)}`,
       ).toBe(true);
     });

@@ -633,15 +633,15 @@ describe('RestaurantReceiptsScreen — printer hardware', () => {
 
     const [, payload] = vi.mocked(printSalesReceipt).mock.calls[0]!;
     // self-consistency: the two line prices are the submitted subtotal.
-    const lineTotal = payload.items!.reduce((sum, it) => sum + it.totalPrice!.minorUnits, 0);
-    expect(lineTotal).toBe(payload.subtotal.minorUnits);
+    const lineTotal = payload.items!.reduce((sum, it) => sum + (it.totalPrice!.minorUnits ?? it.totalPrice!.minor_units), 0);
+    expect(lineTotal).toBe((payload.subtotal.minorUnits ?? payload.subtotal.minor_units));
 
     // EXCLUSIVE: tax sits ON TOP of the subtotal rather than being carved out of it.
-    expect(payload.tax!.minorUnits).toBe(
-      Math.round(payload.subtotal.minorUnits * (10 / 100)),
+    expect((payload.tax!.minorUnits ?? payload.tax!.minor_units)).toBe(
+      Math.round((payload.subtotal.minorUnits ?? payload.subtotal.minor_units) * (10 / 100)),
     );
-    expect(payload.total.minorUnits).toBe(
-      payload.subtotal.minorUnits + payload.tax!.minorUnits,
+    expect((payload.total.minorUnits ?? payload.total.minor_units)).toBe(
+      (payload.subtotal.minorUnits ?? payload.subtotal.minor_units) + (payload.tax!.minorUnits ?? payload.tax!.minor_units),
     );
   });
 

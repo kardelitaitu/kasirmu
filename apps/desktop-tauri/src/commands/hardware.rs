@@ -27,6 +27,7 @@ pub use kasirmu_bridge::hardware::{
 
 /// Print an EDC settlement slip on the default receipt printer (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn print_edc_settlement_slip_scoped(
     session_token: String,
     args: PrintEdcSettlementArgs,
@@ -40,6 +41,7 @@ pub async fn print_edc_settlement_slip_scoped(
 
 /// Print a Kasbon (receivable) settlement slip on the default receipt printer (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn print_kasbon_settlement_slip_scoped(
     session_token: String,
     args: PrintKasbonSettlementArgs,
@@ -56,6 +58,7 @@ pub async fn print_kasbon_settlement_slip_scoped(
 /// store-scoped database, while the printer hardware itself is not
 /// store-specific.
 #[tauri::command]
+#[specta::specta]
 pub async fn print_sales_receipt_scoped(
     session_token: String,
     args: PrintSalesReceiptArgs,
@@ -84,6 +87,7 @@ pub async fn run_print_receipt_inner(
 
 /// Open cash drawer (scoped — requires valid session).
 #[tauri::command]
+#[specta::specta]
 pub async fn open_cash_drawer_scoped(
     args: OpenCashDrawerArgs,
     session_token: String,
@@ -97,6 +101,7 @@ pub async fn open_cash_drawer_scoped(
 
 /// Print receipt (scoped — requires valid session).
 #[tauri::command]
+#[specta::specta]
 pub async fn print_receipt_scoped(
     args: PrintReceiptArgs,
     session_token: String,
@@ -123,6 +128,7 @@ fn prefer_first(scanners: Vec<ScannerInfo>, preferred: &str) -> Vec<ScannerInfo>
 /// that setting has any effect. Unset reads as an empty string and leaves
 /// discovery's order alone.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_scanners_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -135,6 +141,7 @@ pub async fn list_scanners_scoped(
 
 /// Start a barcode scanner (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn start_scanner_scoped(
     scanner_id: String,
     session_token: String,
@@ -148,6 +155,7 @@ pub async fn start_scanner_scoped(
 
 /// Stop the active barcode scanner (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn stop_scanner_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -160,6 +168,7 @@ pub async fn stop_scanner_scoped(
 
 /// List all registered customer displays (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_displays_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -172,6 +181,7 @@ pub async fn list_displays_scoped(
 
 /// Show content on a customer-facing pole display (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn display_show_scoped(
     args: DisplayShowArgs,
     session_token: String,
@@ -185,6 +195,7 @@ pub async fn display_show_scoped(
 
 /// Discover all connected USB hardware devices (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn discover_hardware_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -197,6 +208,7 @@ pub async fn discover_hardware_scoped(
 
 /// Clear a customer-facing pole display (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn display_clear_scoped(
     display_id: String,
     session_token: String,

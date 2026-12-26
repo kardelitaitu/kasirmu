@@ -10,7 +10,7 @@
 // gift-cards + tax + history + branding + refunds
 // tables + inventory-counts + kds + offline + desktop-link
          // health + data + memo + kds-device + local-api + payables + email + security
-         // terminals + license + workspaces
+         // terminals + license + workspaces + hardware + sync
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -2122,6 +2122,92 @@ export const commands = {
 	 *  a session token because no user is logged in yet.
 	 */
 	resolveBootStore: (deviceId: string | null) => __TAURI_INVOKE<BootResolution_Serialize>("resolve_boot_store", { deviceId }),
+	/**  Print an EDC settlement slip on the default receipt printer (scoped). */
+	printEdcSettlementSlipScoped: (sessionToken: string, args: PrintEdcSettlementArgs_Deserialize) => __TAURI_INVOKE<PrintSalesReceiptResult>("print_edc_settlement_slip_scoped", { sessionToken, args }),
+	/**  Print a Kasbon (receivable) settlement slip on the default receipt printer (scoped). */
+	printKasbonSettlementSlipScoped: (sessionToken: string, args: PrintKasbonSettlementArgs_Deserialize) => __TAURI_INVOKE<PrintSalesReceiptResult>("print_kasbon_settlement_slip_scoped", { sessionToken, args }),
+	/**
+	 *  Print sales receipt for the store resolved from a session token. ADR #7.
+	 *  Settings (store name, address, receipt config) are loaded from the
+	 *  store-scoped database, while the printer hardware itself is not
+	 *  store-specific.
+	 */
+	printSalesReceiptScoped: (sessionToken: string, args: PrintSalesReceiptArgs_Deserialize) => __TAURI_INVOKE<PrintSalesReceiptResult>("print_sales_receipt_scoped", { sessionToken, args }),
+	/**  Open cash drawer (scoped — requires valid session). */
+	openCashDrawerScoped: (args: OpenCashDrawerArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<OpenCashDrawerResult>("open_cash_drawer_scoped", { args, sessionToken }),
+	/**  Print receipt (scoped — requires valid session). */
+	printReceiptScoped: (args: PrintReceiptArgs, sessionToken: string) => __TAURI_INVOKE<PrintReceiptResult>("print_receipt_scoped", { args, sessionToken }),
+	/**
+	 *  List all registered barcode scanners (scoped), preference-ordered.
+	 * 
+	 *  `useBarcodeScanner.ts` auto-detects by taking element 0 and never asks
+	 *  the operator, so fronting the saved `scanner_device_id` is the only way
+	 *  that setting has any effect. Unset reads as an empty string and leaves
+	 *  discovery's order alone.
+	 */
+	listScannersScoped: (sessionToken: string) => __TAURI_INVOKE<ScannerInfo[]>("list_scanners_scoped", { sessionToken }),
+	/**  Start a barcode scanner (scoped). */
+	startScannerScoped: (scannerId: string, sessionToken: string) => __TAURI_INVOKE<null>("start_scanner_scoped", { scannerId, sessionToken }),
+	/**  Stop the active barcode scanner (scoped). */
+	stopScannerScoped: (sessionToken: string) => __TAURI_INVOKE<null>("stop_scanner_scoped", { sessionToken }),
+	/**  List all registered customer displays (scoped). */
+	listDisplaysScoped: (sessionToken: string) => __TAURI_INVOKE<string[]>("list_displays_scoped", { sessionToken }),
+	/**  Show content on a customer-facing pole display (scoped). */
+	displayShowScoped: (args: DisplayShowArgs, sessionToken: string) => __TAURI_INVOKE<null>("display_show_scoped", { args, sessionToken }),
+	/**  Discover all connected USB hardware devices (scoped). */
+	discoverHardwareScoped: (sessionToken: string) => __TAURI_INVOKE<UsbDeviceInfo_Serialize[]>("discover_hardware_scoped", { sessionToken }),
+	/**  Clear a customer-facing pole display (scoped). */
+	displayClearScoped: (displayId: string, sessionToken: string) => __TAURI_INVOKE<null>("display_clear_scoped", { displayId, sessionToken }),
+	/**  Get sync settings resolved from a session token. ADR #7. */
+	getSyncSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<SyncSettingsDto_Serialize>("get_sync_settings_scoped", { sessionToken }),
+	/**  Update sync settings (scoped). */
+	updateSyncSettingsScoped: (args: UpdateSyncSettingsArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<null>("update_sync_settings_scoped", { args, sessionToken }),
+	/**  Get PG sync settings (scoped). */
+	getPgSyncSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<PgSyncSettingsDto_Serialize>("get_pg_sync_settings_scoped", { sessionToken }),
+	/**  Update PG sync settings (scoped). */
+	updatePgSyncSettingsScoped: (args: UpdatePgSyncSettingsArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<null>("update_pg_sync_settings_scoped", { args, sessionToken }),
+	/**  PG sync status (scoped). */
+	pgSyncStatusScoped: (sessionToken: string) => __TAURI_INVOKE<PgDaemonStatus_Serialize>("pg_sync_status_scoped", { sessionToken }),
+	/**  PG sync start (scoped). */
+	pgSyncStartScoped: (sessionToken: string) => __TAURI_INVOKE<null>("pg_sync_start_scoped", { sessionToken }),
+	/**  PG sync stop (scoped). */
+	pgSyncStopScoped: (sessionToken: string) => __TAURI_INVOKE<null>("pg_sync_stop_scoped", { sessionToken }),
+	/**  Request a sync token (scoped). */
+	requestSyncTokenScoped: (sessionToken: string) => __TAURI_INVOKE<TokenResult_Serialize>("request_sync_token_scoped", { sessionToken }),
+	/**  Get sync plan (scoped). */
+	getSyncPlanScoped: (sessionToken: string) => __TAURI_INVOKE<TenantPlanResult_Serialize>("get_sync_plan_scoped", { sessionToken }),
+	/**
+	 *  Test the cloud sync connection by pinging the configured server
+	 *  (pre-session, no authentication required). Falls back to the cloud
+	 *  probe URL when no URL is saved, so the login screen's sync indicator
+	 *  works out of the box.
+	 */
+	testSyncConnection: () => __TAURI_INVOKE<PingResult_Serialize>("test_sync_connection"),
+	/**  Test sync connection (scoped). */
+	testSyncConnectionScoped: (sessionToken: string) => __TAURI_INVOKE<PingResult_Serialize>("test_sync_connection_scoped", { sessionToken }),
+	/**  Sync run (scoped — 3-phase with auth refresh). */
+	syncRunScoped: (sessionToken: string) => __TAURI_INVOKE<SyncAttemptResult_Serialize>("sync_run_scoped", { sessionToken }),
+	/**
+	 *  Sync pull (scoped — 4-phase with auth refresh + backup, then disposal).
+	 * 
+	 *  `state.db_path` is passed only so the bridge can recognise and sweep the
+	 *  LEGACY backup family (`oz-pos.sync-pull-*.backup.db`), which pre-fix builds
+	 *  wrote for every store under this shell's main database name. The backup a
+	 *  pull takes now is named after the store database it clones
+	 *  (`store-<id>.sync-pull-<ts>.backup.db`, derived by the bridge from
+	 *  `StoreDatabaseManager::store_db_path`) and is deleted on success or
+	 *  retained one-per-store on failure — see `kasirmu_bridge::sync::dispose_pre_pull_backup`.
+	 */
+	syncPullScoped: (args: SyncPullArgs, sessionToken: string) => __TAURI_INVOKE<PullResult_Serialize>("sync_pull_scoped", { args, sessionToken }),
+	/**  List conflicts flagged for manager review (scoped). */
+	listSyncConflictsScoped: (sessionToken: string, args: ListSyncConflictsArgs_Deserialize) => __TAURI_INVOKE<SyncConflictDto_Serialize[]>("list_sync_conflicts_scoped", { sessionToken, args }),
+	/**
+	 *  Record a manager's decision on a conflict (scoped). Returns
+	 *  `false` when the row was not open; every other refusal is an `Err`.
+	 */
+	resolveSyncConflictScoped: (sessionToken: string, args: ResolveSyncConflictArgs) => __TAURI_INVOKE<boolean>("resolve_sync_conflict_scoped", { sessionToken, args }),
+	/**  Settings changed sink (scoped — no-op for session-validated callers). */
+	settingsChangedSinkScoped: (key: string, value: string | null, sessionToken: string) => __TAURI_INVOKE<null>("settings_changed_sink_scoped", { key, value, sessionToken }),
 };
 
 /** Events */
@@ -5289,6 +5375,17 @@ export type DeviceBindingDto_Serialize = {
 	signatureValid: boolean,
 };
 
+/**  The category of a discovered USB device. */
+export type DeviceCategory = 
+/**  Barcode scanner. */
+"Scanner" | 
+/**  Receipt printer. */
+"Printer" | 
+/**  Weight scale. */
+"Scale" | 
+/**  Other / unknown. */
+"Other";
+
 /**  Wire payload for diagnostic export result. */
 export type DiagnosticExportResult = {
 	/**  Absolute destination path of the generated `.zip` archive. */
@@ -5317,6 +5414,16 @@ export type DiscountsSummaryRow = {
 	share_percent: number | null,
 	/**  Top discount codes by redemption count. */
 	codes: DiscountCodeRow[],
+};
+
+/**  Displayshowargs. */
+export type DisplayShowArgs = {
+	/**  ID of the associated display. */
+	display_id: string,
+	/**  Line1. */
+	line1: string,
+	/**  Line2. */
+	line2: string,
 };
 
 /**  A statutory document-number series: prefix + counter + reset policy. */
@@ -7524,6 +7631,41 @@ export type LicenseVerificationStatus =
 /**  No license has been activated for this installation. */
 "missing";
 
+/**  Lineitemdto. */
+export type LineItemDto = LineItemDto_Serialize | LineItemDto_Deserialize;
+
+/**  Lineitemdto. */
+export type LineItemDto_Deserialize = {
+	/**  Display name. */
+	name: string,
+	/**  Quantity. */
+	quantity: number,
+	/**  Unit price in minor currency units. */
+	unitPrice: MoneyDto_Deserialize,
+	/**  Total Price. */
+	totalPrice: MoneyDto_Deserialize,
+	/**  Tax Amount. */
+	taxAmount?: MoneyDto_Deserialize | null,
+	/**  Optional menu order note (e.g. "pedas"). */
+	note?: string | null,
+};
+
+/**  Lineitemdto. */
+export type LineItemDto_Serialize = {
+	/**  Display name. */
+	name: string,
+	/**  Quantity. */
+	quantity: number,
+	/**  Unit price in minor currency units. */
+	unitPrice: MoneyDto_Serialize,
+	/**  Total Price. */
+	totalPrice: MoneyDto_Serialize,
+	/**  Tax Amount. */
+	taxAmount: MoneyDto_Serialize | null,
+	/**  Optional menu order note (e.g. "pedas"). */
+	note: string | null,
+};
+
 /**  The account a device was linked to, as the licence server reports it. */
 export type LinkedAccount = LinkedAccount_Serialize | LinkedAccount_Deserialize;
 
@@ -7642,6 +7784,25 @@ export type ListSecurityEventsScopedArgs_Serialize = {
 	beforeCreatedAt: string | null,
 	/**  Keyset cursor tie-breaker. */
 	beforeId: string | null,
+};
+
+/**  Filters accepted by [`list_sync_conflicts_scoped`]. */
+export type ListSyncConflictsArgs = ListSyncConflictsArgs_Serialize | ListSyncConflictsArgs_Deserialize;
+
+/**  Filters accepted by [`list_sync_conflicts_scoped`]. */
+export type ListSyncConflictsArgs_Deserialize = {
+	/**  `open` | `resolved` | `dismissed`; omitted means every status. */
+	status?: string | null,
+	/**  `high` | `medium` | `low`; omitted means every severity. */
+	severity?: string | null,
+};
+
+/**  Filters accepted by [`list_sync_conflicts_scoped`]. */
+export type ListSyncConflictsArgs_Serialize = {
+	/**  `open` | `resolved` | `dismissed`; omitted means every status. */
+	status: string | null,
+	/**  `high` | `medium` | `low`; omitted means every severity. */
+	severity: string | null,
 };
 
 /**
@@ -8402,17 +8563,39 @@ export type OfflineQueueSummaryDto_Serialize = {
 	oldestPendingAt: string | null,
 };
 
+/**  Opencashdrawerargs. */
+export type OpenCashDrawerArgs = OpenCashDrawerArgs_Serialize | OpenCashDrawerArgs_Deserialize;
+
+/**  Opencashdrawerargs. */
+export type OpenCashDrawerArgs_Deserialize = {
+	/**
+	 *  Optional device id; defaults to "default" which is the mock drawer
+	 *  registered in every build.
+	 */
+	device_id?: string | null,
+};
+
+/**  Opencashdrawerargs. */
+export type OpenCashDrawerArgs_Serialize = {
+	/**
+	 *  Optional device id; defaults to "default" which is the mock drawer
+	 *  registered in every build.
+	 */
+	device_id: string | null,
+};
+
+/**  Opencashdrawerresult. */
+export type OpenCashDrawerResult = {
+	/**  Opened. */
+	opened: boolean,
+};
+
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs = OpenShiftScopedArgs_Serialize | OpenShiftScopedArgs_Deserialize;
 
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs_Deserialize = {
-	/**
-	 *  Legacy wire field, IGNORED: the shift is attributed to the
-	 *  session's terminal, never a caller-claimed one (the same rule
-	 *  sales and inventory shifts already apply). Kept so existing
-	 *  clients keep deserializing.
-	 */
+	/**  ID of the associated terminal. */
 	terminalId?: string | null,
 	/**  Opening Balance Minor. */
 	openingBalanceMinor: number,
@@ -8420,12 +8603,7 @@ export type OpenShiftScopedArgs_Deserialize = {
 
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs_Serialize = {
-	/**
-	 *  Legacy wire field, IGNORED: the shift is attributed to the
-	 *  session's terminal, never a caller-claimed one (the same rule
-	 *  sales and inventory shifts already apply). Kept so existing
-	 *  clients keep deserializing.
-	 */
+	/**  ID of the associated terminal. */
 	terminalId: string | null,
 	/**  Opening Balance Minor. */
 	openingBalanceMinor: number,
@@ -8756,6 +8934,37 @@ export type PaymentBreakdown = {
 	total: number,
 };
 
+/**  Paymentdto. */
+export type PaymentDto = PaymentDto_Serialize | PaymentDto_Deserialize;
+
+/**  Paymentdto. */
+export type PaymentDto_Deserialize = {
+	/**  Method. */
+	method: string,
+	/**  Amount. */
+	amount: MoneyDto_Deserialize,
+	/**  Change. */
+	change?: MoneyDto_Deserialize | null,
+	/**  Optional authorization / gateway reference (e.g. EDC RRN or approval code). */
+	reference?: string | null,
+	/**  Optional masked card number or last 4 digits. */
+	cardLastFour?: string | null,
+};
+
+/**  Paymentdto. */
+export type PaymentDto_Serialize = {
+	/**  Method. */
+	method: string,
+	/**  Amount. */
+	amount: MoneyDto_Serialize,
+	/**  Change. */
+	change: MoneyDto_Serialize | null,
+	/**  Optional authorization / gateway reference (e.g. EDC RRN or approval code). */
+	reference: string | null,
+	/**  Optional masked card number or last 4 digits. */
+	cardLastFour: string | null,
+};
+
 /**  A payment gateway configuration row (from `payment_gateways`). */
 export type PaymentGatewayConfig = {
 	/**  UUID v7. */
@@ -8865,6 +9074,200 @@ export type PermissionKeyDto = {
 	sensitive: boolean,
 	/**  What granting it means, for the picker caption. */
 	description: string,
+};
+
+/**
+ *  Snapshot of the PG daemon's current state, observable via
+ *  [`PgSyncDaemon::status`]. Serialized camelCase for the Tauri command
+ *  boundary (the desktop client's `pg_sync_status` IPC returns this
+ *  directly, matching the app's DTO convention).
+ */
+export type PgDaemonStatus = PgDaemonStatus_Serialize | PgDaemonStatus_Deserialize;
+
+/**
+ *  Snapshot of the PG daemon's current state, observable via
+ *  [`PgSyncDaemon::status`]. Serialized camelCase for the Tauri command
+ *  boundary (the desktop client's `pg_sync_status` IPC returns this
+ *  directly, matching the app's DTO convention).
+ */
+export type PgDaemonStatus_Deserialize = {
+	/**  Whether the daemon is currently running. */
+	running: boolean,
+	/**  ISO-8601 timestamp of the last completed sync cycle (or error). */
+	lastSyncAt?: string | null,
+	/**  Number of items pushed in the last cycle. */
+	lastPushed: number,
+	/**  Number of items pulled in the last cycle. */
+	lastPulled: number,
+	/**  Error message from the last cycle, if any. */
+	lastError?: string | null,
+	/**
+	 *  Why the last cycle attempted no transport, when it idled by
+	 *  configuration rather than draining or failing. `None` on a
+	 *  cycle that ran (clean or failed); see [`SyncIdleReason`].
+	 */
+	idleReason?: SyncIdleReason | null,
+	/**
+	 *  Number of items currently pending in the offline queue, or
+	 *  [`PENDING_COUNT_UNKNOWN`] when the count could not be read.
+	 * 
+	 *  The third state exists because `0` is a real measurement of an empty
+	 *  queue, and the same value must not also mean "the read failed". A
+	 *  caller that reads a failure as `0` concludes the backlog is drained and
+	 *  stops retrying — the same defect the HTTP `SyncStatusResponse::
+	 *  pending_count` and `HealthResponse::sync_queue_depth` already avoid with
+	 *  the `-1` sentinel.
+	 */
+	pendingCount: number,
+	/**
+	 *  Number of dead-lettered remote items in `sync_remote_failures`, or
+	 *  [`PENDING_COUNT_UNKNOWN`] when the count could not be read.
+	 * 
+	 *  `-1` means unknown, NOT zero dead letters. A manager badge that reads
+	 *  unknown as "0 dead letters" would hide failures from the operator.
+	 */
+	deadLetterCount: number,
+};
+
+/**
+ *  Snapshot of the PG daemon's current state, observable via
+ *  [`PgSyncDaemon::status`]. Serialized camelCase for the Tauri command
+ *  boundary (the desktop client's `pg_sync_status` IPC returns this
+ *  directly, matching the app's DTO convention).
+ */
+export type PgDaemonStatus_Serialize = {
+	/**  Whether the daemon is currently running. */
+	running: boolean,
+	/**  ISO-8601 timestamp of the last completed sync cycle (or error). */
+	lastSyncAt: string | null,
+	/**  Number of items pushed in the last cycle. */
+	lastPushed: number,
+	/**  Number of items pulled in the last cycle. */
+	lastPulled: number,
+	/**  Error message from the last cycle, if any. */
+	lastError: string | null,
+	/**
+	 *  Why the last cycle attempted no transport, when it idled by
+	 *  configuration rather than draining or failing. `None` on a
+	 *  cycle that ran (clean or failed); see [`SyncIdleReason`].
+	 */
+	idleReason: SyncIdleReason | null,
+	/**
+	 *  Number of items currently pending in the offline queue, or
+	 *  [`PENDING_COUNT_UNKNOWN`] when the count could not be read.
+	 * 
+	 *  The third state exists because `0` is a real measurement of an empty
+	 *  queue, and the same value must not also mean "the read failed". A
+	 *  caller that reads a failure as `0` concludes the backlog is drained and
+	 *  stops retrying — the same defect the HTTP `SyncStatusResponse::
+	 *  pending_count` and `HealthResponse::sync_queue_depth` already avoid with
+	 *  the `-1` sentinel.
+	 */
+	pendingCount: number,
+	/**
+	 *  Number of dead-lettered remote items in `sync_remote_failures`, or
+	 *  [`PENDING_COUNT_UNKNOWN`] when the count could not be read.
+	 * 
+	 *  `-1` means unknown, NOT zero dead letters. A manager badge that reads
+	 *  unknown as "0 dead letters" would hide failures from the operator.
+	 */
+	deadLetterCount: number,
+};
+
+/**
+ *  PostgreSQL sync configuration (the PG transport's connection settings).
+ *  `has_password` reports whether a secret is stored — the password itself
+ *  is never echoed back to the front-end.
+ */
+export type PgSyncSettingsDto = PgSyncSettingsDto_Serialize | PgSyncSettingsDto_Deserialize;
+
+/**
+ *  PostgreSQL sync configuration (the PG transport's connection settings).
+ *  `has_password` reports whether a secret is stored — the password itself
+ *  is never echoed back to the front-end.
+ */
+export type PgSyncSettingsDto_Deserialize = {
+	/**  Whether PostgreSQL sync is enabled. */
+	enabled: boolean,
+	/**  PostgreSQL hostname or IP. */
+	host?: string | null,
+	/**  PostgreSQL port. */
+	port?: string | null,
+	/**  PostgreSQL database name. */
+	dbname?: string | null,
+	/**  PostgreSQL user. */
+	user?: string | null,
+	/**  Whether a password is stored (never echoed back). */
+	hasPassword: boolean,
+	/**  Whether the transport requires a TLS connection to PostgreSQL. */
+	requireTls: boolean,
+};
+
+/**
+ *  PostgreSQL sync configuration (the PG transport's connection settings).
+ *  `has_password` reports whether a secret is stored — the password itself
+ *  is never echoed back to the front-end.
+ */
+export type PgSyncSettingsDto_Serialize = {
+	/**  Whether PostgreSQL sync is enabled. */
+	enabled: boolean,
+	/**  PostgreSQL hostname or IP. */
+	host: string | null,
+	/**  PostgreSQL port. */
+	port: string | null,
+	/**  PostgreSQL database name. */
+	dbname: string | null,
+	/**  PostgreSQL user. */
+	user: string | null,
+	/**  Whether a password is stored (never echoed back). */
+	hasPassword: boolean,
+	/**  Whether the transport requires a TLS connection to PostgreSQL. */
+	requireTls: boolean,
+};
+
+/**  Result of a health-check ping to the cloud server. */
+export type PingResult = PingResult_Serialize | PingResult_Deserialize;
+
+/**  Result of a health-check ping to the cloud server. */
+export type PingResult_Deserialize = {
+	/**  Whether the server responded successfully. */
+	ok: boolean,
+	/**  Status text (e.g. "Connected", "Connection refused", etc.). */
+	status: string,
+	/**  Round-trip latency in milliseconds, if the ping succeeded. */
+	latencyMs?: number | null,
+	/**
+	 *  Whether the stored credential was accepted, when one was checked.
+	 * 
+	 *  `ok` alone answers "did something reply?" — `/health` is public, so
+	 *  a green `ok` says nothing about whether sync can actually run. This
+	 *  carries the credential's own verdict alongside it, so a renderer can
+	 *  tell "connected and authorised" from "connected but every push will
+	 *  401". `None` means no credential check was made (a probe with no
+	 *  stored key, or a reachability-only caller).
+	 */
+	auth?: SyncAuthHealth | null,
+};
+
+/**  Result of a health-check ping to the cloud server. */
+export type PingResult_Serialize = {
+	/**  Whether the server responded successfully. */
+	ok: boolean,
+	/**  Status text (e.g. "Connected", "Connection refused", etc.). */
+	status: string,
+	/**  Round-trip latency in milliseconds, if the ping succeeded. */
+	latencyMs: number | null,
+	/**
+	 *  Whether the stored credential was accepted, when one was checked.
+	 * 
+	 *  `ok` alone answers "did something reply?" — `/health` is public, so
+	 *  a green `ok` says nothing about whether sync can actually run. This
+	 *  carries the credential's own verdict alongside it, so a renderer can
+	 *  tell "connected and authorised" from "connected but every push will
+	 *  401". `None` means no credential check was made (a probe with no
+	 *  stored key, or a reachability-only caller).
+	 */
+	auth?: SyncAuthHealth,
 };
 
 /**  One tender's takings from receivable repayments in a date range. */
@@ -8993,6 +9396,245 @@ export type PreviewPromotionDiscount = {
 	discountMinor: number,
 	/**  Human-readable description (name + amount). */
 	description: string,
+};
+
+/**  Print an EDC settlement slip on the default receipt printer. */
+export type PrintEdcSettlementArgs = PrintEdcSettlementArgs_Serialize | PrintEdcSettlementArgs_Deserialize;
+
+/**  Print an EDC settlement slip on the default receipt printer. */
+export type PrintEdcSettlementArgs_Deserialize = {
+	/**  Settlement summary data. */
+	settlement: EdcSettlementDto_Deserialize,
+	/**  Formatted date string for the settlement slip. */
+	date: string,
+};
+
+/**  Print an EDC settlement slip on the default receipt printer. */
+export type PrintEdcSettlementArgs_Serialize = {
+	/**  Settlement summary data. */
+	settlement: EdcSettlementDto_Serialize,
+	/**  Formatted date string for the settlement slip. */
+	date: string,
+};
+
+/**  Arguments for printing a Kasbon / receivable settlement slip. */
+export type PrintKasbonSettlementArgs = PrintKasbonSettlementArgs_Serialize | PrintKasbonSettlementArgs_Deserialize;
+
+/**  Arguments for printing a Kasbon / receivable settlement slip. */
+export type PrintKasbonSettlementArgs_Deserialize = {
+	/**  Formatted date string for the settlement slip. */
+	date: string,
+	/**  Settlement transaction reference number (e.g. "PAY-REC-001"). */
+	settlementNumber: string,
+	/**  Customer name. */
+	customerName: string,
+	/**  Optional customer phone number. */
+	customerPhone?: string | null,
+	/**  Optional receivable or original invoice reference. */
+	receivableReference?: string | null,
+	/**  Payment method tender (e.g. "cash", "qris", "bank_transfer"). */
+	paymentMethod: string,
+	/**  Total receivable debt before this payment. */
+	previousBalance: MoneyDto_Deserialize,
+	/**  Amount paid in this transaction. */
+	amountPaid: MoneyDto_Deserialize,
+	/**  Remaining balance after this payment. */
+	remainingBalance: MoneyDto_Deserialize,
+	/**  Optional cashier or operator name. */
+	cashierName?: string | null,
+	/**  Optional note or remark. */
+	note?: string | null,
+	/**  Optional printer target instance ID. */
+	printerTarget?: string | null,
+};
+
+/**  Arguments for printing a Kasbon / receivable settlement slip. */
+export type PrintKasbonSettlementArgs_Serialize = {
+	/**  Formatted date string for the settlement slip. */
+	date: string,
+	/**  Settlement transaction reference number (e.g. "PAY-REC-001"). */
+	settlementNumber: string,
+	/**  Customer name. */
+	customerName: string,
+	/**  Optional customer phone number. */
+	customerPhone: string | null,
+	/**  Optional receivable or original invoice reference. */
+	receivableReference: string | null,
+	/**  Payment method tender (e.g. "cash", "qris", "bank_transfer"). */
+	paymentMethod: string,
+	/**  Total receivable debt before this payment. */
+	previousBalance: MoneyDto_Serialize,
+	/**  Amount paid in this transaction. */
+	amountPaid: MoneyDto_Serialize,
+	/**  Remaining balance after this payment. */
+	remainingBalance: MoneyDto_Serialize,
+	/**  Optional cashier or operator name. */
+	cashierName: string | null,
+	/**  Optional note or remark. */
+	note: string | null,
+	/**  Optional printer target instance ID. */
+	printerTarget: string | null,
+};
+
+/**  Printreceiptargs. */
+export type PrintReceiptArgs = {
+	/**
+	 *  Raw receipt text (lines separated by '\n'). ESC/POS commands are
+	 *  added by the printer driver; the command layer only knows about
+	 *  plain text.
+	 */
+	body: string,
+};
+
+/**  Printreceiptresult. */
+export type PrintReceiptResult = {
+	/**  Printed Lines. */
+	printed_lines: number,
+};
+
+/**  Printsalesreceiptargs. */
+export type PrintSalesReceiptArgs = PrintSalesReceiptArgs_Serialize | PrintSalesReceiptArgs_Deserialize;
+
+/**  Printsalesreceiptargs. */
+export type PrintSalesReceiptArgs_Deserialize = {
+	/**  Date. */
+	date: string,
+	/**  Receipt Number. */
+	receiptNumber: string,
+	/**  Items. */
+	items: LineItemDto_Deserialize[],
+	/**  Subtotal. */
+	subtotal: MoneyDto_Deserialize,
+	/**
+	 *  Discount granted on the sale, recovered by subtraction from the
+	 *  discounted subtotal (None => no DISCOUNT line on paper).
+	 */
+	discount?: MoneyDto_Deserialize | null,
+	/**  Service charge added on top of the discounted, taxed amount. */
+	serviceCharge?: MoneyDto_Deserialize | null,
+	/**  Tip added on top of the discounted, taxed amount. */
+	tip?: MoneyDto_Deserialize | null,
+	/**  Tax. */
+	tax?: MoneyDto_Deserialize | null,
+	/**  Total amount in minor currency units. */
+	total: MoneyDto_Deserialize,
+	/**  Payments. */
+	payments: PaymentDto_Deserialize[],
+	/**  Table Number. */
+	tableNumber?: string | null,
+	/**  Optional 17-digit DJP Faktur Pajak string. */
+	fakturPajak?: string | null,
+	/**  Optional store name override. */
+	storeName?: string | null,
+	/**  Optional tax registration number. */
+	taxId?: string | null,
+	/**  Optional tax registration label (e.g. NPWP, GST Reg No, Tax ID). */
+	taxIdLabel?: string | null,
+	/**  Optional tax regime (e.g. PB1, PPN, LOCAL/SG). */
+	taxRegime?: string | null,
+	/**  Optional document kind (e.g. "receipt", "kitchen", "kot"). */
+	documentKind?: string | null,
+	/**  Optional printer target instance ID (e.g. "kitchen", "default"). */
+	printerTarget?: string | null,
+	/**  Optional customer display name. */
+	customerName?: string | null,
+	/**  Optional customer phone number. */
+	customerPhone?: string | null,
+	/**  Optional due date for credit/kasbon sale. */
+	dueDate?: string | null,
+	/**  Optional total outstanding debt balance after this sale. */
+	outstandingBalance?: MoneyDto_Deserialize | null,
+	/**
+	 *  Money still owed after the tendered total (under-total tender).
+	 * 
+	 *  Printed as a `BALANCE DUE:` line; without it an under-total receipt
+	 *  reads as settled (`RECEIPT-UNVERIFIED-PAYMENTS-01`).
+	 */
+	balanceDue?: MoneyDto_Deserialize | null,
+	/**
+	 *  Localized reprint stamp (`REPRINT` / `CETAK ULANG`), ADR-74 D2.
+	 *  Absent on an original checkout receipt.
+	 */
+	reprintStamp?: string | null,
+	/**
+	 *  Localized line printed instead of tender rows when a reprint cannot
+	 *  prove the recorded breakdown (ADR-74 D2); `payments` is empty then.
+	 */
+	tendersUnavailableNote?: string | null,
+};
+
+/**  Printsalesreceiptargs. */
+export type PrintSalesReceiptArgs_Serialize = {
+	/**  Date. */
+	date: string,
+	/**  Receipt Number. */
+	receiptNumber: string,
+	/**  Items. */
+	items: LineItemDto_Serialize[],
+	/**  Subtotal. */
+	subtotal: MoneyDto_Serialize,
+	/**
+	 *  Discount granted on the sale, recovered by subtraction from the
+	 *  discounted subtotal (None => no DISCOUNT line on paper).
+	 */
+	discount: MoneyDto_Serialize | null,
+	/**  Service charge added on top of the discounted, taxed amount. */
+	serviceCharge: MoneyDto_Serialize | null,
+	/**  Tip added on top of the discounted, taxed amount. */
+	tip: MoneyDto_Serialize | null,
+	/**  Tax. */
+	tax: MoneyDto_Serialize | null,
+	/**  Total amount in minor currency units. */
+	total: MoneyDto_Serialize,
+	/**  Payments. */
+	payments: PaymentDto_Serialize[],
+	/**  Table Number. */
+	tableNumber: string | null,
+	/**  Optional 17-digit DJP Faktur Pajak string. */
+	fakturPajak: string | null,
+	/**  Optional store name override. */
+	storeName: string | null,
+	/**  Optional tax registration number. */
+	taxId: string | null,
+	/**  Optional tax registration label (e.g. NPWP, GST Reg No, Tax ID). */
+	taxIdLabel: string | null,
+	/**  Optional tax regime (e.g. PB1, PPN, LOCAL/SG). */
+	taxRegime: string | null,
+	/**  Optional document kind (e.g. "receipt", "kitchen", "kot"). */
+	documentKind: string | null,
+	/**  Optional printer target instance ID (e.g. "kitchen", "default"). */
+	printerTarget: string | null,
+	/**  Optional customer display name. */
+	customerName: string | null,
+	/**  Optional customer phone number. */
+	customerPhone: string | null,
+	/**  Optional due date for credit/kasbon sale. */
+	dueDate: string | null,
+	/**  Optional total outstanding debt balance after this sale. */
+	outstandingBalance: MoneyDto_Serialize | null,
+	/**
+	 *  Money still owed after the tendered total (under-total tender).
+	 * 
+	 *  Printed as a `BALANCE DUE:` line; without it an under-total receipt
+	 *  reads as settled (`RECEIPT-UNVERIFIED-PAYMENTS-01`).
+	 */
+	balanceDue: MoneyDto_Serialize | null,
+	/**
+	 *  Localized reprint stamp (`REPRINT` / `CETAK ULANG`), ADR-74 D2.
+	 *  Absent on an original checkout receipt.
+	 */
+	reprintStamp: string | null,
+	/**
+	 *  Localized line printed instead of tender rows when a reprint cannot
+	 *  prove the recorded breakdown (ADR-74 D2); `payments` is empty then.
+	 */
+	tendersUnavailableNote: string | null,
+};
+
+/**  Printsalesreceiptresult. */
+export type PrintSalesReceiptResult = {
+	/**  Printed. */
+	printed: boolean,
 };
 
 /**  Processrefundargs. */
@@ -9763,6 +10405,57 @@ export type PublishCourseFiredItem = {
 	qty: number,
 	/**  Human-readable item name. */
 	name: string,
+};
+
+/**
+ *  Result of a `pull_snapshot` round-trip.
+ * 
+ *  The three counts tell the UI how many rows landed in the local
+ *  cache for each domain (products, tax rates, users). `error` is
+ *  populated when the entire pull failed at the network or decode
+ *  stage — partial successes are surfaced as `Ok` with the per-domain
+ *  counts.
+ */
+export type PullResult = PullResult_Serialize | PullResult_Deserialize;
+
+/**
+ *  Result of a `pull_snapshot` round-trip.
+ * 
+ *  The three counts tell the UI how many rows landed in the local
+ *  cache for each domain (products, tax rates, users). `error` is
+ *  populated when the entire pull failed at the network or decode
+ *  stage — partial successes are surfaced as `Ok` with the per-domain
+ *  counts.
+ */
+export type PullResult_Deserialize = {
+	/**  Number of products upserted from the server snapshot. */
+	products_pulled: number,
+	/**  Number of tax rates upserted from the server snapshot. */
+	tax_rates_pulled: number,
+	/**  Number of users upserted from the server snapshot. */
+	users_pulled: number,
+	/**  Error message if the entire pull failed (e.g. network error). */
+	error?: string | null,
+};
+
+/**
+ *  Result of a `pull_snapshot` round-trip.
+ * 
+ *  The three counts tell the UI how many rows landed in the local
+ *  cache for each domain (products, tax rates, users). `error` is
+ *  populated when the entire pull failed at the network or decode
+ *  stage — partial successes are surfaced as `Ok` with the per-domain
+ *  counts.
+ */
+export type PullResult_Serialize = {
+	/**  Number of products upserted from the server snapshot. */
+	products_pulled: number,
+	/**  Number of tax rates upserted from the server snapshot. */
+	tax_rates_pulled: number,
+	/**  Number of users upserted from the server snapshot. */
+	users_pulled: number,
+	/**  Error message if the entire pull failed (e.g. network error). */
+	error: string | null,
 };
 
 /**  Purchaseorderdto. */
@@ -10973,6 +11666,14 @@ export type RequeueRemoteFailureArgs = {
 	itemId: string,
 };
 
+/**  Arguments for [`resolve_sync_conflict_scoped`]. */
+export type ResolveSyncConflictArgs = {
+	/**  Row to resolve. */
+	id: string,
+	/**  The chosen side or a custom merge, stored verbatim on the row. */
+	resolution: string,
+};
+
 /**
  *  A cashier's resolution for a single shortfall — which location(s) to
  *  draw from to fulfill the deficit.
@@ -12012,6 +12713,12 @@ export type ScaleDeviceInfo = {
 	product_id: string,
 	/**  Platform device path. */
 	device_path: string,
+};
+
+/**  Scannerinfo. */
+export type ScannerInfo = {
+	/**  Unique identifier. */
+	id: string,
 };
 
 /**  Serialnumberarg. */
@@ -13590,6 +14297,166 @@ export type SupplierDto = {
 	updated_at: string,
 };
 
+/**  Result of a single sync attempt. */
+export type SyncAttemptResult = SyncAttemptResult_Serialize | SyncAttemptResult_Deserialize;
+
+/**  Result of a single sync attempt. */
+export type SyncAttemptResult_Deserialize = {
+	/**  Number of items successfully synced. */
+	synced: number,
+	/**  Number of items that failed to sync. */
+	failed: number,
+	/**  Error message if the entire sync failed (e.g. network error). */
+	error?: string | null,
+	/**
+	 *  The server rejected the attempt because this tenant is on the
+	 *  `free` plan (ADR sync-plan-gating). The UI shows an upgrade prompt
+	 *  and queued items stay `pending` — they are valid, just gated.
+	 */
+	plan_required?: boolean,
+};
+
+/**  Result of a single sync attempt. */
+export type SyncAttemptResult_Serialize = {
+	/**  Number of items successfully synced. */
+	synced: number,
+	/**  Number of items that failed to sync. */
+	failed: number,
+	/**  Error message if the entire sync failed (e.g. network error). */
+	error: string | null,
+	/**
+	 *  The server rejected the attempt because this tenant is on the
+	 *  `free` plan (ADR sync-plan-gating). The UI shows an upgrade prompt
+	 *  and queued items stay `pending` — they are valid, just gated.
+	 */
+	plan_required: boolean,
+};
+
+/**
+ *  The authenticated half of a sync probe's answer.
+ * 
+ *  `/health` is PUBLIC (`apps/unified/Caddyfile` routes it, and
+ *  `kasirmu-api`'s `/api/v1/health` is exempt from the read gate), so a
+ *  `ping_server` success proves only that a socket answered. It cannot
+ *  distinguish "sync will work" from "the credential is missing or dead" —
+ *  and that gap is exactly what let an enabled-but-unauthorised install draw
+ *  a green dot while every push 401'd.
+ * 
+ *  This carries the *second*, credential-bearing question so the two can be
+ *  rendered as the different things they are.
+ */
+export type SyncAuthHealth = 
+/**  No credential is stored — the device was never linked. */
+"unauthenticated" | 
+/**  A credential is stored and the server accepted it. */
+"authorized" | 
+/**
+ *  A credential is stored and the server rejected it (401/403), so the
+ *  device is linked but its link is dead.
+ */
+"rejected" | 
+/**
+ *  The credential check could not be completed (transport error, or the
+ *  `sync-http` feature is off). Distinct from `Rejected`: nothing was
+ *  refused, so nothing should be reported as refused.
+ */
+"unknown";
+
+/**  One flagged divergence, as returned by the cloud. */
+export type SyncConflictDto = SyncConflictDto_Serialize | SyncConflictDto_Deserialize;
+
+/**  One flagged divergence, as returned by the cloud. */
+export type SyncConflictDto_Deserialize = {
+	/**  Row id. */
+	id: string,
+	/**  Entity type, e.g. `stock.adjusted`. */
+	entity_type: string,
+	/**  Entity the two mutations disagree about. */
+	entity_id: string,
+	/**  Terminal that produced the stored side. */
+	local_terminal_id: string,
+	/**  JSON version vector of the stored side. Never parsed client-side. */
+	local_vector: string,
+	/**  JSON version vector of the incoming side. Never parsed client-side. */
+	remote_vector: string,
+	/**  JSON body of the stored side. */
+	local_payload: string,
+	/**  JSON body of the incoming side. */
+	remote_payload: string,
+	/**  `high` | `medium` | `low`. */
+	severity: string,
+	/**  `open` | `resolved` | `dismissed`. */
+	status: string,
+	/**  Chosen side, once resolved. */
+	resolution?: string | null,
+	/**  Who resolved it. */
+	resolved_by?: string | null,
+	/**  When it was resolved. */
+	resolved_at?: string | null,
+	/**  When the row was created. */
+	created_at: string,
+};
+
+/**  One flagged divergence, as returned by the cloud. */
+export type SyncConflictDto_Serialize = {
+	/**  Row id. */
+	id: string,
+	/**  Entity type, e.g. `stock.adjusted`. */
+	entity_type: string,
+	/**  Entity the two mutations disagree about. */
+	entity_id: string,
+	/**  Terminal that produced the stored side. */
+	local_terminal_id: string,
+	/**  JSON version vector of the stored side. Never parsed client-side. */
+	local_vector: string,
+	/**  JSON version vector of the incoming side. Never parsed client-side. */
+	remote_vector: string,
+	/**  JSON body of the stored side. */
+	local_payload: string,
+	/**  JSON body of the incoming side. */
+	remote_payload: string,
+	/**  `high` | `medium` | `low`. */
+	severity: string,
+	/**  `open` | `resolved` | `dismissed`. */
+	status: string,
+	/**  Chosen side, once resolved. */
+	resolution: string | null,
+	/**  Who resolved it. */
+	resolved_by: string | null,
+	/**  When it was resolved. */
+	resolved_at: string | null,
+	/**  When the row was created. */
+	created_at: string,
+};
+
+/**
+ *  Why a daemon tick deliberately attempted no transport at all.
+ * 
+ *  The third state beside a clean drained cycle (`last_error: None`,
+ *  `idle_reason: None`) and a failed/misconfigured cycle
+ *  (`last_error: Some(..)`, `idle_reason: None`): sync being switched
+ *  OFF is an operator choice, not a success and not a failure, and a
+ *  status that cannot say so reads exactly like a drained queue.
+ *  Enabled-but-incomplete configuration is deliberately NOT an idle
+ *  reason on either daemon — the operator asked for sync and it
+ *  cannot run, which is an error naming the missing setting.
+ */
+export type SyncIdleReason = 
+/**  HTTP sync is disabled (`sync_enabled` is not set). */
+"sync_disabled" | 
+/**  PostgreSQL sync is disabled (`pg_sync.enabled` is not set). */
+"pg_sync_disabled";
+
+/**  Arguments for `sync_pull`. */
+export type SyncPullArgs = {
+	/**
+	 *  Must be `true` to proceed with the destructive pull.
+	 *  Prevents accidental local-data overwrite from UI double-clicks
+	 *  or programmatic calls without user consent (H-2).
+	 */
+	confirmDestructive: boolean,
+};
+
 /**  Result of a sync retry attempt. */
 export type SyncResult = SyncResult_Serialize | SyncResult_Deserialize;
 
@@ -13623,6 +14490,53 @@ export type SyncResult_Serialize = {
 	 *  automatically after an upgrade.
 	 */
 	planRequired: boolean,
+};
+
+/**  Get the current sync configuration settings. */
+export type SyncSettingsDto = SyncSettingsDto_Serialize | SyncSettingsDto_Deserialize;
+
+/**  Get the current sync configuration settings. */
+export type SyncSettingsDto_Deserialize = {
+	/**  Server Url. */
+	serverUrl?: string | null,
+	/**  Has Api Key. */
+	hasApiKey: boolean,
+	/**  Enabled. */
+	enabled: boolean,
+	/**
+	 *  The origin the app actually resolves to (ADR #55): the environment
+	 *  override, an attested pin, or the canonical compiled origin.
+	 */
+	resolvedOrigin: string,
+	/**
+	 *  Which tier supplied `resolved_origin` — `env-override`, `pinned`, `main`,
+	 *  `fallback` or `debug-local`. Carried so the settings surface can say *why*
+	 *  an origin won: a silent fallback is otherwise indistinguishable from
+	 *  misconfiguration.
+	 */
+	resolvedOriginSource: string,
+};
+
+/**  Get the current sync configuration settings. */
+export type SyncSettingsDto_Serialize = {
+	/**  Server Url. */
+	serverUrl: string | null,
+	/**  Has Api Key. */
+	hasApiKey: boolean,
+	/**  Enabled. */
+	enabled: boolean,
+	/**
+	 *  The origin the app actually resolves to (ADR #55): the environment
+	 *  override, an attested pin, or the canonical compiled origin.
+	 */
+	resolvedOrigin: string,
+	/**
+	 *  Which tier supplied `resolved_origin` — `env-override`, `pinned`, `main`,
+	 *  `fallback` or `debug-local`. Carried so the settings surface can say *why*
+	 *  an origin won: a silent fallback is otherwise indistinguishable from
+	 *  misconfiguration.
+	 */
+	resolvedOriginSource: string,
 };
 
 /**  A restaurant table with position on the floor plan and current status. */
@@ -13838,6 +14752,47 @@ export type TaxRateWindowDto_Serialize = {
 };
 
 /**
+ *  Result of reading the caller's own sync plan (ADR sync-plan-gating).
+ * 
+ *  The plan string is `free` | `pro`, or `None` when the read failed or the
+ *  server is unreachable — the UI falls back to showing nothing rather than
+ *  guessing.
+ */
+export type TenantPlanResult = TenantPlanResult_Serialize | TenantPlanResult_Deserialize;
+
+/**
+ *  Result of reading the caller's own sync plan (ADR sync-plan-gating).
+ * 
+ *  The plan string is `free` | `pro`, or `None` when the read failed or the
+ *  server is unreachable — the UI falls back to showing nothing rather than
+ *  guessing.
+ */
+export type TenantPlanResult_Deserialize = {
+	/**  Whether the server responded successfully. */
+	ok: boolean,
+	/**  Effective plan (`free` | `pro`), when the read succeeded. */
+	plan?: string | null,
+	/**  Human-readable status or error message. */
+	status: string,
+};
+
+/**
+ *  Result of reading the caller's own sync plan (ADR sync-plan-gating).
+ * 
+ *  The plan string is `free` | `pro`, or `None` when the read failed or the
+ *  server is unreachable — the UI falls back to showing nothing rather than
+ *  guessing.
+ */
+export type TenantPlanResult_Serialize = {
+	/**  Whether the server responded successfully. */
+	ok: boolean,
+	/**  Effective plan (`free` | `pro`), when the read succeeded. */
+	plan: string | null,
+	/**  Human-readable status or error message. */
+	status: string,
+};
+
+/**
  *  The sync credential a completed link earned (ADR #54 §2.5 step 6).
  * 
  *  `issued` is always present, so a caller can tell a device that was linked but holds no
@@ -13999,6 +14954,33 @@ export type TokenResponse = {
 	expires_at: string,
 	/**  Token identifier (same as `jti` in claims). */
 	token_id: string,
+};
+
+/**  Result of requesting a new API token from the cloud server. */
+export type TokenResult = TokenResult_Serialize | TokenResult_Deserialize;
+
+/**  Result of requesting a new API token from the cloud server. */
+export type TokenResult_Deserialize = {
+	/**  Whether the token was successfully obtained. */
+	ok: boolean,
+	/**  The JWT token string (only present on success). */
+	token?: string | null,
+	/**  Human-readable status or error message. */
+	status: string,
+	/**  Token expiry in ISO-8601 format, if the server returned one. */
+	expiresAt?: string | null,
+};
+
+/**  Result of requesting a new API token from the cloud server. */
+export type TokenResult_Serialize = {
+	/**  Whether the token was successfully obtained. */
+	ok: boolean,
+	/**  The JWT token string (only present on success). */
+	token: string | null,
+	/**  Human-readable status or error message. */
+	status: string,
+	/**  Token expiry in ISO-8601 format, if the server returned one. */
+	expiresAt: string | null,
 };
 
 /**  Top product ranking. */
@@ -14502,6 +15484,63 @@ export type UpdateLocationArgs = {
 	timezone: string,
 };
 
+/**  Update PG sync settings. */
+export type UpdatePgSyncSettingsArgs = UpdatePgSyncSettingsArgs_Serialize | UpdatePgSyncSettingsArgs_Deserialize;
+
+/**  Update PG sync settings. */
+export type UpdatePgSyncSettingsArgs_Deserialize = {
+	/**  Whether PostgreSQL sync is enabled. */
+	enabled: boolean,
+	/**  PostgreSQL hostname or IP (`None` clears). */
+	host?: string | null,
+	/**  PostgreSQL port (`None` clears). */
+	port?: string | null,
+	/**  PostgreSQL database name (`None` clears). */
+	dbname?: string | null,
+	/**  PostgreSQL user (`None` clears). */
+	user?: string | null,
+	/**
+	 *  PostgreSQL password — written only when `Some`, so the UI's masked
+	 *  untouched field never blanks the stored secret (mirror of the
+	 *  HTTP sync API-key handling).
+	 */
+	password?: string | null,
+	/**
+	 *  Whether the transport requires a TLS connection to PostgreSQL.
+	 *  Written only when present, so a partial update that omits the
+	 *  field preserves the stored requirement instead of silently
+	 *  stripping TLS (mirror of the password handling above).
+	 */
+	requireTls?: boolean | null,
+};
+
+/**  Update PG sync settings. */
+export type UpdatePgSyncSettingsArgs_Serialize = {
+	/**  Whether PostgreSQL sync is enabled. */
+	enabled: boolean,
+	/**  PostgreSQL hostname or IP (`None` clears). */
+	host: string | null,
+	/**  PostgreSQL port (`None` clears). */
+	port: string | null,
+	/**  PostgreSQL database name (`None` clears). */
+	dbname: string | null,
+	/**  PostgreSQL user (`None` clears). */
+	user: string | null,
+	/**
+	 *  PostgreSQL password — written only when `Some`, so the UI's masked
+	 *  untouched field never blanks the stored secret (mirror of the
+	 *  HTTP sync API-key handling).
+	 */
+	password: string | null,
+	/**
+	 *  Whether the transport requires a TLS connection to PostgreSQL.
+	 *  Written only when present, so a partial update that omits the
+	 *  field preserves the stored requirement instead of silently
+	 *  stripping TLS (mirror of the password handling above).
+	 */
+	requireTls: boolean | null,
+};
+
 /**  Updatepostatusargs. */
 export type UpdatePoStatusArgs = {
 	/**  Unique identifier. */
@@ -14849,6 +15888,29 @@ export type UpdateSupplierArgs_Serialize = {
 	status: string | null,
 };
 
+/**  Update sync settings. */
+export type UpdateSyncSettingsArgs = UpdateSyncSettingsArgs_Serialize | UpdateSyncSettingsArgs_Deserialize;
+
+/**  Update sync settings. */
+export type UpdateSyncSettingsArgs_Deserialize = {
+	/**  Server Url. */
+	serverUrl?: string | null,
+	/**  Api Key. */
+	apiKey?: string | null,
+	/**  Enabled. */
+	enabled: boolean,
+};
+
+/**  Update sync settings. */
+export type UpdateSyncSettingsArgs_Serialize = {
+	/**  Server Url. */
+	serverUrl: string | null,
+	/**  Api Key. */
+	apiKey: string | null,
+	/**  Enabled. */
+	enabled: boolean,
+};
+
 /**  Updatetaxrateargs. */
 export type UpdateTaxRateArgs = UpdateTaxRateArgs_Serialize | UpdateTaxRateArgs_Deserialize;
 
@@ -14963,6 +16025,57 @@ export type UpsertDocumentNumberSequenceArgs = {
 	 *  refused by the core).
 	 */
 	padding: number,
+};
+
+/**  Static metadata about a discovered USB device. */
+export type UsbDeviceInfo = UsbDeviceInfo_Serialize | UsbDeviceInfo_Deserialize;
+
+/**  Static metadata about a discovered USB device. */
+export type UsbDeviceInfo_Deserialize = {
+	/**  USB vendor ID (hex). */
+	vid: number,
+	/**  USB product ID (hex). */
+	pid: number,
+	/**  Manufacturer string descriptor. */
+	manufacturer: string,
+	/**  Product name string descriptor. */
+	product: string,
+	/**  Serial number string descriptor. */
+	serial: string,
+	/**  Interface number (for `claim_interface`). */
+	interface_number: number,
+	/**  Bulk IN endpoint address. */
+	endpoint_in: number,
+	/**  Optional bulk OUT endpoint address. */
+	endpoint_out?: number | null,
+	/**  Device category (scanner, printer, scale, or other). */
+	category: DeviceCategory,
+	/**  Human-readable label for the setup wizard. */
+	label: string,
+};
+
+/**  Static metadata about a discovered USB device. */
+export type UsbDeviceInfo_Serialize = {
+	/**  USB vendor ID (hex). */
+	vid: number,
+	/**  USB product ID (hex). */
+	pid: number,
+	/**  Manufacturer string descriptor. */
+	manufacturer: string,
+	/**  Product name string descriptor. */
+	product: string,
+	/**  Serial number string descriptor. */
+	serial: string,
+	/**  Interface number (for `claim_interface`). */
+	interface_number: number,
+	/**  Bulk IN endpoint address. */
+	endpoint_in: number,
+	/**  Optional bulk OUT endpoint address. */
+	endpoint_out: number | null,
+	/**  Device category (scanner, printer, scale, or other). */
+	category: DeviceCategory,
+	/**  Human-readable label for the setup wizard. */
+	label: string,
 };
 
 /**  One key-value pair within a user's preferences. */

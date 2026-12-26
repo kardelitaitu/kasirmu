@@ -76,7 +76,7 @@ describe('useCustomerDisplay', () => {
 
       expect(mocks.displayShowScoped).toHaveBeenCalledWith(
         TOKEN,
-        expect.objectContaining({ displayId: 'display-1' }),
+        expect.objectContaining({ display_id: 'display-1' }),
       );
     });
 
@@ -121,7 +121,7 @@ describe('useCustomerDisplay', () => {
       );
 
       expect(mocks.displayShowScoped).toHaveBeenCalledWith(TOKEN, {
-        displayId: 'display-1',
+        display_id: 'display-1',
         line1: expect.any(String),
         line2: expect.stringContaining('1 item'),
       });
@@ -133,7 +133,7 @@ describe('useCustomerDisplay', () => {
       );
 
       expect(mocks.displayShowScoped).toHaveBeenCalledWith(TOKEN, {
-        displayId: 'display-1',
+        display_id: 'display-1',
         line1: expect.any(String),
         line2: expect.stringContaining('3 items'),
       });

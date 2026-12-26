@@ -17,7 +17,7 @@ import type { MockHandler } from '../core/mockDispatcher';
 
 export const syncHandlers: Record<string, MockHandler> = {
   'open_cash_drawer': () => ({ opened: true }),
-  'print_receipt': () => ({ printedLines: 3 }),
+  'print_receipt': () => ({ printed_lines: 3 }),
   'retry_offline_sync': () => ({ syncedCount: 0, failedCount: 0, totalCount: 0 }),
   // Scoped spelling the UI calls (api/offline.ts retryOfflineSyncScoped,
   // UpdateSettingsCard's offline gate). Same zero-work answer as the unscoped
@@ -27,7 +27,7 @@ export const syncHandlers: Record<string, MockHandler> = {
   'get_sync_settings': () => ({ serverUrl: null, hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' }),
   'get_sync_settings_scoped': () => ({ serverUrl: null, hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' }),
   'update_sync_settings': () => null,
-  'sync_run': () => ({ synced: 0, failed: 0, error: null }),
+  'sync_run': () => ({ synced: 0, failed: 0, error: null, plan_required: false }),
 
   'sync_pull': (args: unknown) => {
     // SYNC-03: reject without explicit destructive consent, mirroring the
@@ -36,7 +36,7 @@ export const syncHandlers: Record<string, MockHandler> = {
     if (!a.confirmDestructive) {
       throw new Error('confirmDestructive must be true to proceed with sync pull');
     }
-    return { productsPulled: 0, taxRatesPulled: 0, usersPulled: 0, error: null };
+    return { products_pulled: 0, tax_rates_pulled: 0, users_pulled: 0, error: null };
   },
   'test_sync_connection': () => ({ ok: true, status: 'connected', latencyMs: 12 }),
   'request_sync_token': () => ({ ok: true, token: 'mock-jwt-token', status: 'issued', expiresAt: new Date(Date.now() + 86400000).toISOString() }),

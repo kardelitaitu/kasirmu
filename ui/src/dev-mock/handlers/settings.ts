@@ -209,16 +209,20 @@ export const settingsHandlers: Record<string, MockHandler> = {
 // deliberately omits it.
 const mockPgSyncSettings: {
   enabled: boolean;
-  host: string;
-  port: string;
-  dbname: string;
-  user: string;
+  host: string | null;
+  port: string | null;
+  dbname: string | null;
+  user: string | null;
+  hasPassword: boolean;
+  requireTls: boolean;
 } = {
   enabled: false,
-  host: '',
-  port: '5432',
-  dbname: '',
-  user: '',
+  host: null,
+  port: null,
+  dbname: null,
+  user: null,
+  hasPassword: false,
+  requireTls: false,
 };
 
 // Mirrors platform/sync/src/pg_daemon.rs PgDaemonStatus (serde camelCase).
@@ -228,6 +232,7 @@ const mockPgStatus = {
   lastPushed: 0,
   lastPulled: 0,
   lastError: null as string | null,
+  idleReason: null as string | null,
   pendingCount: 0,
   deadLetterCount: 0,
 };
@@ -237,16 +242,20 @@ const mockPgStatus = {
 function applyPgSyncSettingsUpdate(payload: unknown): void {
   const input = unwrapFlat<{
     enabled?: boolean;
-    host?: string;
-    port?: string;
-    dbname?: string;
-    user?: string;
+    host?: string | null;
+    port?: string | null;
+    dbname?: string | null;
+    user?: string | null;
+    password?: string | null;
+    requireTls?: boolean | null;
   }>(payload);
   if (typeof input.enabled === 'boolean') mockPgSyncSettings.enabled = input.enabled;
   if (typeof input.host === 'string') mockPgSyncSettings.host = input.host;
   if (typeof input.port === 'string') mockPgSyncSettings.port = input.port;
   if (typeof input.dbname === 'string') mockPgSyncSettings.dbname = input.dbname;
   if (typeof input.user === 'string') mockPgSyncSettings.user = input.user;
+  if (typeof input.password === 'string' && input.password) mockPgSyncSettings.hasPassword = true;
+  if (typeof input.requireTls === 'boolean') mockPgSyncSettings.requireTls = input.requireTls;
 }
 
 // `...mockPgStatusCounts` keeps the two count fields out of the object literal
@@ -263,7 +272,7 @@ export const settingsWriteHandlers: Record<string, MockHandler> = {
   'set_settings_scoped': (args) => writeMockSettings((unwrapSettings(args))['entries']),
 
 // PG sync
-  'get_sync_plan': () => ({ pushed: 0, pulled: 0, conflicts: 0 }),
+  'get_sync_plan': () => ({ ok: true, plan: 'free', status: 'ok' }),
   'get_pg_sync_settings': () => ({ ...mockPgSyncSettings }),
   'update_pg_sync_settings': (payload) => {
     applyPgSyncSettingsUpdate(payload);
