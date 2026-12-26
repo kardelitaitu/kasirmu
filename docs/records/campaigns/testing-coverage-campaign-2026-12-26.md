@@ -5582,3 +5582,29 @@ analyticsExport.ts:84 ends in '?? String(day_of_week)': DAY_LABEL_KEYS is a fixe
 ### Verification
 
 7/7 green; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+## Round 95 — the pre-login organization picker
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 21/36 = 58.33% | 36/36 = 100% |
+| functions | 5/13 = 38.46% | 13/13 = 100% |
+| branches | 5/14 = 35.71% | 13/14 = 92.86% |
+| cases (new suite) | 0 | 10 |
+
+ui/src/components/OrgSelector.tsx is the SaaS-3 L194 'safer half': the routing hint an operator picks BEFORE a session exists. WorkspaceHomeOrgSelector.test.tsx proves the picker is MOUNTED on the loaded home screen, but it never opens it — so the choose path that hands the hint to setPendingOrgId, the outside-click dismissal, the toggle and the seeded-entity filter had never run.
+
+NEW ui/src/__tests__/orgSelectorFlows.test.tsx (10 cases) mounting the component directly with '@/api/staff' and the workspace context mocked.
+
+- Visibility: nothing renders while the read is in flight; nothing renders for a single organization; the seeded default:default-legal-entity is filtered BEFORE the count is judged (two rows including the seed is still one real choice); a rejected read renders nothing rather than throwing.
+- The trigger shows aria-expanded and the 'Default organization' label until a choice is made.
+- The picker opens on the button and closes on a second press; an outside mousedown closes it while a press inside the listbox does not (the effect's own listener is what must do the closing).
+- Choosing hands the id to setPendingOrgId, closes the list and repaints the trigger with that organization's name; reopening marks the chosen option aria-selected and the other false.
+- The optional call is pinned: with a workspace context that exposes NO setter the picker still selects and closes instead of throwing, because WorkspaceHome can render the trigger before the provider supplies it.
+
+### The one remaining branch, measured
+
+OrgSelector.tsx:56 is 'orgs.find(...)?.name ?? getString(default)' — the ?? arm needs a selectedId that is no longer in orgs. The list is loaded once on mount and a choice can only come from that same list, so nothing can strand a selection; 13/14 is the honest ceiling rather than a contrived re-mount.
+
+### Verification
+
+10/10 green; UI typecheck at the standing 26 production errors (an exactOptionalPropertyTypes slip on the mutable context box was caught by the count before commit); ESLint exit 0. Nothing pushed.
