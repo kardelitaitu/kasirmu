@@ -3655,3 +3655,81 @@ A targeted suite run proves the file it names, not the tree. The guard suites
 (errorPolicyCompliance, featureCommentPaths, screenExtraction, mockFactorySurface) are only
 run by the full pass, so any production edit needs at least the guard group before the
 commit, not after a full run five rounds later.
+
+## Round 61 — SettingsPage: the first visit never announced its section, and the Revert control cannot be reached
+
+Date: 2026-12-27 (Asia/Jakarta). Commit 27f95c296 (fix + suite cases).
+
+### Measurement (own-suite basis, both sides identical)
+
+The page is measured over its own suite only (src/__tests__/SettingsPage.test.tsx), because
+the union figure in the full-run report hides what its own cases reach. The BEFORE column
+was taken in the HEAD snapshot /tmp/kasirmu-head-cov60 (git archive of HEAD, git init
+inside, ui/node_modules symlinked) so production AND tests are HEAD's; AFTER is the working
+tree after this round.
+
+  metric      before              after
+  statements  116/146 = 79.45%    140/161 = 86.96%
+  functions   19/25               24/27
+  branches    50/67 = 74.63%      59/73 = 80.82%
+
+The denominator grew by 15 statements: the focus hand-off's retry loop (12 of them) and its
+two constants. Tests 29 -> 38.
+
+### Defect fixed: the heading focus hand-off only ran on the SECOND visit
+
+The effect on activeSection looked up '.settings-section-content h2' once, synchronously.
+A section's body is a lazy() chunk, so on the FIRST visit the effect commits while the
+Suspense fallback is still in place: there is no h2 yet, the lookup returns null, and the
+effect never re-runs because activeSection has not changed. The hand-off therefore worked
+only on a second visit, when the chunk was cached -- for a screen-reader user the first
+visit to every settings page announced nothing at all.
+
+That was measured, not reasoned: the first version of the new case navigated straight to
+Appearance and waited for 'h2[tabindex="-1"]'; it timed out ('the section heading never
+took focus') while a later, second navigation in the same mount satisfied it.
+
+The repair keeps the same contract and adds a bounded retry: focusHeading() runs immediately,
+and while no h2 exists it reschedules itself every 16 ms for at most 12 attempts (192 ms),
+cancelling on cleanup. A section that genuinely has no h2 (Business Defaults renders one
+empty state per card until a location exists) settles quietly instead of nudging focus
+somewhere else -- pinned by its own case.
+
+### New cases (8)
+
+* the PG dead-letter count reaching BOTH nav badges (Data & Sync, Sync Conflicts) and the
+  scoped call carrying { sessionToken }
+* a zero count leaving no badge, while the read still happens
+* an unreadable PG status producing no badge and no load error
+* no scoped token at all: the shell mounts and the PG read is never issued (the guard the
+  comment at SettingsPage.tsx:194-196 says verify-ipc-parity.py's shell-blind leg reads)
+* the heading taking focus on the first visit and giving its tabindex back on blur
+* a heading-less section exhausting the retry window without marking anything
+* the shell's context menu being suppressed
+* the form's own submit running the save path (not only the Save button)
+
+### Ceilings (documented, not faked)
+
+* handleRevert, SettingsPage.tsx:267-285 -- 19 statements behind a control no user can
+  reach. After the flat-IA rebuild this page owns no draft inputs and no section reports an
+  edit back to it, so setIsDirty(true) is never called anywhere in the page or in
+  useSettingsSave (grep: every call site passes false). The Revert button is always
+  rendered but keeps the -hidden class and tabIndex -1 for the page's whole life; the
+  unsaved-changes close guard is fed the same permanently-false flag. Recorded here as a
+  dead control and a follow-up for the settings lane, and pinned by a case that asserts the
+  hidden state (so a future change that starts marking the page dirty fails the test).
+* SettingsPage.tsx:111 -- the sessionError arm of the tablet error card's onRetry ternary.
+  That card renders only when isTabletShell() and no token AND (sessionError || empty
+  workspace list); the suite reaches the empty-list arm, and the error arm needs the tablet
+  shell plus a sessionError, which the same test file cannot combine without changing the
+  shared default the other 30 cases rely on.
+* SettingsPage.tsx:381 -- the focus retry's 'if (cancelled) return;' true arm. The cleanup
+  clears the pending timer, so the callback cannot run after cancellation; the flag is a
+  second guard for a race that the clearTimeout already closes.
+
+### Reusable trap
+
+A waitFor around a node captured by querySelector can resolve on a node that React replaces
+moments later (the section body re-renders when the settings fan-out settles), so an
+assertion about what an effect DID to that node must select by the effect's mark
+(h2[tabindex="-1"]) rather than by the node's identity.
