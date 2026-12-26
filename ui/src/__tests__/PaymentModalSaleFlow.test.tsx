@@ -4623,3 +4623,256 @@ describe('PaymentModal — a manual QRIS the cashier asserts', () => {
     view.unmount();
   });
 });
+
+describe('PaymentModal — resolving a stock shortfall', () => {
+  const SHORTFALL = {
+    requiresResolution: true,
+    shortfalls: [
+      {
+        sku: 'COFFEE',
+        productName: 'Coffee',
+        requestedQty: 5,
+        primaryQtyAvailable: 2,
+        deficit: 3,
+        primaryLocationId: 'main',
+        alternatives: [{ locationId: 'alt-1', locationName: 'Warehouse', qtyAvailable: 10 }],
+      },
+    ],
+  };
+
+  // The committed sale read back after the retry. Line one carries a 350 unit
+  // price against a 600 line total — the override shape
+  // RECEIPT-PRINTS-CATALOG-PRICE-01 exists for — and a tax amount; line two
+  // carries neither, so both arms of the two conditional spreads run.
+  const SALE_DETAIL = {
+    id: 'sale-2',
+    total: { minor_units: 700, currency: 'USD' },
+    subtotal: { minor_units: 700, currency: 'USD' },
+    taxTotal: { minor_units: 70, currency: 'USD' },
+    lineCount: 2,
+    status: 'Completed',
+    paymentMethod: 'card',
+    tenderedMinor: null,
+    userId: 'test-user-id',
+    createdAt: '2026-12-26T10:00:00Z',
+    lines: [
+      {
+        id: 'sl-1',
+        sale_id: 'sale-2',
+        sku: 'COFFEE',
+        qty: 2,
+        unit_price: { minor_units: 350, currency: 'USD' },
+        line_total: { minor_units: 600, currency: 'USD' },
+        line_position: 1,
+        tax_amount: { minor_units: 60, currency: 'USD' },
+        tax_rate_id: null,
+      },
+      {
+        id: 'sl-2',
+        sale_id: 'sale-2',
+        sku: 'TEA',
+        qty: 1,
+        unit_price: { minor_units: 100, currency: 'USD' },
+        line_total: { minor_units: 100, currency: 'USD' },
+        line_position: 2,
+        tax_rate_id: null,
+      },
+    ],
+    displayCode: 'INV/2026/001',
+    taxEstimateNote: null,
+    fakturPajak: null,
+    statutoryNumber: null,
+    discountPercent: 0,
+  };
+
+  /** Reject the first submission with the real tagged AppError the backend sends. */
+  const withShortfall = (extra: Record<string, unknown> = {}) => {
+    const original = (invokeMock.getMockImplementation() ??
+      (() => Promise.resolve({}))) as (cmd: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd in extra) {
+        const value = extra[cmd];
+        if (value instanceof Error) return Promise.reject(value);
+        return Promise.resolve(value);
+      }
+      if (cmd === 'complete_sale_scoped') {
+        return Promise.reject({
+          kind: 'core',
+          subKind: 'validation',
+          message: 'validation error: stock: ' + JSON.stringify(SHORTFALL),
+        });
+      }
+      if (cmd === 'get_sale_scoped') return Promise.resolve(SALE_DETAIL);
+      return original(cmd);
+    });
+    return () => invokeMock.mockImplementation(original);
+  };
+
+  const mountAndShortfall = async (
+    extraProps: Partial<React.ComponentProps<typeof PaymentModal>> = {},
+  ) => {
+    const view = await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+        {...extraProps}
+      />,
+    );
+    await userEvent.click(screen.getByLabelText(/Card/));
+    await userEvent.click(screen.getByTestId('settle-button'));
+    expect(await screen.findByText('Insufficient Stock')).toBeInTheDocument();
+    return view;
+  };
+
+  // The retry path builds its OWN PrintSalesReceiptArgs (it does not call the
+  // builders in payment/completedSale.ts), so every rule those builders encode —
+  // the store-calendar date, the frozen display code, the PAID unit price on an
+  // overridden line, the per-line tax only when the read-back covers the cart —
+  // has to be re-proved here or it silently rots on the one surface a customer keeps.
+  it('commits the resolved retry and prints the committed sale, not the cart', async () => {
+    const restore = withShortfall({
+      complete_sale_with_resolved_shortfalls_scoped: {
+        saleId: 'sale-2',
+        total: { minor_units: 700, currency: 'USD' },
+        lineCount: 2,
+      },
+    });
+    try {
+      const view = await mountAndShortfall();
+      await userEvent.click(screen.getByRole('button', { name: /confirm & continue/i }));
+
+      type RetryPayload = { args: { resolutions: unknown[]; cartId: string; attemptId?: string } };
+      await waitFor(() => {
+        const calls = invokeMock.mock.calls as unknown as Array<[string, RetryPayload]>;
+        const retry = calls.find((c) => c[0] === 'complete_sale_with_resolved_shortfalls_scoped');
+        expect(retry, 'the retry never reached the scoped command').toBeDefined();
+        expect(retry![1].args.resolutions).toHaveLength(1);
+        // A synthesised cart id, because the retry cannot reuse the first one.
+        expect(retry![1].args.cartId).toMatch(/^resolved-\d+$/);
+      });
+
+      // The receipt is built from the sale that was just committed: its frozen
+      // hierarchy code, not the synthetic SALE-<uuid> fallback.
+      expect(await screen.findByText('INV/2026/001')).toBeInTheDocument();
+      // 600 over a qty of 2 prints 300 a unit, never the 350 catalogue price.
+      // The receipt body, measured: "COFFEE 2 $ 3,00 $ 6,00 / Tax: $ 0,60". The
+      // decimal separator is a COMMA (the print locale is not en-US even though
+      // the paper date reads English), the unit price is the PAID 300 from
+      // 600 over a qty of 2 — not the 350 catalogue price — and the per-line tax
+      // renders because the read-back covers the cart.
+      const receipt = document.querySelector('.receipt-preview') ?? document.body;
+      const receiptText = receipt.textContent ?? '';
+      expect(receiptText).toContain('COFFEE');
+      expect(receiptText).toContain('3,00');
+      expect(receiptText).toContain('0,60');
+      expect(receiptText).toContain('7,00');
+      expect(receiptText).not.toContain('3,50');
+      expect(screen.getByRole('button', { name: /print receipt/i })).toBeInTheDocument();
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  // Serial numbers are re-derived from the CURRENT props, not from the first
+  // submission: the retry builds its own args and would otherwise drop the
+  // serials the cashier typed while the shortfall dialog was open. A blank
+  // serial is not a serial, and an entry whose line is gone falls back to the
+  // raw id rather than sending an empty SKU.
+  it('re-derives the serial numbers for the retry and drops blanks', async () => {
+    const restore = withShortfall({
+      complete_sale_with_resolved_shortfalls_scoped: {
+        saleId: 'sale-2',
+        // No total: the retry then has to take the committed sale's figures.
+        lineCount: 2,
+      },
+    });
+    try {
+      const view = await mountAndShortfall({
+        serialNumbers: { 'line-1': 'SN-9', 'line-2': '   ', 'line-9': 'SN-7' },
+      });
+      await userEvent.click(screen.getByRole('button', { name: /confirm & continue/i }));
+
+      type RetryPayload = { args: { serialNumbers?: Array<{ sku: string; serial: string }> } };
+      await waitFor(() => {
+        const calls = invokeMock.mock.calls as unknown as Array<[string, RetryPayload]>;
+        const retry = calls.find((c) => c[0] === 'complete_sale_with_resolved_shortfalls_scoped');
+        expect(retry, 'the retry never reached the scoped command').toBeDefined();
+        expect(retry![1].args.serialNumbers).toEqual([
+          { sku: 'COFFEE', serial: 'SN-9' },
+          { sku: 'line-9', serial: 'SN-7' },
+        ]);
+      });
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it('cancels the sale and says why when the cashier backs out', async () => {
+    const restore = withShortfall();
+    try {
+      const view = await mountAndShortfall();
+      await userEvent.click(screen.getByRole('button', { name: /cancel sale/i }));
+
+      expect(
+        await screen.findByText(/sale cancelled due to insufficient stock/i),
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Insufficient Stock')).toBeNull();
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('PaymentModal — what a line carries into the sale', () => {
+  // The modifier list and the free-text note share ONE modifiersJson column
+  // (FRONTEND-03 era shape), so a cart line that has both must send both, in
+  // that order, with the note pinned at price 0. The scoped path is the one a
+  // device actually runs; the unscoped twin is pinned elsewhere.
+  it('sends the modifier list and the note as one modifiersJson column', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[
+          lineItem({
+            modifiers: [
+              {
+                groupId: 'g-milk',
+                groupName: 'Milk',
+                modifierId: 'm-oat',
+                modifierName: 'Oat',
+                priceMinor: 100,
+              },
+            ],
+            note: 'extra hot',
+          }),
+        ]}
+        total={usd(700)}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByLabelText(/Card/));
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    type AddLinePayload = { args: { modifiersJson?: string } };
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, AddLinePayload]>;
+      const addLine = calls.find((c) => c[0] === 'add_line_scoped');
+      expect(addLine, 'the line never reached add_line_scoped').toBeDefined();
+      expect(JSON.parse(addLine![1].args.modifiersJson ?? '[]')).toEqual([
+        { name: 'Milk', choice: 'Oat', price_minor: 100 },
+        { name: 'Note', choice: 'extra hot', price_minor: 0 },
+      ]);
+    });
+  });
+});
