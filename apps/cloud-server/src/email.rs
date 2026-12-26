@@ -368,7 +368,7 @@ pub async fn send_test_report(
 
     let report = email_sender::generate_filtered_report_email(&store, &schedule, &store_name)
         .map_err(|e| format!("Failed to generate report: {e}"))?;
-    drop(store);
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(conn);
 
     send_email(&smtp_config, &report, &recipients).await?;

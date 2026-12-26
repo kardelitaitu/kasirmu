@@ -449,7 +449,7 @@ async fn sqlite_product_projection_carries_every_contract_field() {
     }
 
     let store = SyncStore::sqlite(conn);
-    let (products, _, _) = store.snapshot_all("tenant-keys").await.unwrap();
+    let (products, ..) = store.snapshot_all("tenant-keys").await.unwrap();
     assert_eq!(products.len(), 1);
     assert_key_sets_match("product", &products[0], &contract_keys);
 }
@@ -482,7 +482,7 @@ async fn sqlite_user_projection_carries_every_contract_field() {
     }
 
     let store = SyncStore::sqlite(conn);
-    let (_, _, users) = store.snapshot_all("tenant-keys").await.unwrap();
+    let (.., users) = store.snapshot_all("tenant-keys").await.unwrap();
     assert_eq!(users.len(), 1);
     assert_key_sets_match("user", &users[0], &contract_keys);
 }
@@ -758,7 +758,7 @@ async fn pg_integration_push_pull_plan_snapshot_roundtrip() {
     );
 
     let mut item = sample_item(&format!("pg-item-{tenant}"));
-    item.tenant_id = tenant.clone();
+    item.tenant_id.clone_from(&tenant);
     // C3 S2: the Postgres arm must carry the origin through its INSERT, its
     // SELECT list and its row decode, exactly as the SQLite arm does.
     item.origin_terminal_id = Some("pg-terminal-abc".into());
@@ -840,13 +840,13 @@ async fn pg_integration_push_pull_plan_snapshot_roundtrip() {
     // Products: track_serial=1 → true, is_active=1 → true.
     let (products, tax_rates, users) = store.snapshot_all(&tenant).await.unwrap();
     assert_eq!(products.len(), 1);
-    assert_eq!(products[0]["track_serial"], true);
-    assert_eq!(products[0]["is_active"], true);
+    assert!(products[0]["track_serial"] == true);
+    assert!(products[0]["is_active"] == true);
 
     // Tax rates: is_default=0 → false, is_inclusive=0 → false.
     assert_eq!(tax_rates.len(), 1);
-    assert_eq!(tax_rates[0]["is_default"], false);
-    assert_eq!(tax_rates[0]["is_inclusive"], false);
+    assert!(tax_rates[0]["is_default"] == false);
+    assert!(tax_rates[0]["is_inclusive"] == false);
 
     // The scope + window keys must be PRESENT on every snapshot row, including
     // an unscoped one. Their absence is what let a scoped rate reach a branch
@@ -872,7 +872,7 @@ async fn pg_integration_push_pull_plan_snapshot_roundtrip() {
 
     // Users: is_active=0 → false, and pin_hash must not leak (SYNC-06).
     assert_eq!(users.len(), 1);
-    assert_eq!(users[0]["is_active"], false);
+    assert!(users[0]["is_active"] == false);
     assert!(users[0].get("pin_hash").is_none());
 
     // Clean up the rows this test created so a shared dev DB stays tidy.
@@ -940,7 +940,7 @@ async fn pg_integration_push_batch_duplicate_in_middle_survives() {
     let new_a = sample_item(&format!("pg-batch-a-{}", uuid::Uuid::now_v7()));
     let new_b = sample_item(&format!("pg-batch-b-{}", uuid::Uuid::now_v7()));
     let mut dup = existing.clone();
-    dup.id = existing.id.clone(); // same id → UNIQUE conflict
+    dup.id.clone_from(&existing.id); // same id → UNIQUE conflict
     let batch = vec![new_a.clone(), dup, new_b.clone()];
 
     let outcomes = store.push_batch(&batch, &tenant).await.unwrap();
@@ -3231,7 +3231,7 @@ async fn pg_integration_batched_detection_flags_and_advances_vectors() {
         "the incoming side was observed: {stored}"
     );
 
-    drop(store);
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
@@ -3465,7 +3465,7 @@ async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
     assert!(!err.is_empty());
 
     // Cleanup: drop the throwaway database (same pattern as the sibling PG tests).
-    drop(store);
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
@@ -3669,7 +3669,7 @@ async fn pg_push_stamps_above_a_mark_that_moved_under_the_lock() {
     );
 
     // Cleanup: drop the throwaway database.
-    drop(store);
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());

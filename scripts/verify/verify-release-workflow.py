@@ -1353,19 +1353,19 @@ def _release_shell(over_text, with_missing_script=False):
 def _release_shell_cases_basic(clean: str, shell_bad: list[str]) -> None:
     src, stext = _release_shell(clean)
     if src != 0 or "release.yml validates" not in stext:
-        shell_bad.append("a clean fixture must exit 0 (src=%d text=%r)" % (src, stext[:200]))
+        shell_bad.append(f"a clean fixture must exit 0 (src={src} text={stext[:200]!r})")
     src, stext = _release_shell(None)
     if src != 1 or "not found" not in stext:
-        shell_bad.append("a missing release.yml must exit 1 (src=%d text=%r)"
-                         % (src, stext[:80]))
+        shell_bad.append(f"a missing release.yml must exit 1 (src={src} "
+                         f"text={stext[:80]!r})")
     src, stext = _release_shell("on:\n  push:\njobs:\n  a: {\n")
     if src != 1 or "does not parse as YAML" not in stext:
-        shell_bad.append("unparseable YAML must exit 1 (src=%d text=%r)"
-                         % (src, stext[:80]))
+        shell_bad.append(f"unparseable YAML must exit 1 (src={src} "
+                         f"text={stext[:80]!r})")
     src, stext = _release_shell(clean.replace("tags: ['v*']", "tags: ['v1']"))
     if src != 1 or "does not include a v* pattern" not in stext:
-        shell_bad.append("a non-v* tag trigger must exit 1 (src=%d text=%r)"
-                         % (src, stext[:80]))
+        shell_bad.append(f"a non-v* tag trigger must exit 1 (src={src} "
+                         f"text={stext[:80]!r})")
 
 
 def _release_shell_cases_mutated(clean: str, shell_bad: list[str]) -> None:
@@ -1373,23 +1373,23 @@ def _release_shell_cases_mutated(clean: str, shell_bad: list[str]) -> None:
                                     "for ext in AppImage exe apk; do"))
     if src != 1 or "no matrix target builds" not in stext:
         shell_bad.append("an inventory demanding an unbuildable ext must exit 1 "
-                         "(src=%d text=%r)" % (src, stext[:100]))
+                         f"(src={src} text={stext[:100]!r})")
     src, stext = _release_shell(clean.replace("            exit 1\n", "            exit 0\n", 1))
     if src != 1 or "UNSIGNED" not in stext:
         shell_bad.append("a signing guard that does not exit 1 must fail "
-                         "(src=%d text=%r)" % (src, stext[:100]))
+                         f"(src={src} text={stext[:100]!r})")
     # The manifest/asset cross-check: its ABSENCE and its SOFTENING are separate
     # failures, and a fixture that merely drops the step must not read as clean.
     src, stext = _release_shell(clean.replace("done < /tmp/manifest-payloads.txt", "done"))
     if src != 1 or "cross-check" not in stext:
         shell_bad.append("a fixture without the latest.json/asset cross-check must "
-                         "fail (src=%d text=%r)" % (src, stext[:100]))
+                         f"fail (src={src} text={stext[:100]!r})")
     src, stext = _release_shell(clean.replace(
         '{ echo "no such asset is attached: $name"; exit 1; }',
         '{ echo "no such asset is attached: $name"; }'))
     if src != 1 or "exit non-zero" not in stext:
         shell_bad.append("a cross-check softened to a warning must fail "
-                         "(src=%d text=%r)" % (src, stext[:100]))
+                         f"(src={src} text={stext[:100]!r})")
 
 
 def _self_test_shell_cases() -> list[str]:

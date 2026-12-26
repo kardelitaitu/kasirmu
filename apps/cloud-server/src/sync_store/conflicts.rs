@@ -384,7 +384,7 @@ impl SyncStore {
                     vector.clone(),
                     payload.clone(),
                 );
-                if let Decision::Flag { .. } = decision {
+                if matches!(decision, Decision::Flag { .. }) {
                     let row = conflict_row_for(
                         tenant_id,
                         entity_type,
@@ -429,7 +429,7 @@ impl SyncStore {
                     vector.clone(),
                     payload.clone(),
                 );
-                if let Decision::Flag { .. } = decision {
+                if matches!(decision, Decision::Flag { .. }) {
                     let row = conflict_row_for(
                         tenant_id,
                         entity_type,
@@ -719,7 +719,7 @@ fn decide(
         incoming_payload: incoming_value.as_ref(),
     });
 
-    if let Decision::Stale = decision {
+    if matches!(decision, Decision::Stale) {
         // A push older than what is stored adds nothing the server did not
         // already know, so it must neither raise a row nor touch stored state.
         return (decision, None);

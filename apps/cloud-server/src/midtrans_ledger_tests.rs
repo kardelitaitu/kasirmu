@@ -191,7 +191,7 @@ async fn mark_status_scoped_by_order_id_only() {
 /// An `amount_mismatch` row is NOT overwritten by a later notification.
 ///
 /// **This pins a discrepancy the code carries and the tests do not cover.**
-/// `webhooks/midtrans.rs:219-221` treats THREE statuses as terminal when deciding
+/// `webhooks/midtrans.rs:352-354` treats THREE statuses as terminal when deciding
 /// whether a redelivery is "already processed": `settlement`, `capture`, **and**
 /// `amount_mismatch`. But `MarkStatus`'s SQL guard protects only two of them
 /// (`midtrans_ledger.rs:335`, `:352`: `status NOT IN ('settlement', 'capture')`).
@@ -302,10 +302,37 @@ fn the_terminal_status_set_is_defined_once_in_effect() {
             "the ledger guard protects `{name}`, which the webhook's already-processed check does not list. Add it there or remove it here."
         );
     }
-    // The webhook's own comparison must actually name all three.
-    for status in webhook_set {
+    // The webhook's own comparison must actually name all three. It goes
+    // through `is_terminal_ledger_status` now (extracted from the handler
+    // for complexity), so pin the call site AND the helper's definition:
+    // the helper must compose the settled pair with `amount_mismatch`,
+    // and the settled pair must still be named literally.
+    assert!(
+        webhook.contains("is_terminal_ledger_status(&entry.status)"),
+        "the webhook no longer gates already-processed on the terminal set"
+    );
+    let terminal_fn = webhook
+        .split("fn is_terminal_ledger_status")
+        .nth(1)
+        .expect("terminal-status helper must exist");
+    assert!(
+        terminal_fn.contains("is_settlement_status(status)"),
+        "the terminal set no longer includes the settled statuses"
+    );
+    assert!(
+        terminal_fn.contains("status == \"amount_mismatch\""),
+        "the terminal set no longer includes `amount_mismatch`"
+    );
+    let settlement_fn = webhook
+        .split("fn is_settlement_status")
+        .nth(1)
+        .expect("settlement-status helper must exist")
+        .split("\n}\n")
+        .next()
+        .expect("settlement-status helper body");
+    for status in ["settlement", "capture"] {
         assert!(
-            webhook.contains(&format!("entry.status == \"{status}\"")),
+            settlement_fn.contains(&format!("status == \"{status}\"")),
             "the webhook no longer compares against `{status}`"
         );
     }

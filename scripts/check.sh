@@ -1502,7 +1502,7 @@ step "comment script names self-test" "node scripts/checks/check-comment-script-
 # scripts/python-interpreter.mjs for the Node tests - but .github/workflows/*.yml
 # carried NO setup-python step, so every interpreter step in the workflow resolved to
 # whatever the runner image shipped and the suite could die at IMPORT (measured 2026-12-11:
-# scripts/verify/verify-ci-docs-drift.py:204 `TypeError: unsupported operand type(s) for |:
+# scripts/verify/verify-ci-docs-drift.py:205 `TypeError: unsupported operand type(s) for |:
 # 'types.GenericAlias' and 'NoneType'` under the host python3.9.6; green under 3.12).
 # This gate fails when a live workflow run: step invokes an interpreter without a version
 # pin, so the pin cannot be dropped again. A $PYTHON reference is NOT a pin for it:

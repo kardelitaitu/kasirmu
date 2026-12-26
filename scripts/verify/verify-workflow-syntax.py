@@ -211,45 +211,64 @@ def scanning_problems(doc) -> list:
     CRITICAL/HIGH severity floor.
     """
     jobs = doc.get("jobs") or {}
-    problems = []
-    audit = jobs.get("dependency-audit")
-    if isinstance(audit, dict):
-        if audit.get("continue-on-error"):
-            problems.append("dependency-audit job is continue-on-error: "
-                            "scanning findings cannot fail anything")
-        text = "\n".join(_step_text(st) for st in _job_steps(audit))
-        for needle, why in (
-                ("cargo deny check", "cargo-deny leg missing"),
-                ("check-audit-allowlist.py npm", "npm audit allowlist leg missing"),
-                ("check-audit-allowlist.py govulncheck", "govulncheck allowlist leg missing"),
-                ("trivyignores", "Trivy leg not wired to .trivyignore"),
-                ("CRITICAL,HIGH", "Trivy severity floor missing")):
-            if needle not in text:
-                problems.append(f"dependency-audit: {why} ({needle!r} absent)")
-        for st in _job_steps(audit):
-            name = str(st.get("name") or st.get("uses") or "?")
-            # Trivy scan steps may continue-on-error ONLY so both SARIFs
-            # upload; the explicit SARIF-count gate step after them is the
-            # failure. Every other leg must fail in place.
-            if st.get("continue-on-error") and "trivy-action" not in _step_text(st):
-                problems.append(f"dependency-audit step {name!r} is "
-                                "continue-on-error: its findings cannot fail the job")
-            if "@latest" in _step_text(st):
-                problems.append(f"dependency-audit step {name!r} installs a "
-                                "floating @latest tool")
-    static = jobs.get("static-gates")
-    if isinstance(static, dict):
-        gitleaks = [st for st in _job_steps(static)
-                    if "gitleaks" in _step_text(st)]
-        if not gitleaks:
-            problems.append("static-gates has no gitleaks step: secret "
-                            "scanning runs nowhere in CI")
-        for st in gitleaks:
-            if st.get("continue-on-error"):
-                problems.append("static-gates gitleaks step is "
-                                "continue-on-error: leaks cannot fail the job")
-            if "@latest" in _step_text(st):
-                problems.append("static-gates gitleaks install floats @latest")
+    return (_dependency_audit_problems(jobs.get("dependency-audit"))
+            + _gitleaks_problems(jobs.get("static-gates")))
+
+
+def _dependency_audit_problems(audit) -> list:
+    """The dependency-audit job: every leg present, blocking, pinned."""
+    problems: list[str] = []
+    if not isinstance(audit, dict):
+        return problems
+    if audit.get("continue-on-error"):
+        problems.append("dependency-audit job is continue-on-error: "
+                        "scanning findings cannot fail anything")
+    text = "\n".join(_step_text(st) for st in _job_steps(audit))
+    for needle, why in (
+            ("cargo deny check", "cargo-deny leg missing"),
+            ("check-audit-allowlist.py npm", "npm audit allowlist leg missing"),
+            ("check-audit-allowlist.py govulncheck", "govulncheck allowlist leg missing"),
+            ("trivyignores", "Trivy leg not wired to .trivyignore"),
+            ("CRITICAL,HIGH", "Trivy severity floor missing")):
+        if needle not in text:
+            problems.append(f"dependency-audit: {why} ({needle!r} absent)")
+    for st in _job_steps(audit):
+        problems.extend(_dependency_audit_step_problems(st))
+    return problems
+
+
+def _dependency_audit_step_problems(st) -> list:
+    """One dependency-audit step: blocking (Trivy SARIF shape aside), pinned."""
+    problems: list[str] = []
+    name = str(st.get("name") or st.get("uses") or "?")
+    # Trivy scan steps may continue-on-error ONLY so both SARIFs
+    # upload; the explicit SARIF-count gate step after them is the
+    # failure. Every other leg must fail in place.
+    if st.get("continue-on-error") and "trivy-action" not in _step_text(st):
+        problems.append(f"dependency-audit step {name!r} is "
+                        "continue-on-error: its findings cannot fail the job")
+    if "@latest" in _step_text(st):
+        problems.append(f"dependency-audit step {name!r} installs a "
+                        "floating @latest tool")
+    return problems
+
+
+def _gitleaks_problems(static) -> list:
+    """The static-gates job: a gitleaks step that exists, blocks, is pinned."""
+    problems: list[str] = []
+    if not isinstance(static, dict):
+        return problems
+    gitleaks = [st for st in _job_steps(static)
+                if "gitleaks" in _step_text(st)]
+    if not gitleaks:
+        problems.append("static-gates has no gitleaks step: secret "
+                        "scanning runs nowhere in CI")
+    for st in gitleaks:
+        if st.get("continue-on-error"):
+            problems.append("static-gates gitleaks step is "
+                            "continue-on-error: leaks cannot fail the job")
+        if "@latest" in _step_text(st):
+            problems.append("static-gates gitleaks install floats @latest")
     return problems
 
 
@@ -283,7 +302,7 @@ def credential_problems(doc) -> list:
 def _github_env_problems(job_id, name, run) -> list:
     """Secret-shaped vars a step writes to GITHUB_ENV (ambient for every
     later step in the job)."""
-    problems = []
+    problems: list[str] = []
     if "GITHUB_ENV" not in run or (">>" not in run and "Out-File" not in run):
         return problems
     # Only assignment-shaped text on echo/Out-File lines counts:
@@ -331,16 +350,8 @@ def _credential_step_problems(job_id, st) -> list:
     return problems
 
 
-def self_test() -> int:
-    """Pure: a good workflow and three broken ones, all synthetic, none written."""
-    try:
-        import yaml
-    except ImportError:
-        print("SELF-TEST SKIPPED: PyYAML unavailable", file=sys.stderr)
-        return 2
-
-    bad: list[str] = []
-
+def _self_test_parse_cases(bad: list[str], yaml) -> None:
+    """Parse and workflow-shape cases: the misleading greens."""
     def parses(text: str) -> bool:
         try:
             yaml.safe_load(text)
@@ -383,6 +394,9 @@ def self_test() -> int:
         if isinstance(got, dict):
             bad.append(f"{label} must not load as a mapping")
 
+
+def _self_test_live_workflows_case(bad: list[str]) -> None:
+    """live_workflows() hands main() the live set unchanged."""
     # The re-export main() consumes: live_workflows() must hand the live set through
     # unchanged. The rule itself is graded in scripts/_live_workflows.py; here the
     # feed is stubbed so the plumbing is pinned without touching the live tree.
@@ -397,6 +411,9 @@ def self_test() -> int:
     finally:
         _live = _saved_live
 
+
+def _self_test_trigger_gate_cases(bad: list[str], yaml) -> None:
+    """Dispatchable credentialed jobs must be ref-gated."""
     # Trigger gates: a dispatchable job holding credentials must be pinned
     # to main or a v* tag, at job level or on every secret-bearing step.
     def _gate(text):
@@ -420,6 +437,9 @@ def self_test() -> int:
     if _gate(_dispatch + _secret_step.replace("DEPLOY_TOKEN", "PUBLIC_API_URL")):
         bad.append("a PUBLIC_* secret is not a credential and must pass")
 
+
+def _self_test_ancestry_cases(bad: list[str], yaml) -> None:
+    """A v* tag workflow must prove ancestry against main."""
     # Tag ancestry: a v* tag workflow without the merge-base check is a
     # signing oracle for unmerged commits.
     def _anc(text):
@@ -431,10 +451,14 @@ def self_test() -> int:
     if _anc(_tag.replace("echo ok",
                          "git merge-base --is-ancestor \"$GITHUB_SHA\" origin/main")):
         bad.append("v* tag workflow with ancestry check must pass")
+    _dispatch = ("on:\n  workflow_dispatch:\njobs:\n  deploy:\n"
+                 "    runs-on: ubuntu-latest\n")
     if _anc(_dispatch + "    steps:\n      - run: echo ok\n"):
         bad.append("a non-tag workflow needs no ancestry check")
 
 
+def _self_test_scanning_cases(bad: list[str], yaml) -> None:
+    """Scanning legs must exist, block, and pin their tools."""
     # Scanning gates: advisory legs and missing scanners must be flagged;
     # blocking legs with pinned tools must pass.
     def _scan(text):
@@ -449,7 +473,7 @@ def self_test() -> int:
               "  static-gates:\n    runs-on: ubuntu-latest\n    steps:\n"
               "      - run: go install github.com/zricethezav/gitleaks/v8@v8.30.1 && gitleaks dir .\n")
     if _scan(_audit):
-        bad.append("blocking scanning legs must pass: %r" % _scan(_audit))
+        bad.append(f"blocking scanning legs must pass: {_scan(_audit)!r}")
     if not _scan(_audit.replace("runs-on: ubuntu-latest\n    steps:\n      - run: cargo",
                                  "runs-on: ubuntu-latest\n    continue-on-error: true\n    steps:\n      - run: cargo", 1)):
         bad.append("continue-on-error dependency-audit job must be flagged")
@@ -460,6 +484,9 @@ def self_test() -> int:
     if not _scan(_audit.replace("trivyignores: .trivyignore, ", "")):
         bad.append("Trivy without .trivyignore wiring must be flagged")
 
+
+def _self_test_credential_cases(bad: list[str], yaml) -> None:
+    """Credential hygiene in secret-holding jobs."""
     # Credential hygiene in secret-holding jobs.
     def _cred(text):
         return credential_problems(yaml.safe_load(text))
@@ -482,6 +509,9 @@ def self_test() -> int:
     if _cred(_cred_job.replace("secrets.DEPLOY_TOKEN", "secrets.PUBLIC_URL")):
         bad.append("PUBLIC_* only job needs no credential hygiene gate")
 
+
+def _self_test_shell_cases(bad: list[str]) -> None:
+    """main()'s shell: argv and root against a tempdir fixture."""
     # r170: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166/r169 pattern: capture stdout AND stderr, patch nothing global.
     def _shell(text):
@@ -498,30 +528,48 @@ def self_test() -> int:
     GOOD = "name: ci\non:\n  push:\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
     rc, text = _shell(GOOD)
     if rc != 0 or "1 live workflow(s) parse" not in text:
-        bad.append("a parseable workflow must exit 0 (rc=%d text=%r)" % (rc, text[:80]))
+        bad.append(f"a parseable workflow must exit 0 (rc={rc} text={text[:80]!r})")
     rc, text = _shell("on:\n  push:\njobs:\n  a: {\n")
     if rc != 1 or "RUNS NOTHING" not in text or "dev-ci.yml" not in text:
-        bad.append("unparseable YAML must exit 1 naming the file (rc=%d text=%r)"
-                   % (rc, text[:100]))
+        bad.append(f"unparseable YAML must exit 1 naming the file (rc={rc} "
+                   f"text={text[:100]!r})")
     rc, text = _shell("on:\n  push:\nname: ci\n")
     if rc != 1 or "declares no jobs" not in text:
-        bad.append("a jobs-less workflow must exit 1 (rc=%d text=%r)" % (rc, text[:80]))
+        bad.append(f"a jobs-less workflow must exit 1 (rc={rc} text={text[:80]!r})")
     rc, text = _shell("")
     if rc != 1 or "not a mapping" not in text:
-        bad.append("an empty workflow file must exit 1 (rc=%d text=%r)" % (rc, text[:80]))
+        bad.append(f"an empty workflow file must exit 1 (rc={rc} text={text[:80]!r})")
     with tempfile.TemporaryDirectory(dir=fixture_root(),
                                      ignore_cleanup_errors=True) as td:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = main(argv=[], root=td)
         if rc != 2 or "refusing" not in (out.getvalue() + err.getvalue()):
-            bad.append("an absent live set must refuse with exit 2 (rc=%d)" % rc)
+            bad.append(f"an absent live set must refuse with exit 2 (rc={rc})")
+
+
+def self_test() -> int:
+    """Pure: a good workflow and three broken ones, all synthetic, none written."""
+    try:
+        import yaml
+    except ImportError:
+        print("SELF-TEST SKIPPED: PyYAML unavailable", file=sys.stderr)
+        return 2
+
+    bad: list[str] = []
+    _self_test_parse_cases(bad, yaml)
+    _self_test_live_workflows_case(bad)
+    _self_test_trigger_gate_cases(bad, yaml)
+    _self_test_ancestry_cases(bad, yaml)
+    _self_test_scanning_cases(bad, yaml)
+    _self_test_credential_cases(bad, yaml)
+    _self_test_shell_cases(bad)
 
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print("SELF-TEST OK (%d cases, incl. 5 shell cases; no repo files touched)"
-          % (5 + 1 + 5 + 6 + 3 + 5 + 6))
+    print(f"SELF-TEST OK ({5 + 1 + 5 + 6 + 3 + 5 + 6} cases, incl. 5 shell "
+          "cases; no repo files touched)")
     return shell_ladder()
 
 
@@ -592,7 +640,7 @@ def _shell_ladder_body() -> int:
         rc, said = run(root)
         if rc != 1 or "RUNS NOTHING" not in said or "dev-ci.yml" not in said:
             print("  x rung 1: an unparseable fixture workflow must exit 1 naming it "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+                  f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
             return 1
         shell += 1
         # rung 2 -- a parseable fixture greens, and the count is the fixture's.
@@ -600,7 +648,7 @@ def _shell_ladder_body() -> int:
         rc, said = run(root)
         if rc != 0 or "1 live workflow(s) parse" not in said:
             print("  x rung 2: a parseable fixture must exit 0 counting one "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+                  f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
             return 1
         shell += 1
         # rung 3 -- the misleading green: valid YAML that is not a workflow.
@@ -608,7 +656,7 @@ def _shell_ladder_body() -> int:
         rc, said = run(root)
         if rc != 1 or "declares no jobs" not in said:
             print("  x rung 3: a jobs-less fixture must exit 1, not read as parsing "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+                  f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
             return 1
         shell += 1
         # rung 4 -- the attic is not live: a broken RETIRED workflow is ignored.
@@ -617,7 +665,7 @@ def _shell_ladder_body() -> int:
         rc, said = run(root)
         if rc != 0 or "1 live workflow(s) parse" not in said:
             print("  x rung 4: a retired workflow under attic/ must not be graded "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+                  f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
             return 1
         shell += 1
         # rung 5 -- .yaml at the top level IS live (the six-copies disagreement).
@@ -626,7 +674,7 @@ def _shell_ladder_body() -> int:
         rc, said = run(root)
         if rc != 1 or "extra.yaml" not in said:
             print("  x rung 5: a top-level .yaml is live and must be graded "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+                  f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
             return 1
         shell += 1
         # rung 6 -- the refusal floor: no live set under the fixture root.
@@ -635,7 +683,7 @@ def _shell_ladder_body() -> int:
         rc, said = run(base)
         if rc != 2 or "refusing to report clean" not in said:
             print("  x rung 6: an empty live set must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+                  f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
             return 1
         shell += 1
         # rung 7 -- --self-test dispatch flows through argv; re-entry is guarded.
@@ -643,12 +691,12 @@ def _shell_ladder_body() -> int:
         rc, said = run(root, "--self-test")
         if rc != 0 or "SELF-TEST OK" not in said or "ladder re-entry" not in said:
             print("  x rung 7: --self-test through argv must pass rc 0 and skip the "
-                  "nested ladder (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+                  f"nested ladder (rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
             return 1
         shell += 1
 
-    print("WORKFLOW-SYNTAX SHELL LADDER OK (%d cases through argv and root, "
-          "no repository file touched)" % shell)
+    print(f"WORKFLOW-SYNTAX SHELL LADDER OK ({shell} cases through argv and "
+          "root, no repository file touched)")
     return 0
 
 

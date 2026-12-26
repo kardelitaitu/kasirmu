@@ -112,7 +112,7 @@ async fn render_is_reachable_without_holding_the_db_lock() {
             "Test Store",
         )
         .expect("analytics bundle loads from a fresh database");
-        drop(store);
+        drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         drop(conn);
         bundle
     };

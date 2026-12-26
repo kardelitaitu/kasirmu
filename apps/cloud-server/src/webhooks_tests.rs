@@ -1869,7 +1869,7 @@ fn midtrans_gross_parse_policy() {
 /// **The existing `midtrans_gross_parse_policy` covers the happy shapes and the
 /// obvious rejections.** This pins the edges, because the parser's job is to feed
 /// an amount COMPARISON: `gross_to_minor(signed) == entry.amount_minor` decides
-/// whether a settlement is trusted (`webhooks/midtrans.rs:197-201`). A parser that
+/// whether a settlement is trusted (`webhooks/midtrans.rs:339-345`). A parser that
 /// accepted something it should not could make a mismatched settlement look equal.
 ///
 /// Two of these would be exploitable if they returned `Some`:

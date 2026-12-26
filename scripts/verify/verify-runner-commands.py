@@ -68,19 +68,8 @@ def fixture_root():
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # The live-workflow rule is shared; see scripts/_live_workflows.py. Only the WORKFLOWS
-# entry below is covered by it -- the other two are files, not a directory, and keep
-# their own handling.
-RUNNERS = (
-    ROOT / ".github" / "workflows",
-    ROOT / "scripts" / "check.sh",
-    ROOT / "scripts" / "check.ps1",
-    # The pre-commit hook too, and not because it invokes checkers: it does not. It
-    # carries a user-facing error string telling a developer to run
-    # "python3 scripts/db/generate-pg-migration.py", and that guidance goes stale on a
-    # rename exactly like a step does. A runner list is a list of places a reader is
-    # told to run something, not a list of places a program is executed.
-    ROOT / ".githooks" / "pre-commit",
-)
+# entry in REL_RUNNERS below is covered by it -- the other three are files, not a
+# directory, and keep their own handling.
 # The interpreter token varies by runner: literal python3/node/bash in the shell and
 # the workflows, $pythonCommand/$npmCommand in the PowerShell twin.
 #
@@ -100,20 +89,27 @@ COMMAND_RE = re.compile(
 )
 
 
-#: The same four runners, relative -- r191: the contract root re-derives the
-#: runner set from these instead of the module-constant absolute paths.
+#: The four runners, relative -- r191: the contract root re-derives the
+#: runner set from these, so there is no module-global absolute list for a
+#: self-test to repoint (and forget to restore). The pre-commit hook is in
+#: the set too, and not because it invokes checkers: it does not. It carries
+#: a user-facing error string telling a developer to run
+#: "python3 scripts/db/generate-pg-migration.py", and that guidance goes
+#: stale on a rename exactly like a step does. A runner list is a list of
+#: places a reader is told to run something, not a list of places a program
+#: is executed.
 REL_RUNNERS = (".github/workflows", "scripts/check.sh", "scripts/check.ps1",
                ".githooks/pre-commit")
 
 
-def live_runner_files(root=None) -> list[Path]:
+def live_runner_files(root=None, runners=None) -> list[Path]:
     """r191: all four runners re-derived together from the contract root --
     never half (a root redirecting the workflows but not the hook would grade
-    a tree that exists nowhere)."""
-    if root is None:
-        runners = RUNNERS
-    else:
-        base_root = Path(root).resolve()
+    a tree that exists nowhere). `runners` is the explicit override the
+    self-test hands its scratch tree through, instead of repointing a
+    module global."""
+    if runners is None:
+        base_root = ROOT if root is None else Path(root).resolve()
         runners = tuple(base_root / rel for rel in REL_RUNNERS)
     out: list[Path] = []
     for r in runners:
@@ -275,7 +271,6 @@ def _reference_cases(bad: list[str]) -> None:
 
 
 def _live_runner_cases(bad: list[str]) -> None:
-    global RUNNERS
     # Two local assertion helpers, matching this file's inline bad.append style.
     def ok(name, cond):
         if not cond:
@@ -291,8 +286,7 @@ def _live_runner_cases(bad: list[str]) -> None:
     # loudly; the quiet mutations are scope ones -- the attic skip (a retired runner
     # rejoining the corpus makes false findings), the plain-file branch (the hook files
     # are runners too, not just the workflow directory), and the yaml extension. Graded
-    # against a scratch tree; RUNNERS is a module global, repointed here and restored in
-    # a finally.
+    # against a scratch tree, handed in through the `runners` parameter.
     scratch = Path(tempfile.mkdtemp(prefix="runnerfiles-"))
     try:
         wf = scratch / "workflows"
@@ -307,16 +301,11 @@ def _live_runner_cases(bad: list[str]) -> None:
         (nested / "c.yml").write_text("run: bash scripts/c.sh\n", encoding="utf-8")
         pre = scratch / "pre-commit"
         pre.write_text("python3 scripts/d.py\n", encoding="utf-8")
-        real_runners = RUNNERS
-        try:
-            RUNNERS = (wf, pre)
-            got = live_runner_files()
-            ok("live_runner_files returns a list of runner paths", isinstance(got, list))
-            case("it reads recursive yml+yaml, skips Attic, and takes a plain file runner",
-                 sorted(p.name for p in got),
-                 ["a.yml", "b.yaml", "c.yml", "pre-commit"])
-        finally:
-            RUNNERS = real_runners
+        got = live_runner_files(runners=(wf, pre))
+        ok("live_runner_files returns a list of runner paths", isinstance(got, list))
+        case("it reads recursive yml+yaml, skips Attic, and takes a plain file runner",
+             sorted(p.name for p in got),
+             ["a.yml", "b.yaml", "c.yml", "pre-commit"])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -376,9 +365,9 @@ def _shell_cases() -> tuple[int, int]:
 
 
 def self_test() -> int:
-    """Synthetic runner text, plus two live_runner_files() cases over a scratch tree
-    (created under tempfile.mkdtemp, removed in a finally; RUNNERS is repointed for
-    them and restored). Nothing in the checkout is read or written."""
+    """Synthetic runner text, plus live_runner_files() cases over a scratch tree
+    (created under tempfile.mkdtemp, removed in a finally, handed in through
+    the `runners` parameter). Nothing in the checkout is read or written."""
     bad: list[str] = []
     _reference_cases(bad)
     _live_runner_cases(bad)
