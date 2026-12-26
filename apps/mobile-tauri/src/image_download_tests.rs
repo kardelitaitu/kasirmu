@@ -228,8 +228,15 @@ async fn run_cycle_seeds_lru_from_existing_cache() {
     let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
     let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(tmp.join("images")).unwrap();
-    // Pre-existing cached file.
-    std::fs::write(tmp.join("images").join("cccccccccccccccc.webp"), b"data").unwrap();
+    // Pre-existing cached file whose bytes verify under its name —
+    // an unverified file is poisoned cache and is re-downloaded.
+    let cached_body = b"RIFFxxxxWEBP";
+    let cached_hash = hash16_of(cached_body);
+    std::fs::write(
+        tmp.join("images").join(format!("{cached_hash}.webp")),
+        cached_body,
+    )
+    .unwrap();
     let mut mgr = ImageDownloadManager::new();
     {
         let guard = db.lock().await;
@@ -242,7 +249,7 @@ async fn run_cycle_seeds_lru_from_existing_cache() {
         let product_id = uuid::Uuid::new_v4().to_string();
         seed_product(&guard, &product_id);
         store
-            .set_product_image(&product_id, 1, "cccccccccccccccc")
+            .set_product_image(&product_id, 1, &cached_hash)
             .unwrap();
         store
             .set_product_image(&product_id, 2, "dddddddddddddddd")
@@ -299,6 +306,14 @@ async fn configure_sync_and_one_image(
     db: &tokio::sync::Mutex<rusqlite::Connection>,
     server_url: &str,
 ) {
+    configure_sync_and_image(db, server_url, "eeeeeeeeeeeeeeee").await;
+}
+
+async fn configure_sync_and_image(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    server_url: &str,
+    hash: &str,
+) {
     let guard = db.lock().await;
     let store = kasirmu_core::Store::new(&guard);
     kasirmu_core::settings::Settings::set_sync_enabled(&guard, true).unwrap();
@@ -306,9 +321,28 @@ async fn configure_sync_and_one_image(
     kasirmu_core::settings::Settings::set_sync_api_key(&guard, "sk-test").unwrap();
     let product_id = uuid::Uuid::new_v4().to_string();
     seed_product(&guard, &product_id);
-    store
-        .set_product_image(&product_id, 1, "eeeeeeeeeeeeeeee")
-        .unwrap();
+    store.set_product_image(&product_id, 1, hash).unwrap();
+}
+
+/// The content hash a body must carry to be cached under its own name:
+/// first 16 hex chars of sha-256, as the ingest pipeline computes it.
+fn hash16_of(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(&sha2::Sha256::digest(bytes)[..8])
+}
+
+/// Serve `body` once with a 200 and a correct Content-Length.
+async fn serve_body(body: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let response: &'static [u8] = Box::leak(
+        [response.as_bytes().to_vec(), body]
+            .concat()
+            .into_boxed_slice(),
+    );
+    one_shot_server(response).await
 }
 
 #[tokio::test]
@@ -366,23 +400,14 @@ async fn run_cycle_retries_a_zero_byte_cached_file() {
     // cycle must still attempt the download (served here with a real body)
     // and replace it.
     let body = b"RIFFxxxxWEBP";
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    // Leak the composed response: one_shot_server takes a &'static slice.
-    let response: &'static [u8] = Box::leak(
-        [response.as_bytes().to_vec(), body.to_vec()]
-            .concat()
-            .into_boxed_slice(),
-    );
-    let (url, server) = one_shot_server(response).await;
+    let hash = hash16_of(body);
+    let (url, server) = serve_body(body.to_vec()).await;
     let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
     let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(tmp.join("images")).unwrap();
-    let path = tmp.join("images").join("eeeeeeeeeeeeeeee.webp");
+    let path = tmp.join("images").join(format!("{hash}.webp"));
     std::fs::write(&path, b"").unwrap();
-    configure_sync_and_one_image(&db, &url).await;
+    configure_sync_and_image(&db, &url, &hash).await;
 
     let mut mgr = ImageDownloadManager::new();
     mgr.run_cycle(&db, &tmp).await;
@@ -398,6 +423,135 @@ async fn run_cycle_retries_a_zero_byte_cached_file() {
         std::fs::read(&path).unwrap(),
         body,
         "a zero-byte cache file must be re-downloaded, not treated as present"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+// ── Download verification: size cap, WebP magic, content hash ───────
+//
+// The cache is content-addressed: `{hash16}.webp` is served by name, so
+// bytes that do not hash to that name (or are not WebP, or exceed the
+// 48 KiB ingest hard-reject) must never be written under it — and a
+// poisoned file already sitting there must be re-downloaded, not
+// counted as present forever.
+
+/// Run one cycle serving `body` for referenced `hash`; return the cache
+/// path for that hash and the manager (for LRU assertions).
+async fn cycle_serving(
+    hash: &str,
+    body: Vec<u8>,
+) -> (std::path::PathBuf, std::path::PathBuf, ImageDownloadManager) {
+    let (url, server) = serve_body(body).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &url, hash).await;
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    (tmp, path, mgr)
+}
+
+#[tokio::test]
+async fn run_cycle_does_not_cache_a_body_over_the_48kib_cap() {
+    // Valid WebP magic and a hash that matches the body — only the size
+    // is wrong. The streaming read must stop at the cap, not buffer the
+    // whole (server-controlled) body and cache it.
+    let mut body = b"RIFFxxxxWEBP".to_vec();
+    body.resize(48 * 1024 + 1, 0);
+    let hash = hash16_of(&body);
+    let (tmp, path, mgr) = cycle_serving(&hash, body).await;
+    assert!(!path.exists(), "an over-cap body must not be cached");
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_does_not_cache_a_body_whose_hash_does_not_match() {
+    // The server (or a MITM / corrupt peer) returns a different image
+    // than the catalog references: caching it under the referenced name
+    // would serve the wrong product photo forever.
+    let (tmp, path, mgr) = cycle_serving("eeeeeeeeeeeeeeee", b"RIFFxxxxWEBP".to_vec()).await;
+    assert!(!path.exists(), "a hash-mismatched body must not be cached");
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_does_not_cache_a_non_webp_body() {
+    // Hash matches the bytes, but the bytes are not WebP.
+    let body = b"not-a-webp-image!".to_vec();
+    let hash = hash16_of(&body);
+    let (tmp, path, mgr) = cycle_serving(&hash, body).await;
+    assert!(!path.exists(), "a non-WebP body must not be cached");
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_redownloads_a_poisoned_cache_file() {
+    // A non-empty garbage file under the referenced name (earlier bug,
+    // disk corruption, tampering) must not count as present: the cycle
+    // re-downloads and replaces it with bytes that verify.
+    let body = b"RIFFxxxxWEBP".to_vec();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body.clone()).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    std::fs::write(&path, b"poisoned-not-webp").unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    let served = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    assert!(
+        served.is_ok(),
+        "the cycle never asked the server for the poisoned hash"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        body,
+        "a poisoned cache file must be replaced by verified bytes"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn hash16_grammar_is_strict() {
+    assert!(is_valid_hash16("0123456789abcdef"));
+    assert!(!is_valid_hash16("0123456789ABCDEF"), "uppercase");
+    assert!(!is_valid_hash16("../escape"), "traversal");
+    assert!(!is_valid_hash16("0123456789abcde"), "too short");
+    assert!(!is_valid_hash16("0123456789abcdef0"), "too long");
+    assert!(!is_valid_hash16("0123456789abcdeg"), "non-hex");
+    assert!(!is_valid_hash16(""));
+}
+
+#[tokio::test]
+async fn run_cycle_skips_a_referenced_hash_outside_the_hash16_grammar() {
+    // A referenced hash comes from synced/imported rows, so it is not
+    // trusted: `../escape` must never reach a URL path or a filesystem
+    // path. The server must not even be contacted for it.
+    let (url, server) = serve_body(b"RIFFxxxxWEBP".to_vec()).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &url, "../escape").await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    server.abort();
+    assert!(
+        !tmp.join("escape.webp").exists(),
+        "a traversal hash must not write outside images/"
+    );
+    assert_eq!(
+        std::fs::read_dir(tmp.join("images")).unwrap().count(),
+        0,
+        "nothing may be cached for an invalid hash"
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
