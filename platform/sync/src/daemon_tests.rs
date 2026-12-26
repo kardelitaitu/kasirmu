@@ -4513,3 +4513,87 @@ async fn prune_task_archives_on_cadence_and_survives_a_failed_cycle() {
     tokio::time::advance(Duration::from_secs(121)).await;
     wait_archived(&db, "prod-loop-2", 1).await;
 }
+
+/// Read-phase classification, corrupt-settings arms: a settings row
+/// whose value cannot be read as text (hand-edited / partially
+/// restored database) or whose stored API key no longer decrypts
+/// must surface as a named read error — never collapse into the
+/// clean disabled/missing idle states, which would report a healthy
+/// drained cycle while sync silently never runs. The disabled state
+/// is the one deliberate short-circuit: with sync off, corrupt
+/// target rows are not read at all and the cycle is honestly idle.
+#[test]
+fn read_config_and_pending_refuses_corrupt_settings_rows_by_name() {
+    // sync_enabled itself unreadable: not "disabled".
+    let conn = migrations::fresh_db();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('sync_enabled', x'00ff')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        Settings::is_sync_enabled(&conn).is_err(),
+        "precondition: a BLOB sync_enabled value must fail the text read"
+    );
+    let err = read_config_and_pending(&conn).unwrap_err();
+    assert!(
+        err.contains("could not read sync_enabled"),
+        "unreadable sync_enabled names itself, got: {err}"
+    );
+
+    // Enabled, but the server URL row is unreadable: not "missing".
+    let conn = migrations::fresh_db();
+    Settings::set_sync_enabled(&conn, true).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('sync_server_url', x'00ff')",
+        [],
+    )
+    .unwrap();
+    let err = read_config_and_pending(&conn).unwrap_err();
+    assert!(
+        err.contains("could not read sync_server_url"),
+        "unreadable sync_server_url names itself, got: {err}"
+    );
+
+    // Enabled with a readable URL, but the stored API key is
+    // ciphertext-shaped and decrypts under no derivation: the
+    // configuration read fails closed instead of syncing keyless.
+    let conn = migrations::fresh_db();
+    Settings::set_sync_enabled(&conn, true).unwrap();
+    Settings::set_sync_server_url(&conn, "https://sync.example.invalid").unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params![
+            "sync_api_key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        ],
+    )
+    .unwrap();
+    assert!(
+        Settings::get_sync_api_key(&conn).is_err(),
+        "precondition: the seeded key must fail closed on read"
+    );
+    let err = read_config_and_pending(&conn).unwrap_err();
+    assert!(
+        err.contains("could not read sync configuration"),
+        "undecryptable api_key is a config read failure, got: {err}"
+    );
+
+    // Disabled short-circuits before the target rows are read:
+    // corrupt URL/key rows cannot turn an honestly-off terminal
+    // into an error state, and the pending list is still read.
+    let conn = migrations::fresh_db();
+    Settings::set_sync_enabled(&conn, false).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('sync_server_url', x'00ff')",
+        [],
+    )
+    .unwrap();
+    Store::new(&conn)
+        .enqueue_offline("complete_sale", r#"{"id":"disabled-1"}"#)
+        .unwrap();
+    let (config, pending, idle) = read_config_and_pending(&conn).unwrap();
+    assert!(config.is_none(), "disabled sync builds no config");
+    assert_eq!(idle, Some(SyncIdleReason::SyncDisabled));
+    assert_eq!(pending.len(), 1, "the queue is still read while disabled");
+}
