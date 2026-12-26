@@ -293,7 +293,7 @@
           "Website admin type check"
         ]
       },
-      "_note": "Added 2026-12-25. public/admin/*.js is served as-is, outside astro check and coverage. tsconfig.admin.json (checkJs, full strict — noImplicitAny turned ON 2026-12-25, closing 244 flag-on errors with JSDoc only) plus the check:admin script type-check it; enforced in dev-ci.yml#website and repeated in website.yml before deploy. No check.sh runner."
+      "_note": "Added 2026-12-25. public/admin/*.js is served as-is, outside the main tsc check and coverage. tsconfig.admin.json (checkJs, full strict — noImplicitAny turned ON 2026-12-25, closing 244 flag-on errors with JSDoc only) plus the check:admin script type-check it; enforced in dev-ci.yml#website and repeated in website.yml before deploy. No check.sh runner."
     },
     {
       "id": "website-e2e",

@@ -31,7 +31,7 @@
    * @property {string} [sourceKey]
    * @property {string} [valueKey]
    * @property {string} [color]
-   * @property {function(number): string} [fmt]
+   * @property {(value: number) => string} [fmt]
    * @property {StackSegment[]} [stack]
    * @typedef {Object} StackSegment
    * @property {string} key
@@ -160,8 +160,8 @@
     var max = Math.max.apply(null, vals);
     var min = 0;
     var rng = max - min || 1;
-    var x = /** @type {function(number): number} */ (function (i) { return px + (i / (data.length - 1 || 1)) * pw; });
-    var y = /** @type {function(number): number} */ (function (v) { return py + ph - ((v - min) / rng) * ph; });
+    const x = /** @type {(value: number) => number} */ (function (i) { return px + (i / (data.length - 1 || 1)) * pw; });
+    const y = /** @type {(value: number) => number} */ (function (v) { return py + ph - ((v - min) / rng) * ph; });
     // Design-language semantic tokens — the chart re-themes with the page.
     var colors = /** @type {Record<string, string>} */ ({ usd: 'var(--primary)', idr: 'var(--success)', count: 'var(--primary)', mrr: 'var(--primary)' });
     // Horizontal gridlines at each y-label (hairline borders, not fills).
@@ -381,7 +381,7 @@
   // INVARIANT: the parameter must NEVER be named `t` — it would shadow the
   // i18n t() helper (the B1 bug: the i18n refactor left `t('tenant.details')`
   // calling a tenant object, crashing the whole Tenants tab).
-  /** @param {Record<string, any>} tenant @param {function(any): void} onDetails @returns {HTMLTableRowElement} */
+  /** @param {Record<string, any>} tenant @param {(arg: any) => void} onDetails @returns {HTMLTableRowElement} */
   function tenantRow(tenant, onDetails) {
     var row = el('tr');
     row.appendChild(el('td', null, tenant.email || '—'));
@@ -440,7 +440,7 @@
   // wires cancel to its closeModal.
   // opts (Phase 4) reuses the same gate for "delete tenant": title, hint,
   // confirmLabel and an extraWarn paragraph (cascade consequences).
-  /** @param {string} email @param {function(): void} onConfirm @param {{title?: string, hint?: string, confirmLabel?: string, extraWarn?: string}} [opts] @returns {{box: HTMLDivElement, cancelBtn: HTMLButtonElement}} */
+  /** @param {string} email @param {() => void} onConfirm @param {{title?: string, hint?: string, confirmLabel?: string, extraWarn?: string}} [opts] @returns {{box: HTMLDivElement, cancelBtn: HTMLButtonElement}} */
   function revokeConfirmModal(email, onConfirm, opts) {
     opts = opts || {};
     var box = el('div', 'modal');
@@ -618,7 +618,7 @@
   // chartTipText builds the tooltip text for one data row. series is
   // [{ key, label }]; fmt optionally formats each numeric value.
   // Pure — no DOM.
-  /** @param {ChartRow|null|undefined} row @param {TipSeries[]} series @param {function(number): string} [fmt] @returns {string} */
+  /** @param {ChartRow|null|undefined} row @param {TipSeries[]} series @param {(value: number) => string} [fmt] @returns {string} */
   function chartTipText(row, series, fmt) {
     if (!row || typeof row !== 'object' || !series || !series.length) return '';
     var month = chartMonthLabel(row.month);
@@ -645,7 +645,7 @@
   // what each tooltip shows. Renders one absolutely-positioned tip inside
   // the chart card (which must be position:relative — see .chart-card).
   // kind: 'bar' (default, svgBarChart / svgStackedBars) or 'line' (svgChart).
-  /** @param {Element|null} svgEl @param {ChartRow[]} rows @param {TipSeries[]} series @param {function(number): string} [fmt] @param {string} [kind] @returns {void} */
+  /** @param {Element|null} svgEl @param {ChartRow[]} rows @param {TipSeries[]} series @param {(value: number) => string} [fmt] @param {string} [kind] @returns {void} */
   function bindChartTooltip(svgEl, rows, series, fmt, kind) {
     if (!svgEl || !rows || !rows.length || !series || !series.length) return;
     // Selector kept in a variable so the i18n audit regex (which scans for
@@ -740,7 +740,7 @@
   // for the browser's full connect timeout. The request now carries an
   // AbortSignal.timeout and any failure degrades to {live:false}, so the
   // caller falls back to the last-known/default rate immediately.
-  /** @param {function(string, {signal?: AbortSignal|null}=): Promise<any>} [fetchImpl] @param {number} [timeoutMs] @returns {Promise<{rate: number|null, updatedAt: string, live: boolean}>} */
+  /** @param {(url: string, init?: {signal?: AbortSignal|null}) => Promise<any>} [fetchImpl] @param {number} [timeoutMs] @returns {Promise<{rate: number|null, updatedAt: string, live: boolean}>} */
   async function fetchFxRate(fetchImpl, timeoutMs) {
     var f = fetchImpl || fetch;
     try {
@@ -904,13 +904,13 @@
     if (maxR <= 0) {
       return '<div class="chart-empty">' + escapeHtml(t('health.trafficEmpty')) + '</div>';
     }
-    var x = /** @type {function(number): number} */ (function (i) { return pad + (i * plotW) / (buckets.length - 1); });
-    var yR = /** @type {function(number): number} */ (function (v) { return baseline - (v / maxR) * plotH; });
+    const x = /** @type {(value: number) => number} */ (function (i) { return pad + (i * plotW) / (buckets.length - 1); });
+    const yR = /** @type {(value: number) => number} */ (function (v) { return baseline - (v / maxR) * plotH; });
     // Gridlines at 0/25/50/75/100% of peak. The svg is rendered at a CSS
     // height of 150px with a 150-unit viewBox, so viewBox y maps 1:1 to
     // pixels and the HTML label column can align with top:18/43/68/93/118.
     var grid = '', yLabels = '';
-    var fmt = /** @type {function(number): string} */ (function (v) { v = Math.round(v); return v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(v); });
+    const fmt = /** @type {(value: number) => string} */ (function (v) { v = Math.round(v); return v >= 1000 ? `${(v/1000).toFixed(1)}k` : String(v); });
     for (var gi = 0; gi <= 4; gi++) {
       var gy = top + (plotH / 4) * gi;
       grid += '<line x1="' + pad + '" y1="' + gy + '" x2="' + (w - pad) + '" y2="' + gy + '" stroke="var(--border)" stroke-width="1"' + (gi === 4 ? '' : ' stroke-dasharray="4 4"') + ' vector-effect="non-scaling-stroke"/>';
@@ -921,7 +921,7 @@
     var area = 'M ' + x(0) + ',' + baseline + ' L ' + pts + ' L ' + x(buckets.length - 1) + ',' + baseline + ' Z';
     var errs = '';
     if (maxE > 0) {
-      var yE = /** @type {function(number): number} */ (function (v) { return baseline - (v / maxE) * plotH; });
+      const yE = /** @type {(value: number) => number} */ (function (v) { return baseline - (v / maxE) * plotH; });
       var ePts = buckets.map(function (b, i) { return x(i) + ',' + yE(Number(b.err) || 0).toFixed(1); }).join(' ');
       errs = '<polyline points="' + ePts + '" fill="none" stroke="var(--danger)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>';
     }
@@ -1054,7 +1054,7 @@
   }
 
   // busyWrap — single-flight async guard for action buttons (B19).
-  /** @param {HTMLButtonElement|null|undefined} btn @param {function(): unknown} fn @returns {function(): unknown} */
+  /** @param {HTMLButtonElement|null|undefined} btn @param {() => unknown} fn @returns {() => unknown} */
   function busyWrap(btn, fn) {
     var busy = false;
     return function () {
@@ -1089,7 +1089,7 @@
   // renderHealth pending forever: skeleton, no retry UI, no console error.
   // Every admin fetch now carries AbortSignal.timeout; a timeout surfaces
   // as a rejection the existing catch paths already render as errors.
-  /** @param {function(string, {signal?: AbortSignal|null}=): Promise<any>|undefined} fetchImpl @param {string} url @param {RequestInit} [opts] @param {number} [timeoutMs] @returns {Promise<Response>} */
+  /** @param {((url: string, init?: {signal?: AbortSignal|null}) => Promise<any>) | undefined} fetchImpl @param {string} url @param {RequestInit} [opts] @param {number} [timeoutMs] @returns {Promise<Response>} */
   async function fetchWithTimeout(fetchImpl, url, opts, timeoutMs) {
     var f = fetchImpl || fetch;
     var o = opts || {};
@@ -1107,7 +1107,7 @@
   // such open leaked one listener that kept reacting to later ESCs
   // (clearing whatever modal was open then, and double-firing). One
   // idempotent close() now serves all three paths and always detaches.
-  /** @param {HTMLElement} modalRoot @param {HTMLElement} box @returns {function(): void} */
+  /** @param {HTMLElement} modalRoot @param {HTMLElement} box @returns {() => void} */
   function mountModal(modalRoot, box) {
     var m = el('div', 'modal-back');
     m.appendChild(box);
@@ -1192,8 +1192,8 @@
   /**
    * @param {(HTMLElement & {_ozCdTimer?: any})|null} node
    * @param {number} seconds
-   * @param {function(number): string} fmt
-   * @param {function(): void} [onEnd]
+   * @param {(value: number) => string} fmt
+   * @param {() => void} [onEnd]
    */
   function startCountdown(node, seconds, fmt, onEnd) {
     if (!node) return;
@@ -1246,7 +1246,7 @@
   // (and could start the OTP cooldown on the password tab). opts
   // .isSubmitting() lets the caller veto the flip mid-submit; the
   // function returns whether it applied so login.js can gate currentMode.
-  /** @param {string} mode @param {Record<string, HTMLElement|null|undefined>} els @param {{isSubmitting?: function(): boolean}} [opts] @returns {boolean} */
+  /** @param {string} mode @param {Record<string, HTMLElement|null|undefined>} els @param {{isSubmitting?: () => boolean}} [opts] @returns {boolean} */
   function setAuthMode(mode, els, opts) {
     els = els || {};
     if (opts && typeof opts.isSubmitting === 'function' && opts.isSubmitting()) return false;
@@ -1298,8 +1298,8 @@
   /**
    * @param {(HTMLButtonElement & {_ozLockoutTimer?: any})|null} btn
    * @param {number} seconds
-   * @param {function(number): string} fmt
-   * @param {function(): string} restore
+   * @param {(value: number) => string} fmt
+   * @param {() => string} restore
    */
   function startLockoutCountdown(btn, seconds, fmt, restore) {
     if (!btn) return;
@@ -1410,8 +1410,8 @@
    */
   function normalizeStats(raw) {
     var m = /** @type {Record<string, any>} */ ((raw && typeof raw === 'object') ? raw : {});
-    var arr = /** @type {function(unknown): Array<Record<string, any>>} */ (function (v) { return Array.isArray(v) ? v : []; });
-    var num = /** @type {function(unknown): number} */ (function (v) { var n = Number(v); return Number.isFinite(n) ? n : 0; });
+    const arr = /** @type {(value: unknown) => Array<Record<string, any>>} */ (function (v) { return Array.isArray(v) ? v : []; });
+    const num = /** @type {(v: unknown) => number} */ (function (v) { const n = Number(v); return Number.isFinite(n) ? n : 0; });
     var k = /** @type {Record<string, any>} */ ((m.kpis && typeof m.kpis === 'object') ? m.kpis : {});
     var kpis = /** @type {AdminKpis} */ ({});
     var kpisRec = /** @type {Record<string, any>} */ (kpis);

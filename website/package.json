@@ -10,7 +10,7 @@
     "prebuild": "node scripts/prebuild.mjs",
     "build:fast": "astro build",
     "build:clean": "node scripts/clean-build-cache.mjs && astro build",
-    "check": "astro check",
+    "check": "astro sync && tsc --noEmit --runExternalCode",
     "precheck": "node scripts/audit-i18n.mjs && node --experimental-strip-types scripts/check-password-policy.mjs --self-test && node --experimental-strip-types scripts/check-password-policy.mjs",
     "check:password-policy": "node --experimental-strip-types scripts/check-password-policy.mjs",
     "check:password-policy:self-test": "node --experimental-strip-types scripts/check-password-policy.mjs --self-test",
@@ -50,7 +50,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@astrojs/check": "^0.9.12",
+    "@astrojs/ts-content-mapper": "^0.2.1",
     "@axe-core/playwright": "^4.14.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
@@ -59,7 +59,7 @@
     "playwright": "^1.66.1",
     "rehype-mermaid": "^3.0.0",
     "sharp": "^0.35.6",
-    "typescript": "^6.0.3",
+    "typescript": "^7.1.2",
     "vitest": "5.1.2",
     "wrangler": "^4.60.0"
   },

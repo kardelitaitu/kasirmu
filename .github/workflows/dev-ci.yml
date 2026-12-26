@@ -311,7 +311,7 @@ jobs:
       # prebuild has no coverage mode to swap in CI-only, and skipping
       # prebuild would drop its other gates. Failing floors fail the job.
       # Gate: scripts/gates.json -> "website-admin-types". The admin
-      # panel scripts are served as-is outside astro check; checkJs
+      # panel scripts are served as-is outside the main tsc check; checkJs
       # (tsconfig.admin.json) is their only type gate.
       - name: Website admin type check
         run: cd website && npm run check:admin
