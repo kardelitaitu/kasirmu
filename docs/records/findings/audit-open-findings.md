@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 27 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=27 h2-closed=562 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 26 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=26 h2-closed=563 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -62,9 +62,10 @@
   passphrase. Close when stored weak keys are rotated or an
   operator-facing prompt forces the rotation.
 
-## `IMAGE-HASH-DIMENSION-BOUNDS-01` — PARTIAL (2026-12-26, Wave 6; tablet dimension mirror in flight)
+## `IMAGE-HASH-DIMENSION-BOUNDS-01` — CLOSED (2026-12-26, Wave 6)
 
-- **PARTIAL 2026-12-26** (`709821b8b`, `a55bc6338`, `6ca614d93`):
+- **CLOSED 2026-12-26** (`709821b8b`, `a55bc6338`, `6ca614d93`,
+  tablet mirror `e9a59270c`):
   three image doors bounded. (1) Hash grammar: a shared `Hash16`
   newtype (16 lowercase hex) is parsed in every core setter that
   stores an image hash (`ref_image`, `enqueue_image_push`,
@@ -84,11 +85,18 @@
   when the timed builder failed, the one path that could stall a
   download slot forever; a cycle with no timed client now
   downloads nothing.
-- **Residue, why not CLOSED:** the tablet-side dimension mirror
-  is still in flight in a sibling lane, so a tablet consuming an
-  oversize-dimension image from a source other than the gated
-  cloud doors is not yet bounded on-device. Close when that
-  mirror lands.
+- **Tablet mirror landed** (`e9a59270c`): the dimension-header
+  parser and the 512 px ceiling moved from the api crate into
+  `kasirmu-core::webp`, next to the `Hash16` grammar, so the
+  cloud doors and the tablet share one definition; the tablet
+  download cache now requires `is_bounded_webp` before
+  cache/write, fail-closed on malformed or animated headers, so
+  a hash-matching oversize-dimension body from a legacy or
+  misconfigured source is refused on-device instead of reaching
+  the decoder. Flag, separate from this closure:
+  `verify-core-size` is red at this HEAD (42567 measured vs
+  40419 ceiling, +2148) and was already red before the mirror
+  (+1962 at its parent); no baseline change is claimed here.
 
 ## `RECEIPT-BOUNDS-01` — CLOSED (2026-12-26, Wave 6)
 
@@ -106,7 +114,7 @@
   lines would not reach; QR placeholder substitution is estimated
   before building and skipped whole over the 65532-byte QR cap.
 
-## `MONEY-AMOUNT-CEILING-01` — PARTIAL (2026-12-26, Wave 6; follow-up doors in flight)
+## `MONEY-AMOUNT-CEILING-01` — PARTIAL (2026-12-26, Wave 6; follow-up doors landed, door census re-grade pending)
 
 - **PARTIAL 2026-12-26** (`dd97f6d18`): sign checks alone
   accepted `i64::MAX` amounts at sale/product ingest, poisoning
@@ -120,10 +128,23 @@
   with refusal instead of saturation. Money itself stays signed
   and lossless at i64 extremes; lifetime aggregates are checked,
   not capped.
-- **Residue, why not CLOSED:** follow-up money doors are still
-  in flight in a sibling lane, so the ceiling is not yet proven
-  at every ingest door. Close when those doors land and the
-  door census is re-graded.
+- **Follow-up landed 2026-12-26** (`9b241553a`): manual
+  receivable and payable create, gift-card issue and top-up,
+  cash payout, purchase-order unit cost and subtotal, and
+  fixed-amount promotion value plus the direct
+  promotion-application record now refuse amounts above
+  `MAX_MINOR_UNITS` (boundary accepted). Snapshot sync-apply
+  carries the ceiling twin of its negative-price guard in both
+  appliers (core `sync_pull` skips the row, platform-sync
+  refuses the snapshot), so a pulled catalog cannot smuggle in
+  a price the local doors refuse.
+- **Residue, why not CLOSED:** the door census has not been
+  fully re-graded. Remaining suggested doors are
+  receivable/payable payment amounts (bounded by the capped
+  parent), shift opening/closing counts, and refund create
+  (bounded by the sale total) — each plausibly bounded
+  transitively, none yet graded door-by-door. Close when those
+  doors are re-graded as capped or proven bounded.
 
 ## `PLUGIN-SCRIPT-TOCTOU-01` — CLOSED (2026-12-26, Wave 6, High)
 
