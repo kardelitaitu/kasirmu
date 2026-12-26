@@ -1743,4 +1743,84 @@ Uncovered mass, with what each region is:
   callback the flag is forgotten, which is why the deferred calls there typecheck.
 - This file's FTL bundle lacks the tables 'close' key; the ✕ on the tables modal is
   addressed by class, and `role="dialog"` is supplied by `Modal.tsx:92`.
- + JSON.stringify(round30) + 
+
+## Round 31 — the committed split, the replaced tab, and a failed check print
+
+Commit: `c28bc088f` (ui/src/__tests__/PosScreenCoreFlow.test.tsx, +189).
+
+Measured after: 657/759 statements (86.6%), functions 134/167, branches 488/657.
+
+Three cases in a new describe, all reusing the file's own helpers:
+
+1. **A committed split with a remainder.** Scan, qty 2, Split Bill, confirm. Asserts
+   `holdCartScoped` called once with `item_count: 1`, `total_minor: 700`,
+   `bill_type: 'open_bill'`; `deleteHeldCartScoped` NOT called (there was no tab to
+   replace); the open-bill list re-read; the modal gone and the payment overlay up.
+2. **Replacing a resumed tab.** Create-first / delete-second is asserted by
+   `invocationCallOrder`, not by call counting: the order is the invariant (a delete
+   that runs first destroys the only copy of the tab if the create then fails).
+3. **A failed check print.** `printSalesReceipt` rejected → 'Failed to print bill',
+   never 'Bill printed for'.
+
+### The harness fact worth remembering
+
+The badge that opens the open-bills list is gated on `openBills.length > 0`, and
+`openBills` is filled by `listOpenBillsScoped` — NOT by `listHeldCartsScoped`, which is
+the retail held-carts surface. Seeding only the latter leaves the badge hidden and the
+first run fails on a missing button, not on a wrong assertion.
+
+### Debugging note
+
+`renderPosScreenWithShift()` installs its own `printSalesReceipt` implementation, so a
+rejection queued BEFORE the helper is overwritten and the case passes against the
+success path. Queue refusals AFTER the helper. (`mock.results[].type` is 'return' for a
+rejected promise too; only awaiting it distinguishes.)
+
+## Round 32 — the drawer refusal, a restored tab's location, a refused delete, presets
+
+Commits: `43f245460` (drawer refusal), `4b4fff18d` (deduction restore + refused delete),
+`d86eb7ed0` (provisioned presets).
+
+Measured: 671/759 statements (**88.41%**), functions 137/167, branches 497/657 — from
+659/759 (86.82%) at the start of the round. Five new cases.
+
+1. **Cash drawer with no session** (:1931-1932). `openCashDrawerScoped` must not be
+   called and the refusal must be spoken ('Please sign in again to continue'). The row
+   is a `SimpleSidebarRow` with `testId={undefined}`, so it has no test id — the label
+   is the only handle.
+2. **A resumed tab's deduction location** (:917-921), all three arms: a named location
+   plus the (Override) marker, a missing row falling back to the raw location id, and a
+   failed read falling back to the id as well.
+3. **A paid tab that refuses to delete** (:1022-1027): the toast is spoken AND the list
+   is re-read once the write settles. A settled tab left in the database is one the next
+   waiter can recall and sell twice.
+4. **Provisioned tender presets** (:1887-1891).
+
+### Two measured facts, both surprises
+
+- **The render helper owns `getCartDeductionLocationScoped`.** It installs its own
+  implementation ('Store Inventory'), so a mock queued before `renderPosScreenWithShift()`
+  is silently overwritten and the sidebar keeps naming the helper's default. Queue after
+  the helper. Same family as the print-mock trap from round 31.
+- **The two preset routes disagree on type strictness.** The stored list is filtered by
+  `Number.isFinite(n) && n > 0` (no coercion), while the Cash rail's `presets` bag goes
+  through `cashTenderPresets`, which coerces string entries with `Number()`. Measured:
+  the stored list `[100, 0, -5, "300", "junk"]` yields exactly ONE quick-tender button
+  ($100.00). The asymmetry is now pinned deliberately, so a future coercion is a change
+  with a red test rather than a silent one.
+
+### Newly documented ceilings (measured attempts, not guesses)
+
+- **:817-830 the Pay shift guard.** It needs lines in the cart while `activeShiftRef` is
+  null AND `shiftUnavailableRef` false — a shift that closed mid-session. A scan with no
+  shift adds no line (measured: 'expected +0 to be 1'), so no mount reaches it.
+- **:1101-1104 the no-session print guard.** '' is the only token shape the guard tests,
+  and with '' the open-bills badge never appears (the list read returns early), so the
+  check-preview button — gated on an active open bill or dine-in plus a table — cannot be
+  reached. Reaching it needs a reactive workspace token that lapses after mount.
+- **:1407-1411 the empty kitchen delta.** The Send-to-Kitchen button is disabled once the
+  first dispatch marks the lines; the delta builder therefore never runs a second time.
+- **:2164-2177 and the seven `LocalizedErrorBoundary.onReset` arms** — unchanged from the
+  round-30 inventory: the overlays are aria-modal dialogs, so the cascade stands down
+  before it reaches them, and the resets fire only when a child throws.
+

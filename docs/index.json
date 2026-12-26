@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 1746,
+   "lines": 1827,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16473,9 +16473,11 @@
     "Round 21 — 2026-12-26 21:4x — TopologyScreen: deep links, the §B gates, the revision-restore seam",
     "Round 26 — AppShell.tsx: 81.0% → 95.06% statements",
     "Round 28 — menu editor guards, payments hydration, and 15 red topology tests",
-    "Round 29 — 2026-12-26 — RestaurantReceiptsScreen 90.7% → 99.4%, and the overlay that never ran"
+    "Round 29 — 2026-12-26 — RestaurantReceiptsScreen 90.7% → 99.4%, and the overlay that never ran",
+    "Round 31 — the committed split, the replaced tab, and a failed check print",
+    "Round 32 — the drawer refusal, a restored tab's location, a refused delete, presets"
    ],
-   "keywords": "bindings both button cabang functions lanjutkan lines open outlet pembayaran read refund resume retur specta src suite v8"
+   "keywords": "bindings both button cabang functions lanjutkan lines lokasi open outlet pembayaran read refund resume retur specta src suite v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
