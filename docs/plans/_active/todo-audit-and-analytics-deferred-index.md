@@ -1930,14 +1930,17 @@ Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).
   same way in this sweep. Pilot-plan archive-as-earned still awaits
   maintainer ratification of the expanded scope or a successor plan.
 - Coverage: §50's brief (13 floored / 21 unfloored, bridge floor 63.5) is
-  overtaken — `scripts/coverage-floors.json` now carries 38 floor entries
-  including kasirmu-bridge at 94.2 (ratcheted 2026-12-26, `1e1d4b14b`,
-  measured 96.21;
-  both Tauri shells floored the same day, kasirmu-app 13.2 /
-  kasirmu-mobile 41.4, `c3d1828b1`), kasirmu-cloud
-  at 88.1 (phase-4 ratchet `59b958af1`, measured 90.13; the same commit
-  raised kasirmu-core to 88.3, modules-inventory to 90.5 and
-  platform-sync to 88.5) and kasirmu-security at 90.0. Since `c335598c4`
+  overtaken — `scripts/coverage-floors.json` now carries 38 floor entries.
+  The fast-moving floors (kasirmu-bridge and the four UI aggregates,
+  ratcheted repeatedly through 2026-12-27) are deliberately not quoted
+  here: re-derive them from `scripts/coverage-floors.json` (`floors` /
+  `ui_floors`) rather than trusting a number in this brief, the same
+  treatment as the Specta count above. Both Tauri shells were floored
+  2026-12-26, kasirmu-app 13.2 / kasirmu-mobile 41.4 (`c3d1828b1`);
+  kasirmu-cloud sits at 88.1 (phase-4 ratchet `59b958af1`, measured
+  90.13; the same commit raised kasirmu-core to 88.3,
+  modules-inventory to 90.5 and platform-sync to 88.5) and
+  kasirmu-security at 90.0. Since `c335598c4`
   every workspace package must carry a floor or an explicit `_exemptions`
   entry (5 at HEAD: kasirmu-test-support by tier ruling plus the
   giftcards/kitchen/promotions/purchasing lifecycle stubs), enforced by
