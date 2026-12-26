@@ -176,7 +176,9 @@ fn require_no_owner_mint(conn: &Connection, users: &Option<Vec<serde_json::Value
     Ok(())
 }
 
-/// Import data from an encrypted .kasirpkg file.
+/// Import data from an encrypted .kasirpkg file (test/default door:
+/// owner-mint refused).
+#[cfg(test)]
 pub(crate) fn run_import_kasirpkg(
     conn: &Connection,
     input: &str,
