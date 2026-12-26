@@ -843,12 +843,10 @@ interface CartGuestPillProps {
    tooltip was the same string twice — and it is the OS-square kind the tooltip
    rule bans (nativeTooltipCompliance). The glyph is aria-hidden; the input's
    own label is what a screen reader announces. */
-const guestCountInputValue = (guestCount: CartPanelProps['guestCount']): string => guestCount ?? '';
 const CartGuestPill = (props: CartGuestPillProps) => {
   const { l10n } = useLocalization();
   const { setGuestCount, guestCountEnabled, orderType } = props;
-  if (!setGuestCount) return null;
-  return guestCountEnabled !== false && orderType === 'dine_in' && (
+  return setGuestCount && guestCountEnabled !== false && orderType === 'dine_in' && (
     <div className="pos-cart-guest-pill">
       <span className="pos-cart-guest-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -864,14 +862,14 @@ const CartGuestPill = (props: CartGuestPillProps) => {
         min={1}
         max={99}
         className="pos-cart-guest-input"
-        value={guestCountInputValue(props.guestCount)}
+        value={props.guestCount ?? ''}
         onChange={(event) => setGuestCount(event.target.value)}
         aria-label={l10n.getString('pos-cart-guest-count-label')}
         placeholder={requiredLocalized(l10n, 'pos-cart-guest-placeholder')}
         data-testid="pos-cart-guest-input"
       />
     </div>
-  ) || null;
+  );
 };
 
 interface CartCustomerFieldProps {
