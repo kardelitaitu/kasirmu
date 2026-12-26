@@ -78,6 +78,7 @@ fn create_args_deserialize_camel_case_and_optionals() {
     .unwrap();
     assert_eq!(args.customer_id, "cust-1");
     assert_eq!(args.amount.minor_units, 2500);
+    assert_eq!(args.amount.currency.as_deref(), Some("IDR"));
     assert!(args.sale_id.is_none());
     assert!(args.source.is_none());
     assert!(args.due_date.is_none());
@@ -116,6 +117,18 @@ fn seed_customer(conn: &rusqlite::Connection, id: &str) {
     .unwrap();
 }
 
+/// A migrated, provisioned store that trades rupiah.
+///
+/// M9: a receivable's denomination is derived from the store's configured
+/// currency, so any fixture that raises one must have a currency configured.
+/// `temp_conn()` seeds the provisioned permissions baseline but no
+/// `currency.default`, so a create on it is now (correctly) refused.
+fn seeded_conn() -> rusqlite::Connection {
+    let conn = temp_conn();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").expect("store default currency");
+    conn
+}
+
 fn session_for(user_id: &str, role_id: &str) -> SessionContext {
     SessionContext::new(
         user_id.into(),
@@ -143,9 +156,9 @@ fn create_args(customer: &str, amount: i64) -> CreateReceivableArgs {
         sale_id: None,
         source: Some("pos".into()),
         reference: Some("REC-1".into()),
-        amount: MoneyDto {
+        amount: ReceivableAmountDto {
             minor_units: amount,
-            currency: "IDR".into(),
+            currency: Some("IDR".into()),
         },
         due_date: None,
         note: None,
@@ -154,7 +167,7 @@ fn create_args(customer: &str, amount: i64) -> CreateReceivableArgs {
 
 #[tokio::test]
 async fn owner_full_receivable_lifecycle() {
-    let conn = temp_conn();
+    let conn = seeded_conn();
     seed_user(&conn, "user-owner", "role-owner");
     seed_customer(&conn, "cust-1");
     let bridge = TestBridge::new().with_conn(conn);
@@ -201,7 +214,7 @@ async fn owner_full_receivable_lifecycle() {
 
 #[tokio::test]
 async fn staff_can_view_and_collect_but_not_create_or_writeoff() {
-    let conn = temp_conn();
+    let conn = seeded_conn();
     seed_user(&conn, "user-staff", "role-staff");
     seed_customer(&conn, "cust-1");
     let r_id = Store::new(&conn)
@@ -259,7 +272,7 @@ async fn staff_can_view_and_collect_but_not_create_or_writeoff() {
 
 #[tokio::test]
 async fn manager_can_create_and_writeoff() {
-    let conn = temp_conn();
+    let conn = seeded_conn();
     seed_user(&conn, "user-mgr", "role-manager");
     seed_customer(&conn, "cust-1");
     let bridge = TestBridge::new().with_conn(conn);
@@ -282,9 +295,17 @@ async fn manager_can_create_and_writeoff() {
 /// total was labelled with the wrong currency.
 #[tokio::test]
 async fn customer_summary_reports_one_currency_not_a_mixed_sum() {
-    let conn = temp_conn();
+    let conn = seeded_conn();
     seed_user(&conn, "user-owner", "role-owner");
     seed_customer(&conn, "cust-mix");
+    // M9: the USD debt cannot be conjured from the request alone — it is raised
+    // against a USD sale, whose row names the currency.
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status)
+         VALUES ('sale-usd-mix', 500, 'USD', 1, 'completed')",
+        [],
+    )
+    .unwrap();
     let bridge = TestBridge::new().with_conn(conn);
     insert_session(&bridge, "user-owner", "role-owner");
 
@@ -292,10 +313,12 @@ async fn customer_summary_reports_one_currency_not_a_mixed_sum() {
         .await
         .unwrap();
     let mut usd_args = create_args("cust-mix", 500);
-    usd_args.amount.currency = "USD".into();
-    create_receivable_scoped(&bridge.ctx(), usd_args, "tok")
+    usd_args.sale_id = Some("sale-usd-mix".into());
+    usd_args.amount.currency = None; // derived from the sale
+    let usd = create_receivable_scoped(&bridge.ctx(), usd_args, "tok")
         .await
         .unwrap();
+    assert_eq!(usd.amount.currency, "USD", "the sale denominates the debt");
 
     let summary = get_customer_receivables_summary_scoped(&bridge.ctx(), "cust-mix", "tok")
         .await
@@ -311,11 +334,11 @@ async fn customer_summary_reports_one_currency_not_a_mixed_sum() {
     assert_eq!(summary.open_count, 2, "both debts still count as open");
 }
 
-// ── Slice 14 doors ──
+// ── Slice 14 doors ──────────────────────────────────────────────────
 
 #[tokio::test]
 async fn slice14_receivables_invalid_session_refuses_every_door() {
-    let conn = temp_conn();
+    let conn = seeded_conn();
     seed_user(&conn, "user-owner", "role-owner");
     let bridge = TestBridge::new().with_conn(conn);
     let ctx = bridge.ctx();
@@ -368,7 +391,7 @@ async fn slice14_receivables_invalid_session_refuses_every_door() {
 
 #[tokio::test]
 async fn slice14_receivables_ghost_filter_and_aging_doors() {
-    let conn = temp_conn();
+    let conn = seeded_conn();
     seed_user(&conn, "user-owner", "role-owner");
     seed_customer(&conn, "cust-1");
     let bridge = TestBridge::new().with_conn(conn);
@@ -464,10 +487,132 @@ async fn slice14_receivables_ghost_filter_and_aging_doors() {
             .is_err()
     );
     let mut bad_money = create_args("cust-1", 100);
-    bad_money.amount.currency = "ZZZZ".into();
+    bad_money.amount.currency = Some("ZZZZ".into());
     assert!(
         create_receivable_scoped(&ctx, bad_money, "tok")
             .await
             .is_err()
     );
+}
+// ── M9: the currency is derived, never supplied ─────────────────────
+//
+// RECEIVABLE-CURRENCY-FROM-CALLER-01 reached the UI through this door: the
+// command took `amount.currency` from the caller and stored it verbatim, so a
+// receivable could be denominated in a currency the store does not trade, or in
+// one that disagrees with the sale it cites. Core now derives the currency and
+// treats the request's code purely as a cross-check.
+
+#[test]
+fn create_args_accept_an_omitted_currency() {
+    // Both shells call this door without a currency; the wire must not require one.
+    let args: CreateReceivableArgs = serde_json::from_value(serde_json::json!({
+        "customerId": "cust-1",
+        "amount": { "minorUnits": 2500 },
+    }))
+    .unwrap();
+    assert_eq!(args.amount.minor_units, 2500);
+    assert!(
+        args.amount.currency.is_none(),
+        "an omitted currency stays omitted so core derives it"
+    );
+}
+
+#[tokio::test]
+async fn an_omitted_currency_derives_the_stores() {
+    let conn = seeded_conn(); // store currency: IDR
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_customer(&conn, "cust-1");
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+
+    let mut args = create_args("cust-1", 700);
+    args.amount.currency = None;
+    let created = create_receivable_scoped(&bridge.ctx(), args, "tok")
+        .await
+        .unwrap();
+    assert_eq!(created.amount.currency, "IDR");
+    assert_eq!(created.amount.minor_units, 700);
+}
+
+#[tokio::test]
+async fn a_declared_currency_that_differs_from_the_stores_is_refused() {
+    let conn = seeded_conn(); // store currency: IDR
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_customer(&conn, "cust-1");
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+
+    let mut args = create_args("cust-1", 700);
+    args.amount.currency = Some("USD".into());
+    match create_receivable_scoped(&bridge.ctx(), args, "tok").await {
+        Err(BridgeError::Core { sub_kind, message }) => {
+            assert!(
+                matches!(sub_kind, kasirmu_core::CoreErrorKind::Validation),
+                "a currency mismatch is a validation refusal, got {sub_kind:?}"
+            );
+            assert!(
+                message.contains("currency") && message.contains("store's configured currency"),
+                "the refusal must name the field and the authority, got: {message}"
+            );
+        }
+        other => panic!("a caller-chosen currency must be refused, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_sale_linked_receivable_must_match_the_sales_currency() {
+    let conn = seeded_conn(); // store currency: IDR, sale below is USD
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_customer(&conn, "cust-usd");
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status)
+         VALUES ('sale-usd', 5000, 'USD', 1, 'completed')",
+        [],
+    )
+    .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+
+    // The sale row is the authority: a payable denominated in rupiah against a
+    // dollar sale would understate the debt a hundredfold.
+    let mut wrong = create_args("cust-usd", 5000);
+    wrong.sale_id = Some("sale-usd".into());
+    match create_receivable_scoped(&bridge.ctx(), wrong, "tok").await {
+        Err(BridgeError::Core { sub_kind, message }) => {
+            assert!(matches!(sub_kind, kasirmu_core::CoreErrorKind::Validation));
+            assert!(
+                message.contains("sale's currency"),
+                "the refusal must name the sale as the authority, got: {message}"
+            );
+        }
+        other => panic!("a currency disagreeing with the sale must be refused, got {other:?}"),
+    }
+
+    // Omitted: core derives it from the sale, and the valid path is unchanged.
+    let mut ok = create_args("cust-usd", 5000);
+    ok.sale_id = Some("sale-usd".into());
+    ok.amount.currency = None;
+    let created = create_receivable_scoped(&bridge.ctx(), ok, "tok")
+        .await
+        .unwrap();
+    assert_eq!(created.amount.currency, "USD");
+    assert_eq!(created.sale_id.as_deref(), Some("sale-usd"));
+}
+
+#[tokio::test]
+async fn a_malformed_currency_code_is_an_invalid_request() {
+    let conn = seeded_conn();
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_customer(&conn, "cust-1");
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+
+    let mut args = create_args("cust-1", 100);
+    args.amount.currency = Some("ZZZZ".into());
+    match create_receivable_scoped(&bridge.ctx(), args, "tok").await {
+        Err(BridgeError::Invalid(message)) => {
+            assert!(message.contains("ZZZZ"), "got: {message}");
+        }
+        other => panic!("a malformed code is an invalid request, got {other:?}"),
+    }
 }

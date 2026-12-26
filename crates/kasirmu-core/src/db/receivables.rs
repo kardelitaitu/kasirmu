@@ -8,6 +8,11 @@
 //! IPC command's gate, mirroring how the payables store separates persistence
 //! from permission.
 //!
+//! A receivable's CURRENCY is derived from authoritative state, never from the
+//! request: the referenced sale's currency when one is cited, else the store's
+//! configured currency ([`Store::receivable_currency`]). A caller-supplied code
+//! is only a cross-check and a mismatch is refused on field `currency`.
+//!
 //! Money is fixed-point [`Money`] (i64 minor units). A payment is a
 //! two-row write (insert a `receivable_payments` history row + accumulate
 //! `receivables.paid_minor`) and runs in one transaction, so a crash can never
@@ -24,7 +29,7 @@ use crate::receivable::{
     CustomerAgingRow, NewReceivable, Receivable, ReceivableAgingBucket, ReceivableAgingReport,
     ReceivablePayment, ReceivableStatus,
 };
-use crate::{Money, Store};
+use crate::{Currency, Money, Store};
 
 /// Current UTC time in the schema's canonical ISO-8601 millisecond form.
 fn now_iso() -> String {
@@ -72,9 +77,81 @@ fn apply_paid_delta_in_tx(
 }
 
 impl Store<'_> {
+    /// The currency a receivable for this store must be denominated in, derived
+    /// from authoritative state — never from the caller.
+    ///
+    /// M9 / RECEIVABLE-CURRENCY-FROM-CALLER-01. Order of authority:
+    ///
+    /// 1. **The referenced sale's currency.** A sale-linked debt is the sale's
+    ///    own amount, so the two are compared downstream (settlement, credit
+    ///    ceiling, AR aging) and must share one denomination. The sale row is
+    ///    already committed when the debt is raised, so it — not the request —
+    ///    says what the money was.
+    /// 2. **The store's configured currency** (`currency.default`) otherwise.
+    ///
+    /// There is no per-tenant "enabled currencies" set in this schema: the
+    /// `currencies` table is the ISO-4217 catalog provisioned at install (39
+    /// codes, not a tenant choice, and provisioning writes the configured code
+    /// without inserting a catalog row for it). Gating on catalog membership
+    /// would therefore refuse the store's OWN configured currency on any
+    /// install whose catalog was not seeded with it — a lockout, not a check.
+    /// The set the tenant actually trades is `currency.default` plus whatever
+    /// currency a referenced sale carries; both are validated here.
+    ///
+    /// # Errors
+    ///
+    /// - [`CoreError::NotFound`] when `sale_id` names no sale row: a debt that
+    ///   claims to belong to a sale must cite one that exists.
+    /// - [`CoreError::Validation`] on field `currency` when no default is
+    ///   configured, or when the configured value is not an ISO-4217 code. A
+    ///   debt cannot be denominated without a currency, and must not inherit the
+    ///   caller's guess instead.
+    pub fn receivable_currency(&self, sale_id: Option<&str>) -> Result<Currency, CoreError> {
+        if let Some(sale_id) = sale_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let stored: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT currency FROM sales WHERE id = ?1",
+                    params![sale_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let stored = stored.ok_or_else(|| CoreError::NotFound {
+                entity: "sale",
+                id: sale_id.to_string(),
+            })?;
+            return stored.trim().parse::<Currency>().map_err(|_| {
+                CoreError::Internal(format!(
+                    "sale {sale_id} carries a currency that is not an ISO-4217 code: {stored:?}"
+                ))
+            });
+        }
+        let configured = crate::Settings::get_default_currency(self.conn)?;
+        let Some(code) = configured
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+        else {
+            return Err(CoreError::Validation {
+                field: "currency",
+                message: "this store has no configured currency (currency.default); a receivable cannot be denominated without one".into(),
+            });
+        };
+        code.parse::<Currency>().map_err(|_| CoreError::Validation {
+            field: "currency",
+            message: format!(
+                "the store's configured currency {code:?} is not an ISO-4217 code (currency.default)"
+            ),
+        })
+    }
+
     /// Create a receivable (money a customer owes the store). The id, timestamps,
-    /// `status = open`, and `paid = 0` are assigned here; the caller supplies
-    /// the commercial facts via [`NewReceivable`].
+    /// `status = open`, `paid = 0`, and **the currency** are assigned here; the
+    /// caller supplies the commercial facts via [`NewReceivable`].
+    ///
+    /// `NewReceivable::amount.currency` is only a CROSS-CHECK: the row is
+    /// denominated in [`Self::receivable_currency`]'s answer (the sale's
+    /// currency, else the store's configured one) and a mismatch is refused on
+    /// field `currency` rather than silently overridden.
     ///
     /// The checks and the INSERT are ONE unit: the transaction is opened
     /// before the first check, so a receivable row can only exist if every check
@@ -122,9 +199,33 @@ impl Store<'_> {
         {
             return Ok(existing);
         }
+        // M9 / RECEIVABLE-CURRENCY-FROM-CALLER-01: the denomination is DERIVED
+        // (sale row -> store default), never taken from the request. Before this,
+        // the INSERT stored `input.amount.currency` verbatim, so a caller could
+        // raise a debt in a currency the store does not trade — or in a different
+        // one from the sale it cites — and the credit ceiling, settlement and AR
+        // aging then compared (and sometimes summed) amounts that are not
+        // commensurable. The caller's value is a cross-check: a mismatch is a
+        // typed refusal naming the field, not a silent override.
+        let currency = self.receivable_currency(input.sale_id.as_deref())?;
+        if input.amount.currency != currency {
+            return Err(CoreError::Validation {
+                field: "currency",
+                message: format!(
+                    "receivable currency {} does not match the {} ({}); the receivable's currency is derived, not supplied by the caller",
+                    input.amount.currency,
+                    if input.sale_id.is_some() {
+                        "sale's currency"
+                    } else {
+                        "store's configured currency"
+                    },
+                    currency,
+                ),
+            });
+        }
         let id = uuid::Uuid::now_v7().to_string();
         let now = now_iso();
-        let currency = input.amount.currency.to_string();
+        let currency = currency.to_string();
         let source = {
             let s = input.source.trim();
             if s.is_empty() {
