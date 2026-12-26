@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 2074,
+   "lines": 2145,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16479,9 +16479,10 @@
     "Round 33 — the retail drawer, the document Escape ladder, and dead modal props",
     "Round 34 — the scale, the scan door, and a dead customer read",
     "Round 35 — the manager price override, through the PIN gate",
-    "Round 36 — the third door into a quantity, and a fresh PaymentModal baseline"
+    "Round 36 — the third door into a quantity, and a fresh PaymentModal baseline",
+    "Round 37 — the Kasbon tender, an asserted QRIS, and five harness locks"
    ],
-   "keywords": "bindings both button cabang functions harga lanjutkan lines lokasi open outlet pelanggan pembayaran refund resume retur row specta src suite v8"
+   "keywords": "bindings both button cabang functions harga lanjutkan lines lokasi measured open outlet pelanggan pembayaran refund resume retur specta src suite v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

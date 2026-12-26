@@ -2071,3 +2071,74 @@ with the Kasbon tender selected, and `@/api/receivables` has **no test-utils fac
 should start by adding that factory and closing its ledger, exactly as rounds 34 and 35 did for
 the hardware and sales surfaces — otherwise the first call throws and only the catch arm runs,
 which covers the failure branch and lies about the success one.
+
+---
+
+## Round 37 — the Kasbon tender, an asserted QRIS, and five harness locks
+
+Commit `50756481b` (258 lines, one file). `ui/src/features/sales/PaymentModal.tsx` measured
+against the same 14-suite set round 36 pinned (the twelve `PaymentModal*` files plus `PosScreen`
+and `PosScreenCoreFlow`):
+
+| | Before | After |
+|---|---|---|
+| statements | 591 / 691 = 85.53% | **610 / 691 = 88.28%** |
+| functions | 116 / 141 | **120 / 141** |
+| branches | 349 / 371 | **359 / 371** |
+
+Five cases: four for the Kasbon (`pay_later`) tender and one for a manual QRIS the cashier
+asserts. Each one needed a harness lock opened first, and every lock was a MEASURED failure
+rather than a guess:
+
+1. **The tender row does not exist in the file's default workspace.** `PaymentModal.tsx:2949`
+   gates `pay_later` on `!isRestaurantPos`, and this suite's global `beforeEach` declares the
+   RESTAURANT terminal (`typeKey: 'restaurant-pos'`, pinned by the file's own tender-list case).
+   Kasbon is store-pos only, so the mount helper swaps `useWorkspaceScope` to a `store-pos`
+   scope BEFORE render — scope is read during render, so swapping after mount changes nothing —
+   and restores the previous implementation in its cleanup.
+2. **The tender list is not a prop.** `visibleMethods(paymentRails, activeMarketProfile)` reads
+   the modal's own `useLocalPaymentRails` fetch, so the rails rows have to be layered into the
+   invoke mock before render (`{ railCode: 'pay_later', label: 'Kasbon', isEnabled: true, ... }`).
+   Without that row the radio is simply absent, which is what the first four attempts measured.
+3. **An unanswered balance read crashes the panel.** `PayLaterTenderPanel` formats the
+   outstanding total, so a summary of `undefined` throws `Cannot read properties of undefined
+   (reading 'currency')` during render and takes the footer — the Complete button — with it. The
+   mount now always answers `get_customer_receivables_summary_scoped` with a well-formed ZERO
+   balance, and cases override it to state real debt.
+4. **The receivable payload is one level down.** The generated wrapper invokes
+   `create_receivable_scoped` as `{ args, sessionToken }`, and `get_sale` answering null makes
+   the reference the fallback `SALE-<saleId>`. The case asserts
+   `{ customerId, saleId, source: 'pos', reference: 'SALE-sale-1', amount: { minor_units: 700, currency: 'USD' } }`.
+5. **This file REPLACES `QrisQrDisplay` with a stub.** The manual instance is a single button
+   named `qris-poll-double-confirm` that fires `onPaymentConfirmed` TWICE for one scan; the real
+   dialog's markup (`.qris-detail-value--mono`, "I received the payment", the 1200 ms confirmed
+   window) does not exist in this harness at all and is pinned in `QrisQrDisplay.test.tsx`.
+   Chasing a real-dialog selector here costs four failed iterations — the fix is to drive the
+   stub.
+
+### What the cases now prove
+
+* The balance read paints the debt and the `Has Overdue` flag that exists to warn a cashier
+  before granting MORE credit to a customer who is already late.
+* A failed balance read is not silence: the panel says the credit-limit check was skipped.
+* A completed Kasbon sale writes the receivable with the sale id, the customer and `source: 'pos'`.
+* A sale that succeeded but could not write its receivable says so — the money changed hands and
+  rolling the sale back would be worse, so the cashier is told to record it by hand.
+* An asserted QRIS settles through `complete_sale_scoped` with
+  `gatewayStatus: 'confirmed'`, a `QR-<ts>-<rand>` reference and `gatewayResponse: 'QRIS payment
+  confirmed'`, finalizes `sale-1`, and reaches the RECEIPT step — which only renders once the
+  gateway tail built `receiptArgs`.
+
+### Ceilings recorded, not chased
+
+* **The gateway tail's loyalty-redeem catch (`:1260-1283`) is unreachable by design.** The only
+  journey that used to reach it was points + manual QRIS, and LOYALTY-TENDER-NOT-IN-SALE-01 made
+  that combination refuse before a QR is shown (the gateway split is built from the discounted
+  payable while the sale records the full total, so `validate_payment_splits_cover_total` would
+  reject the settlement after the customer may already have paid). The copy stays as defence for
+  the day the sale contract carries points.
+* **Istanbul under-credits `:1093` and `:1094-1119` even though the case drives them.** Measured:
+  `get_sale_scoped` is asserted called by the passing case, `finalize_sale` is asserted, and the
+  receipt surface renders — yet the statement map reports both ranges at count 0 while the
+  `try` that contains them reports 24. That is a mapping artifact in a 3,300-line file, not
+  missing coverage; it is recorded here so a later round does not spend another hour on it.
