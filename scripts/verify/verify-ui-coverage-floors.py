@@ -753,7 +753,7 @@ def _load_grade_inputs(summary_path, floors_path):
     try:
         floors = load_floors(floors_path)
         area_floors = load_area_floors(floors_path)
-    except (OSError, ValueError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:  # JSONDecodeError is a ValueError
         print(f"FAIL  cannot read the floors manifest {floors_path}: {e}", file=sys.stderr)
         return None
     try:
