@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useCardLayout } from '@/features/analytics/useCardLayout';
 import type { AnalyticsCard } from '@/features/analytics/AnalyticsScreen';
+import type { WorkspaceView } from '@/features/analytics/utils/dateRangePresets';
 
 const STORAGE_PREFIX = 'oz-analytics-card-order-';
 
@@ -28,7 +29,7 @@ function card(key: string): AnalyticsCard {
 const CARDS = [card('a'), card('b'), card('c')];
 const cardId = (c: AnalyticsCard) => c.key;
 
-function renderLayout(workspaceView: 'overview' | 'restaurant' = 'overview') {
+function renderLayout(workspaceView: WorkspaceView = 'retail') {
   const showToast = vi.fn();
   const view = renderHook(() =>
     useCardLayout(workspaceView, cardId, CARDS, showToast, 'Layout saved', 'Layout reset'),
@@ -56,7 +57,7 @@ describe('useCardLayout', () => {
   it('restores a saved order and appends cards added since it was written', () => {
     // 'b' was added after this order was saved: it must land at the END, not
     // at its default index, or a new card would shove the operator's layout.
-    localStorage.setItem(`${STORAGE_PREFIX}overview`, JSON.stringify(['c', 'a']));
+    localStorage.setItem(`${STORAGE_PREFIX}retail`, JSON.stringify(['c', 'a']));
     const { result } = renderLayout();
 
     expect(result.current.cardOrder).toEqual(['c', 'a', 'b']);
@@ -64,14 +65,14 @@ describe('useCardLayout', () => {
   });
 
   it('drops saved ids that no longer exist and keeps the known ones in order', () => {
-    localStorage.setItem(`${STORAGE_PREFIX}overview`, JSON.stringify(['ghost', 'b']));
+    localStorage.setItem(`${STORAGE_PREFIX}retail`, JSON.stringify(['ghost', 'b']));
     const { result } = renderLayout();
 
     expect(result.current.cardOrder).toEqual(['b', 'a', 'c']);
   });
 
   it('falls back to the default order when the stored value is not JSON', () => {
-    localStorage.setItem(`${STORAGE_PREFIX}overview`, '{ not json');
+    localStorage.setItem(`${STORAGE_PREFIX}retail`, '{ not json');
     const { result } = renderLayout();
 
     expect(result.current.cardOrder).toEqual(['a', 'b', 'c']);
@@ -113,7 +114,7 @@ describe('useCardLayout', () => {
     act(() => { result.current.reorderCard('c', 'a'); });
 
     expect(result.current.cardOrder).toEqual(['c', 'a', 'b']);
-    expect(JSON.parse(localStorage.getItem(`${STORAGE_PREFIX}overview`)!)).toEqual(['c', 'a', 'b']);
+    expect(JSON.parse(localStorage.getItem(`${STORAGE_PREFIX}retail`)!)).toEqual(['c', 'a', 'b']);
     expect(showToast).toHaveBeenCalledWith('Layout saved');
   });
 
@@ -168,19 +169,19 @@ describe('useCardLayout', () => {
     act(() => { result.current.toggleCardCollapsed('b'); });
     expect(result.current.collapsedCards.has('b')).toBe(false);
     // Collapse is a view state, not part of the persisted order.
-    expect(localStorage.getItem(`${STORAGE_PREFIX}overview`)).toBeNull();
+    expect(localStorage.getItem(`${STORAGE_PREFIX}retail`)).toBeNull();
   });
 
   it('resets to the default order, clears the stored value and confirms', () => {
     const { result, showToast } = renderLayout();
     act(() => { result.current.reorderCard('c', 'a'); });
-    expect(localStorage.getItem(`${STORAGE_PREFIX}overview`)).not.toBeNull();
+    expect(localStorage.getItem(`${STORAGE_PREFIX}retail`)).not.toBeNull();
 
     act(() => { result.current.resetLayout(); });
 
     expect(result.current.cardOrder).toEqual(['a', 'b', 'c']);
     expect(result.current.isDefaultOrder).toBe(true);
-    expect(localStorage.getItem(`${STORAGE_PREFIX}overview`)).toBeNull();
+    expect(localStorage.getItem(`${STORAGE_PREFIX}retail`)).toBeNull();
     expect(showToast).toHaveBeenLastCalledWith('Layout reset');
   });
 
@@ -200,10 +201,10 @@ describe('useCardLayout', () => {
 
   it('keeps one order per workspace view', () => {
     localStorage.setItem(`${STORAGE_PREFIX}restaurant`, JSON.stringify(['c', 'b', 'a']));
-    const overview = renderLayout('overview');
-    expect(overview.result.current.cardOrder).toEqual(['a', 'b', 'c']);
+    const retail = renderLayout('retail');
+    expect(retail.result.current.cardOrder).toEqual(['a', 'b', 'c']);
 
-    overview.rerender();
+    retail.rerender();
     const restaurant = renderLayout('restaurant');
     expect(restaurant.result.current.cardOrder).toEqual(['c', 'b', 'a']);
   });
