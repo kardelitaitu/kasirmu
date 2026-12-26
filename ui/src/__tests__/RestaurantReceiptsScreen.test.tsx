@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { readScoped } from '@/utils/scopedStorage';
+import { readScoped, writeScoped } from '@/utils/scopedStorage';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 import fs from 'node:fs';
 import path from 'node:path';
 import userEvent from '@testing-library/user-event';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import { ThemeProvider } from '@/app/ThemeProvider';
 import { ZoomProvider } from '@/contexts/ZoomContext';
@@ -14,6 +15,7 @@ import RestaurantReceiptsScreen from '@/features/restaurant/screens/RestaurantRe
 import type * as SettingsApi from '@/api/settings';
 import type * as ReceiptFormatApi from '@/api/receipt-format';
 import type * as HardwareApi from '@/api/hardware';
+import type * as LocationsApi from '@/api/locations';
 import type * as SalesApi from '@/api/sales';
 import type * as KdsApi from '@/api/kds';
 
@@ -56,6 +58,22 @@ vi.mock('@/api/settings', async (importOriginal) => {
     // Not previously a vi.fn(): the hardware read was never driven from this suite,
     // which is exactly why the failed-hardware recovery gap went unnoticed.
     getHardwareSettingsScoped: vi.fn(),
+    // The write half of the same pair. It was left as the REAL wrapper, so any case
+    // that reached `hw.save()` fell through to `invoke` and rejected inside jsdom —
+    // which is why the terminal-profile save arm had never been executed.
+    setHardwareSettingsScoped: vi.fn().mockResolvedValue(undefined),
+  };
+});
+
+vi.mock('@/api/locations', async (importOriginal) => {
+  const actual = await importOriginal<typeof LocationsApi>();
+  return {
+    ...actual,
+    // The scoped receipt FORMAT is read only after this primary-location hop. Left
+    // real, the hop went through the tauri invoke stub and REJECTED, and the
+    // overlay's own catch swallowed it — so no test in this file ever reached the
+    // overlay at all, which is why :585-672 measured zero statements.
+    getPrimaryLocationScoped: vi.fn().mockResolvedValue({ id: 'ws-1' }),
   };
 });
 
@@ -1771,3 +1789,479 @@ describe('RestaurantReceiptsScreen — Bluetooth bridge, logo file and hardware 
 
 
 
+
+describe('RestaurantReceiptsScreen — scoped cache seeds and stale-session guards', () => {
+  // Where these cases come from: measured 2026-12-26 over this file plus the four
+  // suites that mount the screen, 627/691 statements. What was left was the
+  // localStorage overlay (the eight per-store keys the screen reads before its
+  // defaults land), the Bluetooth permission bridge, the logo FILE input, and the
+  // three hardware test buttons' no-session arms.
+  const wsToken = { current: 'mock-session-token' as string | null };
+
+  beforeEach(() => {
+    wsToken.current = 'mock-session-token';
+    localStorage.clear();
+    // The global stub hands back one frozen object; these cases need the token
+    // to differ per test, so the implementation reads the mutable box instead.
+    vi.mocked(useWorkspace).mockImplementation(
+      () =>
+        ({
+          sessionToken: wsToken.current,
+          terminalId: '',
+          resolvedStoreId: 'default',
+        }) as unknown as ReturnType<typeof useWorkspace>,
+    );
+  });
+
+  it('seeds the layout switches, tax rate, logo and logo position from the scoped cache', async () => {
+    // Every one of these keys differs from the screen's default, so a case that
+    // passed without the overlay would have to fail here.
+    writeScoped('resto_rcpt_show_code', 'default', 'false');
+    writeScoped('resto_rcpt_show_dt', 'default', 'false');
+    writeScoped('resto_rcpt_show_staff', 'default', 'false');
+    writeScoped('resto_rcpt_show_footer', 'default', 'false');
+    writeScoped('resto_rcpt_show_item_notes', 'default', 'false');
+    writeScoped('resto_rcpt_show_decimals', 'default', 'true');
+    writeScoped('resto_rcpt_thousands_sep', 'default', 'false');
+    writeScoped('resto_rcpt_tax_rate', 'default', '7.5');
+    writeScoped('resto_rcpt_logo', 'default', 'data:image/png;base64,seed');
+    writeScoped('resto_rcpt_logo_pos', 'default', 'right');
+
+    await renderScreen();
+
+    expect(screen.getByRole('switch', { name: 'Show Receipt Code' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: /Show Date/ })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Show Staff Name' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Show Footer Note' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Show Menu Order Notes' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Show Decimals' })).toHaveAttribute('aria-checked', 'true');
+    // The store row carries no grouping value in this harness, so the cache is
+    // allowed to seed it; the store setting wins whenever it is present.
+    expect(screen.getByRole('switch', { name: 'Show Thousands Separator' })).toHaveAttribute('aria-checked', 'false');
+    expect(document.querySelector('#resto-tax-rate')).toHaveValue(7.5);
+    expect(document.querySelector('.resto-receipt-logo')?.getAttribute('src')).toBe('data:image/png;base64,seed');
+    const group = screen.getByRole('group', { name: 'Logo Position' });
+    expect(within(group).getByRole('button', { name: 'Right' }).className).toContain('resto-segmented-btn--active');
+  });
+
+  it('asks the native bridge for Bluetooth permission only when it reports none', async () => {
+    const request = vi.fn();
+    const bridge = {
+      hasBluetoothPermissions: () => false,
+      requestBluetoothPermissions: request,
+    };
+    (window as unknown as { __kasirmuNative?: typeof bridge }).__kasirmuNative = bridge;
+
+    await renderScreen();
+    const kitchen = document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement;
+    fireEvent.change(kitchen, { target: { value: 'bluetooth' } });
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // ... and stays silent once the bridge says the permission is held.
+    bridge.hasBluetoothPermissions = () => true;
+    fireEvent.change(kitchen, { target: { value: 'usb' } });
+    fireEvent.change(kitchen, { target: { value: 'bluetooth' } });
+    expect(request).toHaveBeenCalledTimes(1);
+
+    delete (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative;
+  });
+
+  it('ignores an empty logo pick, refuses an oversized file, then accepts a small PNG', async () => {
+    await renderScreen();
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+
+    fireEvent.change(input, { target: { files: [] } });
+    expect(screen.queryByText(/too large/i)).toBeNull();
+
+    const oversized = new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'huge.png', { type: 'image/png' });
+    fireEvent.change(input, { target: { files: [oversized] } });
+    expect(await screen.findByText(/Logo file too large/)).toBeInTheDocument();
+
+    const small = new File([new Uint8Array([137, 80, 78, 71])], 'logo.png', { type: 'image/png' });
+    fireEvent.change(input, { target: { files: [small] } });
+    await waitFor(() =>
+      expect(document.querySelector('.resto-receipt-logo')?.getAttribute('src')).toMatch(
+        /^data:image\/png;base64,/,
+      ),
+    );
+  });
+
+  it('refuses all three hardware test buttons once the session is gone', async () => {
+    wsToken.current = null;
+    await renderScreen();
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+    // The code appears twice: once in the toast title and once in the test-print
+    // result panel that the refusal paints.
+    expect(
+      (await screen.findAllByText(new RegExp(TEST_PRINT_CODES.ERR_AUTH_REQUIRED))).length,
+    ).toBeGreaterThan(0);
+
+    // Both the chit and the drawer report the same authentication sentence.
+    fireEvent.click(screen.getByTestId('restaurant-receipts-preview-test-chit-btn'));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-drawer-btn'));
+    await waitFor(() =>
+      expect(screen.getAllByText(bundleValue('restaurant-drawer-auth-title')).length).toBeGreaterThanOrEqual(2),
+    );
+    expect(openCashDrawerScoped).not.toHaveBeenCalled();
+    expect(printKdsChitScoped).not.toHaveBeenCalled();
+  });
+
+  it('refuses a kitchen chit when the kitchen printer is off, hostless, portless or MAC-less', async () => {
+    await renderScreen();
+    const kitchen = document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement;
+    const chit = () => screen.getByTestId('restaurant-receipts-preview-test-chit-btn');
+    // The path field is rendered only for a non-disabled connection, so it is
+    // resolved after each switch rather than once at mount.
+    const pathInput = () => document.querySelector('#resto-hw-kitchen-path') as HTMLInputElement;
+
+    fireEvent.change(kitchen, { target: { value: 'disabled' } });
+    fireEvent.click(chit());
+    expect(await screen.findByText(new RegExp(TEST_PRINT_CODES.ERR_PRINTER_DISABLED))).toBeInTheDocument();
+
+    fireEvent.change(kitchen, { target: { value: 'network' } });
+    fireEvent.change(pathInput(), { target: { value: '' } });
+    fireEvent.click(chit());
+    expect(await screen.findByText(new RegExp(TEST_PRINT_CODES.ERR_MISSING_HOST))).toBeInTheDocument();
+
+    fireEvent.change(kitchen, { target: { value: 'usb' } });
+    fireEvent.click(chit());
+    expect(await screen.findByText(new RegExp(TEST_PRINT_CODES.ERR_MISSING_PORT))).toBeInTheDocument();
+
+    // Bluetooth gets its own wording: the port IS the MAC address.
+    fireEvent.change(kitchen, { target: { value: 'bluetooth' } });
+    fireEvent.click(chit());
+    expect(
+      await screen.findByText(bundleValue('restaurant-test-print-bt-mac-required')),
+    ).toBeInTheDocument();
+    expect(printKdsChitScoped).not.toHaveBeenCalled();
+  });
+});
+
+describe('RestaurantReceiptsScreen — interactive controls and the back guard', () => {
+  // Measured 2026-12-26, after the cache-seed cases above took the screen to
+  // 661/691 statements. What was still unexecuted was every control those cases
+  // only READ: the paper-width pair, the layout switches, the tax-rounding pair,
+  // the logo picker and its focus handler, the printer card's Bluetooth grant,
+  // and the unsaved-changes dialog (whose Save arm also sits behind the
+  // Escape-inside-a-dialog guard at :1408).
+  const wsToken = { current: 'mock-session-token' as string | null };
+
+  beforeEach(() => {
+    wsToken.current = 'mock-session-token';
+    localStorage.clear();
+    vi.mocked(useWorkspace).mockImplementation(
+      () =>
+        ({
+          sessionToken: wsToken.current,
+          terminalId: '',
+          resolvedStoreId: 'default',
+        }) as unknown as ReturnType<typeof useWorkspace>,
+    );
+  });
+
+  it('drives the paper buttons, the layout switches and the rounding pair', async () => {
+    await renderScreen();
+
+    const paperGroup = screen.getByRole('group', { name: 'Paper Width' });
+    const standard = within(paperGroup).getByRole('button', { name: '80 mm (Standard)' });
+    const compact = within(paperGroup).getByRole('button', { name: '58 mm (Compact)' });
+    expect(standard.className).toContain('resto-segmented-btn--active');
+
+    fireEvent.click(compact);
+    expect(compact.className).toContain('resto-segmented-btn--active');
+    // The STANDARD direction is the one no suite ever pressed: every earlier case
+    // narrowed the roll and stopped there, so the way back was unexecuted.
+    fireEvent.click(standard);
+    expect(standard.className).toContain('resto-segmented-btn--active');
+
+    const code = screen.getByRole('switch', { name: 'Show Receipt Code' });
+    expect(code).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(code);
+    expect(code).toHaveAttribute('aria-checked', 'false');
+
+    const staff = screen.getByRole('switch', { name: 'Show Staff Name' });
+    fireEvent.click(staff);
+    expect(staff).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(staff);
+    expect(staff).toHaveAttribute('aria-checked', 'true');
+
+    // The rounding pair renders INSIDE the tax block, so it is driven before the
+    // Show Tax switch can unmount it.
+    const rounding = screen.getByRole('group', { name: 'Tax Rounding' });
+    const halfUp = within(rounding).getByRole('button', { name: 'Round Half Up' });
+    fireEvent.click(halfUp);
+    expect(halfUp.className).toContain('resto-segmented-btn--active');
+
+    const tax = screen.getByRole('switch', { name: 'Show Tax' });
+    const taxBefore = tax.getAttribute('aria-checked');
+    fireEvent.click(tax);
+    expect(tax.getAttribute('aria-checked')).not.toBe(taxBefore);
+
+    // Date OFF with staff ON is the only path that moves the staff name onto the
+    // FIRST metadata row (:1788-1789). With the date line on, the name shares its
+    // row with the timestamp, so finding the name alone would prove nothing.
+    const date = screen.getByRole('switch', { name: /Show Date/ });
+    expect(date).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(date);
+    expect(date).toHaveAttribute('aria-checked', 'false');
+    const rows = document.querySelectorAll('.resto-receipt-meta');
+    expect(rows.length).toBeGreaterThan(0);
+    expect(within(rows[0] as HTMLElement).getByText('Test')).toBeInTheDocument();
+  });
+
+  it('flips the table-number and order-notes switches when tables are on', async () => {
+    await renderScreen({ tablesEnabled: true });
+
+    const table = screen.getByRole('switch', { name: 'Show Table Number' });
+    const before = table.getAttribute('aria-checked');
+    fireEvent.click(table);
+    expect(table.getAttribute('aria-checked')).not.toBe(before);
+
+    const notes = screen.getByRole('switch', { name: 'Show Menu Order Notes' });
+    fireEvent.click(notes);
+    expect(notes).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('keeps the operator edits when the scoped format lands after them', async () => {
+    // The overlay arms (:589-672) only fire when the operator has ALREADY changed a
+    // field by the time the scoped format arrives — the guard that keeps a late read
+    // from stomping a live edit. Every other case resolves the format first, so the
+    // whole guard was unexecuted until this deferred read existed.
+    const formatApi = await import('@/api/receipt-format');
+    let release: ((value: unknown) => void) | null = null;
+    vi.mocked(formatApi.getReceiptFormatScoped).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve as (value: unknown) => void;
+        }) as unknown as ReturnType<typeof formatApi.getReceiptFormatScoped>,
+    );
+
+    await renderScreen({ tablesEnabled: true });
+
+    // Edits made while the scoped format is still in flight.
+    fireEvent.click(screen.getByRole('button', { name: '58 mm (Compact)' }));
+    fireEvent.change(screen.getByLabelText(/Top/i), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText(/Bottom/i), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText(/Left/i), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText(/Right/i), { target: { value: '10' } });
+    const tableSwitch = screen.getByRole('switch', { name: 'Show Table Number' });
+    const tableBefore = tableSwitch.getAttribute('aria-checked');
+    fireEvent.click(tableSwitch);
+    const taxSwitch = screen.getByRole('switch', { name: 'Show Tax' });
+    const taxBefore = taxSwitch.getAttribute('aria-checked');
+    fireEvent.click(taxSwitch);
+    fireEvent.change(document.querySelector('#resto-rcpt-footer') as HTMLTextAreaElement, {
+      target: { value: 'Thanks — typed while the format was still loading' },
+    });
+
+    expect(release).not.toBeNull();
+    await act(async () => {
+      release?.({
+        layout: {
+          paperWidthMm: 80,
+          marginTopMm: 5,
+          marginBottomMm: 8,
+          marginLeftMm: 3,
+          marginRightMm: 3,
+          showLogo: null,
+          printCopies: null,
+          showTableNumber: true,
+          footerNote: 'Brought to you by the lateness guard',
+        },
+        content: {
+          showTax: true,
+          showCurrency: true,
+          footerText: '',
+          decimalSeparator: 'dot',
+          requiredFields: [],
+        },
+        contentSource: 'workspace',
+        layoutSource: 'workspace',
+      } as unknown as Awaited<ReturnType<typeof formatApi.getReceiptFormatScoped>>);
+    });
+
+    // None of the eight overlaid fields was overwritten.
+    const compact = within(screen.getByRole('group', { name: 'Paper Width' })).getByRole('button', {
+      name: '58 mm (Compact)',
+    });
+    expect(compact.className).toContain('resto-segmented-btn--active');
+    expect(screen.getByLabelText(/Top/i)).toHaveValue(20);
+    expect(screen.getByLabelText(/Bottom/i)).toHaveValue(20);
+    expect(screen.getByLabelText(/Left/i)).toHaveValue(10);
+    expect(screen.getByLabelText(/Right/i)).toHaveValue(10);
+    // Flipped away from the pre-format values and left there.
+    expect(tableSwitch.getAttribute('aria-checked')).not.toBe(tableBefore);
+    expect(taxSwitch.getAttribute('aria-checked')).not.toBe(taxBefore);
+    expect(document.querySelector('#resto-rcpt-footer')).toHaveValue(
+      'Thanks — typed while the format was still loading',
+    );
+  });
+
+  it('drops a scoped layout read that lands after the screen is gone', async () => {
+    // Two cancelled guards sit on this path: :581 (after the primary-location hop)
+    // and :585 (after the format read). Their only observable effect is the ABSENCE
+    // of a state write, which React 19 does not report — so what this case proves is
+    // that the path was REACHED and released without throwing, not what it skipped.
+    // Without the guards the same releases would write state on an unmounted tree.
+    const formatApi = await import('@/api/receipt-format');
+    const locationsApi = await import('@/api/locations');
+    const formatCalls = () => vi.mocked(formatApi.getReceiptFormatScoped).mock.calls.length;
+
+    // A box, not a bare `let`: a top-level call on a variable that is only ever
+    // assigned inside a callback is narrowed to `null` and fails typecheck.
+    const primaryBox: { release: ((value: unknown) => void) | null } = { release: null };
+    vi.mocked(locationsApi.getPrimaryLocationScoped).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          primaryBox.release = resolve as (value: unknown) => void;
+        }) as unknown as ReturnType<typeof locationsApi.getPrimaryLocationScoped>,
+    );
+
+    const callsBefore = formatCalls();
+    const view = await renderScreen();
+    expect(primaryBox.release).not.toBeNull();
+    view.unmount();
+    // :581 — the hop answers after the unmount; the effect body must stop there.
+    primaryBox.release?.({ id: 'ws-1' } as unknown as Awaited<ReturnType<typeof locationsApi.getPrimaryLocationScoped>>);
+    expect(formatCalls()).toBe(callsBefore);
+
+    const formatBox: { release: ((value: unknown) => void) | null } = { release: null };
+    vi.mocked(locationsApi.getPrimaryLocationScoped).mockResolvedValue(
+      { id: 'ws-1' } as unknown as Awaited<ReturnType<typeof locationsApi.getPrimaryLocationScoped>>,
+    );
+    vi.mocked(formatApi.getReceiptFormatScoped).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          formatBox.release = resolve as (value: unknown) => void;
+        }) as unknown as ReturnType<typeof formatApi.getReceiptFormatScoped>,
+    );
+
+    const second = await renderScreen();
+    await waitFor(() => expect(formatBox.release).not.toBeNull());
+    second.unmount();
+    // :585 — the format answers after the unmount.
+    formatBox.release?.({
+      layout: {
+        paperWidthMm: 58,
+        marginTopMm: 5,
+        marginBottomMm: 8,
+        marginLeftMm: 3,
+        marginRightMm: 3,
+        showLogo: null,
+        printCopies: null,
+        showTableNumber: true,
+        footerNote: 'late',
+      },
+      content: {
+        showTax: true,
+        showCurrency: true,
+        footerText: '',
+        decimalSeparator: 'dot',
+        requiredFields: [],
+      },
+      contentSource: 'workspace',
+      layoutSource: 'workspace',
+    } as unknown as Awaited<ReturnType<typeof formatApi.getReceiptFormatScoped>>);
+    expect(document.querySelector('.restaurant-settings-screen')).toBeNull();
+  });
+
+  it('opens the file picker from Choose Logo and selects a stored data URL on focus', async () => {
+    // The preview shows the localized sentinel for an uploaded logo, never the
+    // bytes, so the field must be selected WHOLE on focus to be type-over-able.
+    writeScoped('resto_rcpt_logo', 'default', 'data:image/png;base64,seed');
+    await renderScreen();
+
+    const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const clickSpy = vi.spyOn(picker, 'click').mockImplementation(() => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Choose Logo' }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    clickSpy.mockRestore();
+
+    const urlInput = screen.getByLabelText('Or paste Image URL / SVG code') as HTMLInputElement;
+    fireEvent.focus(urlInput);
+    expect(urlInput.selectionStart).toBe(0);
+    expect(urlInput.selectionEnd).toBe(urlInput.value.length);
+  });
+
+  it('grants Bluetooth from the printer card and keeps the MAC that is typed', async () => {
+    const request = vi.fn();
+    (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative = {
+      hasBluetoothPermissions: () => false,
+      requestBluetoothPermissions: request,
+    };
+
+    await renderScreen({ terminalId: 'term-1' });
+    fireEvent.change(document.querySelector('#resto-hw-printer-conn') as HTMLSelectElement, {
+      target: { value: 'bluetooth' },
+    });
+
+    // Selecting Bluetooth already asks the bridge once; the button is the SECOND,
+    // operator-initiated ask, so the count is cleared before pressing it.
+    const grant = await screen.findByRole('button', { name: 'Grant Bluetooth Permission' });
+    request.mockClear();
+    fireEvent.click(grant);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    const mac = document.querySelector('#resto-hw-printer-path') as HTMLInputElement;
+    fireEvent.change(mac, { target: { value: 'AA:BB:CC:DD:EE:FF' } });
+    expect(mac).toHaveValue('AA:BB:CC:DD:EE:FF');
+
+    delete (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative;
+  });
+
+  it('keeps Escape inside the unsaved dialog and saves from it', async () => {
+    const onBack = vi.fn();
+    await renderScreen({ onBack });
+
+    // Dirty the form so Back intercepts instead of navigating.
+    fireEvent.click(screen.getByRole('switch', { name: 'Show Receipt Code' }));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-back-btn'));
+
+    const dialog = await screen.findByRole('dialog');
+    // An Escape raised INSIDE a dialog belongs to that dialog: the screen's own
+    // document listener must return at :1408 before preventDefault/back-navigation.
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onBack).not.toHaveBeenCalled();
+    // ...and the dialog is the one that consumed it (it fades out over 300 ms).
+    await waitFor(() => expect(screen.queryByTestId('unsaved-dialog-save')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-back-btn'));
+    fireEvent.click(await screen.findByTestId('unsaved-dialog-save'));
+    await waitFor(() => expect(screen.queryByTestId('unsaved-dialog-save')).toBeNull());
+    // Save from the dialog persists and stays put — only Discard navigates away.
+    expect(setSettingScopedMock).toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
+  it('persists the terminal hardware profile next to the receipt settings', async () => {
+    const settingsApi = await import('@/api/settings');
+    vi.mocked(settingsApi.getHardwareSettingsScoped).mockResolvedValue({
+      printerConnection: 'auto',
+      printerDevicePath: '',
+      printerPaperSize: '80',
+      scannerDeviceId: '',
+      scannerInputMode: 'auto',
+      scaleConnection: 'none',
+      scaleDevicePath: '',
+      scaleBaudRate: 9600,
+      scaleZeroOnBoot: false,
+      kitchenPrinterConnection: 'auto',
+      kitchenPrinterDevicePath: '',
+      schemaVersion: 1,
+      soundVolume: 100,
+      darkMode: false,
+      scaleAutoZero: false,
+    });
+    const setHw = vi.mocked(settingsApi.setHardwareSettingsScoped);
+
+    await renderScreen({ terminalId: 'term-1' });
+    expect(screen.getByTestId('restaurant-receipts-save-btn')).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Show Receipt Code' }));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-save-btn'));
+    // :1208 — the profile save is queued only when BOTH a terminal id and a loaded
+    // profile exist; without this case the whole branch was dead in the suite.
+    await waitFor(() => expect(setHw).toHaveBeenCalledTimes(1));
+  });
+});
