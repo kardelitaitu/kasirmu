@@ -81,9 +81,25 @@ const DEPTH1_DIRECTIVES = new Set([
   'abort', 'acme_server', 'basic_auth', 'basicauth', 'bind', 'debug', 'encode',
   'error', 'file_server', 'forward_auth', 'handle', 'handle_errors',
   'handle_path', 'header', 'import', 'invoke', 'log', 'map', 'method',
+  // reverse_proxy subdirectives, legal at depth 1 inside a snippet body
+  // (the proxy_headers snippet is imported into reverse_proxy blocks).
+  'header_down', 'header_up',
   'metrics', 'php_fastcgi', 'push', 'redir', 'request_body', 'request_header',
   'respond', 'reverse_proxy', 'rewrite', 'root', 'route', 'skip_log',
   'templates', 'tls', 'tracing', 'try_files', 'uri', 'vars',
+]);
+
+// Directives legal at depth 1 inside the GLOBAL options block (the bare
+// `{ ... }` at the very top of the file). Without this the edge-limits
+// global block (`servers { timeouts ... }`) reads as an unknown site
+// directive and the gate fails a Caddyfile caddy accepts.
+const GLOBAL_DIRECTIVES = new Set([
+  'acme_ca', 'acme_ca_root', 'acme_dns', 'acme_eab', 'admin', 'auto_https',
+  'cert_issuer', 'debug', 'default_bind', 'default_sni', 'email',
+  'grace_period', 'http_port', 'https_port', 'key_type', 'local_certs',
+  'log', 'ocsp_interval', 'ocsp_stapling', 'on_demand_tls', 'order',
+  'persist_config', 'pki', 'preferred_chains', 'renew_interval', 'servers',
+  'skip_install_trust', 'storage', 'storage_clean_interval',
 ]);
 
 /** True for a statement head that is a matcher rather than a directive. */
@@ -110,7 +126,19 @@ function lexCaddyfile(src) {
       const ch = line[i];
       if (ch === ' ' || ch === '\t') { i++; continue; }
       if (ch === '#') break; // comment runs to end of line
-      if (ch === '{' || ch === '}') {
+      if (ch === '{') {
+        // A placeholder ({client_ip}, {http.request.header.X}) is one token,
+        // not a block open: its braces must not move the block stack, or the
+        // closing brace of {client_ip} pops the enclosing handle.
+        const ph = /^\{[A-Za-z0-9_.\-]+\}/.exec(line.slice(i));
+        if (ph) {
+          tokens.push({ value: ph[0], line: n + 1, firstOnLine: first });
+          first = false; i += ph[0].length; continue;
+        }
+        tokens.push({ value: ch, line: n + 1, firstOnLine: first });
+        first = false; i++; continue;
+      }
+      if (ch === '}') {
         tokens.push({ value: ch, line: n + 1, firstOnLine: first });
         first = false; i++; continue;
       }
@@ -177,7 +205,12 @@ function validateCaddyfile(src) {
     const opensBlock = last.value === '{' && !last.quoted;
 
     if (stack.length === 0) {
-      if (/^\(.+\)$/.test(head)) {
+      if (head === '{') {
+        // The global options block: a bare brace with no site address.
+        if (!opensBlock) {
+          errors.push(`line ${stmt[0].line}: global options block does not open with '{'`);
+        }
+      } else if (/^\(.+\)$/.test(head)) {
         snippets.add(head.slice(1, -1));
         if (!opensBlock) {
           errors.push(`line ${stmt[0].line}: snippet '${head}' does not open a block with '{'`);
@@ -187,7 +220,9 @@ function validateCaddyfile(src) {
       }
     } else {
       // Depth 1 only: see DEPTH1_DIRECTIVES for why deeper checks are unsound.
-      if (stack.length === 1 && !isMatcher(head) && !DEPTH1_DIRECTIVES.has(head)) {
+      // Inside the global options block the vocabulary is GLOBAL_DIRECTIVES.
+      const vocab = stack[0].head === '{' ? GLOBAL_DIRECTIVES : DEPTH1_DIRECTIVES;
+      if (stack.length === 1 && !isMatcher(head) && !vocab.has(head)) {
         errors.push(
           `line ${stmt[0].line}: unrecognized directive '${head}' - caddy would refuse to start` +
             ' (if this is a real caddy directive, add it to DEPTH1_DIRECTIVES)',
@@ -522,6 +557,148 @@ function adminSelfTest() {
   return 2;
 }
 
+
+// ── Edge-limits guard (NETWORK-DOORS-01 residue) ─────────────────────────────
+//
+// The apps bound every door behind the edge (cloud 2 MiB body / 30s request /
+// 10s header / 64 KiB headers; licence 256 KiB body / 10s header / 64 KiB
+// headers), but Caddy itself accepted unbounded bodies and headers and held
+// slowloris connections at Go defaults, so the edge was the softest door in
+// the stack. Both shipped Caddyfiles must therefore carry, mechanically:
+//
+//   1. a global `servers` block: read_header 10s, read_body 30s, write 2m,
+//      idle 1m, max_header_size 65536 (exact bytes — Caddy size units are
+//      decimal, so `64KB` would be 64000, not the apps' 64 KiB);
+//   2. trusted-proxy client-IP parsing: `trusted_proxies static
+//      private_ranges` + `trusted_proxies_strict` (right-to-left, so a
+//      client-prepended X-Forwarded-For entry cannot become the key) +
+//      `client_ip_headers X-Forwarded-For`;
+//   3. `request_body` caps aligned to the apps: 2097152 (cloud 2 MiB) and
+//      262144 (licence 256 KiB) somewhere in the file;
+//   4. every reverse_proxy overwrites X-Forwarded-For / X-Real-IP with the
+//      single parsed {client_ip}, so downstream first-hop keying (cloud
+//      token-mint limiter) and hop-count keying (licence limiters, which
+//      clamp a short chain to its oldest entry) both key on the real
+//      client and never on a client-written value;
+//   5. NO live `rate_limit` directive: stock Caddy has no such handler
+//      (mholt/caddy-ratelimit is an xcaddy plugin; the unified image copies
+//      the stock binary), so a live directive would refuse to adapt and
+//      the container would not boot. The conservative plugin zones ship
+//      COMMENTED, with the build requirement stated, and the app-level
+//      limiters (mint 30/min/IP, licence admin failures 10/15min, OTP and
+//      login lanes) remain the enforced layer until the image is rebuilt
+//      with the plugin.
+const EDGE_REQUIRED = [
+  [/read_header\s+10s\b/, 'servers timeouts read_header 10s'],
+  [/read_body\s+30s\b/, 'servers timeouts read_body 30s'],
+  [/write\s+2m\b/, 'servers timeouts write 2m'],
+  [/idle\s+1m\b/, 'servers timeouts idle 1m'],
+  [/max_header_size\s+65536\b/, 'max_header_size 65536'],
+  [/trusted_proxies\s+static\s+private_ranges\b/, 'trusted_proxies static private_ranges'],
+  [/trusted_proxies_strict\b/, 'trusted_proxies_strict'],
+  [/client_ip_headers\s+X-Forwarded-For\b/, 'client_ip_headers X-Forwarded-For'],
+  [/max_size\s+2097152\b/, 'request_body max_size 2097152 (cloud 2 MiB)'],
+  [/max_size\s+262144\b/, 'request_body max_size 262144 (licence 256 KiB)'],
+  [/header_up\s+X-Forwarded-For\s+\{client_ip\}/, 'header_up X-Forwarded-For {client_ip}'],
+  [/header_up\s+X-Real-IP\s+\{client_ip\}/, 'header_up X-Real-IP {client_ip}'],
+];
+
+function checkEdgeLimits(src, label) {
+  const problems = [];
+  // Grade live config only: commented lines (the plugin zones) must neither
+  // satisfy a requirement nor trip the live-rate_limit refusal.
+  const live = src.split(/\r?\n/).filter((l) => !l.trimStart().startsWith('#')).join('\n');
+  for (const [re, what] of EDGE_REQUIRED) {
+    if (!re.test(live)) problems.push(label + ': missing edge limit `' + what + '`');
+  }
+  if (/^\s*rate_limit\s*\{/m.test(live)) {
+    problems.push(
+      label + ': live `rate_limit` directive - stock Caddy has no such handler ' +
+        '(xcaddy plugin required); keep the zones commented until the image ships it',
+    );
+  }
+  if (!/caddy-ratelimit/.test(src)) {
+    problems.push(label + ': the commented caddy-ratelimit plugin zones are gone - ' +
+      'the rate-limit build requirement must stay documented in the file');
+  }
+  return problems;
+}
+
+const EDGE_FIXTURE = [
+  '{',
+  '\tservers {',
+  '\t\ttimeouts {',
+  '\t\t\tread_body 30s',
+  '\t\t\tread_header 10s',
+  '\t\t\twrite 2m',
+  '\t\t\tidle 1m',
+  '\t\t}',
+  '\t\tmax_header_size 65536',
+  '\t\ttrusted_proxies static private_ranges',
+  '\t\ttrusted_proxies_strict',
+  '\t\tclient_ip_headers X-Forwarded-For',
+  '\t}',
+  '}',
+  '# rate_limit zones need xcaddy build --with github.com/mholt/caddy-ratelimit',
+  ':80 {',
+  '\trequest_body {',
+  '\t\tmax_size 2097152',
+  '\t}',
+  '\thandle /api/v1/license/* {',
+  '\t\trequest_body {',
+  '\t\t\tmax_size 262144',
+  '\t\t}',
+  '\t\treverse_proxy localhost:8080 {',
+  '\t\t\theader_up X-Forwarded-For {client_ip}',
+  '\t\t\theader_up X-Real-IP {client_ip}',
+  '\t\t}',
+  '\t}',
+  '}',
+  '',
+].join('\n');
+
+const EDGE_SELF_TEST_CASES = [
+  ['clean edge fixture', EDGE_FIXTURE, 0],
+  ['body cap dropped', EDGE_FIXTURE.replace('max_size 2097152', 'max_size 99999999'), 1, '2097152'],
+  ['header cap in decimal KB', EDGE_FIXTURE.replace('max_header_size 65536', 'max_header_size 64KB'), 1, '65536'],
+  ['strict parsing dropped', EDGE_FIXTURE.replace('\t\ttrusted_proxies_strict\n', ''), 1, 'trusted_proxies_strict'],
+  ['xff overwrite dropped', EDGE_FIXTURE.replace('header_up X-Forwarded-For {client_ip}', 'header_up X-Forwarded-For {remote_host}'), 1, 'X-Forwarded-For'],
+  ['live rate_limit on stock binary', EDGE_FIXTURE.replace(':80 {', ':80 {\n\trate_limit {\n\t}'), 1, 'rate_limit'],
+  ['plugin zones undocumented', EDGE_FIXTURE.replace('mholt/caddy-ratelimit', 'the plugin'), 1, 'caddy-ratelimit'],
+];
+
+function edgeSelfTest() {
+  const failures = [];
+  for (const [name, src, wantMin, wantText] of EDGE_SELF_TEST_CASES) {
+    let problems;
+    try {
+      problems = checkEdgeLimits(src, 'fixture');
+    } catch (err) {
+      failures.push('  ' + name + ': checkEdgeLimits THREW (' + err.message + ') - it must never throw');
+      continue;
+    }
+    const ok = wantMin === 0 ? problems.length === 0 : problems.length >= wantMin;
+    if (!ok) {
+      failures.push('  ' + name + ': expected ' + (wantMin === 0 ? 'no problems' : 'at least ' + wantMin + ' problem') +
+        ', reported ' + problems.length);
+    } else if (wantText && !problems.some((p) => p.includes(wantText))) {
+      failures.push('  ' + name + ': expected a problem naming "' + wantText + '", got: ' + (problems.join(' | ') || 'none'));
+    }
+  }
+  // The global options block must also pass the structural validator.
+  const syntax = validateCaddyfile(EDGE_FIXTURE);
+  if (syntax.length > 0) {
+    failures.push('  edge fixture is not structurally valid: ' + syntax.join(' | '));
+  }
+  if (failures.length === 0) {
+    console.log('EDGE-LIMITS SELF-TEST OK (' + EDGE_SELF_TEST_CASES.length + ' cases, no file read)');
+    return 0;
+  }
+  console.error('EDGE-LIMITS SELF-TEST WRONG:');
+  for (const line of failures) console.error(line);
+  return 2;
+}
+
 // ── Self-test: the Caddyfile validator's failure branch ──────────────────────
 //
 // The gate's whole answer over a broken file is "errors.length === 0 ? pass : fail",
@@ -543,6 +720,8 @@ const SELF_TEST_CASES = [
   ['brace inside a comment', ':80 {\n  # a comment with { in it\n  encode gzip\n}\n', 0],
   // Matchers and the "*" head are not directives and must not be graded as unknown.
   ['a matcher head is not a directive', ':80 {\n  @api path /api/*\n  reverse_proxy @api localhost:8080\n}\n', 0],
+  // A placeholder's braces are not block braces (edge XFF overwrite).
+  ['placeholder braces are not blocks', ':80 {\n  reverse_proxy localhost:8080 {\n    header_up X-Forwarded-For {client_ip}\n  }\n}\n', 0],
   // A brace inside a QUOTED string is data, not structure. Before the fix,
   // `respond "}" 200` reported "unmatched '}'" and failed a Caddyfile caddy accepts.
   //
@@ -595,7 +774,9 @@ function selfTest() {
 if (process.argv.includes('--self-test')) {
   const rc = selfTest();
   if (rc !== 0) process.exit(rc);
-  process.exit(adminSelfTest());
+  const arc = adminSelfTest();
+  if (arc !== 0) process.exit(arc);
+  process.exit(edgeSelfTest());
 }
 
 // Grade the validator before grading the tree: a lexer or parser edit that made
@@ -610,6 +791,11 @@ if (process.argv.includes('--self-test')) {
   if (arc !== 0) {
     console.error('ADMIN-SURFACE CHECK WENT DEAF: not trusting the deny guard below.');
     process.exit(arc);
+  }
+  const erc = edgeSelfTest();
+  if (erc !== 0) {
+    console.error('EDGE-LIMITS CHECK WENT DEAF: not trusting the edge guard below.');
+    process.exit(erc);
   }
 }
 
@@ -694,7 +880,19 @@ const bare = handles.filter((h) => !h.headers).map((h) => h.pattern);
 // coverage check above reads, so the two cannot disagree about which handles exist.
 const adminProblems = checkAdminSurface(caddy);
 
-if (missing.length === 0 && bare.length === 0 && adminProblems.length === 0) {
+// The edge-limits guard grades BOTH shipped Caddyfiles: the unified image's
+// and the standalone gateway example, which is the same edge in the
+// two-container shape and drifted soft in exactly the same way.
+const gatewayPath = join(root, 'ops/gateway/Caddyfile.example');
+const gateway = readFileSync(gatewayPath, 'utf8');
+const gatewaySyntax = validateCaddyfile(gateway);
+const edgeProblems = [
+  ...checkEdgeLimits(caddy, 'apps/unified/Caddyfile'),
+  ...gatewaySyntax.map((e) => 'ops/gateway/Caddyfile.example: ' + e),
+  ...checkEdgeLimits(gateway, 'ops/gateway/Caddyfile.example'),
+];
+
+if (missing.length === 0 && bare.length === 0 && adminProblems.length === 0 && edgeProblems.length === 0) {
   console.log(
     'unified-routes: OK — ' + prefixes.size + ' licence-server route prefix(es), each resolving to :8080',
   );
@@ -703,6 +901,10 @@ if (missing.length === 0 && bare.length === 0 && adminProblems.length === 0) {
     'unified-routes: admin surface denied — ' + DENIED_ADMIN_PATHS.length +
       ' PocketBase admin path(s) answer 404 before the /api/* default',
   );
+  console.log(
+    'unified-routes: edge limits pinned — timeouts, header/body caps and ' +
+      'trusted-proxy client-IP overwrite in both shipped Caddyfiles',
+  );
   process.exit(0);
 }
 
@@ -710,6 +912,7 @@ for (const pattern of bare) {
   console.error('  - ' + pattern + ' does not `import security_headers`');
 }
 for (const problem of adminProblems) console.error('  - ' + problem);
+for (const problem of edgeProblems) console.error('  - ' + problem);
 console.error(
   'unified-routes: ' + adminProblems.length + ' admin-surface problem(s); the PocketBase admin routes must be',
 );
