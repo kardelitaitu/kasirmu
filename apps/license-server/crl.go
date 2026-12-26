@@ -22,11 +22,11 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// CrlEntry represents one revoked license key in the CRL.
+// CrlEntry represents one revoked license key in the CRL. Hash only:
+// the CRL is public and unauthenticated, so it must never broadcast a
+// bearer-shaped cleartext key; clients match by SHA-256 digest.
 type CrlEntry struct {
-	// The license key in cleartext (e.g. "OZ-PRO-...")
-	Key string `json:"key"`
-	// SHA-256 hex digest of the key for fast matching
+	// SHA-256 hex digest of the revoked key
 	KeyHash string `json:"key_hash"`
 	// Tenant ID the key was activated by, if known
 	TenantID string `json:"tenant_id,omitempty"`
@@ -87,7 +87,6 @@ func buildCrlPayload(app core.App) (*CrlPayload, error) {
 			revokedAt = time.Now().UTC().Format(time.RFC3339)
 		}
 		entries = append(entries, CrlEntry{
-			Key:       keyStr,
 			KeyHash:   hex.EncodeToString(h[:]),
 			TenantID:  rec.GetString("activated_by"),
 			RevokedAt: revokedAt,

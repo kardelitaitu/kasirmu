@@ -101,7 +101,11 @@ fn crl_signature_verifies_and_refuses_every_forgery_shape() {
     let json = serde_json::to_string(&payload()).unwrap();
     let sig = sign(&key, &json);
     let verified = verify_crl_signature_with_pem(&json, &sig, &pem).unwrap();
-    assert_eq!(verified, payload());
+    // Hash-only serialisation: the legacy cleartext entry verifies and
+    // revokes (derived digest) but its key never round-trips.
+    let mut expected = payload();
+    expected.entries[0].key = String::new();
+    assert_eq!(verified, expected);
 
     // Tampered payload under a genuine signature.
     let tampered = json.replace("tenant-bad", "tenant-good");
@@ -173,4 +177,50 @@ async fn fetch_crl_success_error_and_transport() {
     let dead = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
     assert!(fetch_license_crl(Some(&dead)).await.is_err());
+}
+
+#[test]
+fn crl_hash_only_payload_parses_and_old_cleartext_still_revokes() {
+    // New server shape: no cleartext key field at all. The client must
+    // parse it (key defaults) and match by digest.
+    let hash = hex::encode(<Sha256 as sha2::Digest>::digest(b"KEY-HASH-ONLY"));
+    let json = format!(
+        r#"{{"issuer":"kasir.mu","issued_at":"2026-01-01T00:00:00Z","entries":[{{"key_hash":"{hash}","revoked_at":"2026-01-01T00:00:00Z"}}],"revoked_tenants":[],"revoked_devices":[]}}"#
+    );
+    let parsed: CrlPayload = serde_json::from_str(&json).expect("hash-only CRL parses");
+    assert!(is_revoked_in_crl_payload(
+        &parsed,
+        Some("KEY-HASH-ONLY"),
+        None,
+        None
+    ));
+    assert!(!is_revoked_in_crl_payload(
+        &parsed,
+        Some("KEY-GOOD"),
+        None,
+        None
+    ));
+    // Re-serialising (the local cache write) must not re-emit cleartext.
+    let cached = serde_json::to_string(&parsed).unwrap();
+    assert!(
+        !cached.contains("\"key\":"),
+        "cached CRL re-emits key field: {cached}"
+    );
+    assert!(!cached.contains("KEY-HASH-ONLY"));
+
+    // Old server shape: cleartext present, hash absent. Still parses and
+    // still revokes (derived digest), but never round-trips cleartext.
+    let old = r#"{"issuer":"kasir.mu","issued_at":"2026-01-01T00:00:00Z","entries":[{"key":"KEY-OLD","key_hash":"","revoked_at":"2026-01-01T00:00:00Z"}],"revoked_tenants":[],"revoked_devices":[]}"#;
+    let parsed_old: CrlPayload = serde_json::from_str(old).expect("old CRL parses");
+    assert!(is_revoked_in_crl_payload(
+        &parsed_old,
+        Some("KEY-OLD"),
+        None,
+        None
+    ));
+    let cached_old = serde_json::to_string(&parsed_old).unwrap();
+    assert!(
+        !cached_old.contains("KEY-OLD"),
+        "old cleartext must not round-trip: {cached_old}"
+    );
 }

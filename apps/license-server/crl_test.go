@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,27 +117,33 @@ func TestCRL_EndpointReturnsSignedList(t *testing.T) {
 		t.Errorf("issuer = %q, want 'kasir.mu'", payload.Issuer)
 	}
 
-	// Verify revoked key is present
+	// Hash only: the public CRL must never broadcast a bearer-shaped
+	// cleartext key. Clients match by SHA-256 digest.
+	if strings.Contains(resp.Payload, revokedKey) || strings.Contains(resp.Payload, activeKey) {
+		t.Errorf("CRL payload leaks a cleartext license key: %s", resp.Payload)
+	}
+	if strings.Contains(resp.Payload, `"key":`) {
+		t.Errorf("CRL payload still emits the cleartext key field: %s", resp.Payload)
+	}
 	foundKey := false
 	expectedHash := sha256.Sum256([]byte(revokedKey))
 	expectedHashHex := hex.EncodeToString(expectedHash[:])
+	activeHash := sha256.Sum256([]byte(activeKey))
+	activeHashHex := hex.EncodeToString(activeHash[:])
 
 	for _, entry := range payload.Entries {
-		if entry.Key == revokedKey {
+		if entry.KeyHash == expectedHashHex {
 			foundKey = true
-			if entry.KeyHash != expectedHashHex {
-				t.Errorf("entry.KeyHash = %q, want %q", entry.KeyHash, expectedHashHex)
-			}
 			if entry.Reason != "fraudulent dispute" {
 				t.Errorf("entry.Reason = %q, want 'fraudulent dispute'", entry.Reason)
 			}
 		}
-		if entry.Key == activeKey {
-			t.Errorf("activeKey %q should not be in CRL entries!", activeKey)
+		if entry.KeyHash == activeHashHex {
+			t.Errorf("active key hash should not be in CRL entries!")
 		}
 	}
 	if !foundKey {
-		t.Errorf("revoked key %q was not found in CRL entries", revokedKey)
+		t.Errorf("revoked key hash %q was not found in CRL entries", expectedHashHex)
 	}
 
 	// Verify revoked tenant is present

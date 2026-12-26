@@ -364,7 +364,9 @@ fn test_crl_signature_verification_and_tamper_detection() {
         .expect("verify");
     assert_eq!(verified.issuer, "kasir.mu");
     assert_eq!(verified.entries.len(), 1);
-    assert_eq!(verified.entries[0].key, "OZ-PRO-COMPROMISED-01");
+    // Hash-only: cleartext never round-trips through serialisation.
+    assert_eq!(verified.entries[0].key, "");
+    assert_eq!(verified.entries[0].key_hash, "a".repeat(64));
     assert_eq!(
         verified.revoked_tenants,
         vec!["tenant-banned-99".to_string()]
