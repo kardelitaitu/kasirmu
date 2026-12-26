@@ -75,18 +75,21 @@ pub trait EventSink: Send + Sync {
 /// `settings.update` replication item to — a per-client policy, like
 /// `debug_upgrade`, not a behaviour to collapse.
 ///
-/// The desktop daemon drains the GLOBAL queue, so the desktop shell
-/// enqueues there under the session's store id as tenant. The tablet's
-/// manual sync cycle (`sync_run_scoped`) drains the STORE queue, so the
-/// tablet enqueues on the store connection under its staged `"default"`
-/// tenant — the shape its settings doors have always written, pinned by
-/// the tablet suite's store-queue test. One bridge body, two queue
-/// policies, chosen by the shell that builds the context.
+/// Both shells' background sync daemons drain the GLOBAL queue, so
+/// both enqueue there under the session's store id as tenant (the
+/// tablet daemon in `setup_daemons.rs` ticks every 30s and on wakeup
+/// nudge, reading `state.db`). The tablet previously enqueued on the
+/// store connection under a staged `"default"` tenant for its manual
+/// sync cycle; that stranded items whenever only the daemon ran, so
+/// the tablet ctx now passes `GlobalQueue` too, pinned by the tablet
+/// suite's global-queue test. `StoreQueue` remains for a shell whose
+/// only drain is the manual store-queue cycle. One bridge body, two
+/// queue policies, chosen by the shell that builds the context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsEnqueueTarget {
-    /// Global connection, tenant = the session's store id (desktop).
+    /// Global connection, tenant = the session's store id (both shells).
     GlobalQueue,
-    /// Session store connection, tenant = `"default"` (tablet).
+    /// Session store connection, tenant = `"default"` (no shell today).
     StoreQueue,
 }
 
@@ -150,8 +153,7 @@ pub struct BridgeCtx<'a> {
     /// `auth::record_security_event`.
     pub debug_upgrade: bool,
     /// Per-client settings-replication queue policy; see
-    /// [`SettingsEnqueueTarget`]. Desktop passes `GlobalQueue`, tablet
-    /// passes `StoreQueue`.
+    /// [`SettingsEnqueueTarget`]. Both shells pass `GlobalQueue`.
     pub settings_enqueue: SettingsEnqueueTarget,
     /// Per-client sync-conflict credential source; see
     /// [`SyncConflictCredentials`]. Desktop passes `GlobalDb`, tablet
