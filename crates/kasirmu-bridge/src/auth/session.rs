@@ -343,6 +343,20 @@ pub fn session_keepalive(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<SessionKeepaliveResult, BridgeError> {
+    session_keepalive_with_clock(ctx, session_token, now_ts)
+}
+
+/// [`session_keepalive`] with the clock read injected, so the
+/// pre-epoch refusal arm is reachable from a test without moving the
+/// system clock. The read is a closure, not a value, so it still
+/// happens at the same point in the sequence: after the unknown /
+/// expired token refusals, which keep their `InvalidSession` answer
+/// (and the eviction) even when the clock is unreadable.
+pub(super) fn session_keepalive_with_clock(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    now_ts: impl FnOnce() -> Option<i64>,
+) -> Result<SessionKeepaliveResult, BridgeError> {
     let mut store = ctx
         .sessions
         .write()
@@ -410,6 +424,22 @@ pub async fn switch_organization(
     session_token: &str,
     org_id: &str,
     pin: &str,
+) -> Result<CreateSessionResult, BridgeError> {
+    switch_organization_with_clock(ctx, session_token, org_id, pin, now_ts).await
+}
+
+/// [`switch_organization`] with the clock read injected, so the
+/// pre-epoch refusal arm is reachable from a test without moving the
+/// system clock. The read is a closure, not a value, so it still
+/// happens after every check and before the old token is
+/// invalidated: a clock fault refuses the switch with the live
+/// session intact.
+pub(super) async fn switch_organization_with_clock(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    org_id: &str,
+    pin: &str,
+    now_ts: impl FnOnce() -> Option<i64>,
 ) -> Result<CreateSessionResult, BridgeError> {
     // 1. Resolve + authenticate the current session.
     let current = ctx.resolve_session(session_token)?;
@@ -577,6 +607,21 @@ pub async fn impersonate_user_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     target_user_id: &str,
+) -> Result<CreateSessionResult, BridgeError> {
+    impersonate_user_scoped_with_clock(ctx, session_token, target_user_id, now_ts).await
+}
+
+/// [`impersonate_user_scoped`] with the clock read injected, so the
+/// pre-epoch refusal arm is reachable from a test without moving the
+/// system clock. The read is a closure, not a value, so it still
+/// happens after the capability / target / tenant-scope checks and
+/// before the audit event and the mint: a clock fault records
+/// nothing and mints nothing.
+pub(super) async fn impersonate_user_scoped_with_clock(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    target_user_id: &str,
+    now_ts: impl FnOnce() -> Option<i64>,
 ) -> Result<CreateSessionResult, BridgeError> {
     // 1. Resolve and authenticate the operator's own session.
     let operator = ctx.resolve_session(session_token)?;

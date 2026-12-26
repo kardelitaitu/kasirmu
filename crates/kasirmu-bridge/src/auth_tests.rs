@@ -5555,3 +5555,372 @@ async fn s25b_impersonate_db_faults_mint_nothing() {
         );
     }
 }
+
+// ── Slice 28b: auth/session clock-refusal and mint-fault arms ─────
+//
+// s25b pinned the supplied-reading clock seams and the switch's
+// source order, but the three doors' own pre-epoch refusal arms were
+// still unreachable: each read the system clock inline. The doors
+// now take the read as a closure (`*_with_clock`), so the refusal
+// arms run here while the read stays at its exact point in each
+// sequence — proven by closures that panic if read too early, and
+// by a closure that poisons the session map mid-door to reach the
+// mint-fault arms a pre-poisoned map cannot (resolve refuses first).
+
+/// A clock read that poisons the session map and then answers a
+/// readable time: the concurrent fault between a door's resolve and
+/// its mint.
+fn s28b_poisoning_clock(app: &TestBridge, now: i64) -> impl FnOnce() -> Option<i64> {
+    let sessions = app.sessions();
+    move || {
+        let poisoner = std::thread::spawn(move || {
+            let _guard = sessions.write().unwrap();
+            panic!("s28b deliberate poison");
+        });
+        assert!(poisoner.join().is_err());
+        Some(now)
+    }
+}
+
+#[test]
+fn s28b_keepalive_clock_refusal_leaves_the_session_untouched() {
+    let app = TestBridge::new()
+        .with_conn(crate::testing::temp_conn())
+        .with_session_ttl(3600);
+    let expiry = now_unix_secs().unwrap() + 60;
+    s19a_insert_session(&app, "live-tok", "user-owner", Some(expiry));
+
+    // Unreadable clock: Internal with the door's exact text, and the
+    // stored expiry is neither extended nor cleared.
+    let err = super::session::session_keepalive_with_clock(&app.ctx(), "live-tok", || None)
+        .expect_err("a pre-epoch clock must refuse the refresh");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.as_str() == "system clock is before the UNIX epoch; refusing to refresh a session expiry"),
+        "got {err:?}"
+    );
+    assert_eq!(
+        app.sessions()
+            .read()
+            .unwrap()
+            .get("live-tok")
+            .unwrap()
+            .expires_at,
+        Some(expiry),
+        "the refused refresh left the stored expiry alone"
+    );
+
+    // Gate order: unknown and expired tokens keep their
+    // InvalidSession answer (and the eviction) without the clock
+    // ever being read.
+    let err = super::session::session_keepalive_with_clock(&app.ctx(), "never-issued", || {
+        panic!("the clock must not be read for an unknown token")
+    })
+    .expect_err("an unknown token must not keep alive");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+    s19a_insert_session(&app, "dead-tok", "user-owner", Some(1));
+    let err = super::session::session_keepalive_with_clock(&app.ctx(), "dead-tok", || {
+        panic!("the clock must not be read for an expired token")
+    })
+    .expect_err("an expired token must not keep alive");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+    assert!(
+        !app.sessions().read().unwrap().contains_key("dead-tok"),
+        "the expired session is still evicted"
+    );
+}
+
+#[tokio::test]
+async fn s28b_switch_clock_refusal_and_mint_poison_keep_the_old_token() {
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+
+    // A wrong PIN refuses before the clock is read.
+    let err = super::session::switch_organization_with_clock(
+        &app.ctx(),
+        "switch-tok",
+        "org-a",
+        "9999",
+        || panic!("the clock must not be read before the PIN check passes"),
+    )
+    .await
+    .expect_err("a wrong PIN must not switch organization");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    // Unreadable clock after every check passes: Internal, the old
+    // token still live, no replacement minted. This is the invariant
+    // the read-before-invalidate order exists for.
+    let err = super::session::switch_organization_with_clock(
+        &app.ctx(),
+        "switch-tok",
+        "org-a",
+        "1234",
+        || None,
+    )
+    .await
+    .expect_err("a pre-epoch clock must refuse the switch");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.as_str() == "system clock is before the UNIX epoch; refusing to mint a switched session"),
+        "got {err:?}"
+    );
+    assert!(
+        app.sessions().read().unwrap().contains_key("switch-tok"),
+        "a clock-refused switch leaves the old token live"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+
+    // Control: the same door with a readable clock switches, so the
+    // refusal above was the clock, not the fixture.
+    let switched = super::session::switch_organization_with_clock(
+        &app.ctx(),
+        "switch-tok",
+        "org-a",
+        "1234",
+        || Some(now_unix_secs().unwrap()),
+    )
+    .await
+    .expect("a readable clock must switch");
+    assert_eq!(switched.context.org_label.as_deref(), Some("Alpha Co"));
+    assert!(
+        !app.sessions().read().unwrap().contains_key("switch-tok"),
+        "the successful switch killed the old token"
+    );
+
+    // Mint fault: the map is poisoned after resolve, at the clock
+    // read. Invalidation answers false on the poison and the mint
+    // refuses Internal; the old token is still in the (poisoned)
+    // map and no replacement exists.
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+    let now = now_unix_secs().unwrap();
+    let err = super::session::switch_organization_with_clock(
+        &app.ctx(),
+        "switch-tok",
+        "org-a",
+        "1234",
+        s28b_poisoning_clock(&app, now),
+    )
+    .await
+    .expect_err("a poisoned map must refuse the switched mint");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("session store lock poisoned")),
+        "got {err:?}"
+    );
+    let sessions = app.sessions();
+    let map = sessions
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(map.len(), 1, "no replacement was minted");
+    assert!(
+        map.contains_key("switch-tok"),
+        "the old token was not invalidated into a poisoned map"
+    );
+}
+
+#[tokio::test]
+async fn s28b_impersonate_clock_refusal_records_and_mints_nothing() {
+    let app = login_app(Some("premium"));
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-target', 'target', 'hash', 'Target', 'role-owner', 1,
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             INSERT OR IGNORE INTO workspace_instances (id, type_key, location_id, name, status)
+             VALUES ('default-restaurant-pos', 'restaurant-pos', 'default', 'POS', 'active');",
+        )
+        .unwrap();
+    }
+    s19a_insert_session(&app, "op-tok", "user-owner", None);
+
+    // A blank target refuses before the clock is read.
+    let err =
+        super::session::impersonate_user_scoped_with_clock(&app.ctx(), "op-tok", "  ", || {
+            panic!("the clock must not be read before the target check passes")
+        })
+        .await
+        .expect_err("a blank target must be refused");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    // Unreadable clock after every check passes: Internal, no audit
+    // event (the clock read precedes it), no session minted.
+    let err = super::session::impersonate_user_scoped_with_clock(
+        &app.ctx(),
+        "op-tok",
+        "user-target",
+        || None,
+    )
+    .await
+    .expect_err("a pre-epoch clock must refuse the impersonation");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.as_str() == "system clock is before the UNIX epoch; refusing to mint an impersonation session"),
+        "got {err:?}"
+    );
+    assert_eq!(
+        app.sessions().read().unwrap().len(),
+        1,
+        "only the operator session exists; the refusal minted nothing"
+    );
+    assert!(
+        audit_rows(&app).await.is_empty(),
+        "a clock-refused impersonation records no start event"
+    );
+
+    // Mint fault: poisoned at the clock read. The start event is
+    // already recorded (it precedes the mint by design), the mint
+    // refuses Internal, and no impersonation session exists.
+    let now = now_unix_secs().unwrap();
+    let err = super::session::impersonate_user_scoped_with_clock(
+        &app.ctx(),
+        "op-tok",
+        "user-target",
+        s28b_poisoning_clock(&app, now),
+    )
+    .await
+    .expect_err("a poisoned map must refuse the impersonation mint");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("session store lock poisoned")),
+        "got {err:?}"
+    );
+    let sessions = app.sessions();
+    let map = sessions
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(map.len(), 1, "only the operator session exists");
+    assert!(map.contains_key("op-tok"));
+    drop(map);
+    let rows = audit_rows(&app).await;
+    assert_eq!(rows.len(), 1, "the start event precedes the mint: {rows:?}");
+    assert!(
+        rows[0].1.contains("impersonate"),
+        "the recorded event is the impersonation start: {rows:?}"
+    );
+}
+
+/// A correct PIN whose limiter clear faults must not authenticate:
+/// the clear is part of the success path, and answering success
+/// while the attempt history could not be cleared would leave the
+/// account one fault away from a lockout it already paid to leave.
+/// Trigger fault injection, per the s21c precedent. Both clears on
+/// the login door (per-account, then per-device) and the verify_pin
+/// clear are driven in turn.
+#[tokio::test]
+async fn s28b_limiter_clear_fault_refuses_a_correct_pin() {
+    // staff_login, per-account clear faults.
+    let app = login_app(Some("premium"));
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch(
+            "CREATE TRIGGER s28b_fail_clear BEFORE DELETE ON login_attempts
+             WHEN OLD.username = 'owner'
+             BEGIN SELECT RAISE(ABORT, 's28b injected'); END;",
+        )
+        .unwrap();
+    }
+    let err = staff_login(
+        &app.ctx(),
+        &StaffLoginArgs {
+            username: "owner".into(),
+            pin: "1234".into(),
+            device_id: None,
+        },
+    )
+    .await
+    .expect_err("a faulting limiter clear must refuse the login");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(
+        audit_rows(&app)
+            .await
+            .iter()
+            .all(|row| row.1 != "login" || row.2 != "success"),
+        "no login success is recorded for a refused clear"
+    );
+
+    // staff_login, per-device clear faults: the account clear
+    // succeeds, then the device clear hits another account's row on
+    // this host device and faults.
+    let app = login_app(Some("premium"));
+    let host_device = crate::health::get_device_id().await.unwrap();
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute(
+            "INSERT INTO login_attempts (id, username, device_id, attempted_at)
+             VALUES ('s28b-other', 'other', ?1, ?2)",
+            rusqlite::params![host_device, now_unix_secs().unwrap() - 100_000],
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s28b_fail_clear BEFORE DELETE ON login_attempts
+             WHEN OLD.username <> 'owner'
+             BEGIN SELECT RAISE(ABORT, 's28b injected'); END;",
+        )
+        .unwrap();
+    }
+    let err = staff_login(
+        &app.ctx(),
+        &StaffLoginArgs {
+            username: "owner".into(),
+            pin: "1234".into(),
+            device_id: None,
+        },
+    )
+    .await
+    .expect_err("a faulting device clear must refuse the login");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    // verify_pin: control first (the same correct PIN verifies),
+    // then the clear faults and the door refuses instead of
+    // answering true.
+    let app = login_app(Some("premium"));
+    s19a_insert_session(&app, "tok-1", "user-owner", None);
+    assert!(
+        verify_pin(&app.ctx(), "tok-1", "1234").await.unwrap(),
+        "control: the correct PIN verifies while the clear works"
+    );
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch(
+            "CREATE TRIGGER s28b_fail_clear BEFORE DELETE ON login_attempts
+             WHEN OLD.username = 'owner'
+             BEGIN SELECT RAISE(ABORT, 's28b injected'); END;",
+        )
+        .unwrap();
+    }
+    let err = verify_pin(&app.ctx(), "tok-1", "1234")
+        .await
+        .expect_err("a faulting limiter clear must refuse verify_pin");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+}

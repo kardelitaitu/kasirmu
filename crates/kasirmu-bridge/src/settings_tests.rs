@@ -4525,3 +4525,185 @@ fn s27c_hardware_dto_omitted_optional_keys_take_the_documented_defaults() {
     assert_eq!(dto.schema_version, 7);
     assert!(!dto.scale_auto_zero);
 }
+
+// ── Slice 28b: settings door arms ─────────────────────────────────
+//
+// The audit-retention sweep marker is manager-owned without belonging
+// to either named family, the two enqueue warn-and-continue combos
+// s20c did not break, and the deprecated writer's poisoned session
+// map. Every refusal asserts the state that must survive it.
+
+#[test]
+fn s28b_audit_sweep_marker_is_dedicated_manager_owned_and_unwritable() {
+    // MSL-17: `audit.retention_sweep_active` is claimed by the shared
+    // manager-owned rule as an exact key, not by the local_api. /
+    // lan_server. prefixes, so it takes the generic label. The label
+    // matters beyond wording: whoever can write this row can delete
+    // the audit trail, so both write funnels must refuse it, under
+    // variant spellings too, and write nothing.
+    assert_eq!(
+        managed_key_owner("audit.retention_sweep_active"),
+        Some("dedicated")
+    );
+    assert_eq!(
+        managed_key_owner("  AUDIT.RETENTION_SWEEP_ACTIVE  "),
+        Some("dedicated"),
+        "the fold that claims the marker also labels it"
+    );
+    // The prefix helper the labels are built from: a dotted key keeps
+    // its family, a dotless key is its own prefix (never a widened
+    // match), and a leading dot is a one-character family.
+    assert_eq!(family_prefix("local_api.secret"), "local_api.");
+    assert_eq!(family_prefix("nodot"), "nodot");
+    assert_eq!(family_prefix(".hidden"), ".");
+
+    let conn = fresh_conn();
+    let err = run_set_setting(&conn, "audit.retention_sweep_active", "1", "t-1").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.as_str() == "audit.retention_sweep_active is managed by the dedicated controls \u{2014} use those"),
+        "exact message the UI shows: {err:?}"
+    );
+    assert_eq!(
+        Settings::get(&conn, "audit.retention_sweep_active").unwrap(),
+        None,
+        "the refused single write stored no sweep marker"
+    );
+
+    // Batch door: one marker entry aborts the whole batch before any
+    // write, so the innocent sibling is not stored either.
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = run_set_settings_batch(
+        &tx,
+        &HashMap::from([
+            ("store.name".to_string(), "Marker Warung".to_string()),
+            ("audit.retention_sweep_active".to_string(), "1".to_string()),
+        ]),
+        "t-1",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("dedicated controls")),
+        "the batch refusal names the dedicated controls: {err:?}"
+    );
+    assert_eq!(
+        Settings::get(&tx, "store.name").unwrap(),
+        None,
+        "the aborted batch wrote no sibling row"
+    );
+    assert_eq!(
+        Settings::get(&tx, "audit.retention_sweep_active").unwrap(),
+        None
+    );
+}
+
+/// StoreQueue policy, single write, broken store queue: the s20c
+/// sweep broke the global queue for the single door and the store
+/// queue for the batch door; this is the remaining combination. The
+/// committed value is the truth and the enqueue failure is warned
+/// about, never returned.
+#[tokio::test]
+async fn s28b_store_queue_single_survives_a_broken_store_queue() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+            .unwrap();
+    }
+    let ctx = s20c_store_queue_ctx(&tb);
+
+    set_setting_scoped(&ctx, &edit, "store.name", "Store Queue Down Single")
+        .await
+        .expect("a failed store-queue enqueue must not fail the committed write");
+
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Store Queue Down Single")
+    );
+}
+
+/// GlobalQueue policy, batch write, broken global queue: the other
+/// remaining s20c combination. Both committed values stay readable
+/// and nothing is offered on the store queue as a fallback.
+#[tokio::test]
+async fn s28b_global_queue_batch_survives_a_broken_global_queue() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+            .unwrap();
+    }
+
+    set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([
+            ("store.name".to_string(), "Global Queue Down".to_string()),
+            (
+                "store.branch".to_string(),
+                "Batch Still Written".to_string(),
+            ),
+        ]),
+    )
+    .await
+    .expect("a failed global-queue enqueue must not fail the committed batch");
+
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Global Queue Down")
+    );
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.branch", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Batch Still Written")
+    );
+    assert!(
+        s20c_store_queue(&tb).is_empty(),
+        "a broken global queue must not reroute items to the store queue"
+    );
+}
+
+/// The deprecated unscoped writer reads the session map before
+/// anything else; a poisoned map is an Internal fault with the
+/// shell's exact text, never an InvalidSession credential refusal,
+/// and nothing is written.
+#[tokio::test]
+async fn s28b_deprecated_set_setting_poisoned_session_map_is_internal() {
+    let tb = TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    let session = ctx.resolve_session(&edit).unwrap();
+    let sessions = tb.sessions();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = sessions.write().unwrap();
+        panic!("s28b deliberate poison");
+    });
+    assert!(poisoner.join().is_err());
+
+    let err = set_setting(&ctx, "store.name", "Poisoned Warung", &session.user_id)
+        .await
+        .expect_err("a poisoned session map must fault the deprecated writer");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("session store lock poisoned")),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_setting(&ctx, "store.name").await.unwrap(),
+        None,
+        "the faulted deprecated write stored nothing"
+    );
+}
