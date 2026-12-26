@@ -19,6 +19,7 @@ next: none | perf: N/A
 //! | `GET  /api/sync/status` | 300 | per minute |
 //! | `GET  /api/sync/snapshot` | 50 | per minute |
 //! | `POST /api/v1/tokens` | 30 | per minute, per client IP |
+//! | `/api/payment/midtrans/*` | 60 | per minute |
 //!
 //! When exceeded, returns `429 Too Many Requests` with a `Retry-After` header.
 
@@ -80,6 +81,18 @@ const RATE_LIMITS: &[(&str, RateLimitConfig)] = &[
         RateLimitConfig {
             capacity: 300,
             refill_per_sec: 300.0 / 60.0, // 300/min
+        },
+    ),
+    // Payment: payment_router always layered this middleware, but with
+    // no prefix here check_rate_limit answered Ok forever, so a tenant
+    // token could mint QRIS charges — an upstream Midtrans call each —
+    // without bound. 60/min per tenant covers charge + settlement
+    // polling for a busy register; the prefix covers both routes.
+    (
+        "/api/payment/midtrans/",
+        RateLimitConfig {
+            capacity: 60,
+            refill_per_sec: 60.0 / 60.0, // 60/min
         },
     ),
 ];

@@ -612,14 +612,23 @@ async fn serve(
         .map_err(|e| format!("failed to bind port {port}: {e}"))?;
     info!(port, "kasir.mu cloud server listening");
 
-    // `into_make_service_with_connect_info` installs `ConnectInfo<SocketAddr>` on
-    // every request, which the mint rate limiter reads to key on an unforgeable
-    // peer address instead of a client-supplied header (CLOUD-RATELIMIT-XFF-KEYED-01).
-    axum::serve(
+    // Door limits (kasirmu_api::door): connection ceiling with shedding
+    // and a header-read timeout. `axum::serve` installs neither — hyper's
+    // header timeout only runs with a timer it never sets — so a partial
+    // header block could be held open indefinitely, one task per attempt,
+    // on a port the production compose profile publishes directly. The
+    // door loop also installs `ConnectInfo<SocketAddr>` on every request,
+    // which the mint rate limiter reads to key on an unforgeable peer
+    // address instead of a client-supplied header
+    // (CLOUD-RATELIMIT-XFF-KEYED-01). 512 connections is past the
+    // 200-400 terminal ceiling the sync limiter is sized for, with the
+    // per-group request limits inside doing the finer accounting.
+    kasirmu_api::door::serve_with_limits(
         listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app,
+        kasirmu_api::door::DoorLimits::new(512),
+        shutdown::shutdown_signal(),
     )
-    .with_graceful_shutdown(shutdown::shutdown_signal())
     .await
     .map_err(|e| format!("server exited with error: {e}"))?;
 
@@ -1123,7 +1132,10 @@ pub fn build_router_with_plan_cache(
 
     // P-2: Per-route-group concurrency limits prevent sync bursts
     // from starving the product/sales/health API routes.
-    // API: 10 concurrent, sync: 40 concurrent.
+    // API: 10 concurrent, sync: 40 concurrent. The queueing limits are
+    // bounded by the whole-request deadline layered below — a queued
+    // request that outlives it is cut with 408 instead of waiting
+    // forever — and by the accept loop's connection ceiling.
     let api_router = api_router
         .layer(ConcurrencyLimitLayer::new(10))
         .layer(axum::middleware::from_fn(
@@ -1132,7 +1144,35 @@ pub fn build_router_with_plan_cache(
         .layer(axum::Extension(token_rate_limiter));
     let sync_router = sync_router.layer(ConcurrencyLimitLayer::new(40));
 
+    // Wave5 network doors: the remaining groups had NO concurrency bound
+    // at all — an unauthenticated flood on the webhook receivers (body
+    // buffered before signature verification, by necessity) or the docs
+    // routes could park unbounded tasks. Shed past a per-group ceiling
+    // instead of queueing. The outbound registry additionally gets the
+    // admin gate as middleware, so its credential is checked before the
+    // create handler's Json extractor buffers a body (the in-handler
+    // check stays as defence in depth).
+    let webhook_router = webhook_router.layer(axum::middleware::from_fn_with_state(
+        kasirmu_api::door::concurrency_semaphore(16),
+        kasirmu_api::door::concurrency_shed_middleware,
+    ));
+    let payment_router = payment_router.layer(axum::middleware::from_fn_with_state(
+        kasirmu_api::door::concurrency_semaphore(16),
+        kasirmu_api::door::concurrency_shed_middleware,
+    ));
+    let outbound_router = outbound_router
+        .layer(axum::middleware::from_fn_with_state(
+            kasirmu_api::door::concurrency_semaphore(8),
+            kasirmu_api::door::concurrency_shed_middleware,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            config.admin_key.clone(),
+            kasirmu_api::door::require_admin_middleware,
+        ));
+
     // OpenAPI documentation routes — Swagger UI + Scalar + raw OpenAPI JSON.
+    // Public and unauthenticated by design, so they get the same shed
+    // ceiling as the other unauthenticated groups.
     let docs_router = Router::new()
         .route(
             "/api/openapi.json",
@@ -1142,13 +1182,27 @@ pub fn build_router_with_plan_cache(
         .route(
             "/api/docs/scalar",
             axum::routing::get(openapi::scalar_ui_handler),
-        );
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            kasirmu_api::door::concurrency_semaphore(16),
+            kasirmu_api::door::concurrency_shed_middleware,
+        ));
 
-    Router::new()
+    // Ops routes: health is unauthenticated and does a DB ping per
+    // request, metrics renders the registry. Both bounded; the ceiling
+    // is far past any probe cadence.
+    let ops_router = Router::new()
         .route("/health", axum::routing::get(health_handler))
         .route("/api/health", axum::routing::get(health_handler))
         .route("/metrics", axum::routing::get(metrics_handler))
         .with_state(health_state)
+        .layer(axum::middleware::from_fn_with_state(
+            kasirmu_api::door::concurrency_semaphore(16),
+            kasirmu_api::door::concurrency_shed_middleware,
+        ));
+
+    Router::new()
+        .merge(ops_router)
         .merge(docs_router)
         .merge(api_router)
         .merge(sync_router)
@@ -1165,6 +1219,19 @@ pub fn build_router_with_plan_cache(
         .layer(axum::middleware::from_fn_with_state(
             config.sync_redirect_url.clone(),
             redirect::redirect_middleware,
+        ))
+        // Wave5 network doors, whole-router: pin the body cap the
+        // extractors already effectively served (sync push batches are
+        // client-capped at 64 KiB; 2 MiB is headroom) and cut any
+        // request — body drip, queued concurrency wait, hung handler —
+        // at the shared deadline. Inside CORS/security-headers/
+        // request-id so refusals carry the same headers as any response.
+        .layer(axum::extract::DefaultBodyLimit::max(
+            kasirmu_api::door::MAX_REQUEST_BODY_BYTES,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            kasirmu_api::door::REQUEST_TIMEOUT,
+            kasirmu_api::door::request_timeout_middleware,
         ))
         // NOTE: gzip compression is handled by Caddy (Caddyfile:104).
         // The Rust CompressionLayer was removed to save ~0.01 core CPU.

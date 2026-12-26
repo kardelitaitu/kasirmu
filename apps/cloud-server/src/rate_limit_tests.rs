@@ -500,3 +500,29 @@ fn client_ip_falls_back_to_x_real_ip_then_unknown() {
         .unwrap();
     assert_eq!(client_ip(&bare), "unknown");
 }
+
+#[tokio::test]
+async fn payment_routes_are_rate_limited_per_tenant() {
+    // payment_router layers rate_limit_middleware, but RATE_LIMITS had
+    // no payment prefix, so check_rate_limit answered Ok forever: a
+    // tenant token could mint QRIS charges (an upstream Midtrans call
+    // each) without bound.
+    let limiter = RateLimiterState::new();
+    for i in 0..60 {
+        let result = limiter
+            .check_rate_limit("tenant-a", "/api/payment/midtrans/qris")
+            .await;
+        assert!(result.is_ok(), "request {i} should be allowed");
+    }
+    let result = limiter
+        .check_rate_limit("tenant-a", "/api/payment/midtrans/qris")
+        .await;
+    assert!(result.is_err(), "61st payment request should be limited");
+    // Another tenant keeps its own bucket.
+    assert!(
+        limiter
+            .check_rate_limit("tenant-b", "/api/payment/midtrans/qris")
+            .await
+            .is_ok()
+    );
+}

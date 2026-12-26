@@ -1725,3 +1725,46 @@ fn only_enforced_postures_are_accepted() {
         assert!(rls_verdict_is_fatal(posture, false), "{posture:?}");
     }
 }
+
+// ── Wave5 network doors ────────────────────────────────────────────
+
+#[tokio::test]
+async fn outbound_registry_rejects_before_body_extraction() {
+    // The create handler's Json extractor used to run before its
+    // in-handler admin check: a malformed body answered 400, proving
+    // the credential was consulted only after buffering + parsing.
+    let app = test_app_with(metrics_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/webhooks")
+                .header("Content-Type", "application/json")
+                .body(Body::from("{not json"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn webhook_oversize_body_is_refused_with_413() {
+    // Webhook receivers buffer the body before signature verification
+    // (unavoidable — the signature covers the bytes), so the explicit
+    // whole-router cap is what bounds that buffering.
+    let app = test_app();
+    let big = "x".repeat(kasirmu_api::door::MAX_REQUEST_BODY_BYTES + 1);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/webhooks/stripe")
+                .header("Content-Type", "application/json")
+                .body(Body::from(big))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
