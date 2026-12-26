@@ -20,70 +20,9 @@
 //! edits. The C6 slice above is the first logic change since that split.
 
 use crate::db::Store;
+
 use crate::error::CoreError;
-
-/// Parse the REP-03 timezone contract into a SQLite date modifier.
-///
-/// Accepts, in order: a fixed UTC offset string (`'+HH:MM'` / `'-HH:MM'`),
-/// the literal `'UTC'` (normalized to `'+00:00'`), or an IANA zone name
-/// ([`crate::timezone::is_known_zone`]) which resolves through
-/// [`crate::timezone::offset_for_zone`] to the `±HH:MM` shape.
-///
-/// Returns `None` for anything else — an unknown zone, an empty value, a
-/// shape that is neither an offset nor a zone. `None` means *unresolvable*,
-/// not *UTC*: a caller that wants to report the fallback must treat it as
-/// such. A real UTC store returns `Some("+00:00")`.
-///
-/// The normalization to `'+00:00'` is deliberate: SQLite's `'UTC'`
-/// *modifier* is not a no-op on bare values (in 3.45 `DATE('now','UTC')`
-/// reinterprets the UTC `now` as local time and can shift a whole day;
-/// 3.50 changed the behavior). A `±HH:MM` offset is pure arithmetic and
-/// version-stable — which is why an IANA name is resolved to an offset here
-/// rather than passed to SQLite as a zone name.
-pub(crate) fn parse_utc_offset(raw: &str) -> Option<String> {
-    if let Some(fixed) = parse_fixed_offset(raw) {
-        return Some(fixed);
-    }
-    // Not an explicit offset: try the crate's IANA zone resolver, so reports
-    // bucket on the same business day the tax path resolves (ADR #48).
-    // `is_known_zone` is what keeps "this store is on UTC" distinguishable
-    // from "this value could not be resolved": `offset_for_zone` answers
-    // +00:00 for both, so the offset alone cannot tell the caller which one
-    // it got — and only the second should warn.
-    let zone = raw.trim();
-    if crate::timezone::is_known_zone(zone) {
-        // `Display for FixedOffset` is `±HH:MM` (zero-padded, seconds omitted
-        // at :00), the exact shape the fixed branch below produces and the
-        // only thing the callers may embed in `format!`-built SQL.
-        return Some(crate::timezone::offset_for_zone(zone).to_string());
-    }
-    None
-}
-
-/// The literal-and-shape half of [`parse_utc_offset`], unchanged since
-/// REP-03: `'UTC'` or a six-byte `±HH:MM` with in-range digits.
-fn parse_fixed_offset(raw: &str) -> Option<String> {
-    if raw == "UTC" {
-        return Some("+00:00".into());
-    }
-    let b = raw.as_bytes();
-    if b.len() != 6 || !matches!(b[0], b'+' | b'-') || b[3] != b':' {
-        return None;
-    }
-    if !(b[1].is_ascii_digit()
-        && b[2].is_ascii_digit()
-        && b[4].is_ascii_digit()
-        && b[5].is_ascii_digit())
-    {
-        return None;
-    }
-    let hh = (b[1] - b'0') * 10 + (b[2] - b'0');
-    let mm = (b[4] - b'0') * 10 + (b[5] - b'0');
-    if hh > 23 || mm > 59 {
-        return None;
-    }
-    Some(raw.to_string())
-}
+pub(crate) use foundation::timezone::parse_utc_offset;
 
 /// Validate a report date boundary as a strict `YYYY-MM-DD` calendar-ish
 /// string (REP-03). SQLite date functions silently return NULL for

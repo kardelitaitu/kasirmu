@@ -100,7 +100,7 @@ impl ThousandSeparator {
     /// Parse the stored `currency.thousands_separator` vocabulary.
     ///
     /// The setting's own values are `"comma"` | `"dot"` | `"space"` | `"none"`
-    /// (`platform/core/src/settings/typed.rs:656`). Anything unrecognised is
+    /// (`platform/core/src/settings/typed.rs:766`). Anything unrecognised is
     /// treated as `None` rather than guessed at, so a hand-edited value can only
     /// ever lose grouping — never invent it.
     #[must_use]

@@ -128,6 +128,7 @@ pub mod terminals;
 /// Release-profile vocabulary shared by the `*_tests` modules (paid-tier fork
 /// predicate + the seeded-row refusal guard). Test-only.
 #[cfg(test)]
+#[path = "testing_tests.rs"]
 pub(crate) mod testing;
 /// In-App self-updater commands (todo-android-updater.md).
 pub mod updater;

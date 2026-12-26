@@ -832,6 +832,12 @@ fn v2_psk_uses_argon2id_and_not_the_legacy_sha256() {
     );
 }
 
+// The floor comparisons below have constant operands by design: clippy's
+// suggested `const { assert!(..) }` form turns lowering a cost constant into
+// a build failure, not a test failure for whoever runs the suite. The level
+// sits on the function because, as a statement attribute on `assert!`
+// itself, rustc reports `unused_attribute`.
+#[allow(clippy::assertions_on_constants)]
 #[test]
 fn v2_argon2_parameters_meet_the_documented_owasp_floor() {
     assert!(
@@ -946,10 +952,9 @@ async fn v2_handshake_completes_with_per_device_static_keys() {
 async fn downgrade_to_v1_fails_instead_of_silently_downgrading() {
     // A MITM that tells the client "the server is v1" cannot make both sides
     // agree: the v2 peer only speaks v2 and refuses the v1 transcript.
-    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
-    let salt_hex = host.salt_hex();
+    // Only the host's salt is needed; the host config itself never serves.
+    let salt_hex = PskV2Config::generate(V2_PASS).expect("host").0.salt_hex();
     let tablet = PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("tablet");
-    drop(host);
     let (mut client, mut server) = tokio::io::duplex(8192);
     let srv = tokio::spawn(async move {
         let mut sel = [0u8; 1];

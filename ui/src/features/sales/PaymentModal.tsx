@@ -6,7 +6,7 @@ import { useWorkspaceScope } from '@/contexts/WorkspaceContext';
 import { requiredLocalized } from '@/components';
 import { Localized, useLocalization } from '@fluent/react';
 import { Skeleton } from '@/components/Skeleton';
-import { startSaleScoped, addLineScoped, completeSaleScoped, printSalesReceipt, getSale, getSaleScoped, issueTaxInvoiceScoped, setCartDiscountScoped, holdCartScoped, finalizeSale, voidPendingSale, previewPromotedTotalFromLinesScoped, type SetCartDiscountScopedArgs, type CompleteSaleScopedArgs, type PaymentSplitArg, type SerialNumberArg, type PartialStockResult, type PreviewPromotedTotalResult } from '@/api/sales';
+import { startSaleScoped, addLineScoped, completeSaleScoped, printSalesReceipt, getSaleScoped, issueTaxInvoiceScoped, setCartDiscountScoped, holdCartScoped, finalizeSale, voidPendingSale, previewPromotedTotalFromLinesScoped, type SetCartDiscountScopedArgs, type CompleteSaleScopedArgs, type PaymentSplitArg, type SerialNumberArg, type PartialStockResult, type PreviewPromotedTotalResult } from '@/api/sales';
 import { openCashDrawerScoped } from '@/api/hardware';
 import { assignTableOrderScoped, listTablesScoped, createTableScoped } from '@/api/tables';
 import { createKdsOrderFromSaleScoped, printKdsChitScoped, publishCourseFiredScoped } from '@/api/kds';
@@ -1088,7 +1088,7 @@ retryCurrencyLoad,
         // total fetched from a different store than the one they had just paid into.
         const completedSale = sessionToken
           ? await getSaleScoped(sessionToken, saleResult.saleId)
-          : await getSale(saleResult.saleId);
+          : await Promise.reject(new Error('sales read unavailable: no session token'));
 
         setCompletedSaleId(saleResult.saleId);
         setReceiptArgs(buildCompletedSaleReceipt({
@@ -1827,7 +1827,7 @@ retryCurrencyLoad,
         // total fetched from a different store than the one they had just paid into.
         const completedSale = sessionToken
           ? await getSaleScoped(sessionToken, saleResult.saleId)
-          : await getSale(saleResult.saleId);
+          : await Promise.reject(new Error('sales read unavailable: no session token'));
 
         setCompletedSaleId(saleResult.saleId);
 
@@ -2373,12 +2373,13 @@ retryCurrencyLoad,
               // ADR #7, and the third site of this exact defect: the two receipt reads above were
               // converted by searching for the literal `getSale(saleResult.saleId)`, which missed
               // this one because the shortfall dialog's callback names its parameter `result`.
-              // get_sale is registered by tablet only, so on desktop this threw, the catch below
-              // swallowed it as "non-blocking", and the customer who had just paid saw no receipt
-              // preview at all.
+              // The unscoped get_sale door is registered by neither shell (deleted
+              // 92240ba7e), so a session-free read threw, the catch below swallowed
+              // it as "non-blocking", and the customer who had just paid saw no
+              // receipt preview at all. No token still rejects the same way.
               const completedSale = sessionToken
                 ? await getSaleScoped(sessionToken, result.saleId)
-                : await getSale(result.saleId);
+                : await Promise.reject(new Error('sales read unavailable: no session token'));
               setCompletedSaleId(result.saleId);
               const shortfallTotalMinor = result.total?.minor_units ?? completedSale?.total.minor_units ?? effectiveTotalInCartCurrency;
               const shortfallCurrency = result.total?.currency ?? completedSale?.total.currency ?? cartCurrency;

@@ -61,6 +61,8 @@ next: none — crate is stable and well-tested | perf: N/A
 #![deny(unsafe_code)]
 #![allow(rustdoc::private_intra_doc_links)]
 
+pub mod audit_chain;
+
 use aes_gcm::{
     Aes256Gcm, KeyInit,
     aead::{Aead, Payload, array::Array},

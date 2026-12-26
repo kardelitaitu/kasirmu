@@ -18,7 +18,6 @@ export interface SalesApiOverrides {
   addLine?: ReturnType<typeof vi.fn>;
   holdCart?: ReturnType<typeof vi.fn>;
   printSalesReceipt?: ReturnType<typeof vi.fn>;
-  getSale?: ReturnType<typeof vi.fn>;
   finalizeSale?: ReturnType<typeof vi.fn>;
   voidPendingSale?: ReturnType<typeof vi.fn>;
   holdCartScoped?: ReturnType<typeof vi.fn>;
@@ -58,16 +57,11 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
     addLine: vi.fn(() => Promise.resolve({ lineId: 'line-added-1', lineTotal: null })),
     setCartDiscount: vi.fn(() => Promise.resolve()),
     completeSale: vi.fn(() => Promise.resolve({ saleId: 'sale-1', total: { minor_units: 3500, currency: 'IDR' }, lineCount: 1 })),
-    listSales: vi.fn(() => Promise.resolve({ sales: [], salesHistoryCapped: false })),
-    getSale: vi.fn(() => Promise.resolve(null)),
     finalizeSale: vi.fn(() => Promise.resolve()),
     voidPendingSale: vi.fn(() => Promise.resolve()),
     voidSale: vi.fn(),
     processRefund: vi.fn(() => Promise.resolve({ refundId: 'refund-1', totalMinor: 0 })),
     listRefunds: vi.fn(() => Promise.resolve([])),
-    exportDailySummary: vi.fn(() => Promise.resolve([])),
-    exportSalesByHour: vi.fn(() => Promise.resolve([])),
-    exportEodReport: vi.fn(() => Promise.resolve(null)),
     printSalesReceipt: vi.fn(() => Promise.resolve({ printed: true })),
     onReceiptPrinted: vi.fn(),
     getProductTrackSerialBatchScoped: vi.fn((_token: string, _skus: string[]) => Promise.resolve([])),
@@ -80,11 +74,11 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
     addLineScoped: vi.fn((_token: string) => Promise.resolve({ lineId: 'line-added-1', lineTotal: null })),
     setCartDiscountScoped: vi.fn((_token: string) => Promise.resolve()),
     completeSaleScoped: vi.fn((_token: string) => Promise.resolve({ saleId: 'sale-1', total: { minor_units: 3500, currency: 'IDR' }, lineCount: 1 })),
-    // Must return the SAME shape as the ambient listSales above, not a bare array. It used to
-    // resolve([]) while listSales resolves({ sales, salesHistoryCapped }), so any screen converted
-    // from the ambient call to this scoped one got `response.sales === undefined` -- a mock that
-    // silently changes the contract at the moment a test starts depending on it. Every other
-    // *Scoped entry in this block mirrors its ambient twin; this was the lone divergence.
+    // Must resolve the SaleListResponse shape, not a bare array. It used to
+    // resolve([]), so any screen converted from the ambient listSales (deleted
+    // 2026-12-26 with its door) to this scoped one got
+    // `response.sales === undefined` -- a mock that silently changes the
+    // contract at the moment a test starts depending on it.
     listSalesScoped: vi.fn((_token: string) => Promise.resolve({ sales: [], salesHistoryCapped: false })),
     // PosScreen reads deduction-location metadata through this scoped
     // door (the ambient twin is retired); without an entry here the call
@@ -160,6 +154,7 @@ export interface SettingsApiOverrides {
   settleCreditScoped?: ReturnType<typeof vi.fn>;
   setHardwareSettingsScoped?: ReturnType<typeof vi.fn>;
   setUserPreferencesScoped?: ReturnType<typeof vi.fn>;
+  seedDefaultRolesScoped?: ReturnType<typeof vi.fn>;
 }
 
 export function createSettingsApiMock(overrides: SettingsApiOverrides = {}) {
@@ -261,6 +256,8 @@ export function createSettingsApiMock(overrides: SettingsApiOverrides = {}) {
     settleCreditScoped: vi.fn((_token: string, _saleId: string) => Promise.resolve()),
     setHardwareSettingsScoped: vi.fn((_token: string) => Promise.resolve()),
     setUserPreferencesScoped: vi.fn((_token: string) => Promise.resolve()),
+    // Resolves 0 roles created, the idempotent re-seed answer.
+    seedDefaultRolesScoped: vi.fn((_token: string) => Promise.resolve(0)),
     setUserPreferences: vi.fn(),
     ...overrides,
   };
@@ -336,6 +333,8 @@ export function createHardwareApiMock() {
     displayClear: vi.fn(() => Promise.resolve()),
     onBarcodeScanned: vi.fn(),
     onBarcodeError: vi.fn(),
+    // Null is the real answer when no scale is registered.
+    readScaleWeight: vi.fn(() => Promise.resolve(null)),
   };
 }
 
@@ -396,6 +395,11 @@ export interface KdsApiOverrides {
   createKdsOrderFromSaleScoped?: ReturnType<typeof vi.fn>;
   getKdsOrder?: ReturnType<typeof vi.fn>;
   getKdsOrderScoped?: ReturnType<typeof vi.fn>;
+  getKdsDeviceScoped?: ReturnType<typeof vi.fn>;
+  updateKdsDeviceStatusScoped?: ReturnType<typeof vi.fn>;
+  deactivateKdsDeviceScoped?: ReturnType<typeof vi.fn>;
+  ackKdsOrderScoped?: ReturnType<typeof vi.fn>;
+  resolveKdsTargetsScoped?: ReturnType<typeof vi.fn>;
 }
 
 const defaultKdsOrder = {
@@ -420,6 +424,18 @@ export function createKdsApiMock(overrides: KdsApiOverrides = {}) {
     createKdsOrderFromSaleScoped: vi.fn((_token: string, _saleId: string) => Promise.resolve([defaultKdsOrder])),
     getKdsOrder: vi.fn((_userId: string, _id: string) => Promise.resolve(defaultKdsOrder)),
     getKdsOrderScoped: vi.fn((_token: string, _id: string) => Promise.resolve(defaultKdsOrder)),
+    // Device doors: null device (none registered), void writes, ack
+    // succeeds, and no targets resolve — the unarranged answers a suite
+    // routing through this factory can rely on without arranging.
+    getKdsDeviceScoped: vi.fn((_token: string, _deviceId: string) => Promise.resolve(null)),
+    updateKdsDeviceStatusScoped: vi.fn(
+      (_token: string, _deviceId: string, _status: string) => Promise.resolve(),
+    ),
+    deactivateKdsDeviceScoped: vi.fn((_token: string, _deviceId: string) => Promise.resolve()),
+    ackKdsOrderScoped: vi.fn(
+      (_token: string, _orderId: string, _deviceId: string) => Promise.resolve(true),
+    ),
+    resolveKdsTargetsScoped: vi.fn((_token: string, _orderId: string) => Promise.resolve([])),
     ...overrides,
   };
 }

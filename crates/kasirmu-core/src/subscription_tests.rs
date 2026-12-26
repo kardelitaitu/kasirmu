@@ -2112,18 +2112,18 @@ fn debug_redacts_credential_fields_but_keeps_the_row_readable() {
 }
 // -- The two date engines: what they really promise ---------------------
 //
-// `lifecycle_state_at` (subscription.rs:785) and `is_within_grace_period_at`
-// (:682) are PARALLEL implementations over the same fields, and the module
-// doc at :964 claims the second one mirrors the first exactly so the reported
-// state can never disagree with `effective_tier`.
+// `lifecycle_state_at` (subscription.rs:1011) and `is_within_grace_period_at`
+// (:670) are PARALLEL implementations over the same fields, and the doc
+// paragraph at :982 records that it used to claim the two can never disagree
+// with `effective_tier`.
 //
 // **That claim is false.** The two ask different questions and deliberately
 // answer two statuses differently:
 //
 //   - `is_within_grace_period_at` asks: does the paid grant still stand?
-//     `canceled` and `revoked` return false at :694.
+//     `canceled` and `revoked` return false in the `matches!` at :698.
 //   - `lifecycle_state_at` asks: what state is this row in? `canceled` and
-//     `paused` are their own states (:1001-1003), because callers must tell a
+//     `paused` are their own states (:1027-1029), because callers must tell a
 //     billing outcome from an abuse verdict (ADR #58 section 2.1).
 //
 // This test pins the honest contract: the grace engine and `effective_tier`

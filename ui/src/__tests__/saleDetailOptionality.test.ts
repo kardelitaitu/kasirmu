@@ -27,6 +27,7 @@ import { resolve } from 'node:path';
 const REPO = resolve(__dirname, '../../..');
 const RUST = readFileSync(resolve(REPO, 'crates/kasirmu-bridge/src/history.rs'), 'utf-8');
 const TS = readFileSync(resolve(REPO, 'ui/src/api/sales.ts'), 'utf-8');
+const GENERATED = readFileSync(resolve(REPO, 'ui/src/api/generated/tablet.ts'), 'utf-8');
 
 /** The Rust field declaration line for a snake_case name. */
 function rustField(name: string): string {
@@ -36,23 +37,32 @@ function rustField(name: string): string {
 }
 
 /**
- * The TS property line for a camelCase name, INSIDE the \`SaleDetail\` interface.
+ * The TS property line for a camelCase name, INSIDE `SaleDetail_Serialize`.
  *
- * Scoped to the interface rather than searched file-wide, and that scoping is the
- * whole point: three interfaces in this file carry a \`tipMinor\` — \`SaleDetail\`
- * (required) and two CompleteSale arg shapes (nullable). A file-wide search finds
- * whichever comes first and reports on the wrong struct, which is the mistake this
- * guard exists to catch being made by hand.
+ * Since the Specta history slice, `sales.ts` declares
+ * `export type SaleDetail = SaleDetail_Serialize` — the wire shape the
+ * backend emits, where a `#[serde(default)]` i64 is always present. The
+ * `_Deserialize` twin makes the same fields optional (an absent key is
+ * accepted on the way in), so reading that variant would report the exact
+ * inaccuracy this guard exists to catch. Scoped to the Serialize body
+ * rather than searched file-wide for the original reason too: several
+ * shapes carry a `tipMinor` with opposite contracts, and a file-wide
+ * search finds whichever comes first.
  */
 function tsProperty(name: string): string {
-  const ifaceAt = TS.indexOf('export interface SaleDetail ');
-  expect(ifaceAt, 'no SaleDetail interface — repoint this guard').toBeGreaterThan(-1);
-  const body = TS.slice(ifaceAt, TS.indexOf('\n}', ifaceAt));
+  expect(
+    TS,
+    'SaleDetail no longer aliases SaleDetail_Serialize — repoint this guard',
+  ).toContain('export type SaleDetail = SaleDetail_Serialize;');
+  const ifaceAt = GENERATED.indexOf('export type SaleDetail_Serialize = {');
+  expect(ifaceAt, 'no SaleDetail_Serialize type — repoint this guard').toBeGreaterThan(-1);
+  const body = GENERATED.slice(ifaceAt, GENERATED.indexOf('\n};', ifaceAt));
   // Matches either spelling, so the assertion reports WHICH is present rather than
-  // failing on a lookup miss.
-  const at = body.search(new RegExp('\\n  ' + name + '\\??:'));
-  expect(at, 'SaleDetail has no property ' + name + ' — repoint this guard').toBeGreaterThan(-1);
-  return body.slice(at, body.indexOf(';', at) + 1);
+  // failing on a lookup miss. Generated members are tab-indented and
+  // comma-terminated.
+  const at = body.search(new RegExp('\\n\\t' + name + '\\??:'));
+  expect(at, 'SaleDetail_Serialize has no property ' + name + ' — repoint this guard').toBeGreaterThan(-1);
+  return body.slice(at, body.indexOf(',', at) + 1);
 }
 
 const PAIRS: Array<[rust: string, ts: string]> = [
@@ -73,7 +83,7 @@ describe('sale-detail numbers are non-optional on both sides', () => {
     // The TS side must agree: a required number.
     const prop = tsProperty(tsName);
     expect(prop, tsName + ' is still optional in TS: ' + prop).not.toMatch(/\?/);
-    expect(prop).toMatch(/: number;/);
+    expect(prop).toMatch(/: number,/);
   });
 
   it('the three fields are documented as defaulted, not as maybe-absent', () => {

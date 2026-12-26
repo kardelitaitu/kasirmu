@@ -142,7 +142,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 
 <!-- BEGIN GENERATED gate matrix: scripts/dev/generate-ci-gate-matrix.py from scripts/gates.json -- do not hand-edit -->
 
-181 gates in `scripts/gates.json`: 152 required, 13 advisory, 16 retired. 149 name a CI job; 32 name none (local-only or retired -- the Status column tells which).
+183 gates in `scripts/gates.json`: 155 required, 12 advisory, 16 retired. 150 name a CI job; 33 name none (local-only or retired -- the Status column tells which).
 
 | Gate | Job | Status | Runners |
 |------|-----|--------|---------|
@@ -161,6 +161,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `website-links-live` — Website internal link check (live, post-build) | `website` (dev-ci.yml) | Required | — |
 | `website-seo-live` — Website SEO/head check (live, post-build) | `website` (dev-ci.yml) | Required | — |
 | `website-budget-live` — Website budget check (live, post-build) | `website` (dev-ci.yml) | Required | — |
+| `website-csp-dist-live` — CSP dist mode matches marker (live, post-build) | `deploy` (website.yml) | Required | — |
 | `website-size-live` — Website file-size check (live, post-build) | `website` (dev-ci.yml) | Required | — |
 | `website-coverage-floors` — Website coverage floors | `website` (dev-ci.yml) | Required | — |
 | `website-admin-types` — Website admin type check | `website` (dev-ci.yml) | Required | — |
@@ -217,11 +218,11 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `rust-test-apps` — Rust test apps | `cargo-nextest` (dev-ci.yml) | Required | — |
 | `rust-test-full` — Rust test full | `cargo-nextest` (dev-ci.yml) | Required | — |
 | `sync-slow-tests` — Sync slow tests | — | Retired | — |
-| `docker-build-scan` — Docker build + blocking scan | `dependency-audit` (dev-ci.yml) | Required (blocking legs, not yet a ruleset context) | — |
+| `docker-build-scan` — Docker build + blocking scan | — | Retired | — |
 | `security-pr` — Security PR baseline | — | Retired | — |
 | `lighthouse` — Lighthouse a11y | — | Retired | — |
 | `coverage` — Coverage | — | Retired | — |
-| `audit` — Dependency audit (cargo-deny + npm audit + govulncheck + Trivy, blocking legs) | `dependency-audit` (dev-ci.yml) | Required (blocking legs, not yet a ruleset context) | `check.sh` (supply chain advisories) |
+| `audit` — Dependency audit (cargo-deny + npm audit + govulncheck + Trivy, blocking legs) | `dependency-audit` (dev-ci.yml) | Required | `check.sh` (supply chain advisories) |
 | `fuzz` — Fuzz | — | Retired | — |
 | `fuzz-typecheck` — Fuzz targets typecheck | `fuzz-typecheck` (dev-ci.yml) | Required | `check.sh` (fuzz typecheck) |
 | `unsafe-safety` — Unsafe constructs carry a SAFETY comment | `static-gates` (dev-ci.yml) | Required | `check.sh` (unsafe safety comments; unsafe safety comments (tree)) |
@@ -263,6 +264,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `server-origins` — Server origin consistency | `static-gates` (dev-ci.yml) | Required | `check.sh` (server origins; server origins self-test) |
 | `env-docs` — Environment variables are documented | `static-gates` (dev-ci.yml) | Required | `check.sh` (env docs) |
 | `unified-routes` — Unified image routes the licence server | `static-gates` (dev-ci.yml) | Required | `check.sh` (unified routes; unified routes self-test) |
+| `opener-scope` — Tauri opener scope names its destinations | — | Required | `check.sh` (opener scope; opener scope self-test) |
 | `auditor-selftests` — Docs-auditor checkers still run | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (auditor self-tests) |
 | `api-surface` — API reference surface | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (api surface) |
 | `records-index` — Records index freshness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (records index freshness) |

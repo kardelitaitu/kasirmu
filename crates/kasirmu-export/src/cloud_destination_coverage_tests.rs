@@ -636,14 +636,8 @@ fn base64_decode_round_trip_and_refusal() {
 /// that pends would need the network, which is exactly the bug these
 /// pins exist to catch.
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    use std::sync::Arc;
-    use std::task::{Context, Poll, Wake};
-    struct Noop;
-    impl Wake for Noop {
-        fn wake(self: Arc<Self>) {}
-    }
-    let waker = Arc::new(Noop).into();
-    let mut cx = Context::from_waker(&waker);
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
     let mut future = Box::pin(future);
     for _ in 0..1000 {
         if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
@@ -710,11 +704,12 @@ fn blank_bigquery_credential_refuses_before_decoding() {
 
 #[test]
 fn blank_snowflake_fields_refuse_before_login() {
-    let cases: [(Box<dyn Fn(&mut SnowflakeConfig)>, &str); 4] = [
-        (Box::new(|c| c.password = String::new()), "password"),
-        (Box::new(|c| c.password = "  ".into()), "password"),
-        (Box::new(|c| c.username = String::new()), "username"),
-        (Box::new(|c| c.warehouse = String::new()), "warehouse"),
+    type SnowflakeFieldMutation = fn(&mut SnowflakeConfig);
+    let cases: [(SnowflakeFieldMutation, &str); 4] = [
+        (|c| c.password = String::new(), "password"),
+        (|c| c.password = "  ".into(), "password"),
+        (|c| c.username = String::new(), "username"),
+        (|c| c.warehouse = String::new(), "warehouse"),
     ];
     for (mutate, field) in cases {
         let mut cfg = sf_config("hunter2");

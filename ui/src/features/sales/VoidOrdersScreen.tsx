@@ -4,8 +4,6 @@ import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { formatStoreTimestamp } from './eodReportRows';
 import { Localized } from '@/components/Localized';
 import {
-  listSales,
-  getSale,
   listSalesScoped,
   getSaleScoped,
   voidSaleScoped,
@@ -146,9 +144,12 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
       // the same store's history screen read at most 500. The store clamps to
       // 1000, so this is a count ceiling, not a page: no offset, and the list
       // still renders complete up to the ceiling.
+      // No session token rejects into the catch below: the unscoped
+      // list_sales door was deleted with its wrapper (92240ba7e), so
+      // there is no session-free read to fall back to.
       const { sales: items } = sessionToken
         ? await listSalesScoped(sessionToken, VOID_ORDERS_FETCH_LIMIT)
-        : await listSales();
+        : await Promise.reject(new Error('sales read unavailable: no session token'));
       setSales(asArray<typeof items[number]>(items));
     } catch (err) {
       setError(l10nErrorMessage(err, l10n, 'void-orders-error-load'));
@@ -174,7 +175,7 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
         // screen -- without it the effect would keep showing a sale from the previous workspace.
         const sale = sessionToken
           ? await getSaleScoped(sessionToken, activeSaleId)
-          : await getSale(activeSaleId);
+          : await Promise.reject(new Error('sales read unavailable: no session token'));
         if (!cancelled) {
           setDetail(sale);
           setDetailError(null);
@@ -264,9 +265,7 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
       setCustomReason('');
       // Refresh just the detail without a full list reload to avoid flicker. Scoped, so the
       // row the cashier just voided is re-read from the same store the void was written to.
-      const updated = sessionToken
-        ? await getSaleScoped(sessionToken, activeSaleId)
-        : await getSale(activeSaleId);
+      const updated = await getSaleScoped(sessionToken!, activeSaleId);
       if (updated) setDetail(updated);
     } catch (err) {
       setVoidError(l10nErrorMessage(err, l10n, 'void-orders-error-void'));

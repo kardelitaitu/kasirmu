@@ -210,7 +210,7 @@ pub fn refresh_subscription_status_from_server(
         };
         if signed_expiry.as_deref() != Some(requested) {
             return Err(CoreError::Validation {
-                field: "tenant_subscription.expires_at".into(),
+                field: "tenant_subscription.expires_at",
                 message: format!(
                     "refusing an unsigned licence-expiry write for tenant '{tenant_id}' (ADR-81 D4)"
                 ),

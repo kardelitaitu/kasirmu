@@ -468,7 +468,7 @@ fn wave2_create_if_absent_same_sku_different_payload_is_a_conflict() {
     // Each single-field divergence must be refused, not silently discarded:
     // accepting any of these would record a sync receipt for a catalog
     // change that never landed.
-    let variants: Vec<(&str, crate::Money, Option<&str>, Option<&str>, Option<&str>)> = vec![
+    let variants = vec![
         (
             "Apricot",
             wave2_money(150, "USD"),

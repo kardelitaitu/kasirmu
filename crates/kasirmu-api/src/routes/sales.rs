@@ -297,8 +297,8 @@ pub async fn create_sale(
     // not handed to `CartLine::new`, which asserts `qty > 0` and therefore
     // PANICS inside the request handler -- one untrusted integer replaced a 422
     // with a dropped connection (measured: qty 0 panicked at
-    // foundation/src/cart.rs:106 -- the same `assert!(qty > 0)`, which a later
-    // upstream guard moved down ten lines; the panic text is unchanged). The
+    // foundation/src/cart.rs:115 -- the same `assert!(qty > 0)`;
+    // the panic text is unchanged). The
     // empty-lines arm above already answers 422,
     // and `pg::sales::create_sale` words the same rule, so this is the same
     // refusal one layer earlier and in the same vocabulary.

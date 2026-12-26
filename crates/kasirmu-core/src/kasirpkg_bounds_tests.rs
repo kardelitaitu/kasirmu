@@ -96,7 +96,7 @@ fn archive_with_compressed(password: &str, version: u32, compressed: &[u8]) -> V
         .encrypt(
             &aes_gcm::aead::array::Array::from(nonce_bytes),
             Payload {
-                msg: compressed.as_ref(),
+                msg: compressed,
                 aad,
             },
         )

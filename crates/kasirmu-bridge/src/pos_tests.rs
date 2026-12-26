@@ -3582,8 +3582,7 @@ async fn shortfall_door_applies_the_same_plugin_tax_overrides_as_the_main_door()
 /// F08 (round 109): the preview door is fed caller lines, so a non-positive qty
 /// must be REFUSED. Before this guard it reached `CartLine::new`, whose
 /// `assert!(qty > 0)` panicked inside the command — the same defect measured on
-/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at foundation/src/cart.rs:106,
-/// the same assertion moved by a later upstream guard).
+/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at the same assertion, now foundation/src/cart.rs:115).
 #[test]
 fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
     for qty in [0_i64, -2] {
@@ -3633,17 +3632,18 @@ async fn an_empty_requested_currency_uses_the_store_default() {
         .db_manager()
         .open_store("store-replay-guard")
         .unwrap();
-    let db = store_conn.lock().unwrap();
-    let cart = Store::new(&db)
-        .load_active_cart(&started.cart_id)
-        .unwrap()
-        .expect("the started cart is persisted");
-    assert_eq!(
-        cart.currency().to_string(),
-        "IDR",
-        "an empty request must read the store default, not hardcode USD"
-    );
-    drop(db);
+    {
+        let db = store_conn.lock().unwrap();
+        let cart = Store::new(&db)
+            .load_active_cart(&started.cart_id)
+            .unwrap()
+            .expect("the started cart is persisted");
+        assert_eq!(
+            cart.currency().to_string(),
+            "IDR",
+            "an empty request must read the store default, not hardcode USD"
+        );
+    }
 
     // A code that names no currency is refused, not defaulted.
     let refused = start_sale_scoped(

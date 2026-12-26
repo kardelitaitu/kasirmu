@@ -1389,7 +1389,7 @@ export const commands = {
 	 *  is satisfied already and by a later design than the ruling assumed: ADR #56
 	 *  §2.2/§2.3 retired `complete_setup`/`write_setup` outright, and the replacement
 	 *  `provision_device` seeds inside its own transaction
-	 *  (`kasirmu-core/src/db/provisioning.rs:443`, step 2, before the owner that
+	 *  (`kasirmu-core/src/db/provisioning.rs:473`, step 2, before the owner that
 	 *  references them). So the fresh-install hole R3 measured is closed.
 	 * 
 	 *  What remained is R3's own reachability gap: the desktop registered this command
@@ -4780,7 +4780,7 @@ export type CreateTaxRateArgs_Serialize = {
  *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
  *  `settled_at` / `cashier_name` while its only consumer — the retail credit
  *  list — reads the camelCase names its interface declares
- *  (`ui/src/api/settings.ts:74`; read at the retail credit modals and filtered
+ *  (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
  *  in the retail POS screen). Every field but `currency` was
  *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
  *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
@@ -4806,7 +4806,7 @@ export type CreditSaleDto = CreditSaleDto_Serialize | CreditSaleDto_Deserialize;
  *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
  *  `settled_at` / `cashier_name` while its only consumer — the retail credit
  *  list — reads the camelCase names its interface declares
- *  (`ui/src/api/settings.ts:74`; read at the retail credit modals and filtered
+ *  (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
  *  in the retail POS screen). Every field but `currency` was
  *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
  *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
@@ -4847,7 +4847,7 @@ export type CreditSaleDto_Deserialize = {
  *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
  *  `settled_at` / `cashier_name` while its only consumer — the retail credit
  *  list — reads the camelCase names its interface declares
- *  (`ui/src/api/settings.ts:74`; read at the retail credit modals and filtered
+ *  (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
  *  in the retail POS screen). Every field but `currency` was
  *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
  *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the

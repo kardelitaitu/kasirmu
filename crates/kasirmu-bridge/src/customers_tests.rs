@@ -772,7 +772,7 @@ async fn get_customer_scoped_denies_user_without_view_permission() {
 
 // ── validate_customer_fields: the refusals the commands rely on ──────
 
-/// WHY THESE EXIST. `validate_customer_fields` (`customers.rs:233`) guards FOUR call
+/// WHY THESE EXIST. `validate_customer_fields` (`customers.rs:240`) guards FOUR call
 /// sites -- `create_customer`, `update_customer`, `create_customer_scoped` and
 /// `update_customer_scoped` -- and had no direct test: `customers_tests.rs` covered the
 /// args structs' serde and Debug shapes instead. MEASURED: replacing the whole body with

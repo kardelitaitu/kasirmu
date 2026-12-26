@@ -75,6 +75,7 @@ pub mod install_key;
 pub mod keychain_status;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod machine_id;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod macos;
 pub mod mask;

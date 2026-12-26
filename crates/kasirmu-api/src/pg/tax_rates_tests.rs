@@ -97,13 +97,7 @@ fn validate_tax_rate_write_accepts_each_tier_and_window() {
 
 #[test]
 fn validate_tax_rate_write_refuses_ambiguous_or_malformed_input() {
-    let cases: [(
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-    ); 8] = [
+    let cases = [
         // Both scope arms: a rate prices one tier, never two.
         (Some("ent-1"), Some("loc-1"), None, None, None),
         // Blank scope ids are not the tenant-global tier.

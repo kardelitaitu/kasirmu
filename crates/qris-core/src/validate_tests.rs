@@ -181,10 +181,11 @@ fn empty_optional_fields_fail_validation() {
     assert_eq!(validate_all(&p).len(), 3);
 
     let mut p = valid();
-    let mut ad = crate::AdditionalData::default();
-    ad.bill_number = Some(String::new());
-    ad.terminal_label = Some(String::new());
-    p.additional_data = Some(ad);
+    p.additional_data = Some(crate::AdditionalData {
+        bill_number: Some(String::new()),
+        terminal_label: Some(String::new()),
+        ..Default::default()
+    });
     assert_eq!(validate_all(&p).len(), 2);
 }
 

@@ -24,33 +24,11 @@ use crate::error::CoreError;
 
 use super::Store;
 
-/// Keys whose values are considered secrets and are redacted before an audit
-/// `details` payload is persisted (AUD-06). Match is case-insensitive.
-const SENSITIVE_DETAIL_KEYS: &[&str] = &[
-    "password",
-    "passwd",
-    "pwd",
-    "secret",
-    "token",
-    "auth_token",
-    "access_token",
-    "refresh_token",
-    "api_key",
-    "apikey",
-    "client_secret",
-    "pin",
-    "cvv",
-    "cvc",
-    "card_number",
-    "cardnumber",
-    "pan",
-    "session_token",
-    "authorization",
-    "private_key",
-];
-
-/// Marker substituted for redacted secret values (AUD-06).
-const REDACTED_MARKER: &str = "[REDACTED]";
+use foundation::audit::sanitize_details;
+pub use kasirmu_crypto::audit_chain::{
+    AUDIT_HEAD_CHECKPOINT_KEY, AUDIT_KEYED_HASH_PREFIX, audit_hash_payload, checkpoint_payload,
+    compute_audit_entry_hash,
+};
 
 // -- Hoisted SQL -------------------------------------------------------
 //
@@ -110,81 +88,10 @@ pub const VERIFY_AUDIT_CHAIN_SQL: &str = "SELECT id, user_id, action, target_typ
 pub const COUNT_AUDIT_ENTRIES_AFTER_SQL: &str =
     "SELECT COUNT(*) FROM audit_log WHERE created_at > ?1";
 
-/// Maximum persisted length (in chars) for an audit `details` payload
-/// (AUD-06). Oversized payloads are truncated with an explicit marker.
-const MAX_DETAIL_LEN: usize = 4000;
-
 /// Maximum number of rows returned by a server-side audit export (AUD-09).
 /// Guards memory/response size while still covering full incident and
 /// retention windows.
 pub const MAX_AUDIT_EXPORT_ROWS: i64 = 100_000;
-
-/// True when any key in the JSON tree matches a sensitive key name
-/// (case-insensitive). Used to decide whether re-serialisation is needed.
-fn has_sensitive_key(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Object(map) => map.iter().any(|(k, v)| {
-            SENSITIVE_DETAIL_KEYS
-                .iter()
-                .any(|s| k.eq_ignore_ascii_case(s))
-                || has_sensitive_key(v)
-        }),
-        serde_json::Value::Array(items) => items.iter().any(has_sensitive_key),
-        _ => false,
-    }
-}
-
-/// Redact sensitive keys (case-insensitive) from a JSON value tree.
-fn redact_value(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (k, v) in map {
-                if SENSITIVE_DETAIL_KEYS
-                    .iter()
-                    .any(|s| k.eq_ignore_ascii_case(s))
-                {
-                    out.insert(k.clone(), serde_json::Value::String(REDACTED_MARKER.into()));
-                } else {
-                    out.insert(k.clone(), redact_value(v));
-                }
-            }
-            serde_json::Value::Object(out)
-        }
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(redact_value).collect())
-        }
-        other => other.clone(),
-    }
-}
-
-/// Truncate an oversized details payload, appending an explicit marker so a
-/// reader knows the record was summarised (AUD-06).
-fn truncate_details(details: &str) -> String {
-    if details.chars().count() <= MAX_DETAIL_LEN {
-        details.to_string()
-    } else {
-        let mut truncated: String = details.chars().take(MAX_DETAIL_LEN).collect();
-        truncated.push_str("…[truncated]");
-        truncated
-    }
-}
-
-/// Apply the AUD-06 policy: redact secret keys in JSON details, then cap the
-/// payload size.
-///
-/// When no sensitive key is present the original string is returned verbatim
-/// (preserving exact bytes — serde only re-serialises when a redaction is
-/// actually needed). Non-JSON strings are only truncated.
-fn sanitize_details(details: &str) -> String {
-    let redacted = match serde_json::from_str::<serde_json::Value>(details) {
-        Ok(value) if has_sensitive_key(&value) => {
-            serde_json::to_string(&redact_value(&value)).unwrap_or_else(|_| details.to_string())
-        }
-        _ => details.to_string(),
-    };
-    truncate_details(&redacted)
-}
 
 /// Shared WHERE-clause construction for every audit reader: the paged
 /// listing, the AUD-09 export and the security-event export
@@ -478,97 +385,6 @@ fn write_gap_marker(conn: &Connection, dropped_action: &str) {
     if let Err(err) = insert_audit(conn, &marker) {
         tracing::warn!(error = %err, "failed to write audit gap marker");
     }
-}
-
-/// Canonical SHA-256 hash calculation for an audit log entry (P1).
-///
-/// Hashing payload format:
-/// `{previous_hash}|{id}|{user_id}|{action}|{target_type}|{target_id}|{details}|{outcome}|{created_at}`
-#[allow(clippy::too_many_arguments)] // one parameter per hashed field, on purpose: the
-// field list IS the hash contract, so bundling them into a struct would hide
-// which fields are covered and make an omission easy to miss in review
-pub fn compute_audit_entry_hash(
-    previous_hash: Option<&str>,
-    id: &str,
-    user_id: &str,
-    action: &str,
-    target_type: Option<&str>,
-    target_id: Option<&str>,
-    details: &str,
-    outcome: &str,
-    created_at: &str,
-) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    let prev = previous_hash.unwrap_or("");
-    let tt = target_type.unwrap_or("");
-    let ti = target_id.unwrap_or("");
-    hasher.update(prev.as_bytes());
-    hasher.update(b"|");
-    hasher.update(id.as_bytes());
-    hasher.update(b"|");
-    hasher.update(user_id.as_bytes());
-    hasher.update(b"|");
-    hasher.update(action.as_bytes());
-    hasher.update(b"|");
-    hasher.update(tt.as_bytes());
-    hasher.update(b"|");
-    hasher.update(ti.as_bytes());
-    hasher.update(b"|");
-    hasher.update(details.as_bytes());
-    hasher.update(b"|");
-    hasher.update(outcome.as_bytes());
-    hasher.update(b"|");
-    hasher.update(created_at.as_bytes());
-    hex::encode(hasher.finalize())
-}
-
-/// Canonical audit hash payload, shared by the legacy SHA-256 chain and
-/// the keyed HMAC chain so both cover exactly the same fields.
-#[allow(clippy::too_many_arguments)]
-fn audit_hash_payload(
-    previous_hash: Option<&str>,
-    id: &str,
-    user_id: &str,
-    action: &str,
-    target_type: Option<&str>,
-    target_id: Option<&str>,
-    details: &str,
-    outcome: &str,
-    created_at: &str,
-) -> String {
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        previous_hash.unwrap_or(""),
-        id,
-        user_id,
-        action,
-        target_type.unwrap_or(""),
-        target_id.unwrap_or(""),
-        details,
-        outcome,
-        created_at
-    )
-}
-
-/// Prefix marking a keyed (HMAC) audit hash. Legacy rows carry a bare
-/// SHA-256 hex digest; keyed rows carry `h1:<hmac-hex>`.
-pub const AUDIT_KEYED_HASH_PREFIX: &str = "h1:";
-
-/// Settings key holding the signed audit head checkpoint:
-/// `count|head_hash|mac` where mac is the audit-chain HMAC over
-/// `count|head_hash`, or empty in the degraded no-install-key mode.
-/// Stored outside `audit_log` and updated in the same transaction as
-/// every insert and retention sweep, so tail truncation and whole-chain
-/// recompute change the observed head/count away from the checkpoint.
-/// Without an install key the checkpoint is unsigned: it still catches
-/// truncation/recompute by an attacker who edits only `audit_log`, but
-/// not one who also rewrites this settings row — that residual is why
-/// the keyed mode exists and why `checkpoint_present` is surfaced.
-pub const AUDIT_HEAD_CHECKPOINT_KEY: &str = "audit.chain.head.v1";
-
-fn checkpoint_payload(count: u64, head_hash: &str) -> String {
-    format!("{count}|{head_hash}")
 }
 
 /// Recompute and persist the head checkpoint from the current table.

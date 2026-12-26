@@ -89,12 +89,7 @@ fn validate_rejects_each_missing_required_field() {
             _ => unreachable!(),
         }
         let err = p.validate().unwrap_err();
-        match err {
-            CoreError::Validation { field: f, .. } => {
-                assert_eq!(f, field, "missing {field} must report that field");
-            }
-            other => panic!("expected Validation for {field}, got {other:?}"),
-        }
+        assert_eq!(err.field, field, "missing {field} must report that field");
     }
 }
 
@@ -113,7 +108,7 @@ fn validate_national_id_shape_per_type() {
         assert!(
             matches!(
                 err,
-                CoreError::Validation {
+                foundation::ValidationError {
                     field: "national_id",
                     ..
                 }
@@ -133,7 +128,7 @@ fn validate_national_id_shape_per_type() {
     assert!(
         matches!(
             err,
-            CoreError::Validation {
+            foundation::ValidationError {
                 field: "national_id",
                 ..
             }
@@ -147,7 +142,7 @@ fn validate_national_id_shape_per_type() {
     assert!(
         matches!(
             err,
-            CoreError::Validation {
+            foundation::ValidationError {
                 field: "national_id_type",
                 ..
             }
@@ -164,7 +159,7 @@ fn validate_email_and_phone_and_dob_and_pay() {
         assert!(
             matches!(
                 p.validate(),
-                Err(CoreError::Validation { field: "email", .. })
+                Err(foundation::ValidationError { field: "email", .. })
             ),
             "email {bad_email:?} must be rejected"
         );
@@ -175,7 +170,7 @@ fn validate_email_and_phone_and_dob_and_pay() {
         assert!(
             matches!(
                 p.validate(),
-                Err(CoreError::Validation { field: "phone", .. })
+                Err(foundation::ValidationError { field: "phone", .. })
             ),
             "phone {bad_phone:?} must be rejected"
         );
@@ -185,7 +180,7 @@ fn validate_email_and_phone_and_dob_and_pay() {
     p.date_of_birth = Some("2999-01-01".into());
     assert!(matches!(
         p.validate(),
-        Err(CoreError::Validation {
+        Err(foundation::ValidationError {
             field: "date_of_birth",
             ..
         })
@@ -197,7 +192,7 @@ fn validate_email_and_phone_and_dob_and_pay() {
         assert!(
             matches!(
                 p.validate(),
-                Err(CoreError::Validation {
+                Err(foundation::ValidationError {
                     field: "monthly_take_home_minor",
                     ..
                 })

@@ -2184,7 +2184,8 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
             "require_audit_tier",
             "plan-tier availability gate, not a per-user permission check",
         ),
-        // commands/staff.rs:475 -> Store::require_role_assignable (crates/kasirmu-core):
+        // crates/kasirmu-bridge/src/staff.rs:1332 -> Store::require_role_assignable
+        // (crates/kasirmu-core/src/db/profile/user.rs:513):
         // validates that the role being assigned exists and may be assigned. Data
         // integrity around an authorization change, not the authorization itself.
         (

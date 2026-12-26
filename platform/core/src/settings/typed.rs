@@ -905,22 +905,6 @@ fn has_ciphertext_shape(value: &str) -> bool {
     kasirmu_crypto::has_ciphertext_shape(value)
 }
 
-/// Read one stored credential: decrypt it, pass legacy plaintext through, and
-/// fail closed on a value that is ciphertext-shaped but decrypts under no
-/// derivation (C1 slice S1.5).
-///
-/// `decrypt` is the family's reader, which already tries every derivation the
-/// install knows (legacy first, then the `OZ_MASTER_KEY` branch). So a failure
-/// means the bytes were written by a newer binary with a key this install does
-/// not have, or are corrupt — in both cases the value is NOT the secret, and
-/// handing it back would put ciphertext where an SMTP client, a sync request or
-/// a PostgreSQL connection expects a credential, with no error anywhere.
-///
-/// Values that are legitimately not ciphertext — an empty string, a value the
-/// caller never set, or pre-encryption plaintext such as `sk-sync-legacy:0001`
-/// — keep the old behaviour and read back byte for byte. The error names the
-/// setting key and never the value.
-
 /// [`decrypt_or_fail_closed`] plus opportunistic rewrap: when a per-install
 /// key is active (durable keyring resolved at boot), a row still sealed
 /// under the legacy public-constant derivation — or legacy plaintext — is
@@ -975,6 +959,21 @@ fn opportunistic_rewrap_with(
     }
 }
 
+/// Read one stored credential: decrypt it, pass legacy plaintext through, and
+/// fail closed on a value that is ciphertext-shaped but decrypts under no
+/// derivation (C1 slice S1.5).
+///
+/// `decrypt` is the family's reader, which already tries every derivation the
+/// install knows (legacy first, then the `OZ_MASTER_KEY` branch). So a failure
+/// means the bytes were written by a newer binary with a key this install does
+/// not have, or are corrupt — in both cases the value is NOT the secret, and
+/// handing it back would put ciphertext where an SMTP client, a sync request or
+/// a PostgreSQL connection expects a credential, with no error anywhere.
+///
+/// Values that are legitimately not ciphertext — an empty string, a value the
+/// caller never set, or pre-encryption plaintext such as `sk-sync-legacy:0001`
+/// — keep the old behaviour and read back byte for byte. The error names the
+/// setting key and never the value.
 fn decrypt_or_fail_closed(
     key: &str,
     value: &str,

@@ -60,16 +60,16 @@ fn sidecar(db_path: &Path, suffix: &str) -> PathBuf {
 pub fn harden_db_family(db_path: &Path) -> std::io::Result<()> {
     let mut first_err: Option<std::io::Error> = None;
     let mut record = |r: std::io::Result<()>| {
-        if let Err(e) = r {
-            if first_err.is_none() {
-                first_err = Some(e);
-            }
+        if let Err(e) = r
+            && first_err.is_none()
+        {
+            first_err = Some(e);
         }
     };
-    if let Some(parent) = db_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            record(harden_dir(parent));
-        }
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        record(harden_dir(parent));
     }
     record(harden_file(db_path));
     for suffix in ["-wal", "-shm", "-journal"] {
@@ -130,11 +130,11 @@ pub fn migrate_legacy_db(old_db: &Path, new_db: &Path) -> std::io::Result<bool> 
     if new_db.exists() || !old_db.exists() {
         return Ok(false);
     }
-    if let Some(parent) = new_db.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-            harden_dir(parent)?;
-        }
+    if let Some(parent) = new_db.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+        harden_dir(parent)?;
     }
     let copied = std::fs::copy(old_db, new_db)?;
     let old_len = std::fs::metadata(old_db)?.len();

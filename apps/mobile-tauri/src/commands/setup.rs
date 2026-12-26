@@ -168,7 +168,7 @@ pub async fn provision_device(
 /// is satisfied already and by a later design than the ruling assumed: ADR #56
 /// §2.2/§2.3 retired `complete_setup`/`write_setup` outright, and the replacement
 /// `provision_device` seeds inside its own transaction
-/// (`kasirmu-core/src/db/provisioning.rs:443`, step 2, before the owner that
+/// (`kasirmu-core/src/db/provisioning.rs:473`, step 2, before the owner that
 /// references them). So the fresh-install hole R3 measured is closed.
 ///
 /// What remained is R3's own reachability gap: the desktop registered this command

@@ -435,11 +435,7 @@ pub fn candidate_sha256(path: &Path) -> Result<String, CoreError> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Copy the live database to `snapshot` as ONE complete, integrity-checked file.

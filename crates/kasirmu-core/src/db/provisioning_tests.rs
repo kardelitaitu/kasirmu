@@ -1189,7 +1189,8 @@ fn a_currency_the_parser_normalises_is_stored_canonically() {
 #[test]
 fn empty_required_fields_are_refused_by_name_and_write_nothing() {
     let conn = fresh();
-    let cases: [(&str, fn(&mut ProvisionDeviceArgs)); 5] = [
+    type FieldSpoiler = fn(&mut ProvisionDeviceArgs);
+    let cases: [(&str, FieldSpoiler); 5] = [
         ("location_name", |a| a.location_name = "  ".into()),
         ("owner_username", |a| a.owner_username = String::new()),
         ("owner_display_name", |a| a.owner_display_name = " ".into()),

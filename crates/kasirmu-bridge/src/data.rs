@@ -759,9 +759,9 @@ fn check_import_role_change(
         // no authority to create. Only an Owner importer may create an
         // owner-equivalent (global-wildcard) account, in any state.
         if !authority.is_owner {
-            let owner_equivalent = store.get_role(resolved_role_id)?.map_or(false, |role| {
-                role.permission_keys().iter().any(|grant| grant == "*")
-            });
+            let owner_equivalent = store
+                .get_role(resolved_role_id)?
+                .is_some_and(|role| role.permission_keys().iter().any(|grant| grant == "*"));
             if owner_equivalent {
                 return Err(BridgeError::PermissionDenied(format!(
                     "import would create new user {user_id} with the owner-equivalent role {resolved_role_id}; only an Owner may import a new Owner account"
@@ -776,7 +776,7 @@ fn check_import_role_change(
     if existing.role_id == resolved_role_id
         && assigned_role
             .as_deref()
-            .map_or(true, |role_id| role_id == resolved_role_id)
+            .is_none_or(|role_id| role_id == resolved_role_id)
     {
         return Ok(());
     }

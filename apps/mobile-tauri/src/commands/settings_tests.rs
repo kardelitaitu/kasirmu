@@ -1577,7 +1577,7 @@ fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
 //
 #[test]
 fn wire_pin_credit_sale_carries_every_key_the_renderer_declares() {
-    // ui/src/api/settings.ts:74 — CreditSaleDto. The renderer reads it as
+    // ui/src/api/settings.ts:79 — CreditSaleDto. The renderer reads it as
     // camelCase in three places: features/retail/RetailModals.tsx:375-389
     // (`c.saleId` as the row key and again for Settle, `c.customerName`,
     // `c.totalMinor`, `c.createdAt`) and features/retail/RetailPosScreen.tsx:1274

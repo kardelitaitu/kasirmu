@@ -2036,8 +2036,7 @@ async fn bind_and_serve_refuses_an_occupied_port() {
     let port = holder.local_addr().unwrap().port();
     let err = bind_and_serve(port, AppState::test(fresh_conn()))
         .await
-        .err()
-        .expect("occupied port must refuse, not panic");
+        .expect_err("occupied port must refuse, not panic");
     assert!(
         err.to_string().contains("failed to bind API port"),
         "unexpected error: {err}"

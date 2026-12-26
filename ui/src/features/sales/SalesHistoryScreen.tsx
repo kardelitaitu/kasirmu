@@ -3,8 +3,6 @@ import { Localized, useLocalization } from '@fluent/react';
 import { LocaleContext } from '@/i18n/locale-context';
 import { openUpgradePricing as openUpgradePricingPage } from '@/utils/upgrade';
 import {
-  listSales,
-  getSale,
   getSaleScoped,
   listSalesScoped,
   printSalesReceipt,
@@ -449,12 +447,12 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       // come from a different store than the staff list rendered beside it.
       // R3: bounded. `SALES_FETCH_LIMIT` is a count ceiling rather than a
       // page window — see the constant for why an offset would break the
-      // filters above. The unscoped `listSales` fallback declares no bounds
-      // of its own (`list_sales_scoped` / `list_sales_scoped_bounded` in history.rs are
-      // the bounded pair), so it is left exactly as it was; it is the no-session path.
+      // filters above. No session token rejects into the catch below:
+      // the unscoped list_sales door was deleted with its wrapper
+      // (92240ba7e), so there is no session-free read to fall back to.
       const response = await (sessionToken
         ? listSalesScoped(sessionToken, SALES_FETCH_LIMIT)
-        : listSales());
+        : Promise.reject(new Error('sales read unavailable: no session token')));
       const staffRead = await (sessionToken
         ? settleRead('staff', listStaffScoped(sessionToken))
         : Promise.resolve({ ok: true, value: [] } as const satisfies SettledRead<StaffMemberDto[]>));
@@ -646,7 +644,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         // reported their own failures; the read that everything else depends on did not.
         settleRead(
           'sale',
-          sessionToken ? getSaleScoped(sessionToken, id) : getSale(id),
+          sessionToken ? getSaleScoped(sessionToken, id) : Promise.reject(new Error('sales read unavailable: no session token')),
         ),
         settleRead('refunds', listRefundsScoped(sessionToken!, id)),
         settleRead(
@@ -670,7 +668,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       }
       const sale = saleRead.value;
       setDetailLoadFailed(false);
-      // Cache the result for future re-opens (null-safe: getSale can return null)
+      // Cache the result for future re-opens (null-safe: getSaleScoped can return null)
       if (sale) {
         detailCacheRef.current.set(id, sale);
       }

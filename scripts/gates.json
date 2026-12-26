@@ -267,7 +267,8 @@
           "CSP dist mode matches marker"
         ]
       },
-      "_note": "Added 2026-12-25 (doc audit H1): csp-hashes.mjs --check-dist landed in website.yml deploy (714abfae5) with no gates.json row and no check.sh runner, so gate-roster was red and the CSP durability gate was invisible to gate-iterating checkers. No check.sh runner: it audits dist/, which is gitignored build output; wrangler-deploy.sh repeats it pre-deploy."
+      "_note": "Added 2026-12-25 (doc audit H1): csp-hashes.mjs --check-dist landed in website.yml deploy (714abfae5) with no gates.json row and no check.sh runner, so gate-roster was red and the CSP durability gate was invisible to gate-iterating checkers. No check.sh runner: it audits dist/, which is gitignored build output; wrangler-deploy.sh repeats it pre-deploy.",
+      "budget_note": "net-new: csp-hashes.mjs --check-dist grades the built website dist CSP mode against its marker post-build in the deploy job; the other website live gates (seo/budget/size/links) grade other dist properties and none checks CSP hash/marker agreement, so a stale or dev-mode CSP could ship ungraded"
     },
     {
       "id": "website-size-live",
@@ -1212,7 +1213,8 @@
           "Trivy scan license image (blocking)",
           "Audit allowlist self-test"
         ]
-      }
+      },
+      "budget_note": "net-new: the dependency-audit job's blocking legs (cargo-deny, npm audit website+ui, govulncheck, Trivy on both images) are required coverage no existing gate provides -- the retired advisory audit row never failed a run and graded Rust only; promotion to blocking required is the net-new part, not a rename of an existing required gate"
     },
     {
       "id": "fuzz",
@@ -1806,6 +1808,20 @@
         ]
       },
       "_note": "Added in 0.0.39. Every /api route the licence server registers must be claimed by the FIRST matching handle in apps/unified/Caddyfile that proxies to :8080 — caddy handle is first-match-wins, so the generic /api/* fallback does not cover anything under /api/v1/*. A route without a carve-out answers 404 in production while its tests pass, which is how the whole device-link flow (ADR #54 §2.5) sat unrouted. Runner: node scripts/checks/check-unified-routes.mjs."
+    },
+    {
+      "id": "opener-scope",
+      "label": "Tauri opener scope names its destinations",
+      "status": "required",
+      "budget_note": "net-new: no existing gate grades the Tauri capability opener grant -- capability-parity grades module-manifest capability namespaces, not the shells' opener:allow-open-url scope; a bare grant (no destination list) or a scope entry no call site justifies was invisible to every other gate",
+      "_note": "Added 2026-12-26 (audit item L5). scripts/checks/check-opener-scope.mjs grades both shells' capability files: every opener permission must carry a non-empty allow list of https URL globs, every destination the product opens (discovered from openExternalUrl / open_in_browser call sites) must be covered, and every allow entry must justify a discovered call site. --self-test grades the grader on fixtures. Local check.sh only for now: no workflow step runs it yet, so there is deliberately no ci block -- naming one would claim CI enforcement that does not exist.",
+      "runners": {
+        "check.sh": [
+          "opener scope",
+          "opener scope self-test"
+        ]
+      },
+      "self_test": "node scripts/checks/check-opener-scope.mjs --self-test"
     },
     {
       "id": "auditor-selftests",

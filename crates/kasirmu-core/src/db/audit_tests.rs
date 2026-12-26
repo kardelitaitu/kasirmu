@@ -2139,7 +2139,8 @@ fn audit_chain_whole_chain_recompute_is_detected_by_checkpoint() {
         rusqlite::params![ids[0]],
     )
     .unwrap();
-    let rows: Vec<(
+    // (id, user_id, action, target_type, target_id, details, outcome, created_at)
+    type ChainedAuditRow = (
         String,
         String,
         String,
@@ -2148,7 +2149,8 @@ fn audit_chain_whole_chain_recompute_is_detected_by_checkpoint() {
         String,
         String,
         String,
-    )> = {
+    );
+    let rows: Vec<ChainedAuditRow> = {
         let mut stmt = conn
             .prepare(
                 "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at \

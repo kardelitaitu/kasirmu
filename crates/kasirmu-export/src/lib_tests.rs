@@ -1048,9 +1048,11 @@ fn schedule_save_writes_the_well_known_key_and_overwrites() {
     assert_eq!(parsed["cadence"], "daily");
     assert_eq!(parsed["timezone"], "UTC");
 
-    let mut updated = ReportScheduleConfig::default();
-    updated.enabled = true;
-    updated.cadence = "monthly".to_string();
+    let updated = ReportScheduleConfig {
+        enabled: true,
+        cadence: "monthly".to_string(),
+        ..Default::default()
+    };
     save_report_schedule(&s, &updated).unwrap();
     assert_eq!(s.keys().len(), 1, "overwrite, not a second key");
     let loaded = get_report_schedule(&s).unwrap().unwrap();

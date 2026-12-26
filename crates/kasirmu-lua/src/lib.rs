@@ -410,12 +410,12 @@ impl LuaRuntime {
             state.poisoned = false;
             state.deadline = Some(deadline);
             drop(state);
-            // A previous invocation may have left the poison hook
-            // installed if its guard was forgotten; always start from
-            // the counting hook. Fail closed if it cannot be installed:
-            // running Lua without the budget hook is the one outcome
-            // this guard exists to prevent, and install failure is a
-            // VM-init programming error (init propagates it as such).
+            // INVARIANT: install failure panics (fail closed) rather than
+            // running Lua without the budget hook — that is the one outcome
+            // this guard exists to prevent, and install failure is a VM-init
+            // programming error (init propagates it as such). A previous
+            // invocation may have left the poison hook installed if its
+            // guard was forgotten; always start from the counting hook.
             install_budget_hook(&self.lua, &self.state)
                 .expect("failed to install Lua invocation budget hook");
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

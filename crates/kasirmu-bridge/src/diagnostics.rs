@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
+pub use kasirmu_security::mask::sanitize_log_text;
+
 /// Wire payload for diagnostic export result.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -74,86 +76,6 @@ struct SyncFailureItem {
 struct AuditDiagnosticReport {
     pub total_events: u64,
     pub last_event_at: Option<String>,
-}
-
-/// Find an ASCII `needle` in `haystack` at or after `from`, ASCII
-/// case-insensitively, returning a byte offset into `haystack` itself.
-///
-/// Searching the original text matters: lowercasing is not
-/// length-preserving ('İ' grows by a byte, 'K' shrinks by two), so an
-/// offset measured on a lowercased copy points at the wrong bytes of the
-/// original -- shifting the redaction window off the secret, or into the
-/// middle of a character. An ASCII needle is safe to match bytewise in
-/// UTF-8: ASCII bytes never occur inside a multi-byte sequence, so every
-/// match starts on a character boundary.
-fn find_ascii_case_insensitive(haystack: &str, needle: &str, from: usize) -> Option<usize> {
-    let bytes = haystack.as_bytes().get(from..)?;
-    let needle = needle.as_bytes();
-    bytes
-        .windows(needle.len())
-        .position(|window| window.eq_ignore_ascii_case(needle))
-        .map(|offset| from + offset)
-}
-
-/// Redact every `Bearer <token>` on the line, not just the first: a retry
-/// line can carry the old credential and the new one side by side.
-fn redact_bearer_tokens(clean: &mut String) {
-    let mut cursor = 0;
-    while let Some(idx) = find_ascii_case_insensitive(clean, "bearer ", cursor) {
-        let start = idx + "bearer ".len();
-        let end = clean[start..]
-            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-            .map(|offset| start + offset)
-            .unwrap_or(clean.len());
-        clean.replace_range(start..end, "[REDACTED]");
-        cursor = start + "[REDACTED]".len();
-    }
-}
-
-/// Redact every `"key": "value"` string value for `key` on the line.
-/// A malformed occurrence (no colon, non-string or unterminated value) is
-/// skipped, never allowed to shield a later well-formed one.
-fn redact_json_string_values(clean: &mut String, key: &str) {
-    let mut cursor = 0;
-    while let Some(idx) = find_ascii_case_insensitive(clean, key, cursor) {
-        let after_key = idx + key.len();
-        let value = clean[after_key..]
-            .trim_start()
-            .strip_prefix(':')
-            .map(str::trim_start)
-            .and_then(|rest| rest.strip_prefix('"'));
-        let Some(value) = value else {
-            cursor = after_key;
-            continue;
-        };
-        let value_start = clean.len() - value.len();
-        let Some(end_quote) = value.find('"') else {
-            cursor = after_key;
-            continue;
-        };
-        clean.replace_range(value_start..value_start + end_quote, "[REDACTED]");
-        cursor = value_start + "[REDACTED]".len() + 1;
-    }
-}
-
-/// Redact sensitive secrets from log lines before packaging.
-pub fn sanitize_log_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for line in input.lines() {
-        let mut clean = line.to_string();
-        redact_bearer_tokens(&mut clean);
-        for key in [
-            "\"pin\"",
-            "\"password\"",
-            "\"session_token\"",
-            "\"sessiontoken\"",
-        ] {
-            redact_json_string_values(&mut clean, key);
-        }
-        out.push_str(&clean);
-        out.push('\n');
-    }
-    out
 }
 
 /// Serialize `value` as pretty JSON and append it as a zip entry,

@@ -9,8 +9,6 @@ import salesFtl from '@/locales/sales.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 
 vi.mock('@/api/sales', () => ({
-  listSales: vi.fn(),
-  getSale: vi.fn(),
   // Added so the scoped/ambient choice is assertable. The block originally listed the ambient
   // pair alongside voidSaleScoped and listRefundsScoped, which encoded the same asymmetry the
   // screen had: writes scoped, reads not.
@@ -72,8 +70,6 @@ vi.mock('@/features/sales/RefundModal', () => ({
 
 import SalesHistoryScreen from '@/features/sales/SalesHistoryScreen';
 import {
-  listSales,
-  getSale,
   listSalesScoped,
   getSaleScoped,
   printSalesReceipt,
@@ -93,8 +89,6 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-const mockListSales = listSales as ReturnType<typeof vi.fn>;
-const mockGetSale = getSale as ReturnType<typeof vi.fn>;
 const mockListSalesScoped = listSalesScoped as ReturnType<typeof vi.fn>;
 const mockGetSaleScoped = getSaleScoped as ReturnType<typeof vi.fn>;
 const mockPrintSalesReceipt = printSalesReceipt as ReturnType<typeof vi.fn>;
@@ -983,8 +977,6 @@ describe('SalesHistoryScreen', () => {
   });
 describe('ADR #7: reads are session-scoped when a workspace token exists', () => {
     beforeEach(() => {
-      mockListSales.mockClear();
-      mockGetSale.mockClear();
       mockListSalesScoped.mockClear();
       mockGetSaleScoped.mockClear();
     });
@@ -996,7 +988,6 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
       await waitFor(() => {
         expect(mockListSalesScoped).toHaveBeenCalledWith('session-1', 500);
       });
-      expect(mockListSales).not.toHaveBeenCalled();
     });
 
     it('opens sale detail through get_sale_scoped', async () => {
@@ -1019,7 +1010,6 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
           expect.stringMatching(/^sale-00\d-/),
         );
       });
-      expect(mockGetSale).not.toHaveBeenCalled();
     });
   });
 

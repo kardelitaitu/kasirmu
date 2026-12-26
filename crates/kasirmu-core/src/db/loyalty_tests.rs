@@ -1368,7 +1368,7 @@ fn a_tier_read_fault_is_not_reported_as_a_missing_tier() {
     // `NotFound` is `CoreErrorKind::NotFound` on the wire, and a client that
     // reads it as "gone" may recreate the row, masking storage breakage behind
     // a successful-looking repair. Its two siblings in this module already draw
-    // the line correctly with `.optional()?` (loyalty.rs:136, :697): only
+    // the line correctly with `.optional()?` (loyalty.rs:137, :698): only
     // `QueryReturnedNoRows` means absence.
     let conn = migrations::fresh_db();
     // The baseline seeds `tier-bronze`; the probe below only needs it to exist.

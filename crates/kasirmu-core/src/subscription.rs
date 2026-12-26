@@ -488,7 +488,8 @@ impl TenantSubscription {
         self.expires_at = Some(claims.expires_at.clone());
         self.max_locations = claims.max_locations;
         self.max_pos_instances = claims.max_pos_instances;
-        self.allowed_types_json = claims.allowed_types_json.clone();
+        self.allowed_types_json
+            .clone_from(&claims.allowed_types_json);
         self
     }
 

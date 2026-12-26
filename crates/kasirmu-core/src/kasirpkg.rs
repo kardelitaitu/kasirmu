@@ -259,7 +259,7 @@ fn decompress_bounded(compressed: &[u8], cap: u64) -> Result<Vec<u8>, CoreError>
     let mut limited = decoder.take(cap.saturating_add(1));
 
     let mut out: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 64 * 1024];
+    let mut chunk = vec![0u8; 64 * 1024].into_boxed_slice();
     loop {
         match limited.read(&mut chunk) {
             Ok(0) => break,
@@ -274,7 +274,7 @@ fn decompress_bounded(compressed: &[u8], cap: u64) -> Result<Vec<u8>, CoreError>
                 }
                 out.extend_from_slice(&chunk[..n]);
             }
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return Err(CoreError::Internal(format!("zstd decompress: {e}"))),
         }
     }

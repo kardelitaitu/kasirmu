@@ -25,10 +25,11 @@ use crate::state::AppState;
 /// This is NOT a data-loss fix. `process_refund` was registered in neither
 /// shell (`grep -rn refunds::process_refund apps/*/src/lib.rs` returns the two
 /// `process_refund_scoped` lines only, registered in `app_builder.rs` on both
-/// shells: tablet `apps/mobile-tauri/src/app_builder.rs:270`,
-/// desktop `apps/desktop-tauri/src/app_builder.rs:336`), and nothing sends this struct a payload at all
-/// (`grep -rn process_refund ui/src/api` returns one hit, `ui/src/api/sales.ts:902`, and
-/// it invokes the scoped command; the unscoped name exists only as a dev-mock
+/// shells: tablet `apps/mobile-tauri/src/app_builder.rs:292`,
+/// desktop `apps/desktop-tauri/src/app_builder.rs:362`), and nothing sends this struct a payload at all
+/// (the hand-written wrapper is the scoped `processRefundScoped` at
+/// `ui/src/api/sales.ts:513`, invoking `process_refund_scoped`; the unscoped
+/// name appears in `ui/src/api` only inside the generated bindings, and the unscoped name exists only as a dev-mock
 /// handler and in `dev-mock-envelope-shapes.test.ts:63`, whose own comment
 /// says it has no caller). So what was removed is a latent trap exactly one
 /// `generate_handler!` line from live — the shape tonight's audit predicted.
@@ -41,8 +42,8 @@ use crate::state::AppState;
 /// `dev-mock-envelope-shapes.test.ts`, whose own comment already said it has no caller.
 ///
 /// The direction is not a coin flip either: the bridge is the type that agrees
-/// with the front-end, since `ui/src/api/sales.ts:852-858` declares
-/// `ProcessRefundArgs` as `{ saleId, reason, note?, userId, lines }` over
+/// with the front-end, since `ui/src/api/sales.ts:486` aliases the generated
+/// `ProcessRefundArgs`, whose fields are `{ saleId, reason, note?, userId, lines }` over
 /// camelCase line items. Re-exporting cannot break a working refund path —
 /// there is no path to this struct — and if one is ever registered, the keys
 /// that will arrive are the ones this type already accepts.

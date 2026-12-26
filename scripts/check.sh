@@ -441,7 +441,7 @@ step "unified routes self-test" "node scripts/checks/check-unified-routes.mjs --
 # All three capability files granted "opener:allow-open-url" as a bare string. That
 # permission is documented as enabling open_url "without any pre-configured scope",
 # and the plugin's check allows a URL only when the scope list holds a matching entry
-# (tauri-plugin-opener-2.5.4 src/commands.rs:36-40 and src/scope.rs:117-124), so the
+# (tauri-plugin-opener-2.5.4 src/commands.rs:36-40 and src/scope.rs:117-124), so the comment-citation: allow: vendored plugin source, not this tree
 # grant both withholds the destination list the product needs and would widen to
 # whatever a later scope entry names. The gate keeps every destination the call sites
 # open named in the capability file, so the grant can neither drift nor go bare again.

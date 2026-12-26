@@ -1884,12 +1884,13 @@ async fn slice12c_print_for_order_prefers_kitchen_then_default_and_emits() {
     let sink_dyn: Arc<dyn EventSink> = sink.clone();
     assert!(print_kds_chit_for_order(&order, &registry, Some(&sink_dyn)).await);
     assert_eq!(default_printer.printed_raw.lock().unwrap().len(), 1);
-    let events = sink.events.lock().unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, "kds:chit-printed");
-    assert_eq!(events[0].1["orderId"], "o1");
-    assert!(events[0].1["targetInstanceId"].is_null());
-    drop(events);
+    {
+        let events = sink.events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "kds:chit-printed");
+        assert_eq!(events[0].1["orderId"], "o1");
+        assert!(events[0].1["targetInstanceId"].is_null());
+    }
 
     // Kitchen wins over default when both are registered.
     let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());

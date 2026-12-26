@@ -1451,12 +1451,6 @@ async fn embedded_surface_refuses_a_caller_supplied_tenant_at_the_mint() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// LOCALAPI-EMPTY-SECRET-01: `admin_key: Some("")` accepts an EMPTY
-/// `X-Admin-Key`, and `signing_secret` filters the empty string out so tokens are
-/// signed with the public DEV fallback — two independent failures from one empty
-/// argument. No caller in the tree passes one, so the door must refuse rather than
-/// depend on that staying true. The refusal happens before the listener binds.
-
 // ── L2: the Host header must name this loopback service ────────────
 
 /// The allow-list is exact: the three loopback names, with or without a port,
@@ -1614,6 +1608,11 @@ async fn non_loopback_host_is_refused_before_routing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// LOCALAPI-EMPTY-SECRET-01: `admin_key: Some("")` accepts an EMPTY
+/// `X-Admin-Key`, and `signing_secret` filters the empty string out so tokens are
+/// signed with the public DEV fallback — two independent failures from one empty
+/// argument. No caller in the tree passes one, so the door must refuse rather than
+/// depend on that staying true. The refusal happens before the listener binds.
 #[tokio::test]
 async fn an_empty_secret_is_refused_before_binding() {
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-empty-secret");

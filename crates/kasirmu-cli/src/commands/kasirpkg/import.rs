@@ -157,15 +157,15 @@ fn require_no_owner_mint(conn: &Connection, users: &Option<Vec<serde_json::Value
             continue;
         };
         let resolved = store.resolve_import_role(role_id)?;
-        let owner_equivalent = store.get_role(&resolved.role_id)?.map_or(false, |role| {
-            role.permission_keys().iter().any(|grant| grant == "*")
-        });
+        let owner_equivalent = store
+            .get_role(&resolved.role_id)?
+            .is_some_and(|role| role.permission_keys().iter().any(|grant| grant == "*"));
         if !owner_equivalent {
             continue;
         }
         let unchanged = store
             .get_user(id)?
-            .map_or(false, |existing| existing.role_id == resolved.role_id);
+            .is_some_and(|existing| existing.role_id == resolved.role_id);
         if !unchanged {
             anyhow::bail!(
                 "the import package would create or promote user '{id}' into the owner-equivalent role '{}'; re-run with --allow-owner-import if an Owner authorised this. Nothing was imported.",

@@ -1382,7 +1382,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     // DOMAIN LIMIT, verified end to end so it is not re-derived: the discount is
     // a WHOLE percent everywhere -- `Percentage(u8)` at
     // foundation/src/percentage.rs:38, `discount_percent: i64` narrowed by
-    // checkout_discount_percent at crates/kasirmu-bridge/src/pos/preview.rs:176,
+    // checkout_discount_percent at crates/kasirmu-bridge/src/pos/preview.rs:275,
     // and Math.round in setDiscount at usePosState.ts:287. Only 5058 of
     // 14955150 (subtotal, amount) pairs up to 50000/300 map to a whole percent,
     // so nearly every typed Rp amount is rounded on the way in, and 8829054 of

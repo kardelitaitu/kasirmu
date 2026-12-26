@@ -905,10 +905,10 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
         })?;
     }
     // Owner-only data dir, repaired every boot.
-    if dir.exists() {
-        if let Err(e) = platform_core::file_hardening::harden_dir(&dir) {
-            tracing::warn!(path = %dir.display(), error = %e, "could not harden app data dir");
-        }
+    if dir.exists()
+        && let Err(e) = platform_core::file_hardening::harden_dir(&dir)
+    {
+        tracing::warn!(path = %dir.display(), error = %e, "could not harden app data dir");
     }
 
     Ok(dir.join("kasir.db"))

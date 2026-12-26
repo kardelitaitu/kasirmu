@@ -82,7 +82,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[path = "registration_gate_debt.generated.rs"]
+#[path = "tests/registration_gate_debt.generated.rs"]
 mod debt;
 
 /// The registered surface of this shell, measured from the file that carries the list as 461 names on
@@ -1095,7 +1095,8 @@ const REGENERATE_ENV: &str = "KASIRMU_REGENERATE_GATE_LEDGER";
 
 /// The generated ledger this ratchet compiles in.
 fn ledger_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/registration_gate_debt.generated.rs")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/commands/tests/registration_gate_debt.generated.rs")
 }
 
 /// The rows this sweep measures — name and class, in registration order.

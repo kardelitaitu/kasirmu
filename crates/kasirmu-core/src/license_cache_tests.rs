@@ -500,8 +500,8 @@ fn a_signed_claim_write_without_a_new_signature_is_refused() {
     )
     .expect_err("an unsigned expiry write must be refused");
     assert!(
-        matches!(err, CoreError::Validation { ref field, .. }
-            if *field == "tenant_subscription.expires_at"),
+        matches!(err, CoreError::Validation { field, .. }
+            if field == "tenant_subscription.expires_at"),
         "expected a clear expiry-refusal, got: {err:?}"
     );
 

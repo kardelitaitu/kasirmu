@@ -216,7 +216,7 @@ async fn branch_manager_cannot_update_a_user_in_another_branch() {
     };
 
     let result = update_staff_scoped(
-        MANAGER_TOKEN.into(),
+        MANAGER_TOKEN,
         update_args("user-outsider", "outsider", "Hijacked", "role-lite", None),
         &ctx,
     )
@@ -256,7 +256,7 @@ async fn branch_manager_cannot_grant_a_scope_wider_than_their_own() {
         scoped_args(false, &["store-a", "store-b"]),
     ] {
         let result = update_staff_scoped(
-            MANAGER_TOKEN.into(),
+            MANAGER_TOKEN,
             update_args(
                 "user-insider",
                 "insider",
@@ -294,7 +294,7 @@ async fn branch_manager_cannot_create_a_user_with_the_default_global_assignment(
     let bridge = manager_bridge();
     let ctx = bridge.ctx();
     let result = create_staff_scoped(
-        MANAGER_TOKEN.into(),
+        MANAGER_TOKEN,
         create_args("newmember", "role-lite", None),
         &ctx,
     )
@@ -313,7 +313,7 @@ async fn branch_manager_can_create_and_update_inside_their_own_branch() {
     let bridge = manager_bridge();
     let ctx = bridge.ctx();
     let created = create_staff_scoped(
-        MANAGER_TOKEN.into(),
+        MANAGER_TOKEN,
         create_args(
             "newmember",
             "role-lite",
@@ -338,7 +338,7 @@ async fn branch_manager_can_create_and_update_inside_their_own_branch() {
 
     // And the same caller can edit the account it just created.
     let updated = update_staff_scoped(
-        MANAGER_TOKEN.into(),
+        MANAGER_TOKEN,
         update_args(&created.id, "newmember", "Renamed", "role-lite", None),
         &ctx,
     )
@@ -354,7 +354,7 @@ async fn org_global_owner_reaches_every_branch_and_can_grant_global_scope() {
 
     // Another branch: outside a manager's reach, inside the Owner's.
     let updated = update_staff_scoped(
-        OWNER_TOKEN.into(),
+        OWNER_TOKEN,
         update_args(
             "user-outsider",
             "outsider",
@@ -370,7 +370,7 @@ async fn org_global_owner_reaches_every_branch_and_can_grant_global_scope() {
 
     // The org-wide row itself is the Owner's to grant.
     update_staff_scoped(
-        OWNER_TOKEN.into(),
+        OWNER_TOKEN,
         update_args(
             "user-insider",
             "insider",
@@ -407,7 +407,7 @@ async fn pin_reset_outside_the_callers_reach_is_refused_and_inside_it_succeeds()
     };
     let mut args = update_args("user-outsider", "outsider", "Outsider", "role-lite", None);
     args.pin = Some("9876".into());
-    let result = update_staff_scoped(MANAGER_TOKEN.into(), args, &ctx).await;
+    let result = update_staff_scoped(MANAGER_TOKEN, args, &ctx).await;
     match result {
         Err(err) => assert!(
             is_scope_refusal(&err),
@@ -431,7 +431,7 @@ async fn pin_reset_outside_the_callers_reach_is_refused_and_inside_it_succeeds()
     // In scope: the same command on the insider succeeds and rotates the hash.
     let mut args = update_args("user-insider", "insider", "Insider", "role-lite", None);
     args.pin = Some("9876".into());
-    update_staff_scoped(MANAGER_TOKEN.into(), args, &ctx)
+    update_staff_scoped(MANAGER_TOKEN, args, &ctx)
         .await
         .expect("an in-scope PIN reset must succeed");
     let db = ctx.lock_global().await;
@@ -452,14 +452,14 @@ async fn the_out_of_scope_refusal_does_not_disclose_the_targets_existence() {
     // An account that exists in another branch and one that does not exist at
     // all must be indistinguishable to the caller.
     let existing = update_staff_scoped(
-        MANAGER_TOKEN.into(),
+        MANAGER_TOKEN,
         update_args("user-outsider", "outsider", "Outsider", "role-lite", None),
         &ctx,
     )
     .await
     .expect_err("an out-of-scope target must be refused");
     let missing = update_staff_scoped(
-        MANAGER_TOKEN.into(),
+        MANAGER_TOKEN,
         update_args("user-does-not-exist", "ghost", "Ghost", "role-lite", None),
         &ctx,
     )
@@ -518,7 +518,7 @@ async fn a_real_scope_change_records_the_assignment_changed_event() {
     // Rename only: the profile edit is one row, and it must not claim a scope
     // change it did not make.
     update_staff_scoped(
-        MANAGER_TOKEN.into(),
+        MANAGER_TOKEN,
         update_args(
             "user-insider",
             "insider",
@@ -541,7 +541,7 @@ async fn a_real_scope_change_records_the_assignment_changed_event() {
     // Narrow the scope within reach: a real authorization move, so one more row
     // naming the manager as actor and the insider as subject.
     update_staff_scoped(
-        MANAGER_TOKEN.into(),
+        MANAGER_TOKEN,
         update_args(
             "user-insider",
             "insider",

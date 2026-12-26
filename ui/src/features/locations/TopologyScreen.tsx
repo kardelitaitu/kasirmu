@@ -169,12 +169,12 @@ const isAtLocationLimit = (caps: SubscriptionCaps): boolean =>
   caps !== null && caps.maxLocations !== null && caps.locationCount >= caps.maxLocations;
 
 const topologyCanSave = (
-  canSaveTopology: boolean,
+  topologySaveAllowed: boolean,
   storesUnavailable: boolean,
   instancesUnavailable: boolean,
   topologyUnavailable: boolean,
 ): boolean =>
-  canSaveTopology && !storesUnavailable && !instancesUnavailable && !topologyUnavailable;
+  topologySaveAllowed && !storesUnavailable && !instancesUnavailable && !topologyUnavailable;
 
 const topologyMaxLocations = (caps: SubscriptionCaps): number => caps?.maxLocations ?? 0;
 
@@ -241,7 +241,7 @@ interface TopologyHistorySlotProps {
   historyCurrent: TopologyHistoryBrowserProps['currentGraph'];
   onClose: () => void;
   onPreview: TopologyHistoryBrowserProps['onPreview'];
-  canSaveTopology: boolean;
+  canSaveTopologyLocally: boolean;
   onRestore: TopologyHistoryBrowserProps['onRestore'];
   restoringRevision: number | null;
 }
@@ -258,7 +258,7 @@ const TopologyHistorySlot = (props: TopologyHistorySlotProps) => {
       currentGraph={props.historyCurrent}
       onClose={props.onClose}
       onPreview={props.onPreview}
-      onRestore={props.canSaveTopology ? props.onRestore : undefined}
+      onRestore={props.canSaveTopologyLocally ? props.onRestore : undefined}
       restoringRevision={props.restoringRevision}
     />
   );
@@ -749,7 +749,8 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
   // Named apart from the api wrapper canSaveTopology (the backend
   // capability probe, deliberately not called here): the parity
   // gate reads a same-named local as a call to that desktop-only
-  // door.
+  // door. The topologyCanSave parameter and the history slot's prop
+  // are named apart for the same reason.
   const canSaveTopologyLocally = useMemo(() => {
     if (!session) return false;
     return hasGrantedPermission(session.permissions, 'topology:write');
@@ -1478,7 +1479,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
             historyCurrent && graph ? buildTopologyOverlay(historyCurrent, graph) : null,
           );
         }}
-        canSaveTopology={canSaveTopologyLocally}
+        canSaveTopologyLocally={canSaveTopologyLocally}
         onRestore={handleRestoreDraft}
         restoringRevision={restoringRevision}
       />
