@@ -467,3 +467,586 @@ fn list_products_bounded_pages_without_gaps() {
     );
     assert_eq!(paged, ["Banana", "Cherry", "Espresso"]);
 }
+
+// ── Wave-2: warehouse/store filters, cache, refusals, type switch ────
+
+#[derive(Default)]
+struct Wave2Cache {
+    products: std::sync::Mutex<std::collections::HashMap<String, ProductWithDetails>>,
+    invalidated: std::sync::Mutex<Vec<String>>,
+}
+impl crate::cache::Cache for Wave2Cache {
+    fn get_product(&self, sku: &str) -> Option<ProductWithDetails> {
+        self.products.lock().unwrap().get(sku).cloned()
+    }
+    fn set_product(&self, sku: &str, p: &ProductWithDetails) {
+        self.products
+            .lock()
+            .unwrap()
+            .insert(sku.to_string(), p.clone());
+    }
+    fn invalidate_product(&self, sku: &str) {
+        self.products.lock().unwrap().remove(sku);
+        self.invalidated.lock().unwrap().push(sku.to_string());
+    }
+    fn get_inventory(&self, _id: &str) -> Option<i64> {
+        None
+    }
+    fn set_inventory(&self, _id: &str, _q: i64) {}
+    fn invalidate_inventory(&self, _id: &str) {}
+    fn is_healthy(&self) -> bool {
+        true
+    }
+}
+
+fn wave2_names(products: &[ProductWithDetails]) -> Vec<&str> {
+    products.iter().map(|p| p.product.name.as_str()).collect()
+}
+
+#[test]
+fn wave2_warehouse_lists_exclude_untracked_and_scope_stock_to_location() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    s.create_product("SKU-A", "Apple", price(100), None, None, 4, Some("retail"))
+        .unwrap();
+    s.create_product("SKU-B", "Banana", price(100), None, None, 0, Some("retail"))
+        .unwrap();
+    s.create_product(
+        "SVC-C",
+        "Car Wash",
+        price(500),
+        None,
+        None,
+        0,
+        Some("service"),
+    )
+    .unwrap();
+    s.create_product(
+        "RST-D",
+        "Dine In",
+        price(500),
+        None,
+        None,
+        0,
+        Some("restaurant"),
+    )
+    .unwrap();
+
+    let warehouse = s.list_warehouse_products().unwrap();
+    assert_eq!(wave2_names(&warehouse), ["Apple", "Banana"]);
+    assert_eq!(warehouse[0].stock_qty, Some(4));
+    assert_eq!(warehouse[1].stock_qty, Some(0));
+
+    // At the location holding the stock, quantities are that location's;
+    // anywhere else every tracked product reads 0 rather than vanishing.
+    let location: String = conn
+        .query_row(
+            "SELECT location_id FROM stock_summary \
+             WHERE item_id = (SELECT id FROM products WHERE sku = 'SKU-A')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let here = s.list_warehouse_products_at_location(&location).unwrap();
+    assert_eq!(wave2_names(&here), ["Apple", "Banana"]);
+    assert_eq!(here[0].stock_qty, Some(4));
+    let elsewhere = s
+        .list_warehouse_products_at_location("no-such-location")
+        .unwrap();
+    assert_eq!(wave2_names(&elsewhere), ["Apple", "Banana"]);
+    assert!(elsewhere.iter().all(|p| p.stock_qty == Some(0)));
+}
+
+#[test]
+fn wave2_store_scope_and_empty_catalog_queries() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    // Empty catalog: every list/lookup shape is empty, never an error.
+    assert!(s.list_products().unwrap().is_empty());
+    assert!(s.list_products_bounded(10, 0).unwrap().is_empty());
+    assert!(s.list_warehouse_products().unwrap().is_empty());
+    assert!(
+        s.list_warehouse_products_at_location("loc")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(s.list_products_for_store("store-1").unwrap().is_empty());
+    assert!(s.get_product("NOPE").unwrap().is_none());
+    assert!(
+        s.lookup_product_with_details_by_barcode("  ")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        s.lookup_product_with_details_by_barcode("BAR-X")
+            .unwrap()
+            .is_none()
+    );
+    assert!(s.get_product_by_barcode("").unwrap().is_none());
+    assert!(s.get_product_by_barcode("BAR-X").unwrap().is_none());
+
+    for (id, name) in [("store-1", "Store One"), ("store-2", "Store Two")] {
+        s.create_location_profile(&crate::LocationProfile {
+            id: id.to_string(),
+            name: name.to_string(),
+            address: String::new(),
+            tax_id: String::new(),
+            currency: "USD".to_string(),
+            timezone: "UTC".to_string(),
+            is_primary: false,
+            created_at: "2025-01-01T00:00:00.000Z".to_string(),
+            updated_at: "2025-01-01T00:00:00.000Z".to_string(),
+        })
+        .unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, store_id, created_at, updated_at, price_updated_at) VALUES
+            ('g1', 'GLOBAL', 'Global', 100, 'USD', NULL, '2025-01-01', '2025-01-01', '2025-01-01'),
+            ('s1', 'OWN', 'Own', 100, 'USD', 'store-1', '2025-01-01', '2025-01-01', '2025-01-01'),
+            ('s2', 'OTHER', 'Other', 100, 'USD', 'store-2', '2025-01-01', '2025-01-01', '2025-01-01');",
+    )
+    .unwrap();
+    let visible = s.list_products_for_store("store-1").unwrap();
+    assert_eq!(
+        wave2_names(&visible),
+        ["Global", "Own"],
+        "a store sees the global catalog plus its own rows, never another store's"
+    );
+
+    // Pagination edges: zero limit and an offset past the end are empty
+    // pages; a negative limit is the documented no-limit form.
+    assert!(s.list_products_bounded(0, 0).unwrap().is_empty());
+    assert!(s.list_products_bounded(10, 99).unwrap().is_empty());
+    assert_eq!(s.list_products_bounded(-1, 0).unwrap().len(), 3);
+    assert_eq!(s.list_products_bounded(1, 1).unwrap().len(), 1);
+}
+
+#[test]
+fn wave2_barcode_lookups_trim_and_hit() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    s.create_product(
+        "SKU-A",
+        "Apple",
+        price(100),
+        None,
+        Some("  BAR-A  "),
+        2,
+        None,
+    )
+    .unwrap();
+    let detailed = s
+        .lookup_product_with_details_by_barcode(" BAR-A ")
+        .unwrap()
+        .expect("trimmed barcode lookup hits");
+    assert_eq!(detailed.product.sku.as_str(), "SKU-A");
+    assert_eq!(detailed.stock_qty, Some(2));
+    let plain = s
+        .get_product_by_barcode("BAR-A")
+        .unwrap()
+        .expect("plain barcode lookup hits");
+    assert_eq!(plain.name, "Apple");
+}
+
+#[test]
+fn wave2_product_cache_hit_and_every_write_invalidates() {
+    let conn = fresh();
+    seed(&conn);
+    let cache = std::sync::Arc::new(Wave2Cache::default());
+    let s = Store::with_cache(&conn, cache.clone());
+
+    // Miss populates; a raw rename behind the cache is not served.
+    assert_eq!(
+        s.get_product("DRINK-001").unwrap().unwrap().product.name,
+        "Espresso"
+    );
+    conn.execute(
+        "UPDATE products SET name = 'Raw Rename' WHERE sku = 'DRINK-001'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        s.get_product("DRINK-001").unwrap().unwrap().product.name,
+        "Espresso",
+        "cache hit serves the cached product"
+    );
+
+    // update_product invalidates, so the next read is the written row.
+    s.update_product("DRINK-001", "Ristretto", price(350), None, None, None, None)
+        .unwrap();
+    assert_eq!(
+        s.get_product("DRINK-001").unwrap().unwrap().product.name,
+        "Ristretto"
+    );
+
+    // Attribute update invalidates.
+    let attrs = UpdateProductAttributes {
+        brand: Some(Some("Acme".to_string())),
+        ..Default::default()
+    };
+    s.update_product_attributes("DRINK-001", &attrs).unwrap();
+    let after_attrs = s.get_product("DRINK-001").unwrap().unwrap();
+    assert_eq!(after_attrs.product.brand.as_deref(), Some("Acme"));
+
+    // Track-serial toggle invalidates.
+    s.set_product_track_serial("DRINK-001", true).unwrap();
+    assert!(
+        s.get_product("DRINK-001")
+            .unwrap()
+            .unwrap()
+            .product
+            .track_serial
+    );
+
+    // Create invalidates a stale entry parked under the new SKU.
+    let stale = s.get_product("DRINK-001").unwrap().unwrap();
+    cache
+        .products
+        .lock()
+        .unwrap()
+        .insert("NEW-1".to_string(), stale);
+    s.create_product("NEW-1", "New Drink", price(200), None, None, 0, None)
+        .unwrap();
+    assert!(
+        crate::cache::Cache::get_product(cache.as_ref(), "NEW-1").is_none(),
+        "create must evict the stale entry"
+    );
+    assert_eq!(
+        s.get_product("NEW-1").unwrap().unwrap().product.name,
+        "New Drink"
+    );
+
+    // Delete invalidates; the product is gone, not served from cache.
+    s.delete_product("DRINK-001").unwrap();
+    assert!(s.get_product("DRINK-001").unwrap().is_none());
+
+    let invalidated = cache.invalidated.lock().unwrap().clone();
+    for sku in ["DRINK-001", "NEW-1"] {
+        assert!(
+            invalidated.iter().any(|i| i == sku),
+            "{sku} must have been invalidated, got {invalidated:?}"
+        );
+    }
+}
+
+#[test]
+fn wave2_create_refusals_write_nothing() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    let cases: Vec<(&str, &str, i64, i64, &str)> = vec![
+        ("  ", "Name", 100, 0, "sku"),
+        ("SKU-1", " ", 100, 0, "name"),
+        ("SKU-1", "Name", -5, 0, "price"),
+        ("SKU-1", "Name", 100, -1, "initial_stock"),
+    ];
+    for (sku, name, minor, stock, field) in cases {
+        let err = s
+            .create_product(sku, name, price(minor), None, None, stock, None)
+            .expect_err("invalid create must be refused");
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "expected validation on {field}, got {err:?}"
+        );
+    }
+    // Invalid UTF-8 currency bytes: field refusal, nothing written.
+    let bad = Money {
+        minor_units: 100,
+        currency: Currency([0xFF, 0xFF, 0xFF]),
+    };
+    let err = s
+        .create_product("SKU-1", "Name", bad, None, None, 0, None)
+        .expect_err("invalid currency must be refused");
+    assert!(
+        matches!(
+            &err,
+            CoreError::Validation {
+                field: "currency",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    // A category that does not exist is a category field error, not a
+    // SKU/barcode conflict and not a raw database error.
+    let err = s
+        .create_product(
+            "SKU-1",
+            "Name",
+            price(100),
+            Some("cat-ghost"),
+            None,
+            0,
+            None,
+        )
+        .expect_err("ghost category must be refused");
+    assert!(
+        matches!(
+            &err,
+            CoreError::Validation {
+                field: "category_id",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(
+        s.list_products().unwrap().is_empty(),
+        "no refusal wrote a row"
+    );
+
+    // Duplicate SKU and duplicate barcode are both the product conflict.
+    s.create_product("SKU-1", "Name", price(100), None, Some("BAR-1"), 0, None)
+        .unwrap();
+    for (sku, barcode) in [("SKU-1", None), ("SKU-2", Some("BAR-1"))] {
+        let err = s
+            .create_product(sku, "Other", price(100), None, barcode, 0, None)
+            .expect_err("duplicate must conflict");
+        assert!(
+            matches!(
+                err,
+                CoreError::Conflict {
+                    entity: "product",
+                    field: "sku or barcode"
+                }
+            ),
+            "got {err:?}"
+        );
+    }
+    assert_eq!(s.list_products().unwrap().len(), 1);
+}
+
+#[test]
+fn wave2_update_refusals_leave_the_row_untouched() {
+    let conn = fresh();
+    seed(&conn);
+    let s = Store::new(&conn);
+    let before = row(&conn);
+
+    let long_name = "N".repeat(256);
+    let bad_currency = Money {
+        minor_units: 100,
+        currency: Currency([0xFF, 0xFF, 0xFF]),
+    };
+    let attempts: Vec<(String, Money, Option<&str>, &str)> = vec![
+        ("  ".to_string(), price(100), None, "name"),
+        (long_name, price(100), None, "name"),
+        ("Name".to_string(), price(-1), None, "price"),
+        ("Name".to_string(), bad_currency, None, "currency"),
+        (
+            "Name".to_string(),
+            price(100),
+            Some("cat-ghost"),
+            "category_id",
+        ),
+    ];
+    for (name, p, category, field) in attempts {
+        let err = s
+            .update_product("DRINK-001", &name, p, category, None, None, None)
+            .expect_err("invalid update must be refused");
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "expected validation on {field}, got {err:?}"
+        );
+        assert_eq!(
+            row(&conn),
+            before,
+            "refused update on {field} moved the row"
+        );
+    }
+}
+
+#[test]
+fn wave2_update_attributes_empty_patch_noop_and_set_then_clear() {
+    let conn = fresh();
+    seed(&conn);
+    let s = Store::new(&conn);
+
+    // Empty patch is a documented no-op — even for a SKU that does not
+    // exist, because there is nothing to apply.
+    s.update_product_attributes("DRINK-001", &UpdateProductAttributes::default())
+        .unwrap();
+    s.update_product_attributes("NOPE", &UpdateProductAttributes::default())
+        .unwrap();
+    // A real patch against a missing SKU is NotFound.
+    let patch = UpdateProductAttributes {
+        brand: Some(Some("Acme".to_string())),
+        ..Default::default()
+    };
+    let err = s.update_product_attributes("NOPE", &patch).unwrap_err();
+    assert!(
+        matches!(&err, CoreError::NotFound { entity: "product", id } if id == "NOPE"),
+        "got {err:?}"
+    );
+
+    let set = UpdateProductAttributes {
+        brand: Some(Some("Acme".to_string())),
+        rack_location: Some(Some("A3".to_string())),
+        is_active: Some(false),
+        ..Default::default()
+    };
+    s.update_product_attributes("DRINK-001", &set).unwrap();
+    let p = s.get_product("DRINK-001").unwrap().unwrap().product;
+    assert_eq!(p.brand.as_deref(), Some("Acme"));
+    assert_eq!(p.rack_location.as_deref(), Some("A3"));
+    assert!(!p.is_active);
+
+    // Some(None) clears; omitted fields keep their values.
+    let clear = UpdateProductAttributes {
+        brand: Some(None),
+        ..Default::default()
+    };
+    s.update_product_attributes("DRINK-001", &clear).unwrap();
+    let p = s.get_product("DRINK-001").unwrap().unwrap().product;
+    assert_eq!(p.brand, None);
+    assert_eq!(p.rack_location.as_deref(), Some("A3"));
+}
+
+#[test]
+fn wave2_track_serial_and_batch_lookups() {
+    let conn = fresh();
+    conn.execute_batch("INSERT INTO categories (id, name) VALUES ('cat-1', 'Drinks');")
+        .unwrap();
+    let s = Store::new(&conn);
+    s.create_product("SKU-A", "Apple", price(100), Some("cat-1"), None, 0, None)
+        .unwrap();
+    s.create_product("SKU-B", "Banana", price(100), None, None, 0, None)
+        .unwrap();
+
+    assert_eq!(s.get_product_track_serial("SKU-A").unwrap(), Some(false));
+    assert_eq!(s.get_product_track_serial("NOPE").unwrap(), None);
+    s.set_product_track_serial("SKU-A", true).unwrap();
+    assert_eq!(s.get_product_track_serial("SKU-A").unwrap(), Some(true));
+    let err = s.set_product_track_serial("NOPE", true).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            CoreError::NotFound {
+                entity: "product",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    // Empty batches are empty maps; unknown SKUs are absent from the
+    // track-serial map but present-with-None in the category map.
+    assert!(s.get_products_track_serial_batch(&[]).unwrap().is_empty());
+    assert!(s.get_products_category_batch(&[]).unwrap().is_empty());
+    let batch = s
+        .get_products_track_serial_batch(&[
+            "SKU-A".to_string(),
+            "SKU-B".to_string(),
+            "NOPE".to_string(),
+        ])
+        .unwrap();
+    assert_eq!(batch.get("SKU-A"), Some(&true));
+    assert_eq!(batch.get("SKU-B"), Some(&false));
+    assert!(!batch.contains_key("NOPE"));
+    let cats = s
+        .get_products_category_batch(&["SKU-A", "SKU-B", "NOPE"])
+        .unwrap();
+    assert_eq!(cats.get("SKU-A"), Some(&Some("cat-1".to_string())));
+    assert_eq!(cats.get("SKU-B"), Some(&None));
+    assert_eq!(cats.get("NOPE"), Some(&None));
+}
+
+#[test]
+fn wave2_type_switch_refuses_held_stock_and_reconciles_zero_stock() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    s.create_product("SKU-A", "Apple", price(100), None, None, 5, Some("retail"))
+        .unwrap();
+
+    // Retail -> service while holding stock would strand units: refused,
+    // and the row (type and version) is untouched.
+    let err = s
+        .update_product(
+            "SKU-A",
+            "Apple",
+            price(100),
+            None,
+            None,
+            Some("service"),
+            None,
+        )
+        .expect_err("held stock must block the switch");
+    assert!(
+        matches!(
+            &err,
+            CoreError::Validation {
+                field: "product_type",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    let p = s.get_product("SKU-A").unwrap().unwrap();
+    assert_eq!(p.stock_qty, Some(5));
+    assert_eq!(p.product.version, 1);
+
+    // At zero the switch succeeds and the stock rows move to the archive.
+    conn.execute_batch(
+        "UPDATE inventory SET qty = 0;
+         UPDATE stock_summary SET qty = 0;",
+    )
+    .unwrap();
+    s.update_product(
+        "SKU-A",
+        "Apple",
+        price(100),
+        None,
+        None,
+        Some("service"),
+        None,
+    )
+    .unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT COUNT(*) FROM inventory"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM stock_summary"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM stock_movements"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM stock_movements_archive"), 1);
+
+    // Service -> retail creates the authoritative zero-stock rows.
+    s.update_product(
+        "SKU-A",
+        "Apple",
+        price(100),
+        None,
+        None,
+        Some("retail"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(count("SELECT COUNT(*) FROM inventory WHERE qty = 0"), 1);
+    assert_eq!(count("SELECT COUNT(*) FROM stock_summary WHERE qty = 0"), 1);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM stock_movements WHERE reason = 'initial-stock' AND delta = 0"),
+        1
+    );
+    assert_eq!(s.get_product("SKU-A").unwrap().unwrap().stock_qty, Some(0));
+}
+
+#[test]
+fn wave2_delete_unknown_and_versioned_delete() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    let err = s.delete_product("NOPE").unwrap_err();
+    assert!(
+        matches!(&err, CoreError::NotFound { entity: "product", id } if id == "NOPE"),
+        "got {err:?}"
+    );
+
+    let created = s
+        .create_product("SKU-A", "Apple", price(100), None, None, 3, None)
+        .unwrap();
+    // The versioned delete reports version + 1 so a sync tombstone beats a
+    // same-version remote update, and the ledger row is archived, not orphaned.
+    assert_eq!(
+        s.delete_product_versioned("SKU-A").unwrap(),
+        created.version + 1
+    );
+    assert!(s.get_product("SKU-A").unwrap().is_none());
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT COUNT(*) FROM stock_movements"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM stock_movements_archive"), 1);
+}
