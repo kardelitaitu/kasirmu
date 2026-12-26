@@ -1307,6 +1307,14 @@ async fn s18b_membership_default_flag_and_empty_set_clears() {
     slice5_seed_store_pin_location(&tb);
     let update = tb.token_granting(permissions::STAFF_UPDATE).await;
     let read = tb.token_granting(permissions::STAFF_READ).await;
+    slice5_seed_org_assignments(
+        &tb,
+        &[
+            ("user-pin-staff:update", "role-pin-staff:update"),
+            ("user-pin-staff:read", "role-pin-staff:read"),
+        ],
+    )
+    .await;
     let ctx = tb.ctx();
     let me = "user-pin-staff:update";
     create_workspace_instance_scoped(&ctx, &update, slice5_create_req("ws-s18b-m", "store-pos"))
@@ -1675,11 +1683,38 @@ fn slice5_seed_store_pin_location(tb: &TestBridge) {
         .unwrap();
 }
 
+/// Seed org-wide assignments for the named pin users: membership
+/// doors staff-reach-check their target, and a pin user with no
+/// assignment row is refused fail-closed — the org-wide row is the
+/// shape the backfill migration gives every real user.
+async fn slice5_seed_org_assignments(tb: &TestBridge, users: &[(&str, &str)]) {
+    let global = tb.ctx().lock_global().await;
+    let store = Store::new(&global);
+    for (user, role) in users {
+        store
+            .set_assignment(
+                user,
+                role,
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Global,
+                    branches_all: true,
+                    branches: vec![],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn slice5_read_only_token_refuses_every_workspace_write() {
     let tb = TestBridge::new();
     slice5_seed_store_pin_location(&tb);
     let read = tb.token_granting(permissions::STAFF_READ).await;
+    slice5_seed_org_assignments(&tb, &[("user-pin-staff:read", "role-pin-staff:read")]).await;
     let ctx = tb.ctx();
 
     // Reads the role does grant still work (the control).
@@ -1743,6 +1778,14 @@ async fn slice5_staff_update_unknown_invalid_and_membership_refusals_preserve_st
     slice5_seed_store_pin_location(&tb);
     let update = tb.token_granting(permissions::STAFF_UPDATE).await;
     let read = tb.token_granting(permissions::STAFF_READ).await;
+    slice5_seed_org_assignments(
+        &tb,
+        &[
+            ("user-pin-staff:update", "role-pin-staff:update"),
+            ("user-pin-staff:read", "role-pin-staff:read"),
+        ],
+    )
+    .await;
     let ctx = tb.ctx();
     let target_user = "user-pin-staff:update";
 
@@ -2550,6 +2593,14 @@ async fn ws15_membership_clear_empty_set_and_ghost_read() {
     slice5_seed_store_pin_location(&tb);
     let update = tb.token_granting(permissions::STAFF_UPDATE).await;
     let read = tb.token_granting(permissions::STAFF_READ).await;
+    slice5_seed_org_assignments(
+        &tb,
+        &[
+            ("user-pin-staff:update", "role-pin-staff:update"),
+            ("user-pin-staff:read", "role-pin-staff:read"),
+        ],
+    )
+    .await;
     let ctx = tb.ctx();
     create_workspace_instance_scoped(&ctx, &update, ws15_req("ws-one", "store-pos", "store-pin"))
         .await
@@ -2989,5 +3040,112 @@ async fn ws15_boot_unreadable_keyring_refuses_instead_of_unpinning() {
     assert!(
         matches!(denied, Err(BridgeError::Internal(_))),
         "unreadable keyring must refuse: {denied:?}"
+    );
+}
+
+/// Argument-trust residual: `user_id` is caller-supplied, so both the
+/// membership write and read must staff-reach-check the TARGET user —
+/// a branch-scoped `staff:update`/`staff:read` holder must not assign
+/// or enumerate workspace instances for a user outside their reach.
+#[tokio::test]
+async fn user_workspace_instances_refuse_target_outside_staff_reach() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    let read = tb.token_granting(permissions::STAFF_READ).await;
+    let ctx = tb.ctx();
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch(
+                "INSERT OR IGNORE INTO locations (id, name) VALUES ('store-pin', 'Pin'), ('store-other', 'Other');",
+            )
+            .unwrap();
+        let store = Store::new(&global);
+        // Callers: scoped to store-pin only.
+        for (user, role) in [
+            ("user-pin-staff:update", "role-pin-staff:update"),
+            ("user-pin-staff:read", "role-pin-staff:read"),
+        ] {
+            store
+                .set_assignment(
+                    user,
+                    role,
+                    &AssignmentSpec {
+                        scope_mode: ScopeMode::Scoped,
+                        branches_all: false,
+                        branches: vec!["store-pin".into()],
+                        workspaces_all: true,
+                        workspaces: vec![],
+                        scope_type: ScopeType::Location,
+                        scope_id: Some("store-pin".into()),
+                    },
+                )
+                .unwrap();
+        }
+        // Target: a real user scoped to another branch/location.
+        global
+            .execute(
+                "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+                 VALUES ('user-foreign', 'foreign', 'hash', 'Foreign', 'role-pin-staff:update', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        store
+            .set_assignment(
+                "user-foreign",
+                "role-pin-staff:update",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-other".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Location,
+                    scope_id: Some("store-other".into()),
+                },
+            )
+            .unwrap();
+    }
+    create_workspace_instance_scoped(&ctx, &update, slice5_create_req("ws-reach", "store-pos"))
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(
+            set_user_workspace_instances_scoped(
+                &ctx,
+                &update,
+                "user-foreign".into(),
+                vec!["ws-reach".into()],
+                None,
+            )
+            .await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "assigning instances to a user outside staff reach must refuse"
+    );
+    assert!(
+        matches!(
+            get_user_workspace_instances_scoped(&ctx, &read, "user-foreign".into()).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "reading instances of a user outside staff reach must refuse"
+    );
+    // Controls: in-reach target (the caller themself) still works.
+    set_user_workspace_instances_scoped(
+        &ctx,
+        &update,
+        "user-pin-staff:update".into(),
+        vec!["ws-reach".into()],
+        Some("ws-reach".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_user_workspace_instances_scoped(&ctx, &read, "user-pin-staff:update".into())
+            .await
+            .unwrap(),
+        vec!["ws-reach".to_string()]
     );
 }
