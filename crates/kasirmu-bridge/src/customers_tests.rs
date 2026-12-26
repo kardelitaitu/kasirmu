@@ -370,65 +370,29 @@ fn customer_dto_serialize() {
 }
 
 #[test]
-fn create_customer_args_deserialize_minimal() {
-    let json = r##"{"user_id":"u1","name":"Alice"}"##;
-    let args: CreateCustomerArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.name, "Alice");
-    assert_eq!(args.email, None);
-    assert_eq!(args.notes, None);
-}
-
-#[test]
-fn create_customer_args_debug() {
-    let args = CreateCustomerArgs {
-        user_id: "u1".into(),
-        name: "Test".into(),
-        email: None,
-        phone: None,
-        notes: None,
-    };
-    let d = format!("{args:?}");
-    assert!(d.contains("Test"));
-}
-
-#[test]
-fn update_customer_args_deserialize() {
-    let json = r##"{"user_id":"u2","id":"c1","name":"Alice Updated"}"##;
-    let args: UpdateCustomerArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.name, "Alice Updated");
-    assert_eq!(args.email, None);
-}
-
-#[test]
-fn update_customer_args_debug() {
-    let args = UpdateCustomerArgs {
-        user_id: "u2".into(),
-        id: "c1".into(),
-        name: "U".into(),
-        email: None,
-        phone: None,
-        notes: None,
-    };
-    let d = format!("{args:?}");
-    assert!(d.contains("U"));
-}
-
-#[test]
-fn delete_customer_args_deserialize() {
-    let json = r##"{"user_id":"u3","id":"c99"}"##;
-    let args: DeleteCustomerArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.id, "c99");
-    assert_eq!(args.user_id, "u3");
-}
-
-#[test]
-fn delete_customer_args_debug() {
-    let args = DeleteCustomerArgs {
-        user_id: "u".into(),
-        id: "c".into(),
-    };
-    let d = format!("{args:?}");
-    assert!(d.contains("c"));
+fn no_global_customer_door_trusts_a_caller_named_user() {
+    // Wave5 IPC residuals: the five *_global operations authorized a
+    // caller-supplied user_id (list/get had no gate at all) and were
+    // reachable from nowhere — both shells register only the scoped
+    // doors, and no CLI/API crate depends on this bridge. They are
+    // deleted, not gated; this pin keeps a latent user_id-trusting door
+    // from regrowing beside the scoped surface.
+    let source = include_str!("customers.rs");
+    for door in [
+        "pub async fn list_global",
+        "pub async fn get_global",
+        "pub async fn create_global",
+        "pub async fn update_global",
+        "pub async fn delete_global",
+        "pub struct CreateCustomerArgs",
+        "pub struct UpdateCustomerArgs",
+        "pub struct DeleteCustomerArgs",
+    ] {
+        assert!(
+            !source.contains(door),
+            "{door} is back: customer authority must derive from the session"
+        );
+    }
 }
 
 #[test]

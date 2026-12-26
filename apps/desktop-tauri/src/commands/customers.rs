@@ -10,12 +10,12 @@
 //! still resolves them, and the two module helpers stay here as thin
 //! `AppError`-returning adapters under the extraction contract.
 //!
-//! The mixed gate shapes are deliberately unchanged: the five legacy commands
-//! still authorize the caller-supplied `user_id` against the GLOBAL identity
-//! DB with the non-scope-aware `Store::require_permission`, the session-scoped
+//! The mixed gate shapes are deliberately unchanged: the session-scoped
 //! writes/read/search/history commands gate through `require_customer_permission`
-//! on that same global DB, and `get_customer_scoped` alone keeps the
+//! on the GLOBAL identity DB, and `get_customer_scoped` alone keeps the
 //! scope-aware `require_permission_for_session` (ADR #35 D5) it always had.
+//! The five legacy caller-named-`user_id` bridge doors were deleted in the
+//! Wave5 IPC residuals; no shell ever registered them.
 
 // Retained for the sibling test module, which reaches these through
 // `use super::*`; the command bodies themselves no longer name them.
@@ -35,9 +35,8 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 pub use kasirmu_bridge::customers::{
-    CreateCustomerArgs, CreateCustomerScopedArgs, CustomerDto, CustomerHistoryDto,
-    CustomerLoyaltySummaryDto, CustomerSaleSummaryDto, CustomerSearchPage, DeleteCustomerArgs,
-    UpdateCustomerArgs, UpdateCustomerScopedArgs,
+    CreateCustomerScopedArgs, CustomerDto, CustomerHistoryDto, CustomerLoyaltySummaryDto,
+    CustomerSaleSummaryDto, CustomerSearchPage, UpdateCustomerScopedArgs,
 };
 
 /// Verify a customer permission against the global identity database.
