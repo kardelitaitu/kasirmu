@@ -1111,3 +1111,101 @@ async fn stk15_poisoned_store_lock_is_internal_for_every_door() {
         );
     }
 }
+
+#[tokio::test]
+async fn stk15_pending_status_and_duplicate_receive_lines() {
+    let tb = TestBridge::new();
+    stk15_seed_store(&tb);
+    let token = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_TRANSFER)
+        .await;
+    let ctx = tb.ctx();
+    // Two lines of the same SKU: send must deduct their sum.
+    let transfer = create_stock_transfer_scoped(
+        &ctx,
+        &token,
+        Some("loc-stk15-a"),
+        Some("loc-stk15-b"),
+        None,
+        None,
+        "pending",
+        &[stk15_line("SKU-STK15", 3), stk15_line("SKU-STK15", 4)],
+    )
+    .await
+    .unwrap();
+    let lines = get_stock_transfer_lines_scoped(&ctx, &token, &transfer.id)
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 2);
+
+    // `pending` is a sendable state but not a draft: lines stay frozen.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE stock_transfers SET status = 'pending' WHERE id = ?1",
+            [&transfer.id],
+        )
+        .unwrap();
+    }
+    stk15_assert_core_kind(
+        add_stock_transfer_line_scoped(&ctx, &token, &transfer.id, "SKU-STK15", "W", 1).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "add line to pending transfer",
+    );
+    let sent = send_stock_transfer_scoped(&ctx, &token, &transfer.id)
+        .await
+        .unwrap();
+    assert_eq!(sent.status, "in_transit");
+    assert_eq!(stk15_stock_at(&tb, "loc-stk15-a"), 13);
+
+    // An unknown received line id refuses and changes nothing. Shipped
+    // classification is Core/Db (the raw no-rows error), pinned as-is;
+    // a named NotFound would be the friendlier contract.
+    stk15_assert_core_kind(
+        receive_stock_transfer_scoped(
+            &ctx,
+            &token,
+            &transfer.id,
+            &[ReceivedLineInput {
+                line_id: "line-ghost".into(),
+                received_qty: 1,
+            }],
+        )
+        .await,
+        kasirmu_core::CoreErrorKind::Db,
+        "receive unknown line",
+    );
+    assert_eq!(stk15_stock_at(&tb, "loc-stk15-b"), 0);
+    assert_eq!(
+        get_stock_transfer_scoped(&ctx, &token, &transfer.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .transfer
+            .status,
+        "in_transit"
+    );
+
+    // The same line listed twice in one receive credits once: the
+    // second entry sees the first entry's received_qty and adds 0.
+    let partial = receive_stock_transfer_scoped(
+        &ctx,
+        &token,
+        &transfer.id,
+        &[
+            ReceivedLineInput {
+                line_id: lines[0].id.clone(),
+                received_qty: 3,
+            },
+            ReceivedLineInput {
+                line_id: lines[0].id.clone(),
+                received_qty: 3,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(partial.status, "received_partial");
+    assert_eq!(stk15_stock_at(&tb, "loc-stk15-b"), 3);
+}

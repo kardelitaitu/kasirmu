@@ -1983,3 +1983,178 @@ async fn stk15_poisoned_store_lock_is_internal_for_every_door() {
         }
     }
 }
+
+#[tokio::test]
+async fn stk15_missing_subscription_refuses_location_doors_without_writes() {
+    let tb = TestBridge::new();
+    stk15_seed_store_pin(&tb);
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE)
+        .await;
+    let view = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_VIEW)
+        .await;
+    let ctx = tb.ctx();
+    let room = create_inventory_location(
+        &ctx,
+        &manage,
+        "Stk15 Sub Room".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+
+    // Remove the default tenant subscription from the GLOBAL identity
+    // DB: both quota-gated doors must fail closed as Internal, and
+    // neither may write.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "DELETE FROM tenant_subscription WHERE tenant_id = 'default'",
+                [],
+            )
+            .unwrap();
+    }
+    let created = create_inventory_location(
+        &ctx,
+        &manage,
+        "Stk15 Sub Annex".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await;
+    assert!(
+        matches!(&created, Err(BridgeError::Internal(msg))
+            if msg.contains("subscription not found")),
+        "missing subscription must refuse Internal: {created:?}"
+    );
+    let promoted = update_inventory_location(
+        &ctx,
+        &manage,
+        room.clone(),
+        "Stk15 Sub Room".into(),
+        "warehouse".into(),
+        String::new(),
+    )
+    .await;
+    assert!(
+        matches!(&promoted, Err(BridgeError::Internal(msg))
+            if msg.contains("subscription not found")),
+        "warehouse promotion without subscription must refuse Internal: {promoted:?}"
+    );
+    let listed = list_inventory_locations(&ctx, &view).await.unwrap();
+    assert!(!listed.iter().any(|l| l.name == "Stk15 Sub Annex"));
+    assert_eq!(
+        listed.iter().find(|l| l.id == room).unwrap().location_type,
+        "store",
+        "the refused promotion must not have been written"
+    );
+}
+
+#[tokio::test]
+async fn stk15_warehouse_rename_and_global_threshold_and_shifts() {
+    let tb = TestBridge::new();
+    stk15_seed_store_pin(&tb);
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE)
+        .await;
+    let view = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_VIEW)
+        .await;
+    let sales = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let ctx = tb.ctx();
+
+    // A pre-existing (legacy) warehouse can be renamed on a Free tier:
+    // only a PROMOTION into warehouse is quota-gated, not stewardship
+    // of a row that already is one.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO inventory_locations (id, name, type, is_active)
+                VALUES ('loc-stk15-wh', 'Stk15 Legacy Warehouse', 'warehouse', 1),
+                       ('loc-stk15-off', 'Stk15 Closed Room', 'store', 0);
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+                VALUES ('p-s5', 'loc-stk15-wh', 2, '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    update_inventory_location(
+        &ctx,
+        &manage,
+        "loc-stk15-wh".into(),
+        "Stk15 Renamed Warehouse".into(),
+        "warehouse".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+    let listed = list_inventory_locations(&ctx, &view).await.unwrap();
+    let wh = listed.iter().find(|l| l.id == "loc-stk15-wh").unwrap();
+    assert_eq!(wh.name, "Stk15 Renamed Warehouse");
+    assert_eq!(wh.location_type, "warehouse");
+
+    // Global (location-less) threshold: readable via the None door,
+    // invisible to a per-location read, and it drives low-stock alerts
+    // at a location with no custom threshold of its own.
+    set_stock_threshold(&ctx, &sales, "p-s5".into(), None, 5, true)
+        .await
+        .unwrap();
+    let global = get_stock_thresholds(&ctx, &sales, None).await.unwrap();
+    assert_eq!(global.len(), 1);
+    assert_eq!(global[0].threshold, 5);
+    assert!(
+        get_stock_thresholds(&ctx, &sales, Some("loc-stk15-wh".into()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let alerts = get_low_stock_alerts_at_location_scoped(&ctx, &sales, "loc-stk15-wh".into(), 0)
+        .await
+        .unwrap();
+    let alert = alerts
+        .iter()
+        .find(|a| a.product_id == "p-s5")
+        .expect("global threshold 5 must alert at qty 2 even with default 0");
+    assert_eq!(alert.current_qty, 2);
+    assert_eq!(alert.threshold, 5);
+    assert_eq!(alert.price_minor, 1000, "money stays i64 minor units");
+
+    // One user may hold active shifts at two locations at once; the
+    // history list carries both, and ending both clears the active one.
+    let room = create_inventory_location(
+        &ctx,
+        &manage,
+        "Stk15 Shift Room".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+    let shift_a = start_inventory_shift(&ctx, &sales, room.clone(), "a".into())
+        .await
+        .unwrap();
+    let shift_b = start_inventory_shift(&ctx, &sales, "loc-stk15-wh".into(), "b".into())
+        .await
+        .unwrap();
+    assert_ne!(shift_a.id, shift_b.id);
+    assert_eq!(list_inventory_shifts(&ctx, &sales).await.unwrap().len(), 2);
+    assert!(
+        get_active_inventory_shift(&ctx, &sales)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    end_inventory_shift(&ctx, &sales, shift_a.id).await.unwrap();
+    end_inventory_shift(&ctx, &sales, shift_b.id).await.unwrap();
+    assert!(
+        get_active_inventory_shift(&ctx, &sales)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
