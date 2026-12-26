@@ -79,3 +79,23 @@ func TestAddonB44_NormalAddonPurchaseStillSucceeds(t *testing.T) {
 		t.Fatalf("got %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+// Parser bound: admin JSON bodies cap at 64 KiB like the public handlers,
+// so an authenticated-but-hostile admin client cannot make the server
+// buffer an unbounded body. 128 KiB sits above the admin cap and below
+// any router-level cap, isolating the per-handler bound.
+func TestAddonAdmin_OversizedBodyIsBadRequest(t *testing.T) {
+	_, mux := dashboardMux(t)
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	body := `{"license_key":"OZ-NOSUCH-01","addon_id":"advanced_analytics","pad":"` +
+		strings.Repeat("x", 128*1024) + `"}`
+	rec := doJSON(mux, http.MethodPost, "/api/v1/admin/license-addons",
+		"Bearer secret-admin-key", body)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("got %d, want 400 (body cap); body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid JSON body") {
+		t.Fatalf("want invalid JSON body refusal, got %s", rec.Body.String())
+	}
+}
