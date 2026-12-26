@@ -98,7 +98,7 @@ Re-verified 2026-12-25. The prior version listed a fifth row for `SetupWizard.ts
 
 | Screen | Gate check | Unlocked when |
 |--------|-----------|---------------|
-| `analytics/AnalyticsScreen.tsx:534` | `caps && !caps.supportsAnalytics` | `supportsAnalytics: true` |
+| `analytics/AnalyticsScreen.tsx:332` | `caps && !caps.supportsAnalytics` | `supportsAnalytics: true` |
 | `loyalty/LoyaltyManagementScreen.tsx:170` | `caps && !caps.supportsLoyalty` | `supportsLoyalty: true` |
 | `sales/widgets/DailyTotalWidget.tsx:100` | `caps && !caps.supportsDailyDashboard` | `supportsDailyDashboard: true` |
 | `sales/PaymentModal.tsx:3056` | `qrisAllowed={!caps || caps.supportsQris}` | `supportsQris: true` |
