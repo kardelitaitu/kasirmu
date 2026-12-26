@@ -6347,3 +6347,32 @@ Two statements remain, each with a proof rather than an excuse:
 - 12/12 new cases; 63/63 across the five suites; 46/46 with the sibling alone.
 - UI typecheck back at the standing 26 production errors after one fix the count caught: the mock handles were typed as bare `ReturnType<typeof vi.fn>`, which exactOptionalPropertyTypes refuses to pass to the onConfirm/onClose props - they are now Mock<signature>.
 - ESLint exit 0. Committed as 1fa44c01a (363 insertions, create mode).
+
+## Round 113 - the UI floor ratchet, paid at last (2026-12-27)
+
+Every round since round 79 added coverage without re-deriving the floors, which is exactly the defect this lane exists to prevent: the manifest measured 95.98/94.01/93.81/85.72 at HEAD 7cd2adef6 and the floors sat at 93.9/92.0/91.8/83.7, so between one and two points of measured gain had gone unpaid for thirty-odd rounds. The round-109 board already read 95.15 statements.
+
+### Protocol
+
+1. `git archive` of the checkout HEAD at run time, extracted to /tmp/head113, re-inited as its own repo with one commit so `ui/src/build-id.node.ts` computes a real sha (a bare export stamps "unknown" and three footer suites fail), then `ui/node_modules` symlinked to the checkout.
+2. TWO sequential full runs on that one tree, no edits between, each with `--coverage.reporter=json --coverage.reporter=json-summary` into /tmp/cov113a and /tmp/cov113b. 964 test files, 15634 passed | 3 skipped | 1 todo (15638), EXIT 0 both times.
+3. Denominators identical across the pair (lines 37047, statements 42314, functions 11244, branches 29415). Covered counts were identical for lines, statements and functions, and differed by ONE branch, so every candidate used the LOWER of the two runs.
+
+### Measured and recorded
+
+| Metric | Measured (lower run) | Old floor | New floor |
+| --- | --- | --- | --- |
+| Lines | 97.14 | 93.9 | 95.1 |
+| Statements | 95.30 | 92.0 | 93.3 |
+| Functions | 95.11 | 91.8 | 93.1 |
+| Branches | 87.68 | 83.7 | 85.6 |
+
+All four are RAISES; nothing was lowered. The act is recorded in scripts/coverage-floors.json as `_ratchet_ui_2026_12_27_round7`, and `_measured_ui` is refreshed with the new date, command, measured percentages, covered/total vectors and files_measured.
+
+The 34 per-area floors were re-based on the same pair: measurement minus 2, floored to one decimal, raised only where that cleared the existing floor by more than 0.05. 78 area metrics moved (28 areas), six metrics stayed. The largest moves were on areas the campaign actually worked: features/audit branches 80.3 -> 90.1 (SecurityTrailScreen to 100%), features/memo 75.5 -> 82.2 branches and 90.6 -> 95.2 lines (MemoBanner to 100%), features/kds 89.0 -> 90.6 functions (the completed pane), shared/small 75.0 -> 94.0 branches (the small shared modules), features/customers 90.3 -> 96.7 functions (KasbonSettlementModal), features/staff 87.7 -> 90.7 statements (StaffRoster).
+
+### Verification
+
+`python3.12 scripts/verify/verify-ui-coverage-floors.py` against coverage/ui/coverage-summary.json seeded from run A: exit 0, self-test included, "ui-coverage-floors: OK (every metric at or above its floor; 34 area(s) graded)". The narrowest margins after the act are features/tables branches (79.70 against 77.6) and features/terminals branches (80.12 against 78.1).
+
+Committed as 240e48210 (2 files changed in the stat view: the manifest; +41/-35 lines of text surgery - the compacted arrays are edited in place, never reflowed by a json.dump round trip).
