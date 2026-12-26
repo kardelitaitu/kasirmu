@@ -74,3 +74,21 @@ fn android_keyring_roundtrip_and_delete() {
     assert!(keyring.delete_secret("oz-pos/at-rest-key.v1").unwrap());
     assert!(!keyring.delete_secret("oz-pos/at-rest-key.v1").unwrap());
 }
+
+/// Off Android the production constructor must REFUSE, never hand back a
+/// keyring over some other store: a silent fallback is the defect this
+/// backend exists to close, and a caller that asked for the Keystore
+/// backend specifically must learn it cannot have one. On Android the
+/// constructor is infallible and per-operation failures surface instead,
+/// so this pin only exists where the refusal does.
+#[cfg(not(target_os = "android"))]
+#[test]
+fn android_keyring_new_refuses_off_android() {
+    match AndroidKeyring::new() {
+        Err(SecurityError::KeyUnavailable(message)) => {
+            assert!(message.contains("only available on Android"), "{message}");
+        }
+        Err(other) => panic!("expected KeyUnavailable refusal, got {other:?}"),
+        Ok(_) => panic!("AndroidKeyring::new must refuse off Android, not fall back"),
+    }
+}

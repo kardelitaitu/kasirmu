@@ -537,7 +537,11 @@ fn trait_rotate_key_cleanup_failure_does_not_unrotate() {
 /// archive exactly as they were — that is the whole point of staging.
 #[test]
 fn trait_rotate_key_early_write_failure_preserves_current_and_archive() {
-    for target in ["enc-key-staging", "enc-key-prev"] {
+    for target in [
+        "enc-key-staging",
+        "enc-key-staging-created-at",
+        "enc-key-prev",
+    ] {
         let k = PromoteFailsKeyring {
             inner: InMemoryKeyring::new(),
             target,
@@ -599,4 +603,106 @@ fn poisoned_in_memory_lock_refuses_every_operation() {
             "a poisoned lock must refuse, got {result:?}"
         );
     }
+}
+
+/// A keyring whose read of the CURRENT key fails, to drive the archive
+/// step's read. Other reads (assertions included) go through.
+struct ArchiveReadFailsKeyring {
+    inner: InMemoryKeyring,
+}
+
+impl Keyring for ArchiveReadFailsKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
+        if name == "enc-key" {
+            return Err(SecurityError::KeyUnavailable(
+                "simulated archive read failure".into(),
+            ));
+        }
+        self.inner.get_secret(name)
+    }
+    fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        self.inner.set_secret(name, value)
+    }
+    fn delete_secret(&self, name: &str) -> Result<bool, SecurityError> {
+        self.inner.delete_secret(name)
+    }
+}
+
+/// If the current key cannot be READ for archiving, the rotation must
+/// refuse before the promote: promoting anyway would replace the only
+/// copy of a key that may still decrypt rows, with nothing archived.
+/// The fresh key stays parked in staging for a later retry.
+#[test]
+fn trait_rotate_key_archive_read_failure_refuses_promote() {
+    let k = ArchiveReadFailsKeyring {
+        inner: InMemoryKeyring::new(),
+    };
+    k.inner.set_secret("enc-key", "original-current").unwrap();
+    k.inner.set_secret("enc-key-prev", "older-archive").unwrap();
+
+    let err = k
+        .rotate_key("enc-key")
+        .expect_err("an unreadable current key must refuse the rotation");
+    assert!(
+        err.to_string().contains("simulated archive read failure"),
+        "{err}"
+    );
+    assert_eq!(
+        k.inner.get_secret("enc-key").unwrap(),
+        Some("original-current".into()),
+        "the current key must survive a refused rotation"
+    );
+    assert_eq!(
+        k.inner.get_secret("enc-key-prev").unwrap(),
+        Some("older-archive".into()),
+        "the archive must not be clobbered when the current key is unreadable"
+    );
+    assert!(
+        k.inner.get_secret("enc-key-staging").unwrap().is_some(),
+        "the fresh key stays parked in staging for a retry"
+    );
+}
+
+/// The timestamp write runs AFTER the promote, so its failure is the
+/// one rotation error that arrives with the new key already current.
+/// Pin that contract: the error surfaces (a stale timestamp must not
+/// pass silently), the outgoing key is archived, and the staging slot
+/// is left for the next rotation to overwrite — a caller retrying on
+/// the error rotates again from a known state, it does not lose a key.
+#[test]
+fn trait_rotate_key_created_at_failure_surfaces_after_promote() {
+    let k = PromoteFailsKeyring {
+        inner: InMemoryKeyring::new(),
+        target: "enc-key-created-at",
+    };
+    k.inner.set_secret("enc-key", "original-current").unwrap();
+
+    let err = k
+        .rotate_key("enc-key")
+        .expect_err("the timestamp write is wired to fail");
+    assert!(
+        err.to_string().contains("simulated promote failure"),
+        "{err}"
+    );
+
+    let current = k.get_secret("enc-key").unwrap().unwrap();
+    assert_ne!(
+        current, "original-current",
+        "the promote already happened when the timestamp write failed"
+    );
+    assert_eq!(current.len(), 64, "32 bytes as hex");
+    assert_eq!(
+        k.get_secret("enc-key-prev").unwrap(),
+        Some("original-current".into()),
+        "the outgoing key was archived before the promote"
+    );
+    assert_eq!(
+        k.key_created_at("enc-key").unwrap(),
+        None,
+        "no timestamp was recorded for the promoted key"
+    );
+    assert!(
+        k.get_secret("enc-key-staging").unwrap().is_some(),
+        "cleanup never ran, so staging is left for the next rotation"
+    );
 }

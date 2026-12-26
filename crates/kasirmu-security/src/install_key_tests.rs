@@ -557,6 +557,7 @@ fn accepts_a_stored_key_with_surrounding_whitespace() {
 struct FailingKeyring {
     inner: DurableStubKeyring,
     fail_get: bool,
+    fail_get_on: Option<&'static str>,
     fail_set_on: Option<&'static str>,
     fail_delete: bool,
 }
@@ -566,6 +567,7 @@ impl FailingKeyring {
         Self {
             inner: DurableStubKeyring::new(),
             fail_get: false,
+            fail_get_on: None,
             fail_set_on: None,
             fail_delete: false,
         }
@@ -582,7 +584,7 @@ impl FailingKeyring {
 
 impl Keyring for FailingKeyring {
     fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
-        if self.fail_get {
+        if self.fail_get || self.fail_get_on == Some(name) {
             return Err(SecurityError::KeyUnavailable(
                 "simulated read failure".into(),
             ));
@@ -812,4 +814,77 @@ fn existing_entry_on_non_durable_store_loads_and_malformed_still_errors() {
         Some("not-hex"),
         "the malformed entry is never regenerated, durable or not"
     );
+}
+
+/// A read failure on the PARKED entry is not "nothing parked".
+/// `resolve_previous_install_key` returning `Ok(None)` here would tell a
+/// boot the outgoing key does not exist, and rows still under it would
+/// read as undecryptable instead of prompting a retry.
+#[test]
+fn resolve_previous_read_failure_is_not_absence() {
+    let mut keyring = FailingKeyring::new();
+    keyring.seed(INSTALL_KEY_PREV_ENTRY, &hex::encode([0x66u8; 32]));
+    keyring.fail_get_on = Some(INSTALL_KEY_PREV_ENTRY);
+
+    let err = resolve_previous_install_key(&keyring)
+        .expect_err("a failed parked-key read must surface, not read as absence");
+    assert!(err.to_string().contains("simulated read failure"), "{err}");
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_PREV_ENTRY),
+        Some(hex::encode([0x66u8; 32])),
+        "the parked key is untouched by a failed read"
+    );
+}
+
+/// Beginning a rotation reads BOTH slots before writing either. A read
+/// failure on the parked slot must refuse before anything is parked or
+/// promoted — treating it as "nothing parked" would overwrite a parked
+/// key whose sweep may not have finished. A read failure on the current
+/// slot must likewise refuse: promoting without knowing the outgoing
+/// key orphans every row under it.
+#[test]
+fn begin_rotation_read_failures_write_nothing() {
+    for fail_on in [INSTALL_KEY_PREV_ENTRY, INSTALL_KEY_ENTRY] {
+        let mut keyring = FailingKeyring::new();
+        let old = hex::encode([0x77u8; 32]);
+        keyring.seed(INSTALL_KEY_ENTRY, &old);
+        keyring.fail_get_on = Some(fail_on);
+
+        let err = begin_install_key_rotation(&keyring)
+            .expect_err("a rotation read failure must refuse the rotation");
+        assert!(
+            err.to_string().contains("simulated read failure"),
+            "fail_on {fail_on}: {err}"
+        );
+        assert_eq!(
+            keyring.peek(INSTALL_KEY_ENTRY),
+            Some(old),
+            "fail_on {fail_on}: the current key must not be promoted over"
+        );
+        assert_eq!(
+            keyring.peek(INSTALL_KEY_PREV_ENTRY),
+            None,
+            "fail_on {fail_on}: nothing may be parked on a failed read"
+        );
+    }
+}
+
+/// Resuming reads the promoted partner after the parked key. A read
+/// failure there is not the "interrupted before promotion" state and
+/// must not be reported as it: the operator guidance differs (retry
+/// the read vs begin a fresh rotation), and neither slot may change.
+#[test]
+fn resume_read_failure_on_current_slot_changes_nothing() {
+    let mut keyring = FailingKeyring::new();
+    let current = hex::encode([0x88u8; 32]);
+    let parked = hex::encode([0x99u8; 32]);
+    keyring.seed(INSTALL_KEY_ENTRY, &current);
+    keyring.seed(INSTALL_KEY_PREV_ENTRY, &parked);
+    keyring.fail_get_on = Some(INSTALL_KEY_ENTRY);
+
+    let err = resume_install_key_rotation(&keyring)
+        .expect_err("a failed current-key read must refuse the resume");
+    assert!(err.to_string().contains("simulated read failure"), "{err}");
+    assert_eq!(keyring.peek(INSTALL_KEY_ENTRY), Some(current));
+    assert_eq!(keyring.peek(INSTALL_KEY_PREV_ENTRY), Some(parked));
 }
