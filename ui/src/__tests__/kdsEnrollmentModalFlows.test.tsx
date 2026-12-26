@@ -61,6 +61,20 @@ function renderModal(props: Props) {
 }
 
 const nameInput = () => screen.getByTestId('kds-enrollment-name-input');
+
+/**
+ * Wait until the modal has settled on its first field.
+ *
+ * Opening queues the name-field focus in a requestAnimationFrame. Under a
+ * loaded machine that frame can land AFTER a test has started typing into the
+ * station field, and the focus steal then blurs the station input — whose
+ * onBlur handler adds the half-typed text as a chip and clears the field. The
+ * chip assertions then fail while the file passes on an idle machine.
+ */
+async function openForm() {
+  await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+  await waitFor(() => expect(nameInput()).toHaveFocus());
+}
 const stationInput = () => screen.getByTestId('kds-enrollment-station-input');
 const createBtn = () => screen.getByTestId('kds-enrollment-create');
 
@@ -74,6 +88,11 @@ const createBtn = () => screen.getByTestId('kds-enrollment-create');
  */
 async function addStation(text: string, key: '{Enter}' | ',') {
   await userEvent.type(stationInput(), text);
+  // Wait until the keystrokes have reached component state. Without this the
+  // separator's keydown can still be handled by the render that preceded the
+  // last character, and the chip is created from a truncated value — a flake
+  // that only shows up when the machine is loaded by parallel test files.
+  await waitFor(() => expect(stationInput()).toHaveValue(text));
   await userEvent.type(stationInput(), key);
 }
 
@@ -88,6 +107,7 @@ afterEach(() => {
 describe('KdsEnrollmentModal station chips', () => {
   it('adds a trimmed station on Enter and clears the input', async () => {
     renderModal({ isOpen: true });
+    await openForm();
     await addStation('  Grill ', '{Enter}');
     expect(screen.getByText('Grill')).toBeInTheDocument();
     expect(stationInput()).toHaveValue('');
@@ -95,12 +115,14 @@ describe('KdsEnrollmentModal station chips', () => {
 
   it('adds on comma, the other separator the hint advertises', async () => {
     renderModal({ isOpen: true });
+    await openForm();
     await addStation('Fryer', ',');
     expect(screen.getByText('Fryer')).toBeInTheDocument();
   });
 
   it('adds on blur, so leaving the field does not discard the typed name', async () => {
     renderModal({ isOpen: true });
+    await openForm();
     await userEvent.type(stationInput(), 'Bar');
     await userEvent.click(nameInput());
     expect(screen.getByText('Bar')).toBeInTheDocument();
@@ -108,8 +130,15 @@ describe('KdsEnrollmentModal station chips', () => {
 
   it('rejects a duplicate and a blank station instead of showing an empty chip', async () => {
     renderModal({ isOpen: true });
+    await openForm();
     await addStation('Grill', '{Enter}');
+    // The duplicate is refused, and refused means the field keeps its text:
+    // addStationToList returns the same array and the console only clears the
+    // input when the list actually changed.
     await addStation('Grill', '{Enter}');
+    expect(stationInput()).toHaveValue('Grill');
+    expect(screen.getAllByText('Grill')).toHaveLength(1);
+    await userEvent.clear(stationInput());
     await addStation('   ', '{Enter}');
     expect(screen.getAllByText('Grill')).toHaveLength(1);
     expect(screen.getAllByTestId('kds-enrollment-station-remove')).toHaveLength(1);
@@ -117,6 +146,7 @@ describe('KdsEnrollmentModal station chips', () => {
 
   it('removes a chip by its station-specific remove button', async () => {
     renderModal({ isOpen: true });
+    await openForm();
     await addStation('Grill', '{Enter}');
     await addStation('Bar', '{Enter}');
     // Fluent wraps the interpolated station in bidi isolates (U+2068/U+2069), so
@@ -134,6 +164,7 @@ describe('KdsEnrollmentModal station chips', () => {
 describe('KdsEnrollmentModal enrollment', () => {
   it('keeps Create disabled until a name is typed', async () => {
     renderModal({ isOpen: true });
+    await openForm();
     expect(createBtn()).toBeDisabled();
     await userEvent.type(nameInput(), '   ');
     expect(createBtn()).toBeDisabled();
@@ -183,6 +214,7 @@ describe('KdsEnrollmentModal enrollment', () => {
 
   it('does not call the API when Create is clicked with a blank name', async () => {
     renderModal({ isOpen: true });
+    await openForm();
     // The button is disabled, but the handler is also self-guarded; drive it
     // directly so a regression in either half is caught.
     await userEvent.type(nameInput(), 'Expo');
