@@ -4474,3 +4474,54 @@ async fn s20c_deprecated_set_setting_refuses_other_user_and_expired_session() {
         "neither refused deprecated write stored anything"
     );
 }
+
+// ── Slice 27c: hardware DTO serde defaults ────────────────────────
+//
+// The six `default_*` fns in settings/dto.rs were the file's entire
+// uncovered remainder: every existing test supplies all fifteen keys,
+// so an older client (or a stored profile predating a field) omitting
+// the optional keys was never exercised. The defaults are the wire
+// contract for that omission — a drift here silently reconfigures
+// hardware (scale on, kitchen printer on, volume changed) on upgrade.
+
+#[test]
+fn s27c_hardware_dto_omitted_optional_keys_take_the_documented_defaults() {
+    // Only the five required keys, as a pre-scale/kitchen client sends.
+    let dto: HardwareSettingsDto = serde_json::from_str(
+        r#"{"printerConnection":"usb","printerDevicePath":"/dev/usb/lp0",
+            "printerPaperSize":"80mm","scannerDeviceId":"scanner-1",
+            "scannerInputMode":"keyboard"}"#,
+    )
+    .unwrap();
+    assert_eq!(dto.printer_connection, "usb");
+    assert_eq!(dto.scale_connection, "none", "no scale unless configured");
+    assert_eq!(dto.scale_device_path, "");
+    assert_eq!(dto.scale_baud_rate, 9600);
+    assert!(!dto.scale_zero_on_boot);
+    assert_eq!(dto.sound_volume, 80);
+    assert!(!dto.dark_mode);
+    assert_eq!(
+        dto.kitchen_printer_connection, "disabled",
+        "no kitchen printer unless configured"
+    );
+    assert_eq!(dto.kitchen_printer_device_path, "");
+    assert_eq!(dto.schema_version, 1);
+    assert!(dto.scale_auto_zero, "auto-zero defaults on");
+
+    // Explicit values are never overwritten by a default.
+    let dto: HardwareSettingsDto = serde_json::from_str(
+        r#"{"printerConnection":"usb","printerDevicePath":"/dev/usb/lp0",
+            "printerPaperSize":"80mm","scannerDeviceId":"scanner-1",
+            "scannerInputMode":"keyboard","scaleConnection":"serial",
+            "scaleBaudRate":115200,"soundVolume":0,
+            "kitchenPrinterConnection":"network","schemaVersion":7,
+            "scaleAutoZero":false}"#,
+    )
+    .unwrap();
+    assert_eq!(dto.scale_connection, "serial");
+    assert_eq!(dto.scale_baud_rate, 115200);
+    assert_eq!(dto.sound_volume, 0, "explicit mute is not the default");
+    assert_eq!(dto.kitchen_printer_connection, "network");
+    assert_eq!(dto.schema_version, 7);
+    assert!(!dto.scale_auto_zero);
+}

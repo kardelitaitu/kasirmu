@@ -3858,3 +3858,262 @@ async fn s26e_apply_save_failure_clear_journal_fault_reports_both_and_keeps_jour
         "the journal survives while its clear is faulting"
     );
 }
+
+// ── Slice 27c: Apply log counts + audit-write fault arms ──────────
+//
+// The slice-26 measurement left commands.rs with three uncovered
+// clusters: the `.len()` fields of the three Apply `tracing::info!`
+// events (never evaluated without a subscriber, so no test had ever
+// seen the counts an operator reads), the audit-write open/lock
+// fault arms after a successful Apply, and two serialize `?` arms
+// that cannot fault on `Value` inputs. The audit block is extracted
+// to `write_topology_apply_audit` so its faults are driven directly
+// instead of raced against a live Apply.
+
+type S27cCaptureLog = std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
+
+#[derive(Debug, Clone, Default)]
+struct S27cCapture(S27cCaptureLog);
+
+impl tracing::Subscriber for S27cCapture {
+    fn enabled(&self, _m: &tracing::Metadata) -> bool {
+        true
+    }
+    fn event(&self, ev: &tracing::Event) {
+        struct V(Vec<(String, String)>);
+        impl tracing::field::Visit for V {
+            fn record_str(&mut self, f: &tracing::field::Field, val: &str) {
+                self.0.push((f.name().to_string(), val.to_string()));
+            }
+            fn record_debug(&mut self, f: &tracing::field::Field, val: &dyn std::fmt::Debug) {
+                self.0.push((f.name().to_string(), format!("{val:?}")));
+            }
+        }
+        let mut v = V(Vec::new());
+        ev.record(&mut v);
+        self.0.lock().unwrap().push(v.0);
+    }
+    fn new_span(&self, _s: &tracing::span::Attributes) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _i: &tracing::span::Id, _v: &tracing::span::Record) {}
+    fn record_follows_from(&self, _i: &tracing::span::Id, _f: &tracing::span::Id) {}
+    fn enter(&self, _i: &tracing::span::Id) {}
+    fn exit(&self, _i: &tracing::span::Id) {}
+}
+
+fn s27c_event_fields<'a>(
+    events: &'a [Vec<(String, String)>],
+    message_part: &str,
+) -> &'a [(String, String)] {
+    events
+        .iter()
+        .find(|ev| {
+            ev.iter()
+                .any(|(k, v)| k == "message" && v.contains(message_part))
+        })
+        .unwrap_or_else(|| panic!("no event containing {message_part:?} in {events:?}"))
+}
+
+fn s27c_field<'a>(fields: &'a [(String, String)], key: &str) -> &'a str {
+    fields
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_else(|| panic!("event has no {key} field: {fields:?}"))
+}
+
+#[tokio::test]
+async fn s27c_apply_log_events_carry_the_real_batch_counts() {
+    // An operator reconstructing a deploy from the log must see the
+    // batch that actually ran: distinct creation/update/archive and
+    // node/wire counts, so a swapped or stale field cannot pass.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+
+    // Seed four workspaces: two to update, one to archive, one kept.
+    slice8_apply(
+        &ctx,
+        &writer,
+        vec![
+            slice19c_creation("s27c-upd-a"),
+            slice19c_creation("s27c-upd-b"),
+            slice19c_creation("s27c-arc"),
+            slice19c_creation("s27c-keep"),
+        ],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "s27c-log-seed",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let capture = S27cCapture::default();
+    let applied = {
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        slice8_apply(
+            &ctx,
+            &writer,
+            vec![
+                slice19c_creation("s27c-new-a"),
+                slice19c_creation("s27c-new-b"),
+                slice19c_creation("s27c-new-c"),
+            ],
+            vec![
+                UpdateInstanceRequest {
+                    id: "s27c-upd-a".into(),
+                    name: "Updated A".into(),
+                    purpose_key: None,
+                },
+                UpdateInstanceRequest {
+                    id: "s27c-upd-b".into(),
+                    name: "Updated B".into(),
+                    purpose_key: None,
+                },
+            ],
+            vec!["s27c-arc".into()],
+            nodes,
+            None,
+            1,
+            "s27c-log-counts",
+            None,
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(applied.revision, 2);
+
+    let events = capture.0.lock().unwrap();
+    for message in [
+        "topology Apply: START",
+        "opening store DB for workspace CRUD",
+    ] {
+        let fields = s27c_event_fields(&events, message);
+        assert_eq!(s27c_field(fields, "creations"), "3", "{message}");
+        assert_eq!(s27c_field(fields, "updates"), "2", "{message}");
+        assert_eq!(s27c_field(fields, "archives"), "1", "{message}");
+    }
+    let saving = s27c_event_fields(&events, "workspace CRUD committed, saving diagram");
+    assert_eq!(s27c_field(saving, "node_count"), "1");
+    assert_eq!(s27c_field(saving, "wire_count"), "0");
+}
+
+fn s27c_revision_ctx<'a>(
+    change_note: &'a str,
+    user: &'a str,
+) -> crate::topology::revisions::TopologyRevisionContext<'a> {
+    crate::topology::revisions::TopologyRevisionContext {
+        change_note,
+        published_by: user,
+        workspace_creations: 3,
+        workspace_updates: 2,
+        workspace_archives: 1,
+        org_id: None,
+        actor: Some(user),
+        key_id: None,
+        signature: None,
+        base_revision: Some(1),
+    }
+}
+
+#[tokio::test]
+async fn s27c_audit_write_lands_in_the_effective_store() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let revision_ctx = s27c_revision_ctx("s27c audit", "user-1");
+    crate::topology::commands::write_topology_apply_audit(
+        &ctx,
+        "default",
+        Some("branch-a"),
+        2,
+        5,
+        4,
+        &revision_ctx,
+    )
+    .unwrap();
+
+    let store = bridge.db_manager().open_store("default").unwrap();
+    let db = store.lock().unwrap();
+    let rows = kasirmu_core::Store::new(&db)
+        .list_audit_entries(50, 0)
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|e| e.action == "topology.apply")
+        .expect("the audit row lands in the effective store");
+    assert_eq!(row.target_id.as_deref(), Some("branch-a"));
+    let details: Value = serde_json::from_str(&row.details).unwrap();
+    assert_eq!(details["revision"], 2);
+    assert_eq!(details["nodes"], 5);
+    assert_eq!(details["wires"], 4);
+    assert_eq!(details["workspace_creations"], 3);
+}
+
+#[tokio::test]
+async fn s27c_audit_write_open_fault_names_the_store_without_a_path() {
+    // The store file replaced by a directory: the audit open faults
+    // and the error names the store for the operator while leaking
+    // no filesystem path (the M5/R3 discipline of its siblings).
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let manager = bridge.db_manager().clone();
+    manager.close_store("default");
+    let path = manager.store_db_path("default");
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    std::fs::create_dir(&path).expect("replace the store file with a directory");
+
+    let revision_ctx = s27c_revision_ctx("s27c audit", "user-1");
+    let err = crate::topology::commands::write_topology_apply_audit(
+        &ctx,
+        "default",
+        None,
+        2,
+        1,
+        0,
+        &revision_ctx,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.contains("opening store db for topology audit")
+                && m.contains("default")
+                && !m.contains(&path.display().to_string())),
+        "audit open fault names the store, not the path, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s27c_audit_write_poisoned_store_lock_is_internal() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let store = bridge.db_manager().open_store("default").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store.lock().unwrap();
+        panic!("s27c poison the store lock");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must have panicked");
+
+    let revision_ctx = s27c_revision_ctx("s27c audit", "user-1");
+    let err = crate::topology::commands::write_topology_apply_audit(
+        &ctx,
+        "default",
+        None,
+        2,
+        1,
+        0,
+        &revision_ctx,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("store db lock")),
+        "poisoned audit lock is an Internal fault, got {err:?}"
+    );
+}

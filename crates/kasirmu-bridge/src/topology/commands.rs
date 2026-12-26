@@ -985,29 +985,15 @@ pub async fn apply_topology_diff(
     //
     // Written to the EFFECTIVE store's database, not the session's: audit_log
     // is per-store, and this is the branch whose topology changed.
-    let audit_result = (|| -> Result<(), BridgeError> {
-        let store_conn = ctx
-            .db_manager
-            .open_store(&effective_store_id)
-            .map_err(|e| {
-                // M5 / ruling R3: cause is logged, not returned (path-free error).
-                tracing::error!(store = %effective_store_id, error = %e, "topology Apply: opening store db failed for the audit write");
-                BridgeError::Internal(format!(
-                    "opening store db for topology audit: store '{effective_store_id}'"
-                ))
-            })?;
-        let db = store_conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-        audit_topology_apply(
-            &db,
-            branch_id.as_deref().unwrap_or(""),
-            result.revision,
-            node_count,
-            wire_count,
-            &revision_ctx,
-        )
-    })();
+    let audit_result = write_topology_apply_audit(
+        ctx,
+        &effective_store_id,
+        branch_id.as_deref(),
+        result.revision,
+        node_count,
+        wire_count,
+        &revision_ctx,
+    );
     if let Err(error) = audit_result {
         tracing::warn!(
             error = %error,
@@ -1017,4 +1003,41 @@ pub async fn apply_topology_diff(
     }
 
     Ok(result)
+}
+
+/// Write the post-Apply audit record into the EFFECTIVE store.
+///
+/// Extracted from `apply_topology_diff` (slice 27c) so the open/lock
+/// fault arms are driven directly in tests: inside a live Apply they
+/// can only be reached by racing a filesystem swap against the save
+/// phase, which faults earlier at its own open. The caller keeps the
+/// deliberately-not-fatal policy; this fn only reports the fault.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_topology_apply_audit(
+    ctx: &BridgeCtx<'_>,
+    effective_store_id: &str,
+    branch_id: Option<&str>,
+    revision: u64,
+    node_count: usize,
+    wire_count: usize,
+    revision_ctx: &TopologyRevisionContext<'_>,
+) -> Result<(), BridgeError> {
+    let store_conn = ctx.db_manager.open_store(effective_store_id).map_err(|e| {
+        // M5 / ruling R3: cause is logged, not returned (path-free error).
+        tracing::error!(store = %effective_store_id, error = %e, "topology Apply: opening store db failed for the audit write");
+        BridgeError::Internal(format!(
+            "opening store db for topology audit: store '{effective_store_id}'"
+        ))
+    })?;
+    let db = store_conn
+        .lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    audit_topology_apply(
+        &db,
+        branch_id.unwrap_or(""),
+        revision,
+        node_count,
+        wire_count,
+        revision_ctx,
+    )
 }
