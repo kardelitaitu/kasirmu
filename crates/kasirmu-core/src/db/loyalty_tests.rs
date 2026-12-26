@@ -1409,3 +1409,611 @@ fn refund_reversal_rounds_cumulatively_so_a_full_refund_reverses_exactly() {
     );
     assert_eq!(acct_state(&conn, "cust-1").1, 0);
 }
+
+// ── Wave-2 coverage: loyalty boundaries, refusals and fault paths ──
+
+fn wave2_txn_count(conn: &Connection, txn_type: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM loyalty_transactions WHERE txn_type = ?1",
+        params![txn_type],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn tier_boundaries_missing_account_and_null_tier_details() {
+    let conn = fresh();
+    let s = store(&conn);
+    // No account yet is absence, not an error.
+    assert!(s.get_loyalty_account("cust-none").unwrap().is_none());
+
+    // Crossing the Silver threshold exactly: 99 lifetime points is one
+    // short, the next single point lands on the boundary and promotes.
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_sale_for_customer(&conn, "sale-99", Some("cust-1"), 990);
+    seed_sale_for_customer(&conn, "sale-1pt", Some("cust-1"), 10);
+    assert_eq!(s.earn_points("cust-1", "sale-99", 990).unwrap().points, 99);
+    let below = s.get_loyalty_account("cust-1").unwrap().unwrap();
+    assert_eq!(below.account.tier_id.as_deref(), Some("tier-bronze"));
+    assert_eq!(
+        below.next_tier.as_ref().map(|t| t.id.as_str()),
+        Some("tier-silver")
+    );
+    assert_eq!(below.points_to_next_tier, 1);
+    assert_eq!(s.earn_points("cust-1", "sale-1pt", 10).unwrap().points, 1);
+    let at = s.get_loyalty_account("cust-1").unwrap().unwrap();
+    assert_eq!(at.account.lifetime_points, 100);
+    assert_eq!(at.account.tier_id.as_deref(), Some("tier-silver"));
+    assert_eq!(
+        at.next_tier.as_ref().map(|t| t.id.as_str()),
+        Some("tier-gold")
+    );
+    assert_eq!(at.points_to_next_tier, 400);
+
+    // A NULL tier (legacy/imported row) above the top threshold: no tier,
+    // no next tier, and zero points to a next tier that does not exist —
+    // in both the single-account and list views.
+    seed_customer(&conn, "cust-top", "Top");
+    s.get_or_create_loyalty_account("cust-top").unwrap();
+    conn.execute(
+        "UPDATE loyalty_accounts SET tier_id = NULL, points = 10, \
+         lifetime_points = 2500 WHERE customer_id = 'cust-top'",
+        [],
+    )
+    .unwrap();
+    let top = s.get_loyalty_account("cust-top").unwrap().unwrap();
+    assert!(top.tier.is_none());
+    assert!(top.next_tier.is_none());
+    assert_eq!(top.points_to_next_tier, 0);
+    let listed = s.list_loyalty_accounts().unwrap();
+    let listed_top = listed
+        .iter()
+        .find(|d| d.account.customer_id == "cust-top")
+        .unwrap();
+    assert!(listed_top.tier.is_none());
+    assert!(listed_top.next_tier.is_none());
+    assert_eq!(listed_top.points_to_next_tier, 0);
+    // Lifetime ordering puts the 2500-point account first.
+    assert_eq!(listed[0].account.customer_id, "cust-top");
+}
+
+#[test]
+fn redeem_refusals_leave_balance_and_ledger_unchanged() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_sale_for_customer(&conn, "sale-earn", Some("cust-1"), 5000);
+    seed_sale_for_customer(&conn, "sale-pending", Some("cust-1"), 500);
+    seed_sale_for_customer(&conn, "sale-negative", Some("cust-1"), -500);
+    seed_sale_for_customer(&conn, "sale-exact", Some("cust-1"), 500);
+    conn.execute(
+        "UPDATE sales SET status = 'pending' WHERE id = 'sale-pending'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    s.earn_points("cust-1", "sale-earn", 5000).unwrap(); // 500 points
+
+    assert!(matches!(
+        s.redeem_points("cust-1", 100, "sale-missing"),
+        Err(CoreError::NotFound { entity, .. }) if entity == "sale"
+    ));
+    assert!(matches!(
+        s.redeem_points("cust-1", 100, "sale-pending"),
+        Err(CoreError::Validation { field, .. }) if field == "sale_id"
+    ));
+    assert!(matches!(
+        s.redeem_points("cust-1", 100, "sale-negative"),
+        Err(CoreError::Validation { field, .. }) if field == "sale_id"
+    ));
+    // Every refusal above is side-effect free: balance, projection and
+    // ledger are exactly as the earn left them.
+    assert_eq!(acct_state(&conn, "cust-1").0, 500);
+    assert_eq!(wave2_txn_count(&conn, "redeem"), 0);
+    let projection: i64 = conn
+        .query_row(
+            "SELECT loyalty_points FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(projection, 500);
+
+    // The exact boundary is allowed: discount == sale total, in minor
+    // units, draining the balance to zero.
+    let (txn, discount_minor) = s.redeem_points("cust-1", 500, "sale-exact").unwrap();
+    assert_eq!(discount_minor, 500);
+    assert_eq!(txn.points, -500);
+    assert_eq!(acct_state(&conn, "cust-1").0, 0);
+}
+
+#[test]
+fn earn_fallback_rate_for_null_and_dangling_tier_and_unknown_customer() {
+    let conn = fresh();
+    let s = store(&conn);
+    for (cust, sale) in [("cust-null", "sale-null"), ("cust-ghost", "sale-ghost")] {
+        seed_customer(&conn, cust, cust);
+        seed_sale_for_customer(&conn, sale, Some(cust), 1000);
+        s.get_or_create_loyalty_account(cust).unwrap();
+    }
+    conn.execute(
+        "UPDATE loyalty_accounts SET tier_id = NULL WHERE customer_id = 'cust-null'",
+        [],
+    )
+    .unwrap();
+    // A dangling tier id can only arrive via an import that bypassed FK
+    // enforcement; simulate exactly that, then restore enforcement.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute(
+        "UPDATE loyalty_accounts SET tier_id = 'tier-ghost' WHERE customer_id = 'cust-ghost'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+
+    // Both fall back to the documented default rate (10 per unit, 1.0x):
+    // a 1000-minor sale earns 100 points, never a tier rate nobody set.
+    assert_eq!(
+        s.earn_points("cust-null", "sale-null", 1000)
+            .unwrap()
+            .points,
+        100
+    );
+    assert_eq!(
+        s.earn_points("cust-ghost", "sale-ghost", 1000)
+            .unwrap()
+            .points,
+        100
+    );
+
+    // The connection-bound core refuses an unknown customer and creates
+    // no account for them.
+    assert!(matches!(
+        earn_points_with_conn(&conn, "cust-absent", "sale-x", 1000),
+        Err(CoreError::NotFound { entity, .. }) if entity == "customer"
+    ));
+    let accounts: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loyalty_accounts WHERE customer_id = 'cust-absent'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(accounts, 0);
+}
+
+#[test]
+fn compute_points_negative_overflow_saturates_down_not_up() {
+    // Saturation must keep the sign: a hugely negative product saturating
+    // to i64::MAX would turn a negative earn basis into the largest
+    // possible award (earn_points_with_conn only refuses points <= 0).
+    assert_eq!(compute_points(i64::MIN, i64::MAX), i64::MIN);
+    assert_eq!(compute_points(i64::MAX, -i64::MAX), i64::MIN);
+    assert_eq!(compute_points(-1000, 1_000_000), -10);
+    // Points-to-minor is 1:1, so the largest balance converts exactly.
+    let conn = fresh();
+    assert_eq!(store(&conn).get_points_value(i64::MAX).unwrap(), i64::MAX);
+}
+
+#[test]
+fn corrupt_loyalty_rows_surface_as_db_errors_without_side_effects() {
+    // Account row with a blob where points belong.
+    {
+        let conn = fresh();
+        seed_customer(&conn, "cust-1", "Alice");
+        store(&conn)
+            .get_or_create_loyalty_account("cust-1")
+            .unwrap();
+        conn.execute(
+            "UPDATE loyalty_accounts SET points = X'FFFF' WHERE customer_id = 'cust-1'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            store(&conn).get_loyalty_account("cust-1"),
+            Err(CoreError::Db(_))
+        ));
+        assert!(matches!(
+            store(&conn).list_loyalty_accounts(),
+            Err(CoreError::Db(_))
+        ));
+    }
+    // Earn ledger row corrupt: a replayed earn must fail loudly, not
+    // re-award or report the sale as unrewarded.
+    {
+        let conn = fresh();
+        seed_earned_sale(&conn, 1000); // 100 points
+        conn.execute(
+            "UPDATE loyalty_transactions SET points = X'FFFF' WHERE txn_type = 'earn'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            store(&conn).earn_points("cust-1", "sale-1", 1000),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(acct_state(&conn, "cust-1").0, 100);
+        assert_eq!(wave2_txn_count(&conn, "earn"), 1);
+    }
+    // Redeem ledger row corrupt: the idempotency lookup must not read it
+    // as "no prior redemption" and burn the points a second time.
+    {
+        let conn = fresh();
+        seed_customer(&conn, "cust-1", "Alice");
+        seed_sale_for_customer(&conn, "sale-earn", Some("cust-1"), 5000);
+        seed_sale_for_customer(&conn, "sale-redeem", Some("cust-1"), 1000);
+        let s = store(&conn);
+        s.earn_points("cust-1", "sale-earn", 5000).unwrap();
+        s.redeem_points("cust-1", 200, "sale-redeem").unwrap();
+        conn.execute(
+            "UPDATE loyalty_transactions SET points = X'FFFF' WHERE txn_type = 'redeem'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            s.redeem_points("cust-1", 200, "sale-redeem"),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(acct_state(&conn, "cust-1").0, 300);
+    }
+    // Sale row corrupt on both doors: a storage fault, not NotFound and
+    // not a validation refusal.
+    {
+        let conn = fresh();
+        seed_customer(&conn, "cust-1", "Alice");
+        seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
+        store(&conn)
+            .get_or_create_loyalty_account("cust-1")
+            .unwrap();
+        conn.execute(
+            "UPDATE sales SET total_minor = X'FFFF' WHERE id = 'sale-1'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            store(&conn).earn_points("cust-1", "sale-1", 1000),
+            Err(CoreError::Db(_))
+        ));
+        assert!(matches!(
+            store(&conn).redeem_points("cust-1", 10, "sale-1"),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(acct_state(&conn, "cust-1").0, 0);
+        assert_eq!(wave2_txn_count(&conn, "earn"), 0);
+        assert_eq!(wave2_txn_count(&conn, "redeem"), 0);
+    }
+}
+
+#[test]
+fn earn_insert_fault_and_constraint_race_roll_back() {
+    // Generic insert fault: the wrapper transaction rolls the whole earn
+    // back (account creation included) and a retry succeeds cleanly.
+    {
+        let conn = fresh();
+        seed_customer(&conn, "cust-1", "Alice");
+        seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
+        conn.execute_batch(
+            "CREATE TRIGGER boom_earn BEFORE INSERT ON loyalty_transactions \
+             WHEN NEW.txn_type = 'earn' \
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+        assert!(matches!(
+            store(&conn).earn_points("cust-1", "sale-1", 1000),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(wave2_txn_count(&conn, "earn"), 0);
+        conn.execute_batch("DROP TRIGGER boom_earn;").unwrap();
+        assert_eq!(
+            store(&conn)
+                .earn_points("cust-1", "sale-1", 1000)
+                .unwrap()
+                .points,
+            100
+        );
+        assert_eq!(acct_state(&conn, "cust-1").0, 100);
+    }
+    // Constraint race: a winning earn row for the same (account, sale)
+    // appears between the replay check and the insert. On this
+    // connection the winner is part of the failed statement and rolls
+    // back with it, so there is no visible winner to return: the fault
+    // surfaces as Db, nothing is awarded, and a retry succeeds. (A
+    // winner committed by another connection is returned instead —
+    // that branch needs two connections to observe.)
+    {
+        let conn = fresh();
+        seed_customer(&conn, "cust-1", "Alice");
+        seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
+        conn.execute_batch(
+            "CREATE TRIGGER winner_earn BEFORE INSERT ON loyalty_transactions \
+             WHEN NEW.txn_type = 'earn' \
+             BEGIN \
+               INSERT INTO loyalty_transactions \
+                 (id, account_id, sale_id, points, txn_type, description, created_at) \
+               VALUES ('txn-winner', NEW.account_id, NEW.sale_id, 100, 'earn', \
+                       'winning row', NEW.created_at); \
+             END;",
+        )
+        .unwrap();
+        assert!(matches!(
+            store(&conn).earn_points("cust-1", "sale-1", 1000),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(wave2_txn_count(&conn, "earn"), 0);
+        conn.execute_batch("DROP TRIGGER winner_earn;").unwrap();
+        assert_eq!(
+            store(&conn)
+                .earn_points("cust-1", "sale-1", 1000)
+                .unwrap()
+                .points,
+            100
+        );
+        assert_eq!(wave2_txn_count(&conn, "earn"), 1);
+    }
+}
+
+#[test]
+fn redeem_constraint_and_balance_races_roll_back_cleanly() {
+    // A redeem row appearing mid-insert trips the unique projection
+    // index; because that row is inside this transaction it rolls back
+    // with it, so there is no visible winner to return and the fault
+    // must surface as Db — never as a phantom successful redemption.
+    {
+        let conn = fresh();
+        seed_customer(&conn, "cust-1", "Alice");
+        seed_sale_for_customer(&conn, "sale-earn", Some("cust-1"), 5000);
+        seed_sale_for_customer(&conn, "sale-redeem", Some("cust-1"), 1000);
+        let s = store(&conn);
+        s.earn_points("cust-1", "sale-earn", 5000).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER winner_redeem BEFORE INSERT ON loyalty_transactions \
+             WHEN NEW.txn_type = 'redeem' \
+             BEGIN \
+               INSERT INTO loyalty_transactions \
+                 (id, account_id, sale_id, points, txn_type, description, created_at) \
+               VALUES ('txn-winner', NEW.account_id, NEW.sale_id, -200, 'redeem', \
+                       'winning row', NEW.created_at); \
+             END;",
+        )
+        .unwrap();
+        assert!(matches!(
+            s.redeem_points("cust-1", 200, "sale-redeem"),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(acct_state(&conn, "cust-1").0, 500);
+        assert_eq!(wave2_txn_count(&conn, "redeem"), 0);
+        conn.execute_batch("DROP TRIGGER winner_redeem;").unwrap();
+        assert_eq!(
+            s.redeem_points("cust-1", 200, "sale-redeem").unwrap().1,
+            200
+        );
+        assert_eq!(acct_state(&conn, "cust-1").0, 300);
+    }
+    // Balance drained between the pre-check and the guarded UPDATE: the
+    // UPDATE matches no row, the redemption is refused as insufficient,
+    // and the rollback restores both balance and ledger.
+    {
+        let conn = fresh();
+        seed_customer(&conn, "cust-1", "Alice");
+        seed_sale_for_customer(&conn, "sale-earn", Some("cust-1"), 5000);
+        seed_sale_for_customer(&conn, "sale-redeem", Some("cust-1"), 1000);
+        let s = store(&conn);
+        s.earn_points("cust-1", "sale-earn", 5000).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER drain BEFORE INSERT ON loyalty_transactions \
+             WHEN NEW.txn_type = 'redeem' \
+             BEGIN UPDATE loyalty_accounts SET points = 0; END;",
+        )
+        .unwrap();
+        assert!(matches!(
+            s.redeem_points("cust-1", 200, "sale-redeem"),
+            Err(CoreError::Validation { field, .. }) if field == "points"
+        ));
+        assert_eq!(acct_state(&conn, "cust-1").0, 500);
+        assert_eq!(wave2_txn_count(&conn, "redeem"), 0);
+    }
+}
+
+#[test]
+fn reversal_faults_leave_no_token_and_retry_applies() {
+    // Insert fault, projection fault, and a replay token appearing
+    // mid-insert: each must leave balance and ledger untouched so the
+    // same refund can be retried once the fault clears.
+    for trigger in [
+        "CREATE TRIGGER boom_rev BEFORE INSERT ON loyalty_transactions \
+         WHEN NEW.txn_type = 'refund_reversal' \
+         BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        "CREATE TRIGGER boom_rev BEFORE UPDATE ON customers \
+         BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+    ] {
+        let conn = fresh();
+        seed_earned_sale(&conn, 10000); // 1000 points
+        conn.execute_batch(trigger).unwrap();
+        assert!(matches!(
+            reverse_loyalty_on_refund(&conn, "sale-1", "ref-1", 3000, 10000),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(acct_state(&conn, "cust-1").0, 1000);
+        assert_eq!(wave2_txn_count(&conn, "refund_reversal"), 0);
+        conn.execute_batch("DROP TRIGGER boom_rev;").unwrap();
+        let txn = reverse_loyalty_on_refund(&conn, "sale-1", "ref-1", 3000, 10000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(txn.points, -300);
+        assert_eq!(acct_state(&conn, "cust-1").0, 700);
+    }
+    // The deterministic token row appears between the checks and the
+    // insert. On this connection it is part of the failed statement
+    // and rolls back with it, so the replay probe finds no token and
+    // the constraint surfaces as Db — with no deduction and no token
+    // left behind, so a later genuine call still applies. (A token
+    // committed by another connection reads as a replay: Ok(None).)
+    let conn = fresh();
+    seed_earned_sale(&conn, 10000);
+    conn.execute_batch(
+        "CREATE TRIGGER replay_rev BEFORE INSERT ON loyalty_transactions \
+         WHEN NEW.txn_type = 'refund_reversal' \
+         BEGIN \
+           INSERT INTO loyalty_transactions \
+             (id, account_id, sale_id, points, txn_type, description, created_at) \
+           VALUES (NEW.id, NEW.account_id, NEW.sale_id, NEW.points, \
+                   'refund_reversal', 'concurrent replay', NEW.created_at); \
+         END;",
+    )
+    .unwrap();
+    assert!(matches!(
+        reverse_loyalty_on_refund(&conn, "sale-1", "ref-1", 3000, 10000),
+        Err(CoreError::Db(_))
+    ));
+    assert_eq!(acct_state(&conn, "cust-1").0, 1000);
+    assert_eq!(wave2_txn_count(&conn, "refund_reversal"), 0);
+    conn.execute_batch("DROP TRIGGER replay_rev;").unwrap();
+    assert!(
+        reverse_loyalty_on_refund(&conn, "sale-1", "ref-1", 3000, 10000)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(acct_state(&conn, "cust-1").0, 700);
+}
+
+#[test]
+fn reversal_overflow_and_non_replay_constraint_are_refused() {
+    // Proportional share beyond i64: a Validation refusal naming the
+    // field, with balance and ledger unchanged.
+    {
+        let conn = fresh();
+        seed_earned_sale(&conn, 10000);
+        conn.execute(
+            "UPDATE loyalty_transactions SET points = ?1 WHERE txn_type = 'earn'",
+            params![i64::MAX],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE loyalty_accounts SET points = 1000, lifetime_points = 1000",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            reverse_loyalty_on_refund(&conn, "sale-1", "ref-1", 20000, 10000),
+            Err(CoreError::Validation { field, .. }) if field == "proportional_points"
+        ));
+        assert_eq!(acct_state(&conn, "cust-1").0, 1000);
+        assert_eq!(wave2_txn_count(&conn, "refund_reversal"), 0);
+    }
+    // A constraint failure that is NOT this refund's replay token (the
+    // earn row points at a vanished account) surfaces as Db, not as a
+    // silent Ok(None) that would swallow the reversal forever.
+    {
+        let conn = fresh();
+        seed_earned_sale(&conn, 10000);
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute(
+            "UPDATE loyalty_transactions SET account_id = 'ghost-account' \
+             WHERE txn_type = 'earn'",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        assert!(matches!(
+            reverse_loyalty_on_refund(&conn, "sale-1", "ref-1", 3000, 10000),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(acct_state(&conn, "cust-1").0, 1000);
+        assert_eq!(wave2_txn_count(&conn, "refund_reversal"), 0);
+    }
+}
+
+#[test]
+fn loyalty_read_faults_and_vanishing_account_are_not_absence() {
+    // Account inserted then vanished before the read-back: Internal,
+    // not NotFound, and no account remains.
+    {
+        let conn = fresh();
+        seed_customer(&conn, "cust-1", "Alice");
+        conn.execute_batch(
+            "CREATE TRIGGER vanish AFTER INSERT ON loyalty_accounts \
+             BEGIN DELETE FROM loyalty_accounts WHERE id = NEW.id; END;",
+        )
+        .unwrap();
+        assert!(matches!(
+            store(&conn).get_or_create_loyalty_account("cust-1"),
+            Err(CoreError::Internal(_))
+        ));
+        conn.execute_batch("DROP TRIGGER vanish;").unwrap();
+        assert!(store(&conn).get_or_create_loyalty_account("cust-1").is_ok());
+    }
+    // Ledger table gone: detail and list reads fail as Db.
+    {
+        let conn = fresh();
+        seed_customer(&conn, "cust-1", "Alice");
+        store(&conn)
+            .get_or_create_loyalty_account("cust-1")
+            .unwrap();
+        conn.execute_batch(
+            "ALTER TABLE loyalty_transactions RENAME TO loyalty_transactions_moved;",
+        )
+        .unwrap();
+        assert!(matches!(
+            store(&conn).get_loyalty_account("cust-1"),
+            Err(CoreError::Db(_))
+        ));
+        assert!(matches!(
+            store(&conn).list_loyalty_accounts(),
+            Err(CoreError::Db(_))
+        ));
+    }
+    // Accounts table gone: list fails as Db, not as an empty list.
+    {
+        let conn = fresh();
+        conn.execute_batch("ALTER TABLE loyalty_accounts RENAME TO loyalty_accounts_moved;")
+            .unwrap();
+        assert!(matches!(
+            store(&conn).list_loyalty_accounts(),
+            Err(CoreError::Db(_))
+        ));
+    }
+}
+
+#[test]
+fn update_tier_threshold_and_colour_boundaries_leave_tier_unchanged() {
+    let conn = fresh();
+    let s = store(&conn);
+    // Duplicate threshold (Silver onto Bronze's zero).
+    assert!(matches!(
+        s.update_tier("tier-silver", "Silver", 0, 10, 1_250_000, "#c0c0c0"),
+        Err(CoreError::Validation { field, .. }) if field == "min_points"
+    ));
+    // Removing the only zero threshold (Bronze up to 10, unique but
+    // leaving no tier a new account can start in).
+    assert!(matches!(
+        s.update_tier("tier-bronze", "Bronze", 10, 10, 1_000_000, "#cd7f32"),
+        Err(CoreError::Validation { field, .. }) if field == "min_points"
+    ));
+    // Colour shape: non-hex digit, too long, missing '#'.
+    for colour in ["#12345g", "#1234567", "123456", "#12345"] {
+        assert!(
+            matches!(
+                s.update_tier("tier-bronze", "Bronze", 0, 10, 1_000_000, colour),
+                Err(CoreError::Validation { field, .. }) if field == "colour"
+            ),
+            "colour {colour:?} must be refused"
+        );
+    }
+    // Whitespace-only name is empty after trimming.
+    assert!(matches!(
+        s.update_tier("tier-bronze", "   ", 0, 10, 1_000_000, "#cd7f32"),
+        Err(CoreError::Validation { field, .. }) if field == "name"
+    ));
+    // Nothing above landed.
+    let tiers = s.list_tiers().unwrap();
+    assert_eq!(tiers[0].name, "Bronze");
+    assert_eq!(tiers[0].min_points, 0);
+    assert_eq!(tiers[0].colour, "#cd7f32");
+    assert_eq!(tiers[1].min_points, 100);
+    // Keeping the zero threshold while editing other fields is fine.
+    let updated = s
+        .update_tier("tier-bronze", "Bronze", 0, 12, 1_000_000, "#AABBCC")
+        .unwrap();
+    assert_eq!(updated.points_per_unit, 12);
+    assert_eq!(updated.colour, "#AABBCC");
+}

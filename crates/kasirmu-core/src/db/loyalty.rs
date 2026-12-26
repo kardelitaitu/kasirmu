@@ -68,7 +68,9 @@ pub(crate) fn compute_points(base: i64, multiplier_millionths: i64) -> i64 {
     if r * 2 >= DEN {
         q += 1;
     }
-    i64::try_from(q).unwrap_or(i64::MAX)
+    // Saturation keeps the sign: a hugely negative product must not
+    // wrap into the largest possible award.
+    i64::try_from(q).unwrap_or(if q < 0 { i64::MIN } else { i64::MAX })
 }
 
 pub(super) fn validate_tier_config(

@@ -1253,3 +1253,472 @@ fn recompute_popularity_batch_with_empty_input_is_a_noop() {
         .unwrap();
     assert_eq!(score, 0.0, "an empty batch must not touch any row");
 }
+
+// ── Wave-2 coverage: popularity aggregation windows, empties, faults ──
+
+fn wave2_score(conn: &rusqlite::Connection, sku: &str) -> f64 {
+    conn.query_row(
+        "SELECT popularity_score FROM products WHERE sku = ?1",
+        params![sku],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn wave2_activity(conn: &rusqlite::Connection, sku: &str, event_type: &str, count: i64) {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    for i in 0..count {
+        conn.execute(
+            "INSERT INTO product_activity (id, sku, event_type, created_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![format!("act-{sku}-{event_type}-{i}"), sku, event_type, now],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn trend_counts_search_and_edit_activity_and_excludes_non_top_categories() {
+    let conn = fresh();
+    seed_category(&conn, "cat-a", "A");
+    seed_category(&conn, "cat-b", "B");
+    seed_sold_in_category(&conn, "A-1", Some("cat-a"), 2);
+    // cat-b has activity but no sales; its mean score ranks it below
+    // cat-a once the full pass materializes scores.
+    let id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, category_id, \
+         created_at, updated_at) VALUES (?1, 'B-1', 'B-1', 1000, 'USD', 'cat-b', \
+         '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        params![id],
+    )
+    .unwrap();
+    wave2_activity(&conn, "A-1", "search", 2);
+    wave2_activity(&conn, "A-1", "edit", 1);
+    wave2_activity(&conn, "B-1", "search", 3);
+    let store = Store::new(&conn);
+    store.recompute_all_popularity().unwrap();
+
+    let points = store
+        .category_popularity_trend("2000-01-01", "2099-12-31", "daily", 2)
+        .unwrap();
+    let a = points.iter().find(|p| p.category_id == "cat-a").unwrap();
+    assert_eq!(a.units_sold, 2);
+    assert_eq!(a.distinct_transactions, 1);
+    assert_eq!(a.searches, 2, "search activity must bucket into the trend");
+    assert_eq!(a.edits, 1, "edit activity must not count as searches");
+    // An activity-only category still produces a point with zero units.
+    let b = points.iter().find(|p| p.category_id == "cat-b").unwrap();
+    assert_eq!(b.units_sold, 0);
+    assert_eq!(b.searches, 3);
+    assert_eq!(b.edits, 0);
+
+    // With room for one category, the non-top category's aggregated
+    // point is dropped, not merged into the survivor.
+    let top_one = store
+        .category_popularity_trend("2000-01-01", "2099-12-31", "daily", 1)
+        .unwrap();
+    assert_eq!(top_one.len(), 1);
+    assert_eq!(top_one[0].category_id, "cat-a");
+    assert_eq!(top_one[0].searches, 2);
+    // top_categories is clamped to at least one, never an empty chart
+    // for a caller that passes zero or a negative page size.
+    for top in [0, -3] {
+        let clamped = store
+            .category_popularity_trend("2000-01-01", "2099-12-31", "daily", top)
+            .unwrap();
+        assert_eq!(clamped.len(), 1, "top_categories={top} must clamp to 1");
+        assert_eq!(clamped[0].category_id, "cat-a");
+    }
+}
+
+#[test]
+fn trend_date_bounds_reversed_window_and_unknown_granularity() {
+    let conn = fresh();
+    seed_category(&conn, "cat-a", "A");
+    seed_sold_in_category(&conn, "A-1", Some("cat-a"), 3);
+    let store = Store::new(&conn);
+
+    assert!(matches!(
+        store.category_popularity_trend("2026/01/01", "2099-12-31", "daily", 5),
+        Err(CoreError::Validation { field, .. }) if field == "start_date"
+    ));
+    assert!(matches!(
+        store.category_popularity_trend("2000-01-01", "not-a-date", "daily", 5),
+        Err(CoreError::Validation { field, .. }) if field == "end_date"
+    ));
+    assert!(matches!(
+        store.category_forecast("2000-01-01", "2099-13-01", "daily", 5),
+        Err(CoreError::Validation { field, .. }) if field == "end_date"
+    ));
+    // A reversed but well-formed window is empty, not an error.
+    assert!(
+        store
+            .category_popularity_trend("2099-01-01", "2000-01-01", "daily", 5)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .category_forecast("2099-01-01", "2000-01-01", "daily", 5)
+            .unwrap()
+            .is_empty()
+    );
+    // An unrecognized granularity falls back to daily buckets.
+    let daily = store
+        .category_popularity_trend("2000-01-01", "2099-12-31", "daily", 5)
+        .unwrap();
+    let unknown = store
+        .category_popularity_trend("2000-01-01", "2099-12-31", "hourly", 5)
+        .unwrap();
+    assert_eq!(unknown.len(), daily.len());
+    assert_eq!(unknown[0].period_start, daily[0].period_start);
+    assert_eq!(unknown[0].units_sold, 3);
+}
+
+#[test]
+fn forecast_ties_sort_by_category_and_single_point_uses_its_average() {
+    let conn = fresh();
+    seed_category(&conn, "cat-b", "B");
+    seed_category(&conn, "cat-a", "A");
+    // Identical single-day history: equal forecasts must order by
+    // category id so the chart order is deterministic.
+    seed_sold_in_category(&conn, "B-1", Some("cat-b"), 5);
+    seed_sold_in_category(&conn, "A-1", Some("cat-a"), 5);
+    let rows = Store::new(&conn)
+        .category_forecast("2000-01-01", "2099-12-31", "daily", 5)
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].forecast_units, 5);
+    assert_eq!(rows[1].forecast_units, 5);
+    assert_eq!(rows[0].category_id, "cat-a");
+    assert_eq!(rows[1].category_id, "cat-b");
+    assert!((rows[0].recent_avg_units - 5.0).abs() < 1e-9);
+    assert_eq!(rows[0].trend_per_period, 0.0);
+}
+
+#[test]
+fn days_ago_and_the_ninety_day_window_boundary() {
+    let today = chrono::Utc::now().date_naive();
+    assert_eq!(days_ago(&today.to_string()), 0);
+    assert_eq!(
+        days_ago(&(today + chrono::Duration::days(1)).to_string()),
+        -1
+    );
+    assert_eq!(days_ago("not-a-date"), i64::MAX);
+    assert_eq!(days_ago(""), i64::MAX);
+
+    // Same units just inside vs just outside the 90-day window: the
+    // inside sale scores, the outside sale contributes nothing.
+    let conn = fresh();
+    for (sku, age) in [("INSIDE", 89_i64), ("OUTSIDE", 91)] {
+        seed_product(&conn, sku);
+        let ts = chrono::Utc::now()
+            .checked_sub_signed(chrono::Duration::days(age))
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, \
+             created_at, updated_at) VALUES (?1, 10000, 'USD', 1, 'completed', ?2, ?2)",
+            params![format!("sale-{sku}"), ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, \
+             currency, line_position) VALUES (?1, ?2, ?3, 10, 1000, 10000, 'USD', 1)",
+            params![format!("sl-{sku}"), format!("sale-{sku}"), sku],
+        )
+        .unwrap();
+    }
+    let store = Store::new(&conn);
+    store.recompute_all_popularity().unwrap();
+    let (inside, outside) = (wave2_score(&conn, "INSIDE"), wave2_score(&conn, "OUTSIDE"));
+    assert!(
+        inside > outside,
+        "a sale inside the window must outscore the same sale outside it \
+         (inside={inside}, outside={outside})"
+    );
+    // Single-SKU recompute agrees with the full pass at the boundary.
+    store.recompute_popularity("OUTSIDE").unwrap();
+    assert!((wave2_score(&conn, "OUTSIDE") - outside).abs() < 1e-9);
+}
+
+#[test]
+fn means_cache_malformed_shapes_and_global_fallback() {
+    let conn = fresh();
+    let store = Store::new(&conn);
+    let set_cache = |value: &str| {
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) \
+             VALUES ('popularity.category_means', ?1, '2025-01-01T00:00:00.000Z') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![value],
+        )
+        .unwrap();
+    };
+    // Absent, unparseable, and non-object caches all degrade to empty —
+    // the cache is rebuilt by the next full pass, never a hard failure.
+    assert!(store.all_category_means().unwrap().is_empty());
+    assert_eq!(store.category_means("cat-a").unwrap(), None);
+    set_cache("not json");
+    assert!(store.all_category_means().unwrap().is_empty());
+    set_cache("[1, 2]");
+    assert!(store.all_category_means().unwrap().is_empty());
+    assert_eq!(store.category_means("cat-a").unwrap(), None);
+    // Missing fields inside an entry default to zero, and a category
+    // with no entry of its own falls back to the global "" entry.
+    set_cache("{\"\": {\"sales\": 2.0}}");
+    assert_eq!(
+        store.category_means("cat-unknown").unwrap(),
+        Some((2.0, 0.0, 0.0))
+    );
+    // A cache with entries but no global entry gives an unknown
+    // category no means (the caller then uses the legacy keys).
+    set_cache("{\"cat-a\": {\"sales\": 3.0, \"search\": 4.0, \"edits\": 5.0}}");
+    assert_eq!(
+        store.category_means("cat-a").unwrap(),
+        Some((3.0, 4.0, 5.0))
+    );
+    assert_eq!(store.category_means("cat-b").unwrap(), None);
+    // Unparseable legacy means read as zero, not as an error.
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) \
+         VALUES ('popularity.mean.sales', 'junk', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(store.read_mean("popularity.mean.sales").unwrap(), 0.0);
+    assert_eq!(store.read_mean("popularity.mean.absent").unwrap(), 0.0);
+}
+
+#[test]
+fn empty_catalog_full_pass_writes_zero_means() {
+    let conn = fresh();
+    let store = Store::new(&conn);
+    store.recompute_all_popularity().unwrap();
+    let means = store.all_category_means().unwrap();
+    assert_eq!(means.len(), 1, "only the global entry exists");
+    assert_eq!(means.get(""), Some(&(0.0, 0.0, 0.0)));
+    for key in [
+        "popularity.mean.sales",
+        "popularity.mean.search",
+        "popularity.mean.edits",
+    ] {
+        let value: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(value.parse::<f64>().unwrap(), 0.0, "{key} must cache zero");
+    }
+    assert!(store.category_popularity(3).unwrap().is_empty());
+    assert!(
+        store
+            .category_popularity_trend("2000-01-01", "2099-12-31", "daily", 5)
+            .unwrap()
+            .is_empty()
+    );
+    // Unknown SKUs recompute to a no-op and create no product row.
+    store.recompute_popularity("SKU-GHOST").unwrap();
+    store
+        .recompute_popularity_batch(&["SKU-GHOST".to_string()])
+        .unwrap();
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(products, 0);
+}
+
+#[test]
+fn full_pass_search_signal_outranks_edit_signal() {
+    let conn = fresh();
+    for sku in ["SEARCHED", "EDITED", "QUIET"] {
+        seed_product(&conn, sku);
+    }
+    wave2_activity(&conn, "SEARCHED", "search", 3);
+    wave2_activity(&conn, "EDITED", "edit", 3);
+    Store::new(&conn).recompute_all_popularity().unwrap();
+    let (searched, edited, quiet) = (
+        wave2_score(&conn, "SEARCHED"),
+        wave2_score(&conn, "EDITED"),
+        wave2_score(&conn, "QUIET"),
+    );
+    // Search weight (0.3) beats edit weight (0.1) at equal evidence, and
+    // the quiet product sits at the smoothed catalog mean between them.
+    assert!(
+        searched > edited && edited > quiet && quiet > 0.0,
+        "searched={searched}, edited={edited}, quiet={quiet}"
+    );
+    // Exact blend: each signal mean is 3 events / 3 products = 1, the
+    // active component smooths to 1 + (3-1)*3/8 = 1.75, the inactive
+    // one stays at its mean of 1.
+    assert!((searched - (0.3 * 1.75 + 0.1)).abs() < 1e-9, "{searched}");
+    assert!((edited - (0.3 + 0.1 * 1.75)).abs() < 1e-9, "{edited}");
+    assert!((quiet - 0.4).abs() < 1e-9, "{quiet}");
+}
+
+#[test]
+fn category_popularity_zero_scores_negative_top_and_tie_order() {
+    let conn = fresh();
+    seed_category(&conn, "cat-b", "B");
+    seed_category(&conn, "cat-a", "A");
+    for (sku, cat) in [("B-1", "cat-b"), ("A-1", "cat-a")] {
+        let id = uuid::Uuid::now_v7().to_string();
+        conn.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, category_id, \
+             popularity_score, created_at, updated_at) VALUES (?1, ?2, ?2, 1000, \
+             'USD', ?3, 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            params![id, sku, cat],
+        )
+        .unwrap();
+    }
+    let store = Store::new(&conn);
+    // A negative page size behaves like zero: standings without tops.
+    // All-zero scores give a zero catalog ratio (no division by zero)
+    // and mean ties order by category id.
+    let rows = store.category_popularity(-1).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].category_id, "cat-a");
+    assert_eq!(rows[1].category_id, "cat-b");
+    for row in &rows {
+        assert_eq!(row.mean_score, 0.0);
+        assert_eq!(row.catalog_ratio, 0.0);
+        assert!(row.top_products.is_empty());
+    }
+}
+
+#[test]
+fn popularity_write_faults_roll_back_and_leave_scores_unchanged() {
+    // Batch write fault: neither score moves.
+    {
+        let conn = fresh();
+        seed_product(&conn, "SKU-A");
+        seed_product(&conn, "SKU-B");
+        conn.execute(
+            "UPDATE products SET popularity_score = CASE sku WHEN 'SKU-A' THEN 7 ELSE 8 END",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER boom_score BEFORE UPDATE ON products \
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+        let store = Store::new(&conn);
+        assert!(matches!(
+            store.recompute_popularity_batch(&["SKU-A".to_string(), "SKU-B".to_string()]),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(wave2_score(&conn, "SKU-A"), 7.0);
+        assert_eq!(wave2_score(&conn, "SKU-B"), 8.0);
+        // Single-SKU write fault likewise leaves the stored score alone.
+        assert!(matches!(
+            store.recompute_popularity("SKU-A"),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(wave2_score(&conn, "SKU-A"), 7.0);
+        conn.execute_batch("DROP TRIGGER boom_score;").unwrap();
+        store.recompute_popularity("SKU-A").unwrap();
+        assert_ne!(wave2_score(&conn, "SKU-A"), 7.0);
+    }
+    // Recording a search against a broken ledger is a Db error and the
+    // score is untouched.
+    {
+        let conn = fresh();
+        seed_product(&conn, "SKU-A");
+        conn.execute(
+            "UPDATE products SET popularity_score = 7 WHERE sku = 'SKU-A'",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("ALTER TABLE product_activity RENAME TO product_activity_moved;")
+            .unwrap();
+        assert!(matches!(
+            Store::new(&conn).record_product_search("SKU-A"),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(wave2_score(&conn, "SKU-A"), 7.0);
+    }
+}
+
+#[test]
+fn popularity_read_faults_surface_as_db_errors() {
+    // Sales ledger gone: single-SKU recompute fails, score unchanged.
+    {
+        let conn = fresh();
+        seed_product(&conn, "SKU-A");
+        conn.execute(
+            "UPDATE products SET popularity_score = 7 WHERE sku = 'SKU-A'",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("ALTER TABLE sale_lines RENAME TO sale_lines_moved;")
+            .unwrap();
+        assert!(matches!(
+            Store::new(&conn).recompute_popularity("SKU-A"),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(wave2_score(&conn, "SKU-A"), 7.0);
+        assert!(matches!(
+            Store::new(&conn).recompute_all_popularity(),
+            Err(CoreError::Db(_))
+        ));
+    }
+    // Activity ledger gone: the full pass fails rather than scoring
+    // every product as if it had no searches or edits.
+    {
+        let conn = fresh();
+        seed_product(&conn, "SKU-A");
+        conn.execute_batch("ALTER TABLE product_activity RENAME TO product_activity_moved;")
+            .unwrap();
+        assert!(matches!(
+            Store::new(&conn).recompute_all_popularity(),
+            Err(CoreError::Db(_))
+        ));
+        assert!(matches!(
+            Store::new(&conn).recompute_popularity("SKU-A"),
+            Err(CoreError::Db(_))
+        ));
+    }
+    // Settings gone: the full pass cannot cache means, so it fails and
+    // does not rewrite scores against means it could not persist.
+    {
+        let conn = fresh();
+        seed_product(&conn, "SKU-A");
+        conn.execute(
+            "UPDATE products SET popularity_score = 7 WHERE sku = 'SKU-A'",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("ALTER TABLE settings RENAME TO settings_moved;")
+            .unwrap();
+        assert!(matches!(
+            Store::new(&conn).recompute_all_popularity(),
+            Err(CoreError::Db(_))
+        ));
+        assert_eq!(wave2_score(&conn, "SKU-A"), 7.0);
+    }
+    // Categories gone: standings fail as Db, not as an empty catalog.
+    {
+        let conn = fresh();
+        seed_product(&conn, "SKU-A");
+        conn.execute_batch("ALTER TABLE categories RENAME TO categories_moved;")
+            .unwrap();
+        assert!(matches!(
+            Store::new(&conn).category_popularity(3),
+            Err(CoreError::Db(_))
+        ));
+    }
+    // Products gone: the trend's top-category probe fails as Db.
+    {
+        let conn = fresh();
+        conn.execute_batch("ALTER TABLE products RENAME TO products_moved;")
+            .unwrap();
+        assert!(matches!(
+            Store::new(&conn).category_popularity_trend("2000-01-01", "2099-12-31", "daily", 5),
+            Err(CoreError::Db(_))
+        ));
+    }
+}
