@@ -304,4 +304,33 @@ describe('useSound', () => {
       act(() => { result.current.playBeep(); });
     }).not.toThrow();
   });
+
+  /* ── Every tone honours the mute, and a missing context ─────────── */
+
+  it('stays silent for every tone while muted, not just the beep', () => {
+    const { result } = renderSound();
+    act(() => { result.current.setSoundEnabled(false); });
+    act(() => { result.current.playError(); });
+    act(() => { result.current.playSuccess(); });
+    act(() => { result.current.playAlert(); });
+    // The mute is module-wide, so a kitchen that silenced the beep must not
+    // still hear the error buzz or the success chime.
+    expect(mockAudioCtx.createOscillator).not.toHaveBeenCalled();
+  });
+
+  it('returns quietly when the AudioContext cannot be created', () => {
+    mockAudioCtor = vi.fn(function () { throw new Error('audio not supported'); });
+    Object.defineProperty(window, 'AudioContext', {
+      value: mockAudioCtor,
+      configurable: true,
+      writable: true,
+    });
+    const { result } = renderSound();
+    expect(() => {
+      act(() => { result.current.playError(); });
+      act(() => { result.current.playSuccess(); });
+      act(() => { result.current.playAlert(); });
+    }).not.toThrow();
+    expect(mockAudioCtx.createOscillator).not.toHaveBeenCalled();
+  });
 });
