@@ -44,7 +44,11 @@ function recorderFor(canvas: HTMLCanvasElement): Recorder {
           calls.push({ method: prop, args });
         };
       },
-      set() {
+      set(_target, prop: string, value: unknown) {
+        // Property writes are part of what a chart ASKS the canvas to do:
+        // fillStyle carries the interpolated cell colour, and the colour ladder
+        // is only observable here (jsdom never rasterises it).
+        calls.push({ method: 'set:' + String(prop), args: [value] });
         return true;
       },
     },
@@ -223,5 +227,239 @@ describe('CanvasHeatmap — the 7x24 grid', () => {
     );
     const r = draws()[0]!;
     expect(cellsPainted(r)).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * The cell LABELS and the colour ladder.
+ *
+ * The cases above mount with the suite-wide 300x200 rect, which makes every
+ * cell 8.8 px wide -- under the chart's own `cw > 20` floor, so no value text
+ * is ever painted. The value text is the whole point of a heatmap read off a
+ * screen, so these cases set the container size per case and read what the
+ * component asked the context to draw.
+ */
+describe('CanvasHeatmap — value labels and the colour ladder', () => {
+  /** Override the suite rect for one case; returns the restore. */
+  function setRect(width: number, height: number): () => void {
+    const previous = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = () =>
+      ({
+        width,
+        height,
+        top: 0,
+        left: 0,
+        right: width,
+        bottom: height,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    return () => {
+      HTMLElement.prototype.getBoundingClientRect = previous;
+    };
+  }
+
+  function fillStyles(r: Recorder): string[] {
+    return r.calls.filter((c) => c.method === 'set:fillStyle').map((c) => String(c.args[0]));
+  }
+
+  it('skips the whole draw when the container has no area', () => {
+    const restore = setRect(0, 0);
+    try {
+      render(<CanvasHeatmap data={[{ dayOfWeek: 1, hour: 1, value: 5 }]} label="collapsed heatmap" />);
+      const r = draws()[0]!;
+      // chartW would be -40: the guard returns before a single cell is painted,
+      // and the accessible shell stays mounted so the data is not lost.
+      expect(methods(r)).not.toContain('roundRect');
+      expect(methods(r)).not.toContain('fillText');
+      expect(screen.getByRole('img', { name: 'collapsed heatmap' })).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
+  it('writes a compact value into every cell wide enough to hold one', () => {
+    const restore = setRect(800, 200);
+    try {
+      render(
+        <CanvasHeatmap
+          data={[
+            { dayOfWeek: 1, hour: 9, value: 1500 },
+            { dayOfWeek: 0, hour: 0, value: 1000 },
+            { dayOfWeek: 2, hour: 2, value: 800 },
+          ]}
+          label="labelled heatmap"
+        />,
+      );
+      const r = draws()[0]!;
+      const texts = r.calls.filter((c) => c.method === 'fillText').map((c) => String(c.args[0]));
+      // 1500 is the grid max, so it is both the tallest bar and the white label.
+      expect(texts).toContain('1.5k');
+      expect(texts).toContain('1.0k');
+      // Under 1000 the raw value is painted, not an abbreviation.
+      expect(texts).toContain('800');
+      const fills = fillStyles(r);
+      expect(fills).toContain('#fff');
+      // Everything between half and seven tenths of the max keeps the
+      // secondary label colour instead of going white.
+      expect(fills).toContain('#6b7280');
+    } finally {
+      restore();
+    }
+  });
+
+  it('prefers the caller formatter over the built-in abbreviation', () => {
+    const restore = setRect(800, 200);
+    try {
+      render(
+        <CanvasHeatmap
+          data={[{ dayOfWeek: 1, hour: 9, value: 1500 }]}
+          label="formatted heatmap"
+          formatValue={(v) => String(v) + ' sales'}
+        />,
+      );
+      const r = draws()[0]!;
+      const texts = r.calls.filter((c) => c.method === 'fillText').map((c) => String(c.args[0]));
+      expect(texts).toContain('1500 sales');
+      expect(texts).not.toContain('1.5k');
+    } finally {
+      restore();
+    }
+  });
+
+  it('rounds a fractional value when no formatter is given', () => {
+    const restore = setRect(800, 200);
+    try {
+      render(<CanvasHeatmap data={[{ dayOfWeek: 3, hour: 4, value: 12.6 }]} label="fractional heatmap" />);
+      const r = draws()[0]!;
+      const texts = r.calls.filter((c) => c.method === 'fillText').map((c) => String(c.args[0]));
+      expect(texts).toContain('13');
+    } finally {
+      restore();
+    }
+  });
+
+  it('interpolates between two three-digit hex stops', () => {
+    const restore = setRect(800, 200);
+    try {
+      render(
+        <CanvasHeatmap
+          data={[{ dayOfWeek: 1, hour: 9, value: 1000 }]}
+          label="three digit stops"
+          colorLow="#abc"
+          colorHigh="#def"
+        />,
+      );
+      const r = draws()[0]!;
+      const fills = fillStyles(r);
+      // #abc expands to (170,187,204) and #def to (221,238,255): a full
+      // intensity cell must come out as the high stop, and any interpolation
+      // must be an rgb() triple rather than a hex string.
+      expect(fills).toContain('rgb(221,238,255)');
+      expect(fills.some((f) => /^rgb\(\d+,\d+,\d+\)$/.test(f))).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps the high stop when the low stop cannot be parsed', () => {
+    const restore = setRect(800, 200);
+    try {
+      render(
+        <CanvasHeatmap
+          data={[{ dayOfWeek: 1, hour: 9, value: 1000 }]}
+          label="bad low stop"
+          colorLow="#zz"
+          colorHigh="#abc"
+        />,
+      );
+      const r = draws()[0]!;
+      // A one- or two-character stop is not hex: interpolateColor returns the
+      // HIGH colour untouched rather than painting black or NaN.
+      expect(fillStyles(r)).toContain('#abc');
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps the high stop when a six-digit stop is not hex', () => {
+    const restore = setRect(800, 200);
+    try {
+      render(
+        <CanvasHeatmap
+          data={[{ dayOfWeek: 1, hour: 9, value: 1000 }]}
+          label="non-hex six"
+          colorLow="#gggggg"
+          colorHigh="#def"
+        />,
+      );
+      const r = draws()[0]!;
+      expect(fillStyles(r)).toContain('#def');
+    } finally {
+      restore();
+    }
+  });
+
+  it('accepts an rgb() stop as well as hex', () => {
+    const restore = setRect(800, 200);
+    try {
+      render(
+        <CanvasHeatmap
+          data={[{ dayOfWeek: 1, hour: 9, value: 1000 }]}
+          label="rgb stops"
+          colorLow="#000"
+          colorHigh="rgb(10, 20, 30)"
+        />,
+      );
+      const r = draws()[0]!;
+      expect(fillStyles(r)).toContain('rgb(10,20,30)');
+    } finally {
+      restore();
+    }
+  });
+  it('refuses a three-digit stop whose digits are not hex', () => {
+    const restore = setRect(800, 200);
+    try {
+      render(
+        <CanvasHeatmap
+          data={[{ dayOfWeek: 1, hour: 9, value: 1000 }]}
+          label="non-hex three"
+          colorLow="#ggg"
+          colorHigh="#abc"
+        />,
+      );
+      const r = draws()[0]!;
+      // Each digit is doubled before parsing, so '#ggg' becomes 'gg' three
+      // times and every channel is NaN: the stop is rejected, not painted as
+      // rgb(NaN,NaN,NaN).
+      expect(fillStyles(r)).toContain('#abc');
+      expect(fillStyles(r).some((f) => f.includes('NaN'))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+  it('falls back to the theme default stops when none are given', () => {
+    const restore = setRect(800, 200);
+    try {
+      render(
+        <CanvasHeatmap
+          data={[
+            { dayOfWeek: 1, hour: 9, value: 1000 },
+            { dayOfWeek: 2, hour: 2, value: 500 },
+          ]}
+          label="default stops"
+        />,
+      );
+      const r = draws()[0]!;
+      const fills = fillStyles(r);
+      // The defaults are read from the canvas CSS custom properties; jsdom
+      // answers neither, so the documented fallbacks apply: #f3f4f6 low,
+      // #4f46e5 high. Full intensity lands exactly on the high stop.
+      expect(fills).toContain('rgb(79,70,229)');
+      expect(fills).toContain('rgb(161,157,238)');
+    } finally {
+      restore();
+    }
   });
 });
