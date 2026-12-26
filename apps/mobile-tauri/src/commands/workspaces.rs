@@ -192,10 +192,8 @@ pub async fn resolve_boot_store(
     } else {
         None
     };
-    drop(binding_info);
     let resolution =
         resolve_boot_store_core(&db_guard, &state.db_manager, &device_id, keyring.as_deref())?;
-    drop(db_guard);
     Ok(resolution)
 }
 

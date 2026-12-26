@@ -214,7 +214,7 @@ pub async fn create_token_handler(
                 client_id,
                 client_secret,
             );
-            drop(db);
+            // The db guard drops at the end of this block.
             verified.map_err(|e| e.to_string())
         };
         return match verified {

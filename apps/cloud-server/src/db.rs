@@ -260,7 +260,13 @@ impl DbPool {
         let mut last_err = String::default();
         let mut connected = false;
         for attempt in 1..=max_attempts {
-            let delay = std::time::Duration::from_secs(std::cmp::min(2u64.pow(attempt), 30));
+            let delay = std::time::Duration::from_secs(match attempt {
+                1 => 2,
+                2 => 4,
+                3 => 8,
+                4 => 16,
+                _ => 30,
+            });
             info!(
                 attempt,
                 delay_secs = delay.as_secs(),

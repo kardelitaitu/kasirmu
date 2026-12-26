@@ -209,9 +209,7 @@ pub fn canonical_topology_revision_payload(
     envelope: &str,
 ) -> String {
     let envelope_hash = hex::encode(Sha256::digest(envelope.as_bytes()));
-    let base_str = base_revision
-        .map(|b| b.to_string())
-        .unwrap_or_else(|| "none".to_string());
+    let base_str = base_revision.map_or_else(|| "none".to_string(), |b| b.to_string());
     format!("{tenant_id}:{org_id}:{branch_id}:{revision}:{base_str}:{envelope_hash}")
 }
 
