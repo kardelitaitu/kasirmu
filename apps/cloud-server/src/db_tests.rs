@@ -9,6 +9,11 @@
 use super::*;
 use serial_test::serial;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+const OZ_RLS_CUTOVER_ACCEPTANCE_ENV: &str = "OZ_RLS_CUTOVER_ACCEPTANCE";
+
 #[test]
 fn sqlite_in_memory_creates_db() {
     let pool = DbPool::connect_sqlite_in_memory().unwrap();
@@ -155,7 +160,7 @@ fn rls_cutover_grants_cover_every_protected_table() {
             // The EXECUTE sits between this array and its END LOOP; if it grants
             // to oz_app, the array's names are names oz_app can use.
             let after = &sql[arr_end..];
-            let loop_end = after.find("END LOOP;").unwrap_or(after.len());
+            let loop_end = after.find("END LOOP;").unwrap_or(after.len()); // skipcq: RS-W1031 -- len() is O(1); clippy::unnecessary_lazy_evaluations prefers unwrap_or here
             if after[..loop_end].contains("TO oz_app") {
                 tables.extend(
                     sql[arr_start..arr_end]
@@ -326,7 +331,7 @@ fn sqlite_accepts_a_bare_filename_with_no_parent() {
     std::env::set_current_dir(&cwd).unwrap();
     let relative = relative.unwrap();
     assert!(relative.is_sqlite());
-    drop(relative);
+    drop(relative); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert!(
         bare.exists(),
         "a bare filename must still create the database in the current directory"
@@ -533,7 +538,7 @@ fn db_error_from_core_error() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_connect_and_create_tables() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(p) => p,
@@ -608,7 +613,7 @@ async fn pg_integration_connect_and_create_tables() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_pool_get_fails_fast_when_exhausted() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match DbPool::connect_postgres(&url, false, 1, false).await {
         Ok(DbPool::Postgres(pool)) => pool,
@@ -668,7 +673,7 @@ async fn pg_integration_pool_get_fails_fast_when_exhausted() {
     );
 
     // Dropping the held connection must free the slot immediately.
-    drop(held);
+    drop(held); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let _ = pool.get().await.expect("get after drop should succeed");
 }
 
@@ -692,7 +697,7 @@ async fn pg_integration_pool_get_fails_fast_when_exhausted() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_apply_schema_can_be_skipped() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection is raw (apply_schema = false): it only drops /
     // creates the throwaway database, so it must not re-apply PG_INIT to
@@ -763,7 +768,7 @@ async fn pg_integration_apply_schema_can_be_skipped() {
         tables, 0,
         "apply_schema=false must skip PG_INIT entirely (found {tables} tables)"
     );
-    drop(pool_no_schema);
+    drop(pool_no_schema); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // 2. apply_schema = true on the same database: full schema appears.
     let pool_with_schema = DbPool::connect_postgres(&db_url, false, 20, true)
@@ -785,7 +790,7 @@ async fn pg_integration_apply_schema_can_be_skipped() {
         tables >= 93,
         "apply_schema=true must apply the full schema (found {tables} tables)"
     );
-    drop(pool_with_schema);
+    drop(pool_with_schema); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // 3. Cleanup the throwaway database (terminate lingering connections).
     admin
@@ -815,7 +820,7 @@ async fn pg_integration_apply_schema_can_be_skipped() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_rls_fails_closed() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this test queries `products` while the cutover test
     // (`pg_integration_rls_force_blocks_owner`) runs FORCE RLS on the
@@ -853,7 +858,7 @@ async fn pg_integration_rls_fails_closed() {
         #[cfg(feature = "pg-tests")]
         panic!("PG test enabled but the resource is unreachable - see the skip message above");
     }
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let (base, query) = match url.split_once('?') {
         Some((b, q)) => (b, Some(q)),
         None => (url.as_str(), None),
@@ -1016,8 +1021,8 @@ async fn pg_integration_rls_fails_closed() {
         .expect("update of the visible row should succeed");
 
     // Cleanup: drop the throwaway database.
-    drop(probe);
-    drop(pool);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .pg_client()
         .await
@@ -1054,7 +1059,7 @@ async fn pg_integration_rls_fails_closed() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_rls_force_blocks_owner() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Run in a throwaway database, not in the shared base one.
     //
@@ -1408,7 +1413,7 @@ async fn pg_integration_rls_force_blocks_owner() {
         .execute("RESET ROLE", &[])
         .await
         .expect("reset role should succeed");
-    drop(owner);
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     client
         .batch_execute(&format!(
             "DROP TABLE IF EXISTS {table};
@@ -1420,8 +1425,8 @@ async fn pg_integration_rls_force_blocks_owner() {
 
     // Release the database. The role was dropped above (roles are cluster-global,
     // so that part had to stay); the tables never left this database.
-    drop(client);
-    drop(pool);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin_pool = match DbPool::connect_postgres(&url, false, 20, false).await {
         Ok(p) => p,
         Err(_) => return,
@@ -1443,7 +1448,7 @@ async fn pg_integration_rls_force_blocks_owner() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_stale_connection_recycled() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match DbPool::connect_postgres(&url, false, 20, false).await {
         Ok(DbPool::Postgres(pool)) => pool,
@@ -1471,7 +1476,7 @@ async fn pg_integration_stale_connection_recycled() {
         .execute("SELECT pg_terminate_backend($1)", &[&pid])
         .await
         .expect("pg_terminate_backend should succeed");
-    drop(killer);
+    drop(killer); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The next query on the killed client must fail — proving it really
     // is dead (not a false-positive scenario).
@@ -1480,7 +1485,7 @@ async fn pg_integration_stale_connection_recycled() {
         query_after_kill.is_err(),
         "the terminated connection must fail its next query"
     );
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The pool must recycle it: a fresh get() gives a working connection.
     let fresh = pool
@@ -1563,7 +1568,7 @@ fn test_cloud_config() -> crate::config::CloudServerConfig {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_rls_posture_matches_the_live_server() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match DbPool::connect_postgres(&url, false, 4, false).await {
         Ok(p) => p,
@@ -1926,14 +1931,14 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_rls_cutover_is_complete() {
-    if std::env::var("OZ_RLS_CUTOVER_ACCEPTANCE").as_deref() != Ok("1") {
+    if std::env::var(OZ_RLS_CUTOVER_ACCEPTANCE_ENV).as_deref() != Ok("1") {
         eprintln!(
             "cutover acceptance skipped: set OZ_RLS_CUTOVER_ACCEPTANCE=1 and OZ_TEST_PG_URL \
              to the app role to run it"
         );
         return;
     }
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match DbPool::connect_postgres(&url, false, 4, false).await {
         Ok(p) => p,
@@ -1997,7 +2002,7 @@ async fn pg_integration_rls_cutover_is_complete() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_health_reports_the_live_rls_posture() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // `connect_postgres` returns the pool enum; the PG branch is what we want.
     let pool = match DbPool::connect_postgres(&url, false, 4, false).await {
@@ -2029,9 +2034,9 @@ async fn pg_integration_health_reports_the_live_rls_posture() {
     // connection can exceed that — which would report a degraded "unknown"
     // posture for a reason unrelated to the posture itself. An idle connection
     // makes that 2s bound measure the catalog query instead.
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let warm = pool.get().await.expect("pool warm-up should succeed");
-    drop(warm);
+    drop(warm); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let state = crate::CloudServerState {
         db: std::sync::Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
@@ -2102,7 +2107,7 @@ async fn pg_rls_cutover_acceptance_builds_a_cluster_from_scripts() {
     const CUTOVER: &str = include_str!("../../../scripts/db/rls-cutover.sql");
     const COMPLETION: &str = include_str!("../../../scripts/db/rls-cutover-force-remaining.sql");
 
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let db_name = format!("oz_cut_ci_{}", std::process::id());
 
@@ -2215,10 +2220,10 @@ async fn pg_rls_cutover_acceptance_builds_a_cluster_from_scripts() {
     );
 
     // Best-effort cleanup; the sweep above collects a crashed run's leftover.
-    drop(role_client);
-    drop(role_pool);
-    drop(client);
-    drop(pool);
+    drop(role_client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(role_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     println!(
         "cutover acceptance: enforced {}/{} protected tables, {} granted, as {}",
         facts.forced_tables, facts.protected_tables, facts.granted_tables, facts.role

@@ -147,7 +147,7 @@ def repo_root():
     guess = pathlib.Path(__file__).resolve().parents[4]
     if (guess / ".git").exists() or (guess / "Cargo.toml").is_file():
         return guess
-    raise SystemExit("cannot resolve repo root from %s" % __file__)
+    raise SystemExit(f"cannot resolve repo root from {__file__}")
 
 
 def is_historical(rel: str) -> bool:
@@ -286,9 +286,9 @@ def _grade_anchors_named(tlines, anchors, n, end=None, prefix=False):
     far = None
     for sym, _dist in anchors:
         if prefix and "_" in sym:
-            pat = re.compile(r"\b%s(?:_[A-Za-z0-9]+)*\b" % re.escape(sym))
+            pat = re.compile(rf"\b{re.escape(sym)}(?:_[A-Za-z0-9]+)*\b")
         else:
-            pat = re.compile(r"\b%s\b" % re.escape(sym))
+            pat = re.compile(rf"\b{re.escape(sym)}\b")
         where = [j + 1 for j, l in enumerate(tlines) if pat.search(l)]
         if not where:
             continue
@@ -301,6 +301,65 @@ def _grade_anchors_named(tlines, anchors, n, end=None, prefix=False):
     # came from any anchor, so adjudicators chased the wrong symbol (2026-12-25).
     return (("DRIFTED", far[0], far[1]) if far is not None
             else ("SYMBOL-GONE", 0, anchors[0][0] if anchors else ""))
+
+
+def _neighbour_lines(lines, i):
+    """Adjacent lines eligible to lend an anchor: [(offset, text)]."""
+    nbrs = []
+    if i > 0 and not (BLOCK_START.match(lines[i - 1]) and BLOCK_START.match(lines[i])):
+        nbrs.append((-1, lines[i - 1]))
+    # A bullet BELOW always starts a new claim: the citation's own sentence
+    # ended. This is the `Export` false drift of 2026-12-09.
+    if i + 1 < len(lines) and not BLOCK_START.match(lines[i + 1]):
+        nbrs.append((1, lines[i + 1]))
+    return nbrs
+
+
+def _neighbour_search(lines, i, line, full):
+    """Anchors to grade against, or None for NO-ANCHOR.
+
+    Own-line anchors win; neighbour anchors are a fallback only
+    when the doc line names nothing else (see inline rationale).
+    """
+    own = anchors_on(line, full)
+    # A prose citation usually puts the symbol on the NEXT line — or the
+    # previous one when the coordinate ends the sentence and the symbol
+    # starts the continuation. Measured 2026-10-19: 73 of 98 previously
+    # NO-ANCHOR citations have a backticked symbol on an adjacent line,
+    # so refusing to look there left most of the corpus ungraded.
+    #
+    # The neighbour is only a FALLBACK: own-line anchors are tried first
+    # and win, so a line carrying its own symbol can never be re-pointed
+    # by something adjacent. Neighbour anchors carry a large distance
+    # penalty for the same reason.
+    # ...and a neighbour that STARTS A NEW BLOCK is not a neighbour for this
+    # purpose: a bullet, heading or table row announces its own claim. The
+    # 2026-12-09 false drift on `cli.rs:33` came from exactly this -- the
+    # bullet below it began "- `Export` documents ...", so `Export` (real, at
+    # :74) was graded against a citation that points at the `db` field (:33).
+    # The bullet ABOVE is still a neighbour when this line is its wrapped
+    # continuation -- that is the ordinary shape "- `name` ..." / "  at
+    # `path:N`.". A bullet above a line that is ITSELF a bullet is a sibling
+    # claim and is refused.
+    nbrs = _neighbour_lines(lines, i)
+    # A neighbour anchor is used ONLY when the doc line carries no other
+    # backticked token at all. Without this gate the neighbour recovers
+    # the WRONG symbol: `apps/cloud-server/src/main.rs:630` ("the field
+    # is `db`") picked up `db_kind` from the next line and was reported
+    # SYMBOL-GONE, and `apps/mobile-tauri/src/lib.rs` picked up a fiscal command
+    # from the line below. Both citations were exactly right. A line that
+    # already names something is its own evidence; only a line that names
+    # nothing may borrow from a neighbour.
+    rest_of_line = full and line.replace(full, " ")
+    has_other_backtick = bool(BACKTICK.search(rest_of_line))
+    if not own and (has_other_backtick or not any(anchors_on(nb, full) for _, nb in nbrs)):
+        return None
+    search = list(own)
+    if not own:
+        for off, nb in nbrs:
+            for sym, dist in anchors_on(nb, full):
+                search.append((sym, dist + abs(off) * 100000))
+    return search
 
 
 def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
@@ -323,51 +382,10 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
             if n > len(tlines) or end > len(tlines):
                 results.append((rel, i + 1, target, n, "OUT-OF-RANGE", len(tlines), full))
                 continue
-            own = anchors_on(line, full)
-            # A prose citation usually puts the symbol on the NEXT line — or the
-            # previous one when the coordinate ends the sentence and the symbol
-            # starts the continuation. Measured 2026-10-19: 73 of 98 previously
-            # NO-ANCHOR citations have a backticked symbol on an adjacent line,
-            # so refusing to look there left most of the corpus ungraded.
-            #
-            # The neighbour is only a FALLBACK: own-line anchors are tried first
-            # and win, so a line carrying its own symbol can never be re-pointed
-            # by something adjacent. Neighbour anchors carry a large distance
-            # penalty for the same reason.
-            # ...and a neighbour that STARTS A NEW BLOCK is not a neighbour for this
-            # purpose: a bullet, heading or table row announces its own claim. The
-            # 2026-12-09 false drift on `cli.rs:33` came from exactly this -- the
-            # bullet below it began "- `Export` documents ...", so `Export` (real, at
-            # :74) was graded against a citation that points at the `db` field (:33).
-            # The bullet ABOVE is still a neighbour when this line is its wrapped
-            # continuation -- that is the ordinary shape "- `name` ..." / "  at
-            # `path:N`.". A bullet above a line that is ITSELF a bullet is a sibling
-            # claim and is refused.
-            nbrs = []
-            if i > 0 and not (BLOCK_START.match(lines[i - 1]) and BLOCK_START.match(lines[i])):
-                nbrs.append((-1, lines[i - 1]))
-            # A bullet BELOW always starts a new claim: the citation's own sentence
-            # ended. This is the `Export` false drift of 2026-12-09.
-            if i + 1 < len(lines) and not BLOCK_START.match(lines[i + 1]):
-                nbrs.append((1, lines[i + 1]))
-            # A neighbour anchor is used ONLY when the doc line carries no other
-            # backticked token at all. Without this gate the neighbour recovers
-            # the WRONG symbol: `apps/cloud-server/src/main.rs:630` ("the field
-            # is `db`") picked up `db_kind` from the next line and was reported
-            # SYMBOL-GONE, and `apps/mobile-tauri/src/lib.rs` picked up a fiscal command
-            # from the line below. Both citations were exactly right. A line that
-            # already names something is its own evidence; only a line that names
-            # nothing may borrow from a neighbour.
-            rest_of_line = full and line.replace(full, " ")
-            has_other_backtick = bool(BACKTICK.search(rest_of_line))
-            if not own and (has_other_backtick or not any(anchors_on(nb, full) for _, nb in nbrs)):
+            search = _neighbour_search(lines, i, line, full)
+            if search is None:
                 results.append((rel, i + 1, target, n, "NO-ANCHOR", "", full))
                 continue
-            search = list(own)
-            if not own:
-                for off, nb in nbrs:
-                    for sym, dist in anchors_on(nb, full):
-                        search.append((sym, dist + abs(off) * 100000))
             verdict, hit = _grade_anchors(tlines, search, n)
             if verdict == "DRIFTED" and len(CITE.findall(line)) > 1:
                 # The near hit came from a name this same rule REMOVED, i.e. a
@@ -585,7 +603,7 @@ def _self_test_anchor(root):
     # polices. Each case feeds grade-like logic a known-bad input.
     tmp = root / "crates/kasirmu-core/src/lib.rs"
     if not tmp.is_file():
-        print("SELF-TEST SKIPPED: fixture %s missing" % tmp)
+        print(f"SELF-TEST SKIPPED: fixture {tmp} missing")
         return None
     tlines = tmp.read_text(encoding="utf-8", errors="replace").split("\n")
     # Find a line that really does name a known symbol, so the OK case is
@@ -604,46 +622,44 @@ def _self_test_anchor(root):
 
 def _self_test_cases(root, ok_line, ok_sym):
     """Grade the synthetic citation cases. Returns (bad, n_cases)."""
-    okc = "crates/kasirmu-core/src/lib.rs:%d" % ok_line
+    okc = f"crates/kasirmu-core/src/lib.rs:{ok_line}"
     cases = [
-        ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line, ok_sym), "OK"),
-        ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line + 50, ok_sym), "DRIFTED"),
+        (f"`crates/kasirmu-core/src/lib.rs:{ok_line}` `{ok_sym}`", "OK"),
+        (f"`crates/kasirmu-core/src/lib.rs:{ok_line + 50}` `{ok_sym}`", "DRIFTED"),
         ("`crates/kasirmu-core/src/lib.rs:1` `zz_no_such_symbol_here`", "SYMBOL-GONE"),
         ("`crates/kasirmu-core/src/lib.rs:1`", "NO-ANCHOR"),
         # Bounds need no anchor: past-EOF is certainly wrong.
-        ("`crates/kasirmu-core/src/lib.rs:%d`" % (ok_line + 500), "OUT-OF-RANGE"),
-        ("`crates/kasirmu-core/src/lib.rs:1-%d`" % (ok_line + 500), "OUT-OF-RANGE"),
+        (f"`crates/kasirmu-core/src/lib.rs:{ok_line + 500}`", "OUT-OF-RANGE"),
+        (f"`crates/kasirmu-core/src/lib.rs:1-{ok_line + 500}`", "OUT-OF-RANGE"),
         # A keyword-only anchor must NOT be graded: `pub mod` is not a symbol.
-        ("`crates/kasirmu-core/src/lib.rs:%d` `pub mod`" % ok_line, "NO-ANCHOR"),
+        (f"`crates/kasirmu-core/src/lib.rs:{ok_line}` `pub mod`", "NO-ANCHOR"),
         # A BARE identifier must NOT anchor. This is the false-OK this tool
         # shipped for one run: prose `attestation` appears early in the file,
         # so a citation naming it on a long line graded "OK" against a line
         # that has nothing to do with it. Backticks only.
-        ("`crates/kasirmu-core/src/lib.rs:%d` attestation" % (ok_line + 50), "NO-ANCHOR"),
+        (f"`crates/kasirmu-core/src/lib.rs:{ok_line + 50}` attestation", "NO-ANCHOR"),
         # ADJACENT-LINE anchor, the prose shape: the coordinate ends one line
         # and the symbol starts the next. Must grade OK, not NO-ANCHOR.
-        ("Replaying a refund (`%s`):\n`%s` is the module that owns it." % (okc, ok_sym), "OK"),
+        (f"Replaying a refund (`{okc}`):\n`{ok_sym}` is the module that owns it.", "OK"),
         # ...but a neighbour must never OVERRIDE an own-line symbol: this
         # line carries `ok_sym` for a wrong line, and a neighbour naming a
         # symbol that happens to sit at that line must not rescue it.
-        ("`crates/kasirmu-core/src/lib.rs:%d` `%s`\n`%s`"
-         % (ok_line + 50, ok_sym, ok_sym), "DRIFTED"),
+        (f"`crates/kasirmu-core/src/lib.rs:{ok_line + 50}` `{ok_sym}`\n`{ok_sym}`", "DRIFTED"),
         # A symbol in the NEXT SENTENCE of the same line is a different claim.
         # Borrowing it reported a correct citation as DRIFTED on 2026-12-09
         # comment-citation: allow: deliberate worked example of the DRIFTED class
         # ("at `rekey.rs:590`. `credential-deltas` says ..." -> :690, where the
         # name it grabbed from the second sentence happens to live).
-        ("`crates/kasirmu-core/src/lib.rs:1`. `%s` is another claim." % ok_sym,
+        (f"`crates/kasirmu-core/src/lib.rs:1`. `{ok_sym}` is another claim.",
          "NO-ANCHOR"),
         # A symbol on the NEXT BULLET is a different claim too. This is the other
         # 2026-12-09 false drift: `cli.rs:33` took `Export` from the bullet below
         # and "drifted" to :74, where `Export` really is.
-        ("The coordinate ends here\n  at `crates/kasirmu-core/src/lib.rs:%d`.\n"
-         "- `%s` is the next bullet." % (ok_line + 50, ok_sym), "NO-ANCHOR"),
+        (f"The coordinate ends here\n  at `crates/kasirmu-core/src/lib.rs:{ok_line + 50}`.\n"
+         f"- `{ok_sym}` is the next bullet.", "NO-ANCHOR"),
         # ...but a neighbour that CONTINUES the sentence still anchors, and a
         # same-sentence symbol before a wrapped citation still grades.
-        ("The module that owns it is\n`%s`, cited at `crates/kasirmu-core/src/lib.rs:%d`."
-         % (ok_sym, ok_line), "OK"),
+        (f"The module that owns it is\n`{ok_sym}`, cited at `crates/kasirmu-core/src/lib.rs:{ok_line}`.", "OK"),
     ]
     bad = 0
     for line, want in cases:
@@ -656,7 +672,7 @@ def _self_test_cases(root, ok_line, ok_sym):
         mark = "ok " if got == want else "BAD"
         if got != want:
             bad += 1
-        print("  %s want=%-12s got=%-12s  %s" % (mark, want, got, line[:60]))
+        print(f"  {mark} want={want:<12} got={got:<12}  {line[:60]}")
     return bad, len(cases)
 
 
@@ -700,7 +716,7 @@ def _self_test_units(root):
     for got_u, want_u in unit:
         if got_u != want_u:
             bad += 1
-            print("  BAD advisory-unit want=%r got=%r" % (want_u, got_u))
+            print(f"  BAD advisory-unit want={want_u!r} got={got_u!r}")
     return bad
 
 
@@ -749,8 +765,7 @@ def _self_test_advisory(root):
     finally:
         adoc.unlink()
     adv_ok = _advisory_counts_ok(adv_rows, adv_counts, a_rows, a_counts)
-    print("  %s advisory ambiguous-not-accused counts=%s"
-          % ("ok " if adv_ok else "BAD", adv_counts))
+    print(f"  {'ok ' if adv_ok else 'BAD'} advisory ambiguous-not-accused counts={adv_counts}")
     if not adv_ok:
         bad += 1
     return bad
@@ -764,8 +779,7 @@ def _self_test(root) -> int:
     bad, n_cases = _self_test_cases(root, ok_line, ok_sym)
     bad += _self_test_units(root)
     bad += _self_test_advisory(root)
-    print("SELF-TEST %s (%d cases, no tracked file touched)"
-          % ("OK" if bad == 0 else "FAILED", n_cases + 1))
+    print(f"SELF-TEST {'OK' if bad == 0 else 'FAILED'} ({n_cases + 1} cases, no tracked file touched)")
     return 0 if bad == 0 else 1
 
 
@@ -789,13 +803,12 @@ def _grade_docs(root, docs, verbose, list_no_anchor):
 
 def _print_summary(docs, counts, adv_rows, adv_counts, list_advisory, verbose):
     graded = counts["OK"] + counts["DRIFTED"] + counts["SYMBOL-GONE"] + counts["OUT-OF-RANGE"]
-    print("check-cite-lines: %d live doc(s), %d citation(s)"
-          % (len(docs), sum(counts.values())))
-    print("  graded      : %d" % graded)
-    print("    OK        : %d" % counts["OK"])
-    print("    DRIFTED   : %d   <- right file, wrong line" % counts["DRIFTED"])
-    print("    SYMBOL-GONE: %d" % counts["SYMBOL-GONE"])
-    print("    OUT-OF-RANGE: %d  <- past EOF, anchor or not" % counts["OUT-OF-RANGE"])
+    print(f"check-cite-lines: {len(docs)} live doc(s), {sum(counts.values())} citation(s)")
+    print(f"  graded      : {graded}")
+    print(f"    OK        : {counts['OK']}")
+    print(f"    DRIFTED   : {counts['DRIFTED']}   <- right file, wrong line")
+    print(f"    SYMBOL-GONE: {counts['SYMBOL-GONE']}")
+    print(f"    OUT-OF-RANGE: {counts['OUT-OF-RANGE']}  <- past EOF, anchor or not")
     # TWO DIFFERENT THINGS, and summing them was a reporting error measured 2026-10-25
     # (round 183). NO-ANCHOR is a GAP: the doc line names no backticked symbol, so this
     # tool cannot grade it and a reader should treat the number as a floor. SUPPRESSED is
@@ -804,56 +817,49 @@ def _print_summary(docs, counts, adv_rows, adv_counts, list_advisory, verbose):
     # though all of it were ungraded, and --list-no-anchor could then never list the
     # suppressed half, because the loop only appends NO-ANCHOR rows. A reader trying to
     # work through the gap was handed a number it could not enumerate.
-    print("  NOT graded  : %d  (no symbol on the doc line; not a pass)"
-          % counts["NO-ANCHOR"])
-    print("  suppressed  : %d  (explicit `dead-ref: ok:` -- a decision, not a gap)"
-          % counts["SUPPRESSED"])
-    print("  advisory    : parsed %(parsed)d unique %(unique)d ancestor "
-          "%(ancestor)d ambiguous "
-          "%(ambiguous)d no-candidate %(no-candidate)d historical "
-          "%(historical)d no-anchor %(no-anchor)d ok %(ok)d | "
-          "ADV-DRIFTED? strong %(strong)d weak %(weak)d ADV-OOR %(oor)d "
-          "ADV-SYMBOL-GONE? %(gone)d (symbol arm not graded; ADV-OOR is exit-affecting)"
-          % adv_counts)
+    print(f"  NOT graded  : {counts['NO-ANCHOR']}  (no symbol on the doc line; not a pass)")
+    print(f"  suppressed  : {counts['SUPPRESSED']}  (explicit `dead-ref: ok:` -- a decision, not a gap)")
+    print(f"  advisory    : parsed {adv_counts['parsed']} unique {adv_counts['unique']} ancestor "
+          f"{adv_counts['ancestor']} ambiguous "
+          f"{adv_counts['ambiguous']} no-candidate {adv_counts['no-candidate']} historical "
+          f"{adv_counts['historical']} no-anchor {adv_counts['no-anchor']} ok {adv_counts['ok']} | "
+          f"ADV-DRIFTED? strong {adv_counts['strong']} weak {adv_counts['weak']} ADV-OOR {adv_counts['oor']} "
+          f"ADV-SYMBOL-GONE? {adv_counts['gone']} (symbol arm not graded; ADV-OOR is exit-affecting)")
     if list_advisory or verbose:
         for rel, dl, pin, trel, verdict, anchor, hit in adv_rows:
-            print("  %s:%d  %s  -> %s  %s anchor=%s nearest :%s"
-                  % (rel, dl, pin, trel, verdict, anchor, hit))
+            print(f"  {rel}:{dl}  {pin}  -> {trel}  {verdict} anchor={anchor} nearest :{hit}")
 
 
 
 def _report_results(findings, adv_oor, counts, list_no_anchor) -> int:
     if adv_oor:
         print("")
-        for rel, dl, pin, trel, verdict, anchor, hit in adv_oor:
-            print("  %s:%d  %s  -> %s  ADV-OOR (past EOF, %s lines)"
-                  % (rel, dl, pin, trel, hit))
+        for rel, dl, pin, trel, _verdict, _anchor, hit in adv_oor:
+            print(f"  {rel}:{dl}  {pin}  -> {trel}  ADV-OOR (past EOF, {hit} lines)")
         print("DRIFT: shorthand pin past EOF; re-derive or suppress with `dead-ref: ok:`.")
         return 1
     if findings:
         print("")
-        for rel, dl, target, n, verdict, hit, full in findings:
+        for rel, dl, target, _n, verdict, hit, full in findings:
             if verdict == "DRIFTED":
-                print("  %s:%d  %s  %s -> actually :%d" % (rel, dl, full, target, hit))
+                print(f"  {rel}:{dl}  {full}  {target} -> actually :{hit}")
             elif verdict == "OUT-OF-RANGE":
-                print("  %s:%d  %s  %s has %d lines" % (rel, dl, full, target, hit))
+                print(f"  {rel}:{dl}  {full}  {target} has {hit} lines")
             elif verdict == "NO-ANCHOR":
-                print("  %s:%d  %s  no symbol on the doc line" % (rel, dl, full))
+                print(f"  {rel}:{dl}  {full}  no symbol on the doc line")
             else:
-                print("  %s:%d  %s  symbol absent from %s" % (rel, dl, full, target))
+                print(f"  {rel}:{dl}  {full}  symbol absent from {target}")
         print("")
         if list_no_anchor:
             # A listing is a query, not a verdict: NO-ANCHOR rows are not failures.
-            print("LISTED %d citation(s); NO-ANCHOR is a gap, not a pass."
-                  % len(findings))
+            print(f"LISTED {len(findings)} citation(s); NO-ANCHOR is a gap, not a pass.")
             return 0
         print("DRIFT: re-derive with grep -n '\\bfn <name>\\b' <file>, or add")
         print("`dead-ref: ok:` when the citation is deliberately historical.")
         return 1
     print("")
     print("OK: no graded citation is on the wrong line.")
-    print("    UNGRADED: %d citation(s) name no backticked symbol and cannot be"
-          % counts["NO-ANCHOR"])
+    print(f"    UNGRADED: {counts['NO-ANCHOR']} citation(s) name no backticked symbol and cannot be")
     print("    checked by this tool. Read this as a floor, not a certificate.")
     return 0
 

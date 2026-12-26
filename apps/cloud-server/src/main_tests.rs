@@ -426,7 +426,7 @@ async fn cloud_health_returns_ok_with_db_ping() {
     assert!(json["version"].is_string());
     assert_eq!(json["db"], "sqlite");
     assert!(json["uptime_seconds"].as_u64().is_some());
-    assert_eq!(json["db_connected"].as_bool(), Some(true));
+    assert!(json["db_connected"].as_bool() == Some(true));
     assert!(json["db_latency_us"].as_u64().unwrap() > 0);
     assert_eq!(json["sync_queue_depth"], 0);
     assert!(json["last_sync_at"].is_null());
@@ -522,18 +522,18 @@ async fn cloud_health_reports_the_security_posture_and_its_waivers() {
     full.admin_key = Some("test-admin-key".into());
     full.allow_open_mint = false;
     let json = health_json(test_app_with(full)).await;
-    assert_eq!(json["posture_ok"].as_bool(), Some(true));
-    assert_eq!(json["open_mint_waived"].as_bool(), Some(false));
-    assert_eq!(json["rls_unenforced_waived"].as_bool(), Some(false));
+    assert!(json["posture_ok"].as_bool() == Some(true));
+    assert!(json["open_mint_waived"].as_bool() == Some(false));
+    assert!(json["rls_unenforced_waived"].as_bool() == Some(false));
 
     // Both waivers active (test_config boots without an admin key, so the
     // open-mint waiver is the realistic dev shape).
     let mut waived = test_config();
     waived.allow_rls_unenforced = true;
     let json = health_json(test_app_with(waived)).await;
-    assert_eq!(json["posture_ok"].as_bool(), Some(false));
-    assert_eq!(json["open_mint_waived"].as_bool(), Some(true));
-    assert_eq!(json["rls_unenforced_waived"].as_bool(), Some(true));
+    assert!(json["posture_ok"].as_bool() == Some(false));
+    assert!(json["open_mint_waived"].as_bool() == Some(true));
+    assert!(json["rls_unenforced_waived"].as_bool() == Some(true));
     // The database verdict is a separate question and stays independent.
     assert_eq!(json["rls_posture"], "not_applicable");
 }
@@ -556,7 +556,7 @@ async fn cloud_health_distinguishes_a_malformed_master_key_from_an_absent_one() 
     absent.master_key_posture = config::MasterKeyPosture::Absent;
     let json = health_json(test_app_with(absent)).await;
     assert_eq!(json["master_key_posture"], "absent");
-    assert_eq!(json["posture_ok"].as_bool(), Some(true));
+    assert!(json["posture_ok"].as_bool() == Some(true));
 
     // Malformed: present but unusable. Never the full posture.
     let mut malformed = test_config();
@@ -568,16 +568,15 @@ async fn cloud_health_distinguishes_a_malformed_master_key_from_an_absent_one() 
         json["master_key_posture"], "malformed",
         "the two states must not read the same"
     );
-    assert_eq!(
-        json["posture_ok"].as_bool(),
-        Some(false),
+    assert!(
+        json["posture_ok"].as_bool() == Some(false),
         "a malformed master key is a posture failure"
     );
 
     // And every waiver is off in both: the difference above is the master key
     // alone, not a second weakened control.
-    assert_eq!(json["open_mint_waived"].as_bool(), Some(false));
-    assert_eq!(json["rls_unenforced_waived"].as_bool(), Some(false));
+    assert!(json["open_mint_waived"].as_bool() == Some(false));
+    assert!(json["rls_unenforced_waived"].as_bool() == Some(false));
 }
 
 #[tokio::test]

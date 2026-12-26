@@ -7,6 +7,10 @@
 use super::*;
 use serial_test::serial;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_API_PORT_ENV: &str = "OZ_API_PORT";
+
 #[test]
 fn env_bool_true_values() {
     // Can't set env in unit tests without serial_test, so test the
@@ -35,7 +39,7 @@ fn matches_bool_str(s: &str) -> bool {
 #[test]
 fn default_port_is_3099() {
     // from_env reads the real env, but we can verify the default.
-    let port: u16 = std::env::var("OZ_API_PORT")
+    let port: u16 = std::env::var(OZ_API_PORT_ENV)
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(3099);
