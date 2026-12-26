@@ -117,6 +117,7 @@
     "kasirmu-cli": 84.5,
     "kasirmu-local-api": 88.7,
     "platform-kernel": 93.8,
+    "platform-core": 89.7,
     "modules-crm": 92.7,
     "modules-loyalty": 93.0,
     "modules-reporting": 85.5,
@@ -258,6 +259,20 @@
     },
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
+  "_ratchet_platform_core_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: floor platform-core for the first time at measured minus 2, rounded down (89.7). The crate sat unfloored with a Platform/API target of 85; at 91.79 lines the floor freezes a level 4.8 points above that target.",
+    "method": "Measurement inherited, not re-run by the testing lane: the owning lane recorded a canonical pair in docs/records/journal/JOURNAL-part-12.md (2026-12-25 platform-core + kasirmu-media batch) -- two runs, identical 3062/3336 lines after 'cargo llvm-cov clean --workspace' removed a phantom denominator (3682 files, 1.1 GiB), and no counted file larger than its physical line count. Accepted as evidence because 'git diff --stat c0908fb96..HEAD -- crates/platform-core' is empty: the numbers still describe the current tree.",
+    "measured": {
+      "platform-core": {
+        "line_pct": 91.79,
+        "regions_pct": 87.51,
+        "lines": "3062/3336",
+        "floor": "none -> 89.7 (new floor, Platform/API target 85)"
+      }
+    },
+    "caveat": "Per-crate method, while the CI grader runs a workspace nextest pass; feature unification can move denominators. The 2-point margin is the method-delta buffer, so a floor that reds solely on method delta with covered lines unchanged is re-baselined as a recorded act per _moving_a_floor rather than treated as a regression."
+  },
   "_ratchet_kasirmu_core_2026_12_26": {
     "date": "2026-12-26",
     "decision": "Recorded act per _moving_a_floor: raise kasirmu-core floor 81.0 -> 83.5 at measured minus 2, rounded down. The old 81.0 still carried its 2026-09-27 derivation (83.8 workspace reading) and had never been re-measured. Critical target stays 90, so the floor sits 6.5 points under target and raising it toward 90 remains the work.",
@@ -312,6 +327,20 @@
     "decision": "Recorded act per _moving_a_floor: ratchet kasirmu-security floor 89.6 -> 90.0 at measured 92.01 minus 2, rounded down. Critical target 90 unchanged; measurement above target.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
+  "_ratchet_ui_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _policy_ui: floors re-derived from a fresh pair of full runs. lines 85.7 -> 86.2, statements 83.1 -> 83.6 and branches 76.0 -> 77.4 are raises (measured minus 2, rounded down). functions 80.7 -> 79.0 is a LOWERING and is recorded here rather than left implicit: the metric fell because the denominator grew, not because tests were deleted.",
+    "method": "Two full runs of 'cd ui && npm run test:coverage' over an immutable snapshot of the working tree (rsync copy at /tmp/kasirmu-snap, its own git identity so the build-id footer suite passes; the real checkout was NOT used because other lanes were rewriting ui/src between runs -- an earlier pair read 88.85/86.21/77.91/79.45 on a tree that no longer existed minutes later). Both runs green: 909 files, 13993 tests, identical LINES and STATEMENTS denominators (31752/35982 and 35379/41288). Functions and branches move by 1-3 covered units between runs, i.e. below 0.05 points, which a 2-point margin absorbs.",
+    "measured_pct": {
+      "lines": 88.24,
+      "statements": 85.68,
+      "functions": 81.01,
+      "branches": 79.46
+    },
+    "why_functions_fell": "The 2026-12-24 reading recorded elsewhere as 83.41 functions predates the Specta migration: ui/src/api/generated/desktop.ts and tablet.ts landed 2026-12-25 (8adefc812) and are inside coverage include, adding 532 counted functions of which 350 are never called by any suite (desktop.ts 260/271 uncovered, tablet.ts 90/261). Excluding those two files from the arithmetic would put functions back at 83.47 -- the old number almost exactly. They are deliberately NOT excluded: they are the production IPC path, so leaving them counted keeps 350 unexercised wrappers visible instead of renaming them away.",
+    "follow_up": "The 350 uncovered generated wrappers are the single largest recoverable block in the suite (17% of the 2022 uncovered functions). One contract test that invokes every generated command once through a mocked loggedInvoke would recover ~3.4 points of function coverage; until then the generated surface is graded but untested, which is exactly what this floor now says out loud.",
+    "caveat": "The functions/branches counters are v8-remapped and jitter by a handful of units between otherwise identical runs. A floor red inside that band means re-measure, not repair."
+  },
   "_measured_ui": {
     "date": "2026-10-28",
     "command": "cd ui && npm run test:coverage  (vitest v8 -> coverage/ui/coverage-summary.json)",
@@ -328,9 +357,9 @@
   },
   "_policy_ui": "Same ratchet rule as the Rust floors: each floor sits 2 percentage points BELOW the measured value, so it freezes the level reached and fires on a regression without demanding work nobody has funded. Raised only by re-measuring; lowering is a deliberate, recorded act.",
   "ui_floors": {
-    "lines": 85.7,
-    "statements": 83.1,
-    "functions": 80.7,
-    "branches": 76.0
+    "lines": 86.2,
+    "statements": 83.6,
+    "functions": 79.0,
+    "branches": 77.4
   }
 }
