@@ -81,6 +81,7 @@ pub mod enums;
 pub mod errors;
 pub mod events;
 pub mod inventory;
+pub mod lan_passphrase;
 pub mod loyalty;
 pub mod memo;
 pub mod money;
@@ -107,6 +108,10 @@ pub use errors::{ConflictError, NotFoundError, ValidationError};
 pub use inventory::{
     CANONICAL_DEFAULT_LOCATION_UUID, Category, Inventory, InventoryLocation, InventoryShift,
     LocationId, Product, ProductType, StockThreshold, WorkspaceInventoryLocation,
+};
+pub use lan_passphrase::{
+    LAN_PASSPHRASE_MIN_CHARS, LAN_PASSPHRASE_MIN_ENTROPY_BITS, LanPassphraseError,
+    estimate_lan_passphrase_entropy_bits, validate_lan_passphrase,
 };
 pub use loyalty::{
     GiftCard, GiftCardFilter, GiftCardTransaction, GiftCardWithTransactions, IssueGiftCardInput,
