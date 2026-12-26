@@ -552,8 +552,15 @@ func generateLicenseKey(tier string) (string, error) {
 // the handler should not persist.
 func mapPaddleStatus(paddle string) (string, bool) {
 	switch paddle {
-	case "active", "trialing", "past_due":
+	case "active", "trialing":
 		return "active", true
+	case "past_due":
+		// Renewal payment failed: downgrade to grace (mirroring the
+		// Midtrans failed-charge path) so a subscription.updated still
+		// reporting past_due can never reactivate entitlement. Access
+		// continues only until grace_until; a successful retry arrives
+		// as subscription.updated/resumed with status active.
+		return "grace_period", true
 	case "paused":
 		// Deliberately paused — treat as grace so existing activations
 		// keep working through the paid period while no new value accrues.
@@ -703,7 +710,7 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 			}
 			return acknowledge(map[string]any{"status": "ok"})
 
-		case "subscription.canceled", "subscription.paused":
+		case "subscription.canceled", "subscription.paused", "subscription.past_due":
 			if err := paddleSetGrace(app, ev); err != nil {
 				log.Printf("paddle webhook: %s failed for event=%s: %v", ev.EventType, ev.EventID, err)
 				return e.JSON(http.StatusInternalServerError, map[string]any{
@@ -721,13 +728,6 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 			}
 			return acknowledge(map[string]any{"status": "ok"})
 
-		case "subscription.past_due":
-			// Payment failed but the subscription is still within Paddle's
-			// retry window — keep licensing active and flag for follow-up.
-			log.Printf("paddle webhook: subscription.past_due event=%s (subscription=%s) — flag for follow-up",
-				ev.EventID, string(ev.Data))
-			return acknowledge(map[string]any{"status": "ok"})
-
 		case "transaction.completed", "transaction.payment_failed":
 			// Record revenue for completed transactions (skip payment_failed).
 			if ev.EventType == "transaction.completed" {
@@ -738,13 +738,29 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 
 		case "transaction.revoked", "transaction.refunded":
 			// A revoked / refunded transaction claws back previously captured
-			// gross — record the adjustment so the dashboard can show it.
+			// gross — downgrade entitlement to grace first (a failure here
+			// answers 500 so Paddle retries; both steps are idempotent),
+			// then record the adjustment so the dashboard can show it.
+			if err := paddleDowngradeForTransaction(app, ev); err != nil {
+				log.Printf("paddle webhook: %s downgrade failed for event=%s: %v", ev.EventType, ev.EventID, err)
+				return e.JSON(http.StatusInternalServerError, map[string]any{
+					"error": "update failed",
+				})
+			}
 			paddleCaptureAdjustment(app, ev, "refund")
 			log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
 			return acknowledge(map[string]any{"status": "ok"})
 
 		case "subscription.payment_refunded":
 			// Paddle sends this when a subscription payment is refunded.
+			// Downgrade entitlement to grace first (500 on failure so
+			// Paddle retries), then record the revenue adjustment.
+			if err := paddleDowngradeForSubscriptionRefund(app, ev); err != nil {
+				log.Printf("paddle webhook: subscription.payment_refunded downgrade failed for event=%s: %v", ev.EventID, err)
+				return e.JSON(http.StatusInternalServerError, map[string]any{
+					"error": "update failed",
+				})
+			}
 			paddleSubscriptionRefundAdjustment(app, ev)
 			log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
 			return acknowledge(map[string]any{"status": "ok"})
@@ -1336,8 +1352,8 @@ func paddleUpdate(app core.App, ev paddleEvent) error {
 		}
 	}
 
-	// Only downgrade to grace when Paddle says so; past_due stays active
-	// (Paddle is still retrying the payment).
+	// Status follows Paddle: canceled/paused/past_due map to grace_period
+	// (see mapPaddleStatus); only active/trialing reactivate.
 	if status, ok := mapPaddleStatus(sub.Status); ok {
 		subRecord.Set("status", status)
 	}
@@ -1385,9 +1401,13 @@ func paddleUpdate(app core.App, ev paddleEvent) error {
 	return nil
 }
 
-// paddleSetGrace handles subscription.canceled / paused: the customer keeps
-// access through the paid period, so the subscription moves to grace_period
-// with grace_until at the scheduled cancellation (or billing period end).
+// paddleSetGrace handles subscription.canceled / paused / past_due: the
+// customer keeps access through the paid period, so the subscription moves
+// to grace_period. For canceled/paused grace_until is the scheduled
+// cancellation (or billing period end); for past_due the renewal charge
+// failed, so grace_until is the paid period end plus the tier's offline
+// grace window — the dunning window in which a successful retry
+// (subscription.updated/resumed, status active) restores entitlement.
 func paddleSetGrace(app core.App, ev paddleEvent) error {
 	sub, err := parsePaddleSubscription(ev)
 	if err != nil {
@@ -1399,11 +1419,78 @@ func paddleSetGrace(app core.App, ev paddleEvent) error {
 		return nil
 	}
 
-	graceUntil := subRecord.GetString("expires_at")
-	if sub.ScheduledChange != nil && sub.ScheduledChange.EffectiveAt != "" {
+	graceUntil := subRecord.GetDateTime("expires_at").Time().Format(time.RFC3339)
+	if ev.EventType == "subscription.past_due" {
+		// GetDateTime, not mustParseTime(GetString): PocketBase stores
+		// dates as "2006-01-02 15:04:05.000Z", which RFC 3339 parsing
+		// rejects (mustParseTime would silently fall back to now).
+		graceUntil = calculateGraceUntil(subRecord.GetString("tier_key"), subRecord.GetDateTime("expires_at").Time()).Format(time.RFC3339)
+	} else if sub.ScheduledChange != nil && sub.ScheduledChange.EffectiveAt != "" {
 		graceUntil = sub.ScheduledChange.EffectiveAt
 	} else if sub.CurrentBillingPeriod != nil && sub.CurrentBillingPeriod.EndsAt != "" {
 		graceUntil = sub.CurrentBillingPeriod.EndsAt
+	}
+	return paddleDowngradeSubscription(app, subRecord, graceUntil, ev.EventType)
+}
+
+// paddleDowngradeForTransaction downgrades entitlement for a
+// transaction.revoked / transaction.refunded event: the subscription named
+// on the transaction moves to grace_period until its paid period end,
+// mirroring the Midtrans refund path (midtransSetGrace). A transaction
+// with no subscription_id, or one we have no local record of, acknowledges
+// without action — there is no entitlement to downgrade.
+func paddleDowngradeForTransaction(app core.App, ev paddleEvent) error {
+	txn, err := parsePaddleTransaction(ev)
+	if err != nil {
+		return err
+	}
+	if txn.SubscriptionID == "" {
+		log.Printf("paddle webhook: %s event=%s carries no subscription_id — no entitlement to downgrade", ev.EventType, ev.EventID)
+		return nil
+	}
+	subRecord, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", txn.SubscriptionID)
+	if err != nil {
+		log.Printf("paddle webhook: %s for unknown paddle_sub_id=%s (no local record)", ev.EventType, txn.SubscriptionID)
+		return nil
+	}
+	return paddleDowngradeSubscription(app, subRecord, subRecord.GetDateTime("expires_at").Time().Format(time.RFC3339), ev.EventType)
+}
+
+// paddleDowngradeForSubscriptionRefund is the subscription.payment_refunded
+// twin of paddleDowngradeForTransaction (subscription-entity payload).
+func paddleDowngradeForSubscriptionRefund(app core.App, ev paddleEvent) error {
+	sub, err := parsePaddleSubscription(ev)
+	if err != nil {
+		return err
+	}
+	subRecord, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", sub.ID)
+	if err != nil {
+		log.Printf("paddle webhook: %s for unknown paddle_sub_id=%s (no local record)", ev.EventType, sub.ID)
+		return nil
+	}
+	return paddleDowngradeSubscription(app, subRecord, subRecord.GetDateTime("expires_at").Time().Format(time.RFC3339), ev.EventType)
+}
+
+// paddleDowngradeSubscription moves a subscription record to grace_period
+// with the given grace_until and re-signs the payload. Idempotent and
+// monotonic: redelivery (fresh event_id, or after a restart forgets the
+// dedup map) converges on the same state and never extends an existing
+// grace_until; terminal records (expired/revoked/paused-by-admin) are left
+// untouched so a late downgrade event cannot resurrect entitlement.
+func paddleDowngradeSubscription(app core.App, subRecord *core.Record, graceUntil, eventType string) error {
+	switch subRecord.GetString("status") {
+	case "active", "grace_period":
+	default:
+		log.Printf("paddle webhook: %s for subscription %s in status %q — leaving untouched",
+			eventType, subRecord.GetString("paddle_sub_id"), subRecord.GetString("status"))
+		return nil
+	}
+	if subRecord.GetString("status") == "grace_period" {
+		if existing := subRecord.GetDateTime("grace_until").Time(); !existing.IsZero() {
+			if next, err := time.Parse(time.RFC3339, graceUntil); err == nil && existing.Before(next) {
+				graceUntil = existing.Format(time.RFC3339)
+			}
+		}
 	}
 	subRecord.Set("status", "grace_period")
 	subRecord.Set("grace_until", graceUntil)
@@ -1424,14 +1511,14 @@ func paddleSetGrace(app core.App, ev paddleEvent) error {
 	payload.Features = featureGrantsForTenant(app, subRecord.GetString("tenant_id"))
 	payloadStr, signature, err := signSubscription(payload)
 	if err != nil {
-		return fmt.Errorf("failed to sign %s subscription: %w", ev.EventType, err)
+		return fmt.Errorf("failed to sign %s subscription: %w", eventType, err)
 	}
 	subRecord.Set("signed_payload", payloadStr)
 	subRecord.Set("signature", signature)
 	if err := app.Save(subRecord); err != nil {
-		return fmt.Errorf("failed to save %s subscription %s: %w", ev.EventType, sub.ID, err)
+		return fmt.Errorf("failed to save %s subscription %s: %w", eventType, subRecord.GetString("paddle_sub_id"), err)
 	}
-	log.Printf("paddle webhook: %s -> grace_period for subscription %s (grace_until=%s)", ev.EventType, sub.ID, graceUntil)
+	log.Printf("paddle webhook: %s -> grace_period for subscription %s (grace_until=%s)", eventType, subRecord.GetString("paddle_sub_id"), graceUntil)
 	return nil
 }
 
