@@ -340,6 +340,11 @@ export function createHardwareApiMock() {
     onBarcodeScanned: vi.fn(),
     onBarcodeError: vi.fn(),
     // Null is the real answer when no scale is registered.
+    // Reached by RetailPosScreen's ScaleIndicator poll (src/features/retail/
+    // ScaleIndicator.tsx), which refuses to render a weigh button for a
+    // non-stable or zero reading — so a suite that wants the weigh-and-add path
+    // needs this name to exist before it can override it.
+    readScaleWeightScoped: vi.fn((_token: string) => Promise.resolve<null | { weight_grams: number; stable: boolean }>(null)),
   };
 }
 

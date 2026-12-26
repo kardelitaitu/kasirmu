@@ -32,6 +32,7 @@ import tablesFtl from '@/locales/tables.ftl?raw';
 import RetailPosScreen from '@/features/retail/RetailPosScreen';
 import * as salesApi from '@/api/sales';
 import type { Sale } from '@/api/sales';
+import * as hardwareApi from '@/api/hardware';
 
 const { mockLookup, mockSettings, mockShift, cartTotals } = vi.hoisted(() => ({
   mockLookup: vi.fn(),
@@ -912,5 +913,78 @@ describe('retail chrome — the document ladder and the sidebar rows', () => {
         expect(qs('#retail-sidebar-panel'), id + ' did not close the drawer').toBeNull();
       });
     }
+  });
+});
+
+// ── The scale ─────────────────────────────────────────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. `handleWeighAdd` (RetailPosScreen.tsx:911-926) is
+// the only add path that turns a live weight into a line quantity, and it had
+// never executed in any suite: ScaleIndicator polls `readScaleWeightScoped`,
+// which the shared hardware factory did not define, so every mount left the
+// indicator in its error state and no weigh button was ever rendered. The
+// factory defines the name now (a null reading is the real answer when no scale
+// is registered); these four cases are what it is for.
+describe('RetailPosScreen — the scale weigh-and-add', () => {
+  const weighButtons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.retail-product-weigh-btn'));
+  const addButton = () => qs<HTMLButtonElement>('.scale-indicator-add-btn');
+  const clearButton = () => qs<HTMLButtonElement>('.scale-indicator-clear-btn');
+
+  /** Seed the poll's answer, then mount and aim the scale at the first product. */
+  async function aimAtFirstProduct(weightGrams: number, stable = true): Promise<void> {
+    vi.mocked(hardwareApi.readScaleWeightScoped).mockResolvedValue({ weight_grams: weightGrams, stable } as never);
+    await mount();
+    await waitFor(() => expect(weighButtons().length).toBeGreaterThan(0));
+    await userEvent.click(weighButtons()[0]!);
+  }
+
+  beforeEach(() => {
+    vi.mocked(hardwareApi.readScaleWeightScoped).mockReset();
+    vi.mocked(hardwareApi.readScaleWeightScoped).mockResolvedValue({ weight_grams: 0, stable: false } as never);
+  });
+
+  it('adds the weighed quantity and clears the target', async () => {
+    await aimAtFirstProduct(50);
+    // The target toast is how the operator learns the scale is aimed.
+    expect(await screen.findByText(/selected for weighing/i)).toBeInTheDocument();
+    await waitFor(() => expect(addButton()).not.toBeNull());
+
+    await userEvent.click(addButton()!);
+
+    expect(await screen.findByText(/Added 50g of Indomie Goreng/)).toBeInTheDocument();
+    // setWeighTarget(null) in the success arm: the action row leaves with it.
+    await waitFor(() => expect(addButton()).toBeNull());
+  });
+
+  it('refuses a weighed quantity past the stock cap and keeps the target', async () => {
+    // SKU-001 ships stock_qty 100 in the retail fixture, so 1200 g cannot land.
+    await aimAtFirstProduct(1200);
+    await waitFor(() => expect(addButton()).not.toBeNull());
+
+    await userEvent.click(addButton()!);
+
+    expect(await screen.findByText(/Insufficient stock for Indomie Goreng/)).toBeInTheDocument();
+    expect(screen.queryByText(/Added 1200g/)).toBeNull();
+    // The refusal returns before setWeighTarget(null): the operator can re-weigh.
+    expect(addButton()).not.toBeNull();
+  });
+
+  it('will not offer the add action for an unstable reading', async () => {
+    await aimAtFirstProduct(50, false);
+
+    expect(await screen.findByText(/selected for weighing/i)).toBeInTheDocument();
+    await waitFor(() => expect(qs('.scale-indicator--unstable')).not.toBeNull());
+    expect(addButton()).toBeNull();
+  });
+
+  it('clears the target without adding anything', async () => {
+    await aimAtFirstProduct(50);
+    await waitFor(() => expect(addButton()).not.toBeNull());
+    expect(clearButton()).not.toBeNull();
+
+    await userEvent.click(clearButton()!);
+
+    await waitFor(() => expect(addButton()).toBeNull());
+    expect(screen.queryByText(/Added 50g/)).toBeNull();
   });
 });
