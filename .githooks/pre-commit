@@ -116,6 +116,98 @@ if [ -n "$STAGED_NORM" ]; then
 fi
 
 
+# Commit-tree materialization (folded between sections, deliberately NOT a
+# tenth section header: verify-agents-mirrors.py grades the section count).
+#
+# Every content-gate section below grades the COMMIT, not the working tree. The shared
+# checkout normally holds other lanes' dirty hunks while a commit is made,
+# and a pathspec commit (`git commit -- path`) presents a temp index with
+# exactly the pathspec files in it -- so a section reading working-tree
+# copies false-reds on dirt the commit does not contain, or false-greens a
+# staged violation the working tree has since fixed. The records/docs
+# index triggers below already materialized the staged tree for exactly
+# this reason; this block generalizes that pattern to every content gate.
+#
+# After line-ending normalization above (which mutates index + working
+# tree, so it must run first), if the commit's file set touches any
+# trigger area, the whole index is materialized ONCE to a temp tree
+# (measured ~0.7s / 115M / 6337 files) and reused by every section. The
+# verify scripts derive ROOT from __file__, so running the materialized
+# copy grades that tree; scripts that shell out to git (bundle parity,
+# migration lint, FTL orphans, PG drift) get GIT_DIR / GIT_INDEX_FILE
+# pointing back at the real repository -- preserving a pathspec commit's
+# temp index -- with GIT_WORK_TREE at the materialized tree, so their
+# staged diffs and index blobs resolve against the commit being made.
+# An empty staged set materializes nothing and exits clean as before.
+# Materialization failure after a trigger fired FAILS CLOSED: grading the
+# working tree instead is the blindness this block exists to remove.
+COMMIT_TREE=""
+COMMIT_TREE_GIT_DIR=""
+COMMIT_TREE_INDEX=""
+cleanup_commit_tree() {
+    if [ -n "$COMMIT_TREE" ]; then
+        rm -rf "$COMMIT_TREE"
+        COMMIT_TREE=""
+    fi
+}
+# Run a materialized-tree copy with git resolving to the real index.
+in_commit_tree() {
+    GIT_DIR="$COMMIT_TREE_GIT_DIR" GIT_WORK_TREE="$COMMIT_TREE" \
+        GIT_INDEX_FILE="$COMMIT_TREE_INDEX" "$@"
+}
+# A section whose trigger fired but which has no tree to grade must refuse,
+# never fall back to working-tree copies.
+require_commit_tree() {
+    if [ -z "$COMMIT_TREE" ]; then
+        echo "error: $1 trigger fired but the commit tree was not materialized — refusing to grade the working tree. Aborting commit." >&2
+        exit 1
+    fi
+}
+COMMIT_FILES=$(git diff --cached --name-only 2>/dev/null || true)
+COMMIT_TREE_NEEDED=""
+if [ -n "$COMMIT_FILES" ]; then
+    while IFS= read -r commit_file; do
+        case "$commit_file" in
+            *.ts|*.tsx|*.rs) COMMIT_TREE_NEEDED=1 ;;
+            shared-ui/locales/*.ftl) COMMIT_TREE_NEEDED=1 ;;
+            crates/kasirmu-core/migrations/*.sql|crates/kasirmu-core/src/migrations.rs|scripts/db/generate-pg-migration.py) COMMIT_TREE_NEEDED=1 ;;
+            docs/*|scripts/dev/generate-records-index.mjs|scripts/dev/generate-docs-index.mjs) COMMIT_TREE_NEEDED=1 ;;
+            apps/license-server/*.go) COMMIT_TREE_NEEDED=1 ;;
+        esac
+    done <<< "$COMMIT_FILES"
+fi
+if [ -n "$COMMIT_TREE_NEEDED" ]; then
+    if ! COMMIT_TREE_GIT_DIR=$(git rev-parse --absolute-git-dir 2>/dev/null); then
+        echo "error: cannot locate the git directory to materialize the commit tree — refusing to grade the working tree. Aborting commit." >&2
+        exit 1
+    fi
+    # A pathspec commit's temp index arrives via GIT_INDEX_FILE; preserve
+    # it (absolutized) so tree copies diff against the commit, not the
+    # shared index other lanes are staging into.
+    case "${GIT_INDEX_FILE:-}" in
+        "") COMMIT_TREE_INDEX="$COMMIT_TREE_GIT_DIR/index" ;;
+        /*) COMMIT_TREE_INDEX="$GIT_INDEX_FILE" ;;
+        *)  COMMIT_TREE_INDEX="$PWD/$GIT_INDEX_FILE" ;;
+    esac
+    if ! COMMIT_TREE=$(mktemp -d "${TMPDIR:-/tmp}/kasirmu-commit-tree.XXXXXX" 2>/dev/null); then
+        echo "error: cannot create a temp dir to materialize the commit tree — refusing to grade the working tree. Aborting commit." >&2
+        exit 1
+    fi
+    trap cleanup_commit_tree EXIT
+    COMMIT_TREE_LIST=$(mktemp "${TMPDIR:-/tmp}/kasirmu-commit-tree-list.XXXXXX" 2>/dev/null) || {
+        echo "error: cannot create a temp file to materialize the commit tree — refusing to grade the working tree. Aborting commit." >&2
+        exit 1
+    }
+    if ! git ls-files -z > "$COMMIT_TREE_LIST" \
+        || ! git checkout-index -z --stdin --prefix="$COMMIT_TREE/" < "$COMMIT_TREE_LIST"; then
+        rm -f "$COMMIT_TREE_LIST"
+        echo "error: materializing the commit tree failed — refusing to grade the working tree. Aborting commit." >&2
+        exit 1
+    fi
+    rm -f "$COMMIT_TREE_LIST"
+fi
+
+
 # ── Bundle parity: staged files only ───────────────────────────────────
 # Runs `scripts/verify/verify-bundle-parity.py --staged-only` against
 # .tsx / .ts files modified in the current commit (cheap ~100ms;
@@ -140,7 +232,7 @@ fi
 # script. Uses `while read` + array (NOT `mapfile`) so the hook
 # stays portable to bash 3.2 / macOS /bin/bash where `mapfile` is
 # unavailable.
-if [ -f scripts/verify/verify-bundle-parity.py ]; then
+if [ -n "$COMMIT_TREE" ] && [ -f "$COMMIT_TREE/scripts/verify/verify-bundle-parity.py" ]; then
     STAGED_FILES=()
     while IFS= read -r file; do
         STAGED_FILES+=("$file")
@@ -148,7 +240,12 @@ if [ -f scripts/verify/verify-bundle-parity.py ]; then
         | grep -E '\.(tsx|ts)$' || true)
     # || true: swallow grep no-match (e.g. no .tsx/.ts staged) + mask any upstream pipe failure.
     if [ "${#STAGED_FILES[@]}" -gt 0 ]; then
-        if ! "$PYTHON" scripts/verify/verify-bundle-parity.py --staged-only \
+        require_commit_tree "bundle parity"
+        # Tree copy: bundles resolve under the materialized ROOT, and the
+        # positional paths are repo-relative, i.e. tree-relative. Git env
+        # lets its index-blob reads resolve against the real (possibly
+        # temp pathspec) index.
+        if ! in_commit_tree "$PYTHON" "$COMMIT_TREE/scripts/verify/verify-bundle-parity.py" --staged-only \
                 --include-getstring --include-nav-keys --include-key-fields \
                 --include-dynamic-literals --include-id-maps --check-domain-pairs \
                 --scan-dirs features,components,app,theme,registries,contexts,hooks \
@@ -162,10 +259,11 @@ fi
 # ── FTL dedupe dry-run ────────────────────────────────────────────────────
 # Runs `scripts/dev/dedupe-ftl.py --dry-run` when .ftl files are staged.
 # ~50ms cost; runs in-process without mutating any files.
-if [ -f scripts/dev/dedupe-ftl.py ]; then
+if [ -n "$COMMIT_TREE" ] && [ -f "$COMMIT_TREE/scripts/dev/dedupe-ftl.py" ]; then
     STAGED_FTL_DEDUPE=$(git diff --cached --name-only --diff-filter=ACM -- 'shared-ui/locales/*.ftl' || true)
     if [ -n "$STAGED_FTL_DEDUPE" ]; then
-        if output=$("$PYTHON" scripts/dev/dedupe-ftl.py --dry-run 2>&1); then
+        require_commit_tree "FTL dedupe"
+        if output=$(in_commit_tree "$PYTHON" "$COMMIT_TREE/scripts/dev/dedupe-ftl.py" --dry-run 2>&1); then
             : # clean — silently discard the "no duplicates" line
         else
             printf '%s\n' "error: FTL duplicates detected — run 'npm run dedupe:ftl' to fix:" >&2
@@ -183,10 +281,16 @@ fi
 # Runs only when the commit stages files under crates/kasirmu-core/migrations/
 # (the script re-derives the staged set itself, ~50ms). CI runs the full
 # scan in complement (.github/workflows/dev-ci.yml # static-gates).
-if [ -f scripts/verify/verify-migration-column-types.py ]; then
+if [ -n "$COMMIT_TREE" ] && [ -f "$COMMIT_TREE/scripts/verify/verify-migration-column-types.py" ]; then
     STAGED_MIG=$(git diff --cached --name-only --diff-filter=ACM -- 'crates/kasirmu-core/migrations/*.sql' || true)
     if [ -n "$STAGED_MIG" ]; then
-        if ! "$PYTHON" scripts/verify/verify-migration-column-types.py --staged-only; then
+        require_commit_tree "migration column-type lint"
+        # --staged-only needs git: the env wiring (in_commit_tree) points
+        # it at the real index instead of widening to a full-tree scan,
+        # which would change the scope semantics (stale-whitelist checks
+        # only make sense whole-tree) for no grading gain -- the staged
+        # blobs it reads ARE the commit's bytes.
+        if ! in_commit_tree "$PYTHON" "$COMMIT_TREE/scripts/verify/verify-migration-column-types.py" --staged-only; then
             echo "error: migration column-type lint failed — exact-decimal values must be fixed-point integers (*_minor, *_millionths). See message above." >&2
             exit 1
         fi
@@ -201,12 +305,13 @@ fi
 # output (~2s: two independent renders prove determinism); drift aborts
 # the commit. CI runs the same --check unconditionally
 # (.github/workflows/dev-ci.yml # static-gates).
-if [ -f scripts/db/generate-pg-migration.py ]; then
+if [ -n "$COMMIT_TREE" ] && [ -f "$COMMIT_TREE/scripts/db/generate-pg-migration.py" ]; then
     STAGED_PG_TRIGGER=$(git diff --cached --name-only --diff-filter=ACM -- \
         'crates/kasirmu-core/migrations/*.sql' 'crates/kasirmu-core/src/migrations.rs' \
         'scripts/db/generate-pg-migration.py' || true)
     if [ -n "$STAGED_PG_TRIGGER" ]; then
-        if ! "$PYTHON" scripts/db/generate-pg-migration.py --check; then
+        require_commit_tree "PG schema drift"
+        if ! in_commit_tree "$PYTHON" "$COMMIT_TREE/scripts/db/generate-pg-migration.py" --check; then
             echo "error: Postgres schema drift — regenerate with 'python3 scripts/db/generate-pg-migration.py' and re-stage 20260813_init.pg.sql." >&2
             exit 1
         fi
@@ -223,27 +328,23 @@ fi
 # RED at that commit. Verified by running --check against a worktree of it.
 #
 # Deliberately folded into the PG-drift step's neighbour rather than added as a
-# ninth # ── section: AGENTS.md section 2 and verify-agents-mirrors.py both grade
-# the section COUNT, so a new section costs three coordinated edits. The trigger
-# below is the same shape as the PG one above, and the count stays at eight.
-if [ -f scripts/dev/generate-records-index.mjs ]; then
+# tenth section header: AGENTS.md section 2 and verify-agents-mirrors.py both
+# grade the section COUNT, so a new section costs three coordinated edits. The
+# trigger below is the same shape as the PG one above, and the count stays nine.
+if [ -n "$COMMIT_TREE" ] && [ -f "$COMMIT_TREE/scripts/dev/generate-records-index.mjs" ]; then
     STAGED_RECORDS_TRIGGER=$(git diff --cached --name-only --diff-filter=ACMRD -- \
         'docs/decisions/*.md' 'docs/records/**/*.md' \
         'scripts/dev/generate-records-index.mjs' 'docs/records/README.md' || true)
     if [ -n "$STAGED_RECORDS_TRIGGER" ]; then
-        # Grade the COMMIT, not the working tree (same staged-tree
-        # materialization as the docs-index trigger below; audit F12):
-        # a working-tree --check fails or passes on another lane's dirty
-        # record. KASIRMU_RECORDS_ROOT points the generator at the temp tree.
-        RECORDS_INDEX_TMP=$(mktemp -d)
-        git ls-files -z -- docs/decisions docs/records docs/observability docs/audits audit scripts/dev/generate-records-index.mjs \
-            | git checkout-index -z --stdin --prefix="$RECORDS_INDEX_TMP/"
-        if ! KASIRMU_RECORDS_ROOT="$RECORDS_INDEX_TMP" node "$RECORDS_INDEX_TMP/scripts/dev/generate-records-index.mjs" --check >/dev/null 2>&1; then
-            rm -rf "$RECORDS_INDEX_TMP"
+        # Grade the COMMIT, not the working tree (audit F12): a working-tree
+        # --check fails or passes on another lane's dirty record. Reuses the
+        # shared materialized commit tree; KASIRMU_RECORDS_ROOT points the
+        # generator at it.
+        require_commit_tree "records index"
+        if ! KASIRMU_RECORDS_ROOT="$COMMIT_TREE" node "$COMMIT_TREE/scripts/dev/generate-records-index.mjs" --check >/dev/null 2>&1; then
             echo "error: records index drift — regenerate with 'node scripts/dev/generate-records-index.mjs' and include docs/records/README.md in the commit" >&2
             exit 1
         fi
-        rm -rf "$RECORDS_INDEX_TMP"
     fi
 fi
 
@@ -258,9 +359,9 @@ fi
 # index itself. Deletions trigger too (diff-filter includes D): removing
 # a doc stales the index exactly as editing one does.
 #
-# The check grades the COMMIT, not the working tree: the staged docs tree
-# is materialized to a temp dir (git checkout-index, ~0.3s for 1,005 docs)
-# and the generator runs there. A working-tree --check would fail every
+# The check grades the COMMIT, not the working tree: the generator runs
+# against the shared materialized commit tree. A working-tree --check
+# would fail every
 # docs commit whenever another lane's journal append sits uncommitted --
 # the normal state of this shared checkout, measured at +95 lines while
 # this trigger was being written -- and would wave through an index
@@ -268,20 +369,16 @@ fi
 # in. If regeneration picked up another lane's dirty doc, revert that
 # doc's entry in docs/index.json before committing; the gate is grading
 # what you are about to commit, not what is lying around it.
-if [ -f scripts/dev/generate-docs-index.mjs ]; then
+if [ -n "$COMMIT_TREE" ] && [ -f "$COMMIT_TREE/scripts/dev/generate-docs-index.mjs" ]; then
     STAGED_DOCS_INDEX_TRIGGER=$(git diff --cached --name-only --diff-filter=ACMRD -- \
         'docs/**/*.md' 'docs/*.md' \
         'scripts/dev/generate-docs-index.mjs' 'docs/index.json' || true)
     if [ -n "$STAGED_DOCS_INDEX_TRIGGER" ]; then
-        DOCS_INDEX_TMP=$(mktemp -d)
-        git ls-files -z -- docs scripts/dev/generate-docs-index.mjs \
-            | git checkout-index -z --stdin --prefix="$DOCS_INDEX_TMP/"
-        if ! node "$DOCS_INDEX_TMP/scripts/dev/generate-docs-index.mjs" --check >/dev/null 2>&1; then
-            rm -rf "$DOCS_INDEX_TMP"
+        require_commit_tree "docs index"
+        if ! KASIRMU_DOCS_ROOT="$COMMIT_TREE" node "$COMMIT_TREE/scripts/dev/generate-docs-index.mjs" --check >/dev/null 2>&1; then
             echo "error: docs index drift — regenerate with 'node scripts/dev/generate-docs-index.mjs' and include docs/index.json in the commit (regenerate the records index first if it drifted too)" >&2
             exit 1
         fi
-        rm -rf "$DOCS_INDEX_TMP"
     fi
 fi
 
@@ -295,7 +392,8 @@ fi
 STAGED_JOURNAL_PARTS=$(git diff --cached --name-only --diff-filter=ACM -- \
     'docs/records/journal/JOURNAL-part-*.md' || true)
 for journal_part in $STAGED_JOURNAL_PARTS; do
-    journal_lines=$(wc -l < "$journal_part" | tr -d ' ')
+    require_commit_tree "journal rotation warning"
+    journal_lines=$(wc -l < "$COMMIT_TREE/$journal_part" | tr -d ' ')
     if [ "$journal_lines" -ge 1900 ]; then
         echo "warning: $journal_part is $journal_lines lines (E4 cap 2000) — rotate to the next JOURNAL part and update docs/records/journal/JOURNAL.md" >&2
     fi
@@ -336,8 +434,30 @@ if [ -n "$STAGED_GO" ]; then
         echo "$EXISTING_GO"
         git add $EXISTING_GO
     fi
-    # go vet — read-only module-wide check; hard fail on issues.
-    if ! (cd apps/license-server && go vet ./...); then
+    # go vet — read-only module-wide check; hard fail on issues. Vetted
+    # against the commit tree, not the working tree: another lane's dirty
+    # .go file must not fail (or fix) this commit. gofmt above is the one
+    # deliberate working-tree mutation left in this section -- auto-fix +
+    # re-stage is its contract -- so the tree's license-server subtree is
+    # refreshed from the index after gofmt re-stages, and vet grades
+    # exactly what will be committed, gofmt fixes included. (Residual,
+    # pre-existing: gofmt -w + git add stages the whole WT file, so an
+    # unstaged hunk in a staged .go file rides along.)
+    require_commit_tree "Go gate"
+    rm -rf "$COMMIT_TREE/apps/license-server"
+    GO_TREE_LIST=$(mktemp "${TMPDIR:-/tmp}/kasirmu-commit-tree-go.XXXXXX" 2>/dev/null) || {
+        echo "error: cannot refresh the commit tree for go vet — refusing to vet the working tree. Aborting commit." >&2
+        exit 1
+    }
+    if ! git ls-files -z -- apps/license-server > "$GO_TREE_LIST" \
+        || ! git checkout-index -z --stdin -f --prefix="$COMMIT_TREE/" < "$GO_TREE_LIST"; then
+        rm -f "$GO_TREE_LIST"
+        echo "error: refreshing the commit tree for go vet failed — refusing to vet the working tree. Aborting commit." >&2
+        exit 1
+    fi
+    rm -f "$GO_TREE_LIST"
+    # A commit deleting the whole module has nothing to vet.
+    if [ -d "$COMMIT_TREE/apps/license-server" ] && ! (cd "$COMMIT_TREE/apps/license-server" && go vet ./...); then
         echo "error: go vet failed — fix issues above or run 'cd apps/license-server && go vet ./...'." >&2
         exit 1
     fi
@@ -360,10 +480,13 @@ fi
 # and `--self-test` proves both directions can still fail.
 #
 # Runs last and only when the commit stages a .ftl file, so nothing else pays for it.
-if [ -f scripts/verify/verify-ftl-orphans.py ]; then
+if [ -n "$COMMIT_TREE" ] && [ -f "$COMMIT_TREE/scripts/verify/verify-ftl-orphans.py" ]; then
     STAGED_FTL=$(git diff --cached --name-only --diff-filter=ACMR -- 'shared-ui/locales/*.ftl' || true)
     if [ -n "$STAGED_FTL" ]; then
-        if ! "$PYTHON" scripts/verify/verify-ftl-orphans.py --staged-only; then
+        require_commit_tree "FTL orphan lint"
+        # Tree copy for ROOT-relative reads; git env so its staged diff
+        # and index snapshot still resolve against the real index.
+        if ! in_commit_tree "$PYTHON" "$COMMIT_TREE/scripts/verify/verify-ftl-orphans.py" --staged-only; then
             echo "error: FTL orphan lint failed — a key was added with no reference, or the last reference to a key was removed. See message above." >&2
             exit 1
         fi
@@ -408,8 +531,15 @@ if [ -n "$STAGED_RS" ]; then
     fi
     # Not chunked: a commit stages a handful of .rs files, and one invocation
     # keeps the failure in a single block. (The pre-push copy chunks at 25
-    # because a push can carry the whole branch.)
-    if ! $RUSTFMT --check --edition 2024 $STAGED_RS; then
+    # because a push can carry the whole branch.) The files checked are the
+    # materialized commit-tree copies: the staged bytes, not whatever the
+    # working tree holds now.
+    require_commit_tree "Rust format"
+    STAGED_RS_TREE=""
+    for f in $STAGED_RS; do
+        STAGED_RS_TREE="$STAGED_RS_TREE $COMMIT_TREE/$f"
+    done
+    if ! $RUSTFMT --check --edition 2024 $STAGED_RS_TREE; then
         echo "" >&2
         echo "error: rustfmt --check failed for .rs files staged in this commit." >&2
         echo "  fix: rustfmt --edition 2024 <the files named above>" >&2
@@ -447,6 +577,16 @@ fi
 #
 # Skipped silently when no `.rs` file is staged; a commit that touches only
 # docs, SQL or `.ftl` should not pay for a compile.
+#
+# RESIDUAL, stated plainly: this is the one section that still grades the
+# WORKING TREE, not the materialized commit tree. Compiling the tree copy
+# would cold-rebuild into a fresh target dir on every commit and fight
+# other lanes for the target lock; the incremental check against the
+# shared target is what keeps this step inside the pre-commit budget. So
+# another lane's dirty hunk in the same crate can still false-red this
+# step, and a staged break fixed only in the working tree can false-green
+# it. Every content gate above grades the commit; compile grades the
+# checkout. CI remains the backstop for the committed tree.
 STAGED_RS_COMPILE=$(git diff --cached --name-only --diff-filter=ACM -- '*.rs' || true)
 if [ -n "$STAGED_RS_COMPILE" ]; then
     CARGO=""
