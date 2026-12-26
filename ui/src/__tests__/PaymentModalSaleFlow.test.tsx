@@ -4194,7 +4194,10 @@ describe('PaymentModal — rail fallback when the selected tender disappears', (
 // the void-failure arm and the stock-warning toasts.
 describe('PaymentModal — settlement failure arms', () => {
   const originalImpl = () =>
-    (invokeMock.getMockImplementation() ?? (() => Promise.resolve({}))) as (c: string) => Promise<unknown>;
+    (invokeMock.getMockImplementation() ?? (() => Promise.resolve({}))) as (
+      c: string,
+      args?: unknown,
+    ) => Promise<unknown>;
 
   /** Override one command, keeping every other case's default. */
   const withCommand = (cmd: string, impl: (c: string, args?: unknown) => Promise<unknown>) => {
