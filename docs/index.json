@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 3146,
+   "lines": 3224,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16495,7 +16495,8 @@
     "Round 49 — CategoryManagementScreen: 178/213 -> 205/213 statements",
     "Round 50 — CartPanel: 198/269 -> 253/269 on its own suites",
     "Round 51 — CustomerManagementScreen: 87.50% → 97.35% statements",
-    "Round 52 — TabletAppShell: the layout wrapper, the hash fallbacks and the boot gates (2026-12-27)"
+    "Round 52 — TabletAppShell: the layout wrapper, the hash fallbacks and the boot gates (2026-12-27)",
+    "Round 53 — TopologyInspectorDrawer: the inspector's field handlers (2026-12-27)"
    ],
    "keywords": "bindings both cabang case functions harga lanjutkan lines lokasi open outlet pelanggan pembayaran refund resume retur row specta src struk suite v8"
   },

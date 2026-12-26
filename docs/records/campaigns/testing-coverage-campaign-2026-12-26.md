@@ -3143,3 +3143,81 @@ installs `useFocusTrap` with `onEscape = exit.requestClose()` (:135), so step 1
 closes it there. The arm is only reachable with a modal that is open in React state but
 absent from the DOM, which production cannot reach. Round 47 already pinned the
 ORDERING rather than faking this arm; it stays a ceiling.
+
+## Round 53 — TopologyInspectorDrawer: the inspector's field handlers (2026-12-27)
+
+Target: `ui/src/features/locations/topologyInspectorDrawer.tsx` (323 lines, 52
+statements). It was the weakest percentage on the round-47 board (27 uncovered, 48.1%
+lines) because the drawer is mounted by `NodeTopologyEditor` only while a node is
+selected, so its field handlers were reachable only through the editor's twenty suites —
+and those never edit a subtitle, a purpose, a peer group or a hardware address.
+
+| metric | before | after |
+|---|---|---|
+| statements | 25/52 = 48.08% | 52/52 = 100% |
+| functions | 14/29 = 48.28% | 29/29 = 100% |
+| branches | 48/70 = 68.57% | 57/70 = 81.43% |
+
+Baseline measured over the twenty `*opology*` suites (1,079 tests, report `/tmp/insp1`);
+after measured on the new dedicated suite plus those (report `/tmp/insp4`).
+
+New file `ui/src/__tests__/topologyInspectorDrawer.test.tsx`, 14 cases, 348 lines. It
+mounts the drawer DIRECTLY with spy props rather than through the editor.
+
+### Why a direct mount is the honest seam here
+
+The drawer's contract is “call these props”: `beginInspectorEdit`, `setNodes`,
+`persistNodeRename`, `renameBaselineRef`, `duplicateSelection`, `handleDeleteRequest`,
+`handleSetNodeMetadata`, `clearSelection`. The editor's suites already own the integration
+facts (persist-on-blur, dirty tracking, baseline revert after a rejected rename). A
+drawer-level suite that goes through the editor cannot name the handler that broke; this
+one can.
+
+Three mocks keep the failure surface on the drawer: `BranchLocationFields` and
+`WarehouseSettingsCard` become probes that RECORD their props (they have suites of their
+own — `topologyWarehouseCard.test.tsx`), the card registry
+(`settingsCardForTypeKey`, `iconForNode`, `workspaceTypeLabel`, `topologyUiString`,
+`SELECTABLE_WORKSPACE_TYPE_KEYS`) is stubbed, and `Localized` renders its children so no
+FTL bundle is needed.
+
+### The five dark edit arms
+
+1. **Subtitle** (:141-143) — `beginInspectorEdit` then a `setNodes` map that writes
+   `subtitle` and leaves the other nodes alone.
+2. **Workspace purpose** (:179-183) — writes `metadata.purposeKey` while preserving the
+   rest of the metadata object.
+3. **Peer group** (:227-231) — stores the typed value, and on a CLEAR writes the key as
+   explicitly `undefined` rather than the string empty (`{ peerGroup: undefined }`), so
+   the field is removed from the saved document without the key disappearing mid-map.
+4. **Hardware device type** (:263-267) and **connection address** (:285-289) — the same
+   shape against `metadata.deviceType` / `metadata.deviceAddress`.
+5. **The name field's Enter key** (:131) — `preventDefault` and persist; a non-Enter key
+   must NOT commit (pinned).
+
+### Other contracts pinned
+
+- the header falls back to the TYPE LABEL when a new node has no name yet (:103), and an
+  unknown stored `type` paints the muted fallback colour instead of `undefined` (:94);
+- `renameBaselineRef` is seeded at focus (:129) and the name persists on blur AND on
+  Enter, exactly once each;
+- the workspace card adapter hands `terminalId = node.id` and spreads `sessionToken`
+  only when it is present (:76) — a null token must not arrive as a prop;
+- the warehouse branch forwards `capacityLocked = !warehouseTierAllowed` and its own
+  `onChange` (:243);
+- a store node renders `BranchLocationFields` with `storeProfileId ?? node.id` (:152) and
+  the ANCHOR badge instead of duplicate/delete (:312);
+- duplicate, delete and close call their props (:301, :307, :108).
+
+### Harness lessons recorded
+
+- **A controlled input must be re-rendered before clearing it.** The peer-group field's
+  value comes from the node PROP, and React's value tracker still holds the mounted
+  value: `fireEvent.change(peer, { value: '' })` on a field that rendered '' fires
+  nothing. The suite's `renderDrawer` now returns a `rerender(node)` that re-renders the
+  SAME spies (a second `renderDrawer()` call would hand the assertions fresh mocks).
+- **`noUncheckedIndexedAccess` bites `updated[0].name`** in a mapped-array assertion; nine
+  sites needed `updated[0]!` and the tenth (`updated[1]`) was missed on the first pass —
+  the typecheck count (26 baseline) is the check, not a green suite.
+- The translator arrow inside the type-select option map (:214) only runs if the stubbed
+  `workspaceTypeLabel` actually CALLS the translator it is handed; a mock that ignores
+  that argument leaves the arrow dark and the suite still green.
