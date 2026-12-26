@@ -2972,3 +2972,82 @@ production errors; ESLint exit 0; the citation/animation/focus guards 338/338.
   with the per-case conflict installed through `mockReturnValue`.
 - Again: a `.catch(() => undefined)` body is its own statement. A covered call site
   with an uncovered catch means the promise never rejected in any case.
+
+## Round 51 — CustomerManagementScreen: 87.50% → 97.35% statements
+
+Measured over the screen's own suite (ui/src/__tests__/CustomerManagementScreen.test.tsx),
+with --coverage.include=src/features/customers/CustomerManagementScreen.tsx:
+
+| Metric | Before | After |
+|---|---|---|
+| Statements | 231/264 = 87.50% | **257/264 = 97.35%** |
+| Functions | 48/55 = 87.27% | **55/55 = 100%** |
+| Branches | 134/164 = 81.71% | **150/164 = 91.46%** |
+
+Eleven cases appended (suite 37 -> 51 cases, all green). The round-47 full run had put
+this file at 33 uncovered statements and the per-file baseline agreed, so this was a
+real gap rather than a union artefact.
+
+### What was actually dark
+
+1. **Pagination.** LIST_PAGE_SIZE is 50 (src/utils/list-policy.ts:20) and the suite only
+   ever loaded three rows, so the customerTotal > 1 branch — and both pager buttons —
+   had never rendered. Two pages of 60 rows exercise Next and Previous.
+2. **A failed search.** The rejected-search path clears BOTH the rows and the total
+   (:213-:222). It matters that it does: emptying the rows alone fell through to
+   "No customers match your search." (a confident negative from a read that never
+   answered) and left the old total printed as current.
+3. **The three stale guards that are NOT the success ones.** load()'s catch guard
+   (:178), runSearch's catch guard (:213) and retryHistory's pair (:339, :344) each need
+   the ABANDONED read to fail. The success-side twins were already covered, which is
+   exactly why the catch-side bodies stayed dark.
+4. **Save refusal.** A rejected create keeps the modal and its typed value and shows
+   "Failed to save customer" (:402-:403).
+5. **The optional-field payload arms.** A create with email + notes fills the two
+   "if (form.x.trim()) args.x = ..." bodies (:393, :395).
+6. **The kasbon modal wiring at both ends** (:634 opens, :933 closes) and the history
+   overlay's own backdrop press (:829).
+7. **An unparsable sale date** renders verbatim (:960) instead of an empty cell.
+
+### The finding worth keeping: the delete guard is a TIMING guard
+
+closeDelete refuses while a delete owns the row (:420):
+
+    if (deleting !== null) return;
+
+Escaping the dialog does NOT reach it synchronously. Modal gates its close through
+useExitAnimation(open, onClose, 300) (src/components/Modal.tsx:77), so onClose — here
+closeDelete — fires only after the 300 ms fade. In a case whose write promise settles
+immediately, the guard is skipped entirely: by the time the fade ends the write has
+already cleared deleting, and the test passes while covering nothing.
+
+The arm is reachable only when the write OUTLIVES the fade, which is the real-world
+race the guard exists for. The case therefore holds the delete promise, dispatches
+Escape on the confirm button (the focus trap listens on the panel, so a document-level
+keydown never arrives), waits 350 ms, asserts the dialog is still mounted, and only then
+releases the write. Measured: :420 col 4 hits 3, col 27 returns 1.
+
+### Ceiling, measured — seven statements left
+
+- :57 / :72 — validateEmail / validatePhone returning true for an EMPTY field. Both
+  callers short-circuit on form.<field>.trim() first (:84, :87), so an empty trimmed
+  value can never reach the helper.
+- :331 — retryHistory with no target. The Retry button renders only inside the
+  historyError block, which requires historyTarget.
+- :370-371 — blank name on save. Create/Save is disabled while the name trims empty.
+- :425 — confirmDelete with no target. The Confirm button lives in the dialog that
+  unmounts when deleteTarget clears.
+- :950 — formatSaleTotal's catch. formatMoney (src/types/domain.ts:539-618) cannot throw
+  for a well-formed Money: every unknown currency falls back to exponent 2
+  (minorUnitExponent, :327-328) and the Intl locale is the bundle's own.
+
+### Reusable traps
+
+- A release variable declared as "let release: ((v: unknown) => void) | null = null" and
+  assigned only inside a promise executor is flow-narrowed to null at the call site
+  (TS2349). Use a box object instead.
+- Escape for a dialog must be dispatched on an element INSIDE it; a document-level
+  dispatch reaches only document-level listeners. And for an exit-animated surface
+  nothing at all happens until the fade's timer fires.
+- getByText('Add Customer') matches both the header button and the modal title; the
+  suite's getByText + findByPlaceholderText(/jane smith/i) idiom is the reliable opener.
