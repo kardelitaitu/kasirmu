@@ -132,8 +132,9 @@ pub struct EnqueueOfflineArgs {
     pub action: String,
     /// JSON-serialized payload for the action.
     pub payload: String,
-    /// Optional tenant / store ID (OFF-09). Defaults to "default" for
-    /// single-store deployments.
+    /// Tenant / store ID (OFF-09), retained on the wire for compatibility
+    /// but IGNORED: the staged tenant is always "default", and a caller
+    /// must not file queue work under another tenant.
     #[serde(default)]
     pub tenant_id: Option<String>,
     /// Optional sync priority tier (OFF-09): "critical" | "normal" | "low".
@@ -215,7 +216,9 @@ pub async fn enqueue_offline_scoped(
     validate_not_empty("payload", &args.payload)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let tenant_id = args.tenant_id.as_deref().unwrap_or("default");
+    // Argument-trust residual: args.tenant_id is caller-supplied identity;
+    // the staged tenant is the only tenant this door may enqueue into.
+    let tenant_id = "default";
     let priority = args
         .priority
         .as_deref()

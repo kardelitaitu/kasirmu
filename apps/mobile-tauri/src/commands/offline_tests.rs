@@ -807,3 +807,60 @@ async fn wave5_offline_enqueue_and_list_deny_session_without_sync_manage() {
         Err(AppError::PermissionDenied(_))
     ));
 }
+
+#[tokio::test]
+async fn wave5_offline_enqueue_ignores_caller_tenant_id() {
+    use tauri::Manager as _;
+    // Same shape as wave5_lite_app, but the role holds sync:manage so the
+    // enqueue itself lands and the stored tenant is observable.
+    let conn = kasirmu_core::migrations::fresh_db();
+    {
+        let store = kasirmu_core::db::Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-sync', 'Sync', 'Sync manager', '[\"sync:manage\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-sync', 'syncer', 'hash', 'Syncer', 'role-sync', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        ).unwrap();
+    }
+    let dir = kasirmu_test_support::tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = platform_core::StoreDatabaseManager::new(
+        dir.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    state.session_store.write().unwrap().insert(
+        "sync-token".into(),
+        kasirmu_core::session::SessionContext::new(
+            "user-sync".into(),
+            "role-sync".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let item = enqueue_offline_scoped(
+        "sync-token".into(),
+        EnqueueOfflineArgs {
+            action: "complete_sale".into(),
+            payload: "{}".into(),
+            tenant_id: Some("other-store".into()),
+            priority: None,
+        },
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        item.tenant_id, "default",
+        "caller tenant_id must be ignored, not filed under another tenant"
+    );
+}

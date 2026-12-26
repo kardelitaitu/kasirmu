@@ -399,8 +399,10 @@ fn off15_args(action: &str, tenant_id: Option<&str>, priority: Option<&str>) -> 
     }
 }
 
-/// Enqueue defaults tenant/priority, honours explicit values, and a
-/// junk priority can never escalate past Normal. The queued rows are
+/// Enqueue defaults tenant/priority, ignores a caller-supplied tenant
+/// (the row always lands in the staged `default` tenant — a caller must
+/// not file queue work under another tenant), honours an explicit
+/// priority, and a junk priority can never escalate past Normal. The queued rows are
 /// then visible through pending list, count and list-all, and delete
 /// removes exactly the named row (deleting again is a no-op success).
 #[tokio::test]
@@ -427,7 +429,10 @@ async fn off15_enqueue_defaults_explicit_and_junk_priority_then_delete() {
     )
     .await
     .unwrap();
-    assert_eq!(scoped.tenant_id, "store-a");
+    assert_eq!(
+        scoped.tenant_id, "default",
+        "caller tenant_id must be ignored"
+    );
     assert_eq!(scoped.priority, "critical");
 
     let junk = enqueue_offline_scoped(

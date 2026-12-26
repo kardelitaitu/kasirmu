@@ -179,11 +179,12 @@ pub async fn enqueue_offline_scoped(
     validate_not_empty("action", &args.action).map_err(|e| AppError::Invalid(e.to_string()))?;
     validate_not_empty("payload", &args.payload).map_err(|e| AppError::Invalid(e.to_string()))?;
 
-    // OFF-09: preserve tenant isolation and priority tier at the command
-    // boundary. `enqueue_offline_scoped` records both in the row; a missing
-    // tenant falls back to the "default" single-store tenant and a missing
-    // priority to Normal (never escalated from a stale front-end).
-    let tenant_id = args.tenant_id.as_deref().unwrap_or("default");
+    // OFF-09 priority tier at the command boundary: a missing priority
+    // falls back to Normal (never escalated from a stale front-end).
+    // args.tenant_id is caller-supplied identity and is IGNORED — the
+    // staged tenant is always "default", mirroring the bridge twin; a
+    // caller must not file queue work under another tenant.
+    let tenant_id = "default";
     let priority = args
         .priority
         .as_deref()
