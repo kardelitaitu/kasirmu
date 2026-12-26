@@ -55,7 +55,7 @@ only · **iOS / iPad** out for beta.
 
 v0.0.43 publishes only the unsigned macOS arm64 DMG — no Windows, Android,
 or Linux build is attached, and Gatekeeper will warn on first launch.
-**Current release** | **v0.0.43**
+**Current release** | **v0.0.44**
 
 
 ## Pricing
@@ -134,7 +134,7 @@ delivered: core sales pipeline, security hardening, transaction lifecycle,
 multi-store cloud sync, analytics and i18n, restaurant ecosystem, and the
 zero-compute cloud. Next is Phase 8, a full financial ledger.
 
-### Transparent gap disclosure (v0.0.43 current state)
+### Transparent gap disclosure (v0.0.44 current state)
 
 - **Platform readiness:** Windows 10/11 is the production-ready build.
   macOS and the Android tablet APK are pilot platforms — promised to the

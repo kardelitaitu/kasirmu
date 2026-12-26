@@ -4,13 +4,13 @@
 
 ## 0. Quick card — read this first
 
-Every value measured 2026-09-27 on branch `0.0.43`. Do not probe to orient (E3); if a
+Every value measured 2026-09-27 on branch `0.0.44`. Do not probe to orient (E3); if a
 value smells stale, refresh via §7.5 folded into a call you already need.
 
 | Need | Answer |
 |---|---|
 | Branch | Stay on the checked-out branch. NEVER create or switch branches. |
-| Version | Locked at `0.0.43`. NEVER modify version numbers in any manifest. |
+| Version | Locked at `0.0.44`. NEVER modify version numbers in any manifest. |
 | Commit | ONE permitted form: `git commit -m "<type>(<area>): <subject>" -- path/one path/two`. New files: one chained line `git add -- <paths> && git commit -m "..." -- <paths>`. Full policy + shared-index warnings: §7. |
 | Push | Only on the user's explicit order. Never otherwise. |
 | Gates | Opt-in per clone: `git config core.hooksPath .githooks` — nine steps, §2. |
@@ -98,7 +98,7 @@ steps 1–8 above are content gates and none of them compiled anything. It runs
 | **Commit Writing** | **NEVER `git add` (sole exception: the §7.3 one-line new-file chain), NEVER `git stage`, NEVER `git commit -a`, NEVER `git commit --amend`, NEVER `git stash`. Only ONE line with an explicit pathspec: `git commit -m "<type>(<area>): <subject>" -- path/one path/two`.** | The shared checkout's index is a single racing object — see §7.3. |
 | **Pushing** | **NEVER run `git push` without an explicit direct order.** | Even after all checks pass, wait for the user to say "push". |
 | **Working Tree Reset** | **NEVER run `git clean -x…` (or any `-x` variant) in this checkout.** `-x` means *also delete ignored files*, and `.env` — the source of truth for every credential in §4 — is ignored. | Measured 2026-10-27: `git clean -xdn` names **82** removable entries including `.env` and live agent scratch under `.agents/`; `git clean -dn` **without `-x`** names **0** and touches nothing. The whole hazard is the one flag. `git clean -xdf` is routine "reset the tree" advice and there is **no `pre-clean` hook** in git 2.50 to catch it, `clean.requireForce` only refuses the force-less form nobody types. Full measurement and what is unrecoverable: [`GH-CLEAN-01`](docs/records/findings/audit-open-findings.md). |
-| **Version Lock** | **Version is locked at `0.0.43`. NEVER modify version numbers.** | `Cargo.toml`, `package.json`, `tauri.conf.json`, etc. |
+| **Version Lock** | **Version is locked at `0.0.44`. NEVER modify version numbers.** | `Cargo.toml`, `package.json`, `tauri.conf.json`, etc. |
 | **File Paths** | **ALWAYS use forward slashes (`/`) in path arguments (all hosts — on Windows they avoid escaping bugs). NEVER hardcode the checkout root** — resolve via `git rev-parse --show-toplevel` or script-relative (`$PSScriptRoot` / `__file__` / `import.meta.url`). | Escaping bugs; multi-root worktree layout. |
 | **File Reading** | **ALWAYS read whole files in ONE call (≤ 2,000 lines). Never chunk-read.** | Roundtrips are the scarce resource, not context (E4). |
 | **Discovery** | **ALWAYS start with Grep/Glob; for open-ended searches use ONE Explore subagent (E5).** | A targeted search beats a wandering agent, and the subagent is billed too, so brief it completely. |

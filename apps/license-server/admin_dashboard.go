@@ -37,7 +37,7 @@ import (
 // workspace Cargo.toml rather than against a copy of itself, so a bump that
 // misses this file goes red instead of silently misreporting.
 // scripts/release/bump-version.mjs updates this line as part of a bump.
-const adminDashboardVersion = "0.0.43"
+const adminDashboardVersion = "0.0.44"
 
 const (
 	// adminAuthFailureMax / adminAuthFailureWindow bound admin credential
