@@ -50,6 +50,21 @@ vi.mock('@/features/sales/useBarcodeScanner', async () => {
 
 const mockLookupByBarcode = vi.hoisted(() => vi.fn((_code: string) => Promise.resolve(null)));
 
+// The promotions picker's only data source. Left unmocked, the real module reaches
+// a Tauri command the harness does not implement, so the picker could never show a
+// row and the apply path was unreachable.
+const promoSpies = vi.hoisted(() => ({
+  listPromotionsScoped: vi.fn(() => Promise.resolve([] as unknown[])),
+}));
+
+vi.mock('@/api/promotions', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    listPromotionsScoped: (_token: string) => promoSpies.listPromotionsScoped(),
+  };
+});
+
 vi.mock('@/api/products', () => ({
   lookupByBarcodeScoped: vi.fn((_sessionToken: string, code: string) =>
     mockLookupByBarcode(code),
@@ -3952,6 +3967,76 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     await waitFor(() =>
       expect(document.body.textContent ?? '').toMatch(/product details could not be loaded/i),
     );
+  });
+
+  // ── Promotions picker (apply path) ─────────────────────────────────
+  //
+  // handleSelectPromotions and the modal's apply footer had no coverage at all:
+  // the picker reads @/api/promotions, and that module was never mocked, so no row
+  // could ever render for the footer to act on.
+  it('applies a selected promotion and re-seeds it when reopened', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    promoSpies.listPromotionsScoped.mockResolvedValue([
+      {
+        id: 'promo-1',
+        name: 'Ten percent off',
+        description: 'A tenth off the bill',
+        active: true,
+        promo_type: 'percentage',
+        value_minor: 10,
+        min_order_minor: 0,
+        // null, not absent: the eligibility rule tests starts_at !== null, so an
+        // undefined field reads as "starts at an unparseable time" and the promo is
+        // reported as not started yet.
+        starts_at: null,
+        ends_at: null,
+      },
+      {
+        id: 'promo-2',
+        name: 'Spend 5.00, save 1.00',
+        description: 'Not reached by this cart',
+        active: true,
+        promo_type: 'fixed_amount',
+        value_minor: 100,
+        // Above the 7.00 cart: the only way this row renders disabled.
+        min_order_minor: 5000,
+        starts_at: null,
+        ends_at: null,
+      },
+    ] as never);
+
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await scanItem();
+
+    // The discount/promotion controls live in the collapsible options panel.
+    await userEvent.click(document.querySelector('.pos-cart-options-toggle') as HTMLElement);
+    await userEvent.click(document.querySelector('.pos-cart-promotion-btn') as HTMLElement);
+    const eligible = await waitFor(() => screen.getByRole('checkbox', { name: /ten percent off/i }), {
+      timeout: 3000,
+    });
+    // The second promo is BELOW its minimum order, so it renders but cannot be picked.
+    const ineligible = screen.getByRole('checkbox', { name: /spend 5\.00/i });
+    expect(ineligible).toBeDisabled();
+
+    await userEvent.click(eligible);
+    await userEvent.click(document.querySelector('.promo-picker-apply') as HTMLElement);
+
+    await waitFor(() =>
+      expect(document.body.textContent ?? '').toMatch(/promotions applied|pos-promotions-applied/i),
+    );
+    await waitFor(() => expect(document.querySelector('.promo-picker-apply')).toBeNull());
+
+    // Reopen: the selection is re-seeded from what checkout now holds.
+    await userEvent.click(document.querySelector('.pos-cart-promotion-btn') as HTMLElement);
+    const reseeded = await waitFor(() => screen.getByRole('checkbox', { name: /ten percent off/i }));
+    expect(reseeded).toHaveAttribute('aria-checked', 'true');
+
+    // And the X closes it (the exit animation still has to release the dialog).
+    await userEvent.click(document.querySelector('.promo-picker-close') as HTMLElement);
+    await waitFor(() => expect(document.querySelector('.promo-picker-close')).toBeNull(), {
+      timeout: 3000,
+    });
   });
 
   // ── Barcode lookup FAILURE (last in the suite, on purpose) ───────────
