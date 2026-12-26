@@ -5,7 +5,7 @@ fn new_queue_item_sets_fields() {
     let item = OfflineQueueItem::new("complete_sale", r#"{"sale_id":"abc"}"#);
     assert_eq!(item.action, "complete_sale");
     assert_eq!(item.payload, r#"{"sale_id":"abc"}"#);
-    assert!(!item.id.is_empty());
+    assert_ne!(item.id, "");
     assert!(item.created_at.contains('T'));
 }
 
@@ -414,8 +414,8 @@ fn offline_queue_item_new_sets_defaults() {
     assert!(item.synced_at.is_none());
     assert_eq!(item.tenant_id, "default");
     assert_eq!(item.priority, SyncPriority::Normal);
-    assert!(!item.id.is_empty());
-    assert!(!item.created_at.is_empty());
+    assert_ne!(item.id, "");
+    assert_ne!(item.created_at, "");
 }
 
 #[test]
