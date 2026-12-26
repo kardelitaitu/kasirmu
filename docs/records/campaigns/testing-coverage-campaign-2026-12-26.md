@@ -2902,3 +2902,73 @@ Recorded in the suite beside the round-49 block:
 - A `if (...) return;` pair is TWO statements; a covered `if` with an uncovered
   `return` means the branch was never taken. Read the statement map by COLUMN when a
   line appears twice.
+
+---
+
+## Round 50 — CartPanel: 198/269 -> 253/269 on its own suites
+
+**Commit:** eea099a2f (ui/src/__tests__/CartPanel.test.tsx, +237/-2).
+
+### Measurement basis — stated, because it changed the delta
+
+The file is 1,837 lines and is mounted by BOTH its own three suites and the four
+PosScreen suites. On the round-47 full-UI run it read **235/269 = 87.36%**, and that
+number is the union of both paths — which hides what its own cases cover and, worse,
+makes a new case look like it went backwards when measured alone (my first after-run
+read 231/269 simply because PosScreen was not in the run).
+
+So both figures are stated here:
+
+| basis | statements | functions | branches |
+|---|---|---|---|
+| own three suites, before | 198/269 = 73.61 | 54/83 = 65.06 | 138/202 = 68.32 |
+| own three suites, after | **253/269 = 94.05** | **75/83 = 90.36** | **171/202 = 84.65** |
+| full-UI run (round 47), before | 235/269 = 87.36 | 66/83 | 174/202 |
+
+The baseline was measured by restoring `git show HEAD:ui/src/__tests__/CartPanel.test.tsx`
+over the working copy, running the same three suites, and restoring the file
+(`cmp -s` verified). 46/46 cases green after; UI typecheck back to the 26 known
+production errors; ESLint exit 0; the citation/animation/focus guards 338/338.
+
+### The five features the panel assembles but nothing drove
+
+1. **The order-type dropdown.** Trigger click, option click, **Home/End**, the arrow
+   pair (which do NOT close the menu, unlike a selection), a key it does not bind,
+   Escape through the DOCUMENT listener the panel installs while open (not the menu's
+   own handler), a mousedown outside the wrapper, and the unmount that must disarm
+   both listeners.
+2. **The tab-lease conflict alert and New Tab.** `getConflict` returning a foreign
+   terminal renders the alert; Take Over forwards `(billId, tableNumber)`; New Tab
+   releases the lease and resets the tab-scoped state INCLUDING the promotions, which
+   ride to checkout as `promotionIds`. Both calls are made to REJECT in the case —
+   the `.catch(() => undefined)` arms are separate statements at columns 59/93 and
+   were the last reachable gap; a LAN hiccup must never leave a dead button.
+3. **The table picker, the party-size pill and the shift-error dismiss** (three
+   separate single-statement handlers, each reachable only with its own prop).
+4. **The override button's `ensureCart` call site.** A failing cart write must not
+   block the override dialog from opening.
+5. **The slide animation ladder.** Exit class applied at once and `display:none` only
+   after the duration; unhiding MID-EXIT clears the pending exit timer instead of
+   letting it hide a panel that is already coming back; unmount with either timer
+   pending disarms it.
+
+### Ceiling, measured — four statements left
+
+- :1514 and :1523 — `if (!setOrderType) return;` in the prev/next steppers. The swipe
+  handlers are only spread onto the row when `showOrderType` is true, and that already
+  requires a truthy `setOrderType` (CartPanel.tsx:913-:947). Defensive only.
+- :1577 and :1594 — the defensive `clearTimeout` calls inside the hidden effect. They
+  need the effect to re-run with `exitTimer`/`enterTimer` still pending while the
+  `hidden` boolean is unchanged; React only re-runs on a change, and every change path
+  already nulls the other timer.
+
+### Reusable traps
+
+- The file had no `act` and no `beforeEach` import; adding a case that uses either
+  silently raises the repo-wide typecheck error count from 26 to 27 — always re-read
+  that count rather than assuming the suite going green means the file compiles.
+- A module mock for a hook with several return members is cleanest as
+  `vi.hoisted(() => ({...spies}))` plus `vi.mock(path, () => ({ useHook: () => lease }))`,
+  with the per-case conflict installed through `mockReturnValue`.
+- Again: a `.catch(() => undefined)` body is its own statement. A covered call site
+  with an uncovered catch means the promise never rejected in any case.
