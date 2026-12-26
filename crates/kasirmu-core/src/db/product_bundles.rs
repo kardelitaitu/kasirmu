@@ -43,6 +43,20 @@ use super::Store;
 /// persisted as a sellable product the checkout cannot price — it fails later
 /// inside the tax computation, naming nothing an operator can act on.
 fn validate_bundle_price(bundle: &ProductBundle) -> Result<(), CoreError> {
+    // MONEY-BOUNDS: ceiling twin of the sign guard below.
+    if bundle
+        .bundle_price_minor
+        .is_some_and(|p| !foundation::money::minor_within_ceiling(p))
+    {
+        return Err(CoreError::Validation {
+            field: "bundle_price_minor",
+            message: format!(
+                "bundle price {} exceeds the maximum of {} minor units",
+                bundle.bundle_price_minor.unwrap_or_default(),
+                foundation::money::MAX_MINOR_UNITS
+            ),
+        });
+    }
     if bundle.bundle_price_minor.is_some_and(|p| p < 0) {
         return Err(CoreError::Validation {
             field: "bundle_price_minor",

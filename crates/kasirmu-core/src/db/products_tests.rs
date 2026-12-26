@@ -4051,3 +4051,34 @@ fn adjust_stock_batch_terminal_less_honours_location_negative_opt_in() {
         .unwrap();
     assert_eq!(qty, -3);
 }
+
+#[test]
+fn money_ceiling_product_price_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    let s = store(&conn);
+    let err = s
+        .create_product(
+            "SKU-HUGE",
+            "Huge",
+            price(1_000_000_000_001),
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "price"),
+        "over-ceiling price must be a field-named Validation, got {err:?}"
+    );
+    s.create_product(
+        "SKU-MAXOK",
+        "MaxOk",
+        price(1_000_000_000_000),
+        None,
+        None,
+        0,
+        None,
+    )
+    .unwrap();
+}

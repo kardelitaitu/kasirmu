@@ -645,9 +645,18 @@ impl Store<'_> {
             params![user, start, end],
             |r| r.get(0),
         )?;
-        let cogs_minor = cogs_minor - refunded_cost_minor;
-        let net_revenue_minor = gross_revenue_minor - refunded_revenue_minor;
-        let gross_profit_minor = net_revenue_minor - cogs_minor;
+        // MONEY-BOUNDS: checked subtractions — each SQL SUM fits i64 on
+        // its own, but gross minus a (poisoned) negative refund total
+        // overflows; refuse rather than wrap net revenue/profit.
+        let sub = |a: i64, b: i64| -> Result<i64, CoreError> {
+            a.checked_sub(b).ok_or_else(|| CoreError::Validation {
+                field: "total_minor",
+                message: "shift report total overflow".into(),
+            })
+        };
+        let cogs_minor = sub(cogs_minor, refunded_cost_minor)?;
+        let net_revenue_minor = sub(gross_revenue_minor, refunded_revenue_minor)?;
+        let gross_profit_minor = sub(net_revenue_minor, cogs_minor)?;
         let gross_margin_percent = if net_revenue_minor > 0 {
             gross_profit_minor as f64 / net_revenue_minor as f64 * 100.0
         } else {

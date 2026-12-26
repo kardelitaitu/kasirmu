@@ -960,3 +960,25 @@ fn a_receivable_cannot_cite_a_sale_that_does_not_exist() {
         other => panic!("a debt citing a missing sale must be refused, got {other:?}"),
     }
 }
+
+#[test]
+fn money_bounds_ar_aging_overflow_refused_not_wrapped() {
+    // Poisoned rows (crafted sync/import writing amount_minor directly):
+    // each customer row fits i64, their bucket sum does not. The report must
+    // refuse, never wrap to a negative outstanding total.
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    seed_customer(&conn, "cust-2");
+    let s = store(&conn);
+    s.create_receivable(&nr("cust-1", 100, None)).unwrap();
+    s.create_receivable(&nr("cust-2", 100, None)).unwrap();
+    conn.execute(
+        "UPDATE receivables SET amount_minor = ?1",
+        params![i64::MAX],
+    )
+    .unwrap();
+    assert!(
+        s.get_ar_aging_report("default", Some("2026-10-21"))
+            .is_err()
+    );
+}

@@ -373,6 +373,18 @@ fn validate_payment_splits_cover_total(
                 ),
             });
         }
+        // MONEY-BOUNDS: one tender leg above the ceiling is a crafted
+        // amount, not a payment (see foundation::money::MAX_MINOR_UNITS).
+        if !foundation::money::minor_within_ceiling(split.amount_minor) {
+            return Err(CoreError::Validation {
+                field: "payments",
+                message: format!(
+                    "payment split amount {} exceeds the maximum of {} minor units",
+                    split.amount_minor,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
         sum = sum
             .checked_add(split.amount_minor)
             .ok_or_else(|| CoreError::Validation {

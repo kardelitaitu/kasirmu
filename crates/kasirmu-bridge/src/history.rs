@@ -519,14 +519,22 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeEr
     // slice per currency and let the largest slice be the headline; the
     // figures stay inside a single currency and the rest are reported beside
     // them, never summed with them.
+    // MONEY-BOUNDS: checked folds throughout this builder — per-method
+    // SQL sums can each fit i64 while the per-currency slice does not;
+    // refuse rather than wrap the day's takings negative.
+    let add = |acc: i64, v: i64| -> Result<i64, BridgeError> {
+        acc.checked_add(v)
+            .ok_or_else(|| BridgeError::Invalid("EOD report total overflow".into()))
+    };
     let mut slices: Vec<EodCurrencyTotal> = Vec::new();
     for row in &breakdown {
         match slices.iter_mut().find(|s| s.currency == row.currency) {
             Some(slice) => {
-                slice.sale_count += row.sale_count;
-                slice.total_minor += row.total_minor;
-                slice.discount_count += row.discount_count;
-                slice.discount_total_minor += row.discount_total_minor;
+                slice.sale_count = add(slice.sale_count, row.sale_count)?;
+                slice.total_minor = add(slice.total_minor, row.total_minor)?;
+                slice.discount_count = add(slice.discount_count, row.discount_count)?;
+                slice.discount_total_minor =
+                    add(slice.discount_total_minor, row.discount_total_minor)?;
             }
             None => slices.push(EodCurrencyTotal {
                 currency: row.currency.clone(),
@@ -545,8 +553,8 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeEr
     for v in &voids {
         match slices.iter_mut().find(|s| s.currency == v.currency) {
             Some(slice) => {
-                slice.void_count += v.void_count;
-                slice.void_total_minor += v.void_total_minor;
+                slice.void_count = add(slice.void_count, v.void_count)?;
+                slice.void_total_minor = add(slice.void_total_minor, v.void_total_minor)?;
             }
             None => slices.push(EodCurrencyTotal {
                 currency: v.currency.clone(),
@@ -621,9 +629,12 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeEr
         })
         .collect();
 
-    let receivable_collections_count: i64 =
-        receivable_rows.iter().map(|c| c.collection_count).sum();
-    let receivable_collections_total: i64 = receivable_rows.iter().map(|c| c.total_minor).sum();
+    let receivable_collections_count: i64 = receivable_rows
+        .iter()
+        .try_fold(0_i64, |acc, c| add(acc, c.collection_count))?;
+    let receivable_collections_total: i64 = receivable_rows
+        .iter()
+        .try_fold(0_i64, |acc, c| add(acc, c.total_minor))?;
 
     Ok(EodReport {
         total_sales,

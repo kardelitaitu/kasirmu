@@ -569,11 +569,19 @@ impl Store<'_> {
                     days_over_90_minor: 0,
                     total_outstanding_minor: 0,
                 });
-            bucket.current_minor += v.current_minor;
-            bucket.days_31_60_minor += v.days_31_60_minor;
-            bucket.days_61_90_minor += v.days_61_90_minor;
-            bucket.days_over_90_minor += v.days_over_90_minor;
-            bucket.total_outstanding_minor += v.total_minor;
+            // MONEY-BOUNDS: checked folds, AR twin — refuse on overflow
+            // rather than wrap outstanding payables negative.
+            let add = |acc: i64, x: i64| -> Result<i64, CoreError> {
+                acc.checked_add(x).ok_or_else(|| CoreError::Validation {
+                    field: "amount_minor",
+                    message: "payable aging total overflow".into(),
+                })
+            };
+            bucket.current_minor = add(bucket.current_minor, v.current_minor)?;
+            bucket.days_31_60_minor = add(bucket.days_31_60_minor, v.days_31_60_minor)?;
+            bucket.days_61_90_minor = add(bucket.days_61_90_minor, v.days_61_90_minor)?;
+            bucket.days_over_90_minor = add(bucket.days_over_90_minor, v.days_over_90_minor)?;
+            bucket.total_outstanding_minor = add(bucket.total_outstanding_minor, v.total_minor)?;
             vendors.push(v);
         }
 

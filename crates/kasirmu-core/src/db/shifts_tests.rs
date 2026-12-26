@@ -1428,3 +1428,29 @@ fn expected_cash_preview_reports_a_missing_shift() {
         .expect_err("no shift, no expectation");
     assert!(matches!(err, CoreError::NotFound { .. }), "got {err:?}");
 }
+
+#[test]
+fn money_bounds_shift_report_overflow_refused_not_wrapped() {
+    // Net revenue i64::MAX minus a negative COGS overflows i64; the
+    // report must refuse rather than wrap gross profit negative.
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+    let shift = s.open_shift("user-1", None, 100).unwrap();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency, line_count, created_at, updated_at)
+         VALUES ('sale-huge', 'user-1', 'completed', ?1, 'cash', 'USD', 1, ?2, ?2)",
+        rusqlite::params![i64::MAX, now],
+    )
+    .unwrap();
+    // Negative snapshot cost (no CHECK on cost_minor): gross profit is
+    // net (i64::MAX) minus cogs (-5), which overflows.
+    conn.execute(
+        "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position, cost_minor)
+         VALUES ('sl-huge', 'sale-huge', 'X', 1, ?1, ?1, 'USD', 1, -5)",
+        rusqlite::params![i64::MAX],
+    )
+    .unwrap();
+    assert!(s.get_shift_report(&shift.id).is_err());
+}

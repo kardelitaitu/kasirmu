@@ -629,3 +629,19 @@ fn write_off_records_the_forgiveness_in_the_audit_chain() {
         .unwrap();
     assert!(!hash.is_empty(), "the audit row must be chained");
 }
+
+#[test]
+fn money_bounds_ap_aging_overflow_refused_not_wrapped() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    seed_supplier(&conn, "sup-2");
+    let s = store(&conn);
+    s.create_payable(&np("sup-1", 100, None)).unwrap();
+    s.create_payable(&np("sup-2", 100, None)).unwrap();
+    conn.execute("UPDATE payables SET amount_minor = ?1", params![i64::MAX])
+        .unwrap();
+    assert!(
+        s.get_ap_aging_report("default", Some("2026-10-21"))
+            .is_err()
+    );
+}

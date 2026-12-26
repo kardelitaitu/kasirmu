@@ -1016,3 +1016,34 @@ fn exactly_three_money_fields_use_the_usd_serde_fallback() {
         "the fallback must stay ZERO money -- a non-zero stand-in could corrupt a total"
     );
 }
+
+#[test]
+fn money_ceiling_boundary_accepted_above_refused() {
+    use crate::money::{MAX_MINOR_UNITS, minor_within_ceiling};
+    assert_eq!(MAX_MINOR_UNITS, 1_000_000_000_000);
+    assert!(minor_within_ceiling(0));
+    assert!(minor_within_ceiling(MAX_MINOR_UNITS));
+    assert!(minor_within_ceiling(-MAX_MINOR_UNITS));
+    assert!(!minor_within_ceiling(MAX_MINOR_UNITS + 1));
+    assert!(!minor_within_ceiling(-MAX_MINOR_UNITS - 1));
+    assert!(!minor_within_ceiling(i64::MAX));
+    assert!(!minor_within_ceiling(i64::MIN));
+    let cur: Currency = "IDR".parse().unwrap();
+    assert!(Money::try_from_minor(MAX_MINOR_UNITS, cur).is_some());
+    assert!(Money::try_from_minor(-MAX_MINOR_UNITS, cur).is_some());
+    assert!(Money::try_from_minor(i64::MAX, cur).is_none());
+    assert!(
+        Money {
+            minor_units: MAX_MINOR_UNITS,
+            currency: cur
+        }
+        .within_ceiling()
+    );
+    assert!(
+        !Money {
+            minor_units: i64::MIN,
+            currency: cur
+        }
+        .within_ceiling()
+    );
+}

@@ -14,6 +14,29 @@ next: none | perf: checked ops branch-predictable
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
+/// Sane upper ceiling for ONE money amount entering the system — a unit
+/// price, a sale/refund/payment total, a tender leg (MONEY-BOUNDS).
+///
+/// `1_000_000_000_000` minor units is Rp 1 trillion for IDR (exponent 0),
+/// USD 10 billion for USD (exponent 2) and KWD 1 billion for KWD
+/// (exponent 3): orders of magnitude above any real point-of-sale
+/// transaction, yet far enough below `i64::MAX` that summing millions of
+/// ceiling-sized amounts still cannot overflow. It is an INGEST policy,
+/// not a property of [`Money`] itself: `Money` stays signed and lossless
+/// at the i64 extremes (adjustments, wire round-trips), and lifetime
+/// aggregates (a chain's cumulative revenue, a customer's lifetime spend)
+/// are NOT capped by it — those paths use checked arithmetic and refuse
+/// on overflow instead. Enforce it at ingest boundaries via
+/// [`minor_within_ceiling`] / [`Money::within_ceiling`].
+pub const MAX_MINOR_UNITS: i64 = 1_000_000_000_000;
+
+/// Whether `minor_units` is within [`MAX_MINOR_UNITS`] in magnitude.
+/// `i64::MIN` is refused without ever negating it.
+#[must_use]
+pub fn minor_within_ceiling(minor_units: i64) -> bool {
+    (-MAX_MINOR_UNITS..=MAX_MINOR_UNITS).contains(&minor_units)
+}
+
 /// A monetary amount in the smallest unit of a currency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct Money {
@@ -322,6 +345,27 @@ impl Money {
     #[must_use]
     pub fn is_zero(&self) -> bool {
         self.minor_units == 0
+    }
+
+    /// Whether this amount is within the ingest ceiling
+    /// ([`MAX_MINOR_UNITS`]) in magnitude. See the constant for why the
+    /// ceiling is an ingest policy rather than a `Money` invariant.
+    #[must_use]
+    pub fn within_ceiling(&self) -> bool {
+        minor_within_ceiling(self.minor_units)
+    }
+
+    /// Construct from minor units, refusing magnitudes above the ingest
+    /// ceiling ([`MAX_MINOR_UNITS`]). For amounts arriving from outside
+    /// the process (IPC, sync, import) where a crafted `i64::MAX` must
+    /// become a refusal, not a ledger row. Signed: a negative adjustment
+    /// within the ceiling is accepted; sign rules are the caller's.
+    #[must_use]
+    pub fn try_from_minor(minor_units: i64, currency: Currency) -> Option<Self> {
+        minor_within_ceiling(minor_units).then_some(Self {
+            minor_units,
+            currency,
+        })
     }
 }
 

@@ -370,11 +370,18 @@ impl Store<'_> {
                 let credit_requested: i64 = if payment_splits.is_empty() {
                     sale.total.minor_units
                 } else {
+                    // MONEY-BOUNDS: checked, not `.sum()` — this runs
+                    // before `validate_payment_splits_cover_total`, and a
+                    // wrapped (negative) credit total would sail under
+                    // the ceiling check below.
                     payment_splits
                         .iter()
                         .filter(|s| s.method.eq_ignore_ascii_case("credit"))
-                        .map(|s| s.amount_minor)
-                        .sum()
+                        .try_fold(0_i64, |acc, s| acc.checked_add(s.amount_minor))
+                        .ok_or_else(|| CoreError::Validation {
+                            field: "payments",
+                            message: "credit payment split total overflow".into(),
+                        })?
                 };
 
                 let cust_id = sale.customer_id.as_deref().unwrap_or("");
@@ -960,6 +967,8 @@ impl Store<'_> {
         // credit ceiling. The debt belongs to the sale, so it is written HERE —
         // the same seat as the outbox and audit rows — and a failure rolls the
         // sale back instead of losing the debt.
+        // MONEY-BOUNDS: checked fold (refusal on overflow) — this sum
+        // becomes a receivable amount, so a wrap would mint wrong debt.
         let deferred_minor: i64 = payment_splits
             .iter()
             .filter(|split| {
@@ -968,8 +977,11 @@ impl Store<'_> {
                     "open_bill" | "pay_later" | "credit"
                 )
             })
-            .map(|split| split.amount_minor)
-            .sum();
+            .try_fold(0_i64, |acc, split| acc.checked_add(split.amount_minor))
+            .ok_or_else(|| CoreError::Validation {
+                field: "payments",
+                message: "deferred payment split total overflow".into(),
+            })?;
         if deferred_minor > 0
             && let Some(customer_id) = sale.customer_id.as_deref()
         {

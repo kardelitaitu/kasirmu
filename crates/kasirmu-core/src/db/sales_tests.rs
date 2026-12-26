@@ -3047,9 +3047,11 @@ fn complete_sale_deduction_rejects_overflowing_payment_split_sum() {
                 field, "payments",
                 "expected field 'payments', got '{field}'"
             );
+            // MONEY-BOUNDS: the i64::MAX leg is now refused by the amount
+            // ceiling before the sum is even attempted.
             assert!(
-                message.contains("overflow"),
-                "expected an overflow message, got: {message}"
+                message.contains("overflow") || message.contains("exceeds the maximum"),
+                "expected an overflow/ceiling message, got: {message}"
             );
         }
         other => panic!("overflowing split sum must not complete the sale, got: {other:?}"),
@@ -3414,10 +3416,12 @@ fn complete_sale_deduction_bom_quantity_overflow_returns_validation_error() {
 
     // Composite 'service' product with a BOM recipe: the composite does
     // not track inventory, so only the ingredient path runs.
-    let (_burger_id, bun_id) = seed_bom_composite(&conn, "BURGER", "BUN", 10, 3);
+    // MONEY-BOUNDS: keep the sale total (3 minor) under the amount ceiling
+    // so the BOM multiply is the refusal under test, not the ceiling.
+    let (_burger_id, bun_id) = seed_bom_composite(&conn, "BURGER", "BUN", 10, i64::MAX / 2);
 
-    // (i64::MAX / 2) * 3 overflows i64.
-    let sale = make_single_line_sale("BURGER", i64::MAX / 2, 1);
+    // 3 * (i64::MAX / 2) overflows i64.
+    let sale = make_single_line_sale("BURGER", 3, 1);
     let result = s.complete_sale_deduction(&sale, None, &[], "cashier-1", None);
 
     match result {
@@ -3456,10 +3460,11 @@ fn complete_sale_with_resolved_shortfalls_bom_quantity_overflow_returns_validati
     let conn = fresh();
     let s = store(&conn);
 
-    let (_burger_id, bun_id) = seed_bom_composite(&conn, "BURGER", "BUN", 10, 3);
+    let (_burger_id, bun_id) = seed_bom_composite(&conn, "BURGER", "BUN", 10, i64::MAX / 2);
 
-    // No resolutions: the non-resolution BOM path runs.
-    let sale = make_single_line_sale("BURGER", i64::MAX / 2, 1);
+    // No resolutions: the non-resolution BOM path runs. Sale total stays
+    // under the MONEY-BOUNDS ceiling; the BOM multiply overflows.
+    let sale = make_single_line_sale("BURGER", 3, 1);
     let result =
         s.complete_sale_with_resolved_shortfalls(&sale, None, &[], "cashier-1", None, &[], &[]);
 
@@ -6909,5 +6914,39 @@ fn held_cart_db_failures_surface_as_db_errors() {
     assert!(
         matches!(err, CoreError::Db(_)),
         "delete_held_cart: got {err:?}"
+    );
+}
+
+// -- MONEY-BOUNDS: sane upper ceiling at sale ingest -----------------------
+
+#[test]
+fn money_ceiling_sale_total_above_ceiling_refused_boundary_accepted() {
+    // 1_000_000_000_000 minor units is the documented ceiling: Rp 1 trillion
+    // (IDR exponent 0) or USD 10 billion (exponent 2) for ONE sale.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut sale = Sale::from_cart(&make_cart()).unwrap();
+    sale.total = price(1_000_000_000_001);
+    let err = s.create_sale(&sale).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "total"),
+        "over-ceiling total must be a field-named Validation, got {err:?}"
+    );
+    sale.total = price(1_000_000_000_000);
+    s.create_sale(&sale).unwrap();
+}
+
+#[test]
+fn money_ceiling_unit_price_above_ceiling_refused() {
+    // A crafted line can carry a huge unit price under a small total; the
+    // unit price is what later qty multiplication and COGS read.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut sale = Sale::from_cart(&make_cart()).unwrap();
+    sale.lines[0].unit_price = price(i64::MAX);
+    let err = s.create_sale(&sale).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "unit_price"),
+        "over-ceiling unit price must be a field-named Validation, got {err:?}"
     );
 }

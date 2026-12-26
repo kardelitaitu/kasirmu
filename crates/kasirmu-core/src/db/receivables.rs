@@ -752,11 +752,20 @@ impl Store<'_> {
                         days_over_90_minor: 0,
                         total_outstanding_minor: 0,
                     });
-            bucket.current_minor += c.current_minor;
-            bucket.days_31_60_minor += c.days_31_60_minor;
-            bucket.days_61_90_minor += c.days_61_90_minor;
-            bucket.days_over_90_minor += c.days_over_90_minor;
-            bucket.total_outstanding_minor += c.total_minor;
+            // MONEY-BOUNDS: checked folds — poisoned rows (crafted
+            // sync/import) can each fit i64 while their bucket sum does
+            // not; refuse instead of wrapping outstanding debt negative.
+            let add = |acc: i64, v: i64| -> Result<i64, CoreError> {
+                acc.checked_add(v).ok_or_else(|| CoreError::Validation {
+                    field: "amount_minor",
+                    message: "receivable aging total overflow".into(),
+                })
+            };
+            bucket.current_minor = add(bucket.current_minor, c.current_minor)?;
+            bucket.days_31_60_minor = add(bucket.days_31_60_minor, c.days_31_60_minor)?;
+            bucket.days_61_90_minor = add(bucket.days_61_90_minor, c.days_61_90_minor)?;
+            bucket.days_over_90_minor = add(bucket.days_over_90_minor, c.days_over_90_minor)?;
+            bucket.total_outstanding_minor = add(bucket.total_outstanding_minor, c.total_minor)?;
             customers.push(c);
         }
 
