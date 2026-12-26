@@ -461,45 +461,56 @@ fn capabilities_reflect_server_status_refresh() {
         assert_eq!(before.expires_at, None);
     }
 
-    // Refresh status from server (e.g. check_license_status response)
-    kasirmu_core::license_verification::refresh_subscription_status_from_server(
+    // ADR-81 D4: `expires_at` is a SIGNATURE-COVERED claim. The status
+    // endpoint never re-issues a payload, so a refresh naming a new expiry is
+    // refused outright - an unsigned extension is exactly what ADR-81 closes.
+    let seeded_expiry_before = if seeded_row_reaches_a_paid_tier() {
+        None
+    } else {
+        assert_seeded_row(&conn, "pro").expires_at.clone()
+    };
+    let refused = kasirmu_core::license_verification::refresh_subscription_status_from_server(
         &conn,
         "default",
         "active",
         Some(&future),
+    );
+    assert!(
+        refused.is_err(),
+        "an unsigned licence-expiry write must be refused (ADR-81 D4)"
+    );
+
+    // A status-only refresh IS allowed (status is the server's lifecycle
+    // verdict) and must leave the signature-covered expiry column alone.
+    kasirmu_core::license_verification::refresh_subscription_status_from_server(
+        &conn, "default", "active", None,
     )
     .unwrap();
 
-    // Cache should immediately reflect refreshed status and expiry
     let after = caps(&conn);
     if seeded_row_reaches_a_paid_tier() {
         assert_eq!(after.status, "active");
-        assert_eq!(after.expires_at.as_deref(), Some(future.as_str()));
+        assert_eq!(
+            after.expires_at, None,
+            "a status-only refresh must not invent an expiry"
+        );
         assert_eq!(after.state, "active");
-        assert!(!after.is_expired);
     } else {
-        // Release: the refresh DID write - the row carries both stamps - and
-        // the read still projects the fail-closed pair, because an
-        // unverifiable row is never trusted with a status or a date.
         let row = assert_seeded_row(&conn, "pro");
         assert_eq!(
             row.status, "active",
             "the refreshed status stamp must be on the row"
         );
         assert_eq!(
-            row.expires_at.as_deref(),
-            Some(future.as_str()),
-            "the refreshed expiry stamp must be on the row"
+            row.expires_at, seeded_expiry_before,
+            "a status-only refresh must not move the signed expiry"
         );
         assert_caps_fail_closed(&after);
     }
 
-    // Now simulate cancellation from server
+    // Cancellation is a status change, so it needs no new expiry either.
     kasirmu_core::license_verification::refresh_subscription_status_from_server(
-        &conn,
-        "default",
-        "canceled",
-        Some(&future),
+        &conn, "default", "canceled", None,
     )
     .unwrap();
 
