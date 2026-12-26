@@ -19,8 +19,8 @@ describe('Cloudflare Worker — session & hardening', () => {
     vi.restoreAllMocks();
   });
 
-  // WEB-COOKIEAUTH-01: cookie existence is not a session — secret-relaying
-  // routes must validate the token at the licence server (live 2026-12-10).
+  // WEB-COOKIEAUTH-01: cookie existence is not a session;
+  // secret-relaying routes validate at licence (2026-12-10).
 
   describe('session validation on the privileged /__oz routes', () => {
     const SECRET_RELAY_PATHS = [
@@ -38,8 +38,7 @@ describe('Cloudflare Worker — session & hardening', () => {
 
     it('rejects a fabricated cookie on every secret-relaying route without touching upstream', async () => {
       for (const path of SECRET_RELAY_PATHS) {
-        // The license server says no; the upstream providers would say yes if
-        // they were ever called (they are mocked 200 below).
+        // Licence says no; upstream would say yes if called.
         const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
           if (url === 'https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1') {
@@ -128,13 +127,9 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
   });
 
-  // ── Signed-in hint cookie ─────────────────────────────────────────
-  //
-  // The session cookie is httpOnly, so the page cannot read it and the header
-  // shipped the signed-out label until a round trip corrected it (measured
-  // 2026-10-11: ~150-200ms on the first view of a session). The Worker
-  // maintains a JS-readable boolean — no token — that an inline script in
-  // Header.astro reads before the first paint.
+  // Signed-in hint: session cookie httpOnly, Worker maintains
+  // JS-readable boolean (no token) read pre-paint; else signed-out
+  // label ~150-200ms (measured 2026-10-11).
 
   describe('signed-in hint cookie', () => {
     const hintName = /const SIGNED_IN_COOKIE = '([^']+)'/.exec(
@@ -142,8 +137,7 @@ describe('Cloudflare Worker — session & hardening', () => {
     )?.[1];
 
     it('is named in worker.ts and spelled identically in Header.astro', () => {
-      // Two spellings are unavoidable — an is:inline script cannot import —
-      // so they are pinned to each other instead of banned.
+      // is:inline cannot import; spellings pinned together.
       expect(hintName).toBeTruthy();
       expect(HEADER_SRC).toContain(hintName as string);
     });
@@ -172,9 +166,7 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
 
     it('is refreshed on every session probe, so existing sessions pick it up', async () => {
-      // The point of setting it here rather than only at login: a visitor who
-      // signed in before this shipped gets the flag on their next page view
-      // instead of at their next login.
+      // Set here too: pre-existing sessions get flag next view.
       global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
       const legacy = new Request('https://kasir.mu/__oz/session', {
         headers: { Cookie: 'oz_session=legacy-token' },
@@ -193,11 +185,8 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
 
     it('clears both cookie scopes the marketing host ever wrote (WEB-COOKIESCOPE-01)', async () => {
-      // Deployments before the fix minted the marketing session with
-      // `Domain=kasir.mu`, and an apex-scoped cookie is ALSO sent to
-      // admin.kasir.mu. The mint is now host-only, but a visitor who
-      // logged in before the deploy and never logs out again keeps the
-      // wide cookie for up to 30 days, so one logout must expire both.
+      // Legacy Domain=kasir.mu cookie also reached admin; mint now
+      // host-only, wide cookies persist 30d — logout expires both.
       const res = await worker.fetch(
         new Request('https://kasir.mu/__oz/logout', { method: 'POST' }),
         mockEnv
@@ -208,8 +197,7 @@ describe('Cloudflare Worker — session & hardening', () => {
         .split(', ')
         .filter((c) => c.startsWith('kasirmu_session='));
       expect(scopes.length).toBe(2);
-      // One host-only clear (the scope minted now) and one apex-scoped
-      // clear (the legacy scope the fix retired).
+      // Host-only clear + legacy apex-scoped clear.
       expect(scopes.filter((c) => !c.includes('Domain=')).length).toBe(1);
       expect(scopes.filter((c) => c.includes('Domain=kasir.mu')).length).toBe(1);
       for (const c of scopes) expect(c).toContain('Max-Age=0');
@@ -244,10 +232,8 @@ describe('Cloudflare Worker — session & hardening', () => {
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }) as typeof fetch;
 
-      // Admin BFF proxy: admin/* only, Bearer injected from the cookie —
-      // no cookie means 401 in-worker with no outbound fetch, so carry one
-      // to exercise the proxy timeout. Login paths no longer proxy here;
-      // they mint via /__oz/auth/* (timed in worker-bff.test.ts).
+      // Admin BFF: no cookie = 401 in-worker, no fetch; carry one
+      // for proxy timeout. Login mints via /__oz/auth/*.
       await worker.fetch(new Request('https://admin.kasir.mu/api/v1/admin/tenants',
         { headers: { Cookie: 'kasirmu_session=t.jwt' } }), mockEnv);
       await worker.fetch(new Request('https://admin.kasir.mu/settings?code=abc'), mockEnv);
@@ -490,9 +476,8 @@ describe('Cloudflare Worker — session & hardening', () => {
     it('api proxy does not forward spoofed forwarding headers', async () => {
       let hdrs: Headers | undefined;
       global.fetch = vi.fn(async (_i: string, init?: RequestInit) => { hdrs = new Headers(init?.headers); return new Response('{}'); }) as typeof fetch;
-      // /api/v1/web/login no longer proxies (mint is /__oz/auth/*); the
-      // admin proxy is the remaining forwarding surface. Spoofed headers
-      // must be dropped; XFF is rebuilt from CF-Connecting-IP only.
+      // Login mints via /__oz/auth/*; admin proxy is remaining
+      // forwarding surface: spoofed dropped, XFF from CF IP only.
       await worker.fetch(new Request('https://admin.kasir.mu/api/v1/admin/tenants', { headers: { Cookie: 'kasirmu_session=t.jwt', 'X-Forwarded-For': '1.2.3.4', 'X-Real-IP': '1.2.3.4', Forwarded: 'for=1.2.3.4', 'CF-Connecting-IP': '5.6.7.8' } }), mockEnv);
       expect(hdrs?.get('X-Forwarded-For')).toBe('5.6.7.8');
       expect(hdrs?.get('X-Real-IP')).toBeNull();

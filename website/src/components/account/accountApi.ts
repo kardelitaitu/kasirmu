@@ -53,8 +53,10 @@ export interface MeResponse {
  * cast straight to their interfaces, so a server-side shape change rendered
  * `undefined` fields or threw inside a section. The parsers keep only the
  * fields the dashboard reads, with the types it reads them as: a malformed
- * section is dropped (the section simply does not render), malformed rows
- * are filtered, and a non-object /me body is an error, not a dashboard.
+ * section is dropped, malformed rows are filtered, and a non-object /me
+ * body — or one without a valid tenant, which the server always sends —
+ * is an error, not a subscription-only dashboard. A malformed list body
+ * is likewise an error (null), never a false empty state.
  * Unknown extra fields are ignored, so additive server changes stay safe.
  */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -100,11 +102,12 @@ function parseMeResponse(body: unknown): MeResponse {
       };
     }
   }
+  if (!me.tenant) throw new Error('me failed');
   return me;
 }
 
-function parseDevices(body: unknown): Device[] {
-  if (!isRecord(body) || !Array.isArray(body.devices)) return [];
+function parseDevices(body: unknown): Device[] | null {
+  if (!isRecord(body) || !Array.isArray(body.devices)) return null;
   return body.devices.flatMap((row): Device[] => {
     if (!isRecord(row)) return [];
     const machineId = stringField(row, 'machine_id');
@@ -119,8 +122,8 @@ function parseDevices(body: unknown): Device[] {
   });
 }
 
-function parseIdentities(body: unknown): SignInMethod[] {
-  if (!isRecord(body) || !Array.isArray(body.identities)) return [];
+function parseIdentities(body: unknown): SignInMethod[] | null {
+  if (!isRecord(body) || !Array.isArray(body.identities)) return null;
   return body.identities.flatMap((row): SignInMethod[] => {
     if (!isRecord(row)) return [];
     const id = stringField(row, 'id');

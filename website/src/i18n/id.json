@@ -124,7 +124,9 @@
         "q": "Apakah kasir.mu sama dengan kasirmu atau kasir mu?",
         "a": "Ya, sama. kasir.mu juga sering ditulis kasirmu atau kasir mu — semuanya nama lain dari aplikasi kasir ini."
       }
-    ]
+    ],
+    "pilotPlatform": "Masukan pilot macOS",
+    "pilotMessage": "Saya mencoba pilot kasir.mu di macOS. Yang terjadi: "
   },
   "docs": {
     "title": "Dokumentasi",
@@ -362,7 +364,7 @@
       },
       {
         "q": "Bisakah saya mendapatkan faktur atau kuitansi?",
-        "a": "Bisa. Kuitansi transaksi tersedia di bagian Tagihan & Kuitansi pada akun Anda. Untuk faktur pajak perusahaan resmi, hubungi sales@kasir.mu dengan rincian NPWP perusahaan Anda."
+        "a": "Email sales@kasir.mu untuk kuitansi dan faktur, termasuk faktur pajak perusahaan resmi dengan rincian NPWP perusahaan Anda."
       },
       {
         "q": "Dukungan apa yang termasuk di setiap paket?",
@@ -406,7 +408,10 @@
     "trialCalloutEnterprise": "Referensi — kunci trial Anda membuka trial Pro 30 hari.",
     "notifyMe": "Tanya kami",
     "macosUnsigned": "Build macOS ini pilot yang belum ditandatangani dan belum dinotarisasi. Saat pertama dibuka macOS akan memblokirnya: klik Done, lalu buka System Settings → Privacy & Security dan pilih Open Anyway (di macOS 14 atau lebih lama, klik kanan kasir.mu di Applications lalu pilih Open). Mac Intel belum didukung. Verifikasi unduhan dengan berkas checksum .sha256.",
-    "checksumLink": "Unduh checksum SHA-256 (.sha256)"
+    "checksumLink": "Unduh checksum SHA-256 (.sha256)",
+    "pilotFeedbackTitle": "Mencoba pilot macOS?",
+    "pilotFeedbackBody": "Tersangkut di persetujuan pembukaan pertama, atau ada yang rusak? Ceritakan kejadiannya — laporan pilot membentuk rilis bertanda tangan.",
+    "pilotFeedbackCta": "Kirim masukan pilot"
   },
   "login": {
     "title": "Masuk ke akun Anda",
@@ -531,6 +536,9 @@
     "devicesLoading": "Memuat terminal…",
     "devicesLoadError": "Tidak dapat memuat terminal Anda.",
     "devicesRetry": "Coba lagi",
+    "retry": "Coba lagi",
+    "signInMethodsLoading": "Memuat metode masuk…",
+    "signInMethodsLoadError": "Tidak dapat memuat metode masuk Anda.",
     "signInMethods": "Metode masuk",
     "signInMethodsHint": "Cara Anda dapat masuk ke akun ini.",
     "signInMethodsEmpty": "Belum ada metode masuk tertaut. Gunakan Lanjutkan dengan Google di halaman masuk untuk menambahkannya.",

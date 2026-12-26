@@ -10,11 +10,15 @@ export interface SignInMethod {
   lastLogin?: string;
 }
 
+export type IdentitiesState = 'loading' | 'error' | 'retrying' | 'ready';
+
 interface Props {
   locale?: string;
   /** Strings this section reads; AccountView passes its own map. */
   labels: Labels;
   identities: SignInMethod[] | null;
+  identitiesState: IdentitiesState;
+  onRetryIdentities: () => void;
   unlinkingId: string | null;
   unlinkError: string | null;
   /** The method the last successful unlink removed; drives the status line. */
@@ -30,7 +34,7 @@ interface Props {
  * states the property that makes the Unlink button safe to press: the account's
  * email code always works, so removing a linked method cannot lock anyone out.
  */
-export default function AccountSignInMethods({ locale = 'en', labels, identities, unlinkingId, unlinkError, unlinkedMethod, onUnlink }: Props) {
+export default function AccountSignInMethods({ locale = 'en', labels, identities, identitiesState, onRetryIdentities, unlinkingId, unlinkError, unlinkedMethod, onUnlink }: Props) {
   // Focus recovery, same reason as AccountDevices: a successful unlink removes
   // the whole row, including the button that was pressed, and focus would
   // otherwise land on <body>. Here the row goes away entirely, so this waits for
@@ -74,6 +78,17 @@ export default function AccountSignInMethods({ locale = 'en', labels, identities
         {t(labels, 'account.signInMethods')}
       </h2>
       <p className="mt-1 text-sm text-muted">{t(labels, 'account.signInMethodsHint')}</p>
+
+      {identities === null && identitiesState === 'loading' && (
+        <p className="mt-4 text-sm text-muted" role="status">{t(labels, 'account.signInMethodsLoading')}</p>
+      )}
+
+      {identities === null && identitiesState !== 'loading' && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/5 p-3">
+          <p className="text-sm text-danger" role="alert">{t(labels, 'account.signInMethodsLoadError')}</p>
+          <button type="button" onClick={() => { if (identitiesState !== 'retrying') onRetryIdentities(); }} aria-disabled={identitiesState === 'retrying'} aria-busy={identitiesState === 'retrying'} className={`inline-flex min-h-11 items-center rounded-md border border-ink/15 bg-surface px-3 py-1 text-xs font-semibold text-ink transition hover:bg-ink/5 ${identitiesState === 'retrying' ? 'opacity-50' : ''}`}>{t(labels, 'account.retry')}</button>
+        </div>
+      )}
 
       {identities !== null && identities.length > 0 && (
         <div className="mt-4 space-y-2">

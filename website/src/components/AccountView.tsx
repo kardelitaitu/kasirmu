@@ -9,7 +9,7 @@ import AccountProfile from './account/AccountProfile';
 import { fetchDevices, fetchIdentities, fetchMe, signOut, type MeResponse } from './account/accountApi';
 import type { Device, DevicesState } from './account/AccountDevices';
 import type { PasswordMsg } from './account/AccountPassword';
-import type { SignInMethod } from './account/AccountSignInMethods';
+import type { IdentitiesState, SignInMethod } from './account/AccountSignInMethods';
 import { PASSWORD_FIELD_LABELS, PASSWORD_STRENGTH_LABELS } from '../lib/password-labels';
 
 // Below-fold sections split into the account-deferred chunk (manualChunks
@@ -123,6 +123,7 @@ export const ACCOUNT_LABELS = [
   'account.devicesLoading',
   'account.devicesLoadError',
   'account.devicesRetry',
+  'account.retry',
   'account.downloadApp',
   'account.emailVerified',
   'account.error',
@@ -200,6 +201,8 @@ export const ACCOUNT_LABELS = [
   'account.signInMethodsAlwaysEmail',
   'account.signInMethodsEmpty',
   'account.signInMethodsHint',
+  'account.signInMethodsLoadError',
+  'account.signInMethodsLoading',
   'account.starts',
   'account.status',
   'account.statusActivated',
@@ -360,9 +363,12 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   const [revokeError, setRevokeError] = useState<string | null>(null);
   const [revokedMachine, setRevokedMachine] = useState<string | null>(null);
 
-  // Linked sign-in methods (ADR #54). null means "not loaded yet", which is why the
-  // section renders nothing rather than an empty state while the fetch is in flight.
+  // Linked sign-in methods (ADR #54): same lifecycle contract as devices —
+  // null+loading is in flight, null+error/retrying failed with retry; a
+  // failed fetch must not render as silence or the empty state.
   const [identities, setIdentities] = useState<SignInMethod[] | null>(null);
+  const [identitiesState, setIdentitiesState] = useState<IdentitiesState>('loading');
+  const identitiesInFlight = useRef(false);
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
   // The unlinked method, kept as the pair the success line needs: the row is
@@ -391,35 +397,45 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     }
   };
 
+  /** Load (or retry) /me; failure is the error state with a retry. */
+  const loadMe = async () => {
+    setState('loading');
+    try {
+      const data = await fetchMe();
+      if (!mountedRef.current) return;
+      if (data) { setMe(data); setState('ready'); } else setState('anon');
+    } catch {
+      if (mountedRef.current) setState('error');
+    }
+  };
+
+  /** Load (or retry) linked sign-in methods; single-flight, failure is a state. */
+  const loadIdentities = async (retry = false) => {
+    if (identitiesInFlight.current) return;
+    identitiesInFlight.current = true;
+    setIdentitiesState(retry ? 'retrying' : 'loading');
+    try {
+      const list = await fetchIdentities();
+      if (!mountedRef.current) return;
+      if (list) { setIdentities(list); setIdentitiesState('ready'); }
+      else setIdentitiesState('error');
+    } catch {
+      if (mountedRef.current) setIdentitiesState('error');
+    } finally {
+      identitiesInFlight.current = false;
+    }
+  };
+
   useEffect(() => {
     // No config gate and no credential gate: fetchMe calls the relative
     // BFF path and the Worker answers from the httpOnly cookie — payload
     // when signed in, 401 (→ anon, dead session expired) when not.
-    fetchMe()
-      .then((data) => {
-        if (!mountedRef.current) return;
-        if (data) {
-          setMe(data);
-          setState('ready');
-        } else {
-          setState('anon');
-        }
-      })
-      .catch(() => {
-        if (mountedRef.current) setState('error');
-      });
+    void loadMe();
     // Best-effort device list — a failure here must not fail the dashboard,
     // but it is no longer silent: loadDevices records error state and the
-    // section offers retry.
+    // section offers retry. Same contract for sign-in methods.
     void loadDevices();
-    // Same contract for the linked sign-in methods.
-    void fetchIdentities()
-      .then((list) => {
-        if (mountedRef.current) setIdentities(list);
-      })
-      .catch(() => {
-        if (mountedRef.current) setIdentities(null);
-      });
+    void loadIdentities();
     // Mount-only: the BFF paths are relative and stable, nothing to re-key on.
   }, []);
 
@@ -737,9 +753,12 @@ export default function AccountView({ locale, labels, pricing }: Props) {
 
   if (state === 'error') {
     return (
-      <p className="rounded-md border border-ink/10 p-4 text-sm text-muted">
-        {t(labels, 'account.error')}
-      </p>
+      <div className="mx-auto max-w-2xl rounded-xl border border-danger/30 bg-danger/5 p-6 text-center">
+        <p className="text-sm text-danger" role="alert">{t(labels, 'account.error')}</p>
+        <button type="button" onClick={() => void loadMe()} className="mt-4 inline-flex min-h-11 items-center rounded-md bg-accent px-5 py-2.5 text-sm font-semibold text-on-primary transition hover:opacity-90">
+          {t(labels, 'account.retry')}
+        </button>
+      </div>
     );
   }
 
@@ -859,6 +878,8 @@ export default function AccountView({ locale, labels, pricing }: Props) {
           locale={locale}
           labels={labels}
           identities={identities}
+          identitiesState={identitiesState}
+          onRetryIdentities={() => void loadIdentities(true)}
           unlinkingId={unlinkingId}
           unlinkError={unlinkError}
           unlinkedMethod={unlinkedMethod}

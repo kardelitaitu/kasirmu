@@ -1,13 +1,15 @@
 //! Cloud sync commands — configure and trigger sync from the UI.
 //!
-//! Every body is a thin shim over `kasirmu_bridge::sync` (the one
-//! shared implementation, same as the desktop shell) — including
-//! `get_sync_settings_scoped`, which stayed tablet-native until the
-//! registration-gate sweep learned to judge the delegated bridge
-//! FUNCTION rather than its module. That twin gates nothing beyond
-//! the session (read-only, key reduced to a presence bool), so it
-//! remains on the debt ledger after delegation; no permission was
-//! added and none is claimed.
+//! Most bodies are thin shims over `kasirmu_bridge::sync` (the one
+//! shared implementation, same as the desktop shell). One door stays
+//! tablet-native on purpose: `get_sync_settings_scoped` is
+//! body-identical to its bridge twin, which gates nothing beyond the
+//! session (read-only, key reduced to a presence bool). Delegating
+//! would make the registration-gate sweep read the bridge call as
+//! evidence of a permission gate and erase a real debt-ledger row
+//! without a permission being added — ADR #49 forbids exactly that,
+//! so it stays local until the sweep can tell an ungated bridge door
+//! from a gated one, or a ruling gates it.
 //!
 //! Divergences the deletion adopted from the bridge: bounded-batch
 //! push with the auth-refresh retry and typed plan gate on
@@ -27,7 +29,6 @@
 
 use tauri::{State, command};
 
-#[allow(unused_imports)] // sibling sync_tests.rs depends on it
 use kasirmu_core::settings::Settings;
 use kasirmu_core::sync_client::{self, PullResult, SyncAttemptResult};
 #[allow(unused_imports)] // sibling sync_tests.rs depends on it
@@ -82,17 +83,29 @@ mod test_seams {
 use test_seams::*;
 
 /// Get sync settings resolved from a session token. ADR #7.
-/// Session-gated only, in the bridge twin as here — the door stays
-/// on the registration-gate debt ledger (see module doc).
+/// Deliberately not delegated — see module doc.
 #[command]
 pub async fn get_sync_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<SyncSettingsDto, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::sync::get_sync_settings_scoped(&ctx, &session_token)
-        .await
-        .map_err(Into::into)
+    let (_session, conn_arc) = state.resolve_scope(&session_token)?;
+    let db_guard = conn_arc
+        .lock()
+        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db = &*db_guard;
+    let server_url = Settings::get_sync_server_url(db)?.filter(|s| !s.is_empty());
+    let api_key = Settings::get_sync_api_key(db)?.filter(|k| !k.is_empty());
+    let enabled = Settings::is_sync_enabled(db)?;
+    drop(db_guard);
+    let resolved = kasirmu_core::attestation::resolved_origin();
+    Ok(SyncSettingsDto {
+        server_url,
+        has_api_key: api_key.is_some(),
+        enabled,
+        resolved_origin: resolved.url,
+        resolved_origin_source: resolved.source.as_str().to_string(),
+    })
 }
 
 /// Update sync settings resolved from a session token. ADR #7.

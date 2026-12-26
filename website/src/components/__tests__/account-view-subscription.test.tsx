@@ -241,45 +241,24 @@ describe('AccountView — subscription display', () => {
     }
   });
 
-  it('shows the checkout error when Paddle subscribe fails due to missing session email', async () => {
-    // Regression: when the loaded /me payload has no tenant email AND
-    // getSessionEmail() returns null, the Paddle subscribe path must surface
-    // the localized checkout.error message, not fail silently. P5 reuses
-    // me.tenant.email first, so this mock omits the tenant to force the
-    // getSessionEmail() fallback path.
+  it('shows the account error when /me omits the tenant section', async () => {
+    // The server always sends tenant; a body without it is malformed and
+    // must not render a subscription-only dashboard with dead checkout.
     signIn();
-    paddle.isPlaceholderPriceId.mockReturnValue(false);
-    paddle.getSessionEmail.mockResolvedValue(null); // no email available
     mockFetch((url) => {
       if (url.includes('/devices')) return okJson({ devices: [] });
-      return okJson({
-        // No tenant.email on purpose — forces the getSessionEmail() fallback.
-        tenant: undefined,
-        license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },
-        subscription: null,
-      });
+      if (url.includes('/identities')) return okJson({ identities: [] });
+      return okJson({ license: null, subscription: null });
     });
     const { container, root } = await renderAccount('en');
     try {
-      const subscribeBtn = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === 'Subscribe',
-      );
-      expect(subscribeBtn).not.toBeNull();
-      act(() => subscribeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 30));
-      });
-      // The error message must appear — Paddle was not called.
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Couldn't load your account");
       expect(paddle.openPaddleCheckout).not.toHaveBeenCalled();
-      const alert = container.querySelector('[role="alert"]');
-      expect(alert).not.toBeNull();
-      expect(alert!.textContent).toContain("Couldn't start the checkout. Please try again.");
     } finally {
       act(() => root.unmount());
       container.remove();
     }
   });
-
   it('routes subscribe through Midtrans Snap for the id locale', async () => {
     signIn();
     midtrans.openMidtransCheckout.mockResolvedValue(undefined);
@@ -412,6 +391,7 @@ describe('AccountView — subscription display', () => {
     midtrans.openMidtransCheckout.mockRejectedValue(new Error('snap unavailable'));
     mockFetch((url) => {
       if (url.includes('/devices')) return okJson({ devices: [] });
+      if (url.includes('/identities')) return okJson({ identities: [] });
       return okJson({
         tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
         license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },

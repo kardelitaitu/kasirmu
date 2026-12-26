@@ -475,6 +475,7 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
                 {isFree ? (
                   <a
                     href={downloadHref}
+                    onClick={() => recordPricingEvent({ type: 'pricing_cta_click', tier: tier.tierKey, destination: 'download', variant: effectiveRegion === 'global' ? abVariant : null })}
                     className="flex h-11 w-full items-center justify-center rounded-md border border-ink/15 px-4 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30"
                   >
                     {tier.cta}
@@ -482,6 +483,7 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
                 ) : isEnterprise ? (
                   <a
                     href={contactHref}
+                    onClick={() => recordPricingEvent({ type: 'pricing_cta_click', tier: tier.tierKey, destination: 'contact', variant: effectiveRegion === 'global' ? abVariant : null })}
                     className="flex h-11 w-full items-center justify-center rounded-md border border-ink/15 px-4 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30"
                   >
                     {tier.cta}

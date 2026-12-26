@@ -692,6 +692,44 @@ describe('AccountView — error state', () => {
       container.remove();
     }
   });
+
+  it('account error offers retry and recovers (en)', async () => {
+    signIn();
+    let meGets = 0;
+    mockFetch((url) => {
+      if (url.includes('/devices')) return okJson({ devices: [] });
+      if (url.includes('/identities')) return okJson({ identities: [] });
+      meGets++;
+      return meGets === 1 ? badRequest(500) : okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Couldn't load your account");
+      clickButton(container, 'Try again');
+      await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+      expect(meGets).toBe(2);
+      assertText(container, 'test@example.com');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('identities failure is localized with retry, not silent empty (id)', async () => {
+    signIn();
+    let identityGets = 0;
+    mockFetch((url) => {
+      if (url.includes('/devices')) return okJson({ devices: [] });
+      if (url.includes('/identities')) { identityGets++; return identityGets === 1 ? badRequest(503) : okJson({ identities: [] }); }
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('id');
+    try {
+      assertText(container, 'Tidak dapat memuat metode masuk Anda.');
+      assertNoText(container, 'Belum ada metode masuk tertaut.');
+      clickButton(container, 'Coba lagi');
+      await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+      expect(identityGets).toBe(2);
+      assertText(container, 'Belum ada metode masuk tertaut.');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
 });
 
 // ── Quick actions & License Copy ──────────────────────────────────────

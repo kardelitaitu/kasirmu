@@ -100,6 +100,8 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
               {p.ready ? (
                 <a
                   href={macosDownloadUrl}
+                  data-funnel="download_click"
+                  data-platform={p.platform}
                   target="_blank"
                   rel="noopener noreferrer"
                   class="flex h-11 w-full items-center justify-center rounded-md bg-accent px-4 text-sm font-semibold text-on-primary transition-all duration-[120ms] ease-[cubic-bezier(0.2,0,0,1)] hover:opacity-90 hover:scale-[1.03] active:scale-[0.97]"
@@ -109,6 +111,8 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
               ) : (
                 <a
                   href={`/${locale}/contact/?platform=${p.platform}`}
+                  data-funnel="notify_click"
+                  data-platform={p.platform}
                   class="flex h-11 w-full items-center justify-center rounded-md border border-ink/15 px-4 text-sm font-semibold text-ink transition hover:border-ink/30"
                 >
                   {t(locale, 'download.comingSoon')} — {t(locale, 'download.notifyMe')}
@@ -166,6 +170,22 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
       })();
     </script>
 
+    <script>
+      import { recordPricingEvent } from '../../lib/ab-test';
+      // Local-only funnel ring (lib/ab-test privacy contract): platform
+      // CTA clicks only, no identity/referrer/view event.
+      document.querySelectorAll('[data-funnel]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const platform = el.getAttribute('data-platform');
+          const kind = el.getAttribute('data-funnel');
+          if ((kind === 'download_click' || kind === 'notify_click') &&
+              (platform === 'macos' || platform === 'windows' || platform === 'linux' || platform === 'android')) {
+            recordPricingEvent({ type: kind, platform, locale: document.documentElement.lang || 'en', variant: null });
+          }
+        });
+      });
+    </script>
+
     <!-- Unsigned-pilot Gatekeeper note + checksum for the one live asset.
          SSR-static (no script touches it) and below the grid, whose total
          height the card reorder cannot change, so it never shifts. -->
@@ -180,6 +200,17 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
         {t(locale, 'download.checksumLink')}
       </a>
     </p>
+
+    <!-- macOS pilot feedback: the unsigned/Gatekeeper path is where pilot
+         users stall; give them a segmented contact prefill (intent=pilot)
+         instead of the generic notify-me copy. -->
+    <section aria-label={t(locale, 'download.pilotFeedbackTitle')} class="mx-auto mt-10 max-w-3xl rounded-xl border border-ink/10 bg-surface/40 p-6 text-center">
+      <h2 class="font-semibold">{t(locale, 'download.pilotFeedbackTitle')}</h2>
+      <p class="mt-2 text-sm text-muted">{t(locale, 'download.pilotFeedbackBody')}</p>
+      <a href={`/${locale}/contact/?platform=macos&intent=pilot`} class="mt-4 inline-flex min-h-11 items-center rounded-md border border-ink/15 px-4 text-sm font-semibold text-ink transition hover:border-ink/30">
+        {t(locale, 'download.pilotFeedbackCta')}
+      </a>
+    </section>
 
     <div class="mt-14 grid gap-8 md:grid-cols-2">
       <section aria-label={t(locale, 'download.version')}>

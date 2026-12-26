@@ -343,6 +343,14 @@ describe('Download platform detection', () => {
     expect(DOWNLOAD_SRC).not.toMatch(/[0-9a-f]{64}/);
   });
 
+  it('funnel clicks + pilot feedback path are wired', () => {
+    expect(DOWNLOAD_SRC).toContain('data-funnel="download_click"');
+    expect(DOWNLOAD_SRC).toContain('data-funnel="notify_click"');
+    expect(DOWNLOAD_SRC).toContain('recordPricingEvent');
+    expect(DOWNLOAD_SRC).toContain('contact/?platform=macos&intent=pilot');
+    expect(DOWNLOAD_SRC).toContain('download.pilotFeedbackCta');
+  });
+
   it('only macOS is ready; Windows/Android/Linux stay notify-only', () => {
     const ready = [...DOWNLOAD_SRC.matchAll(/platform: '(\w+)', ready: (true|false)/g)].map(
       (m) => [m[1], m[2]],

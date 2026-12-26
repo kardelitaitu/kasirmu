@@ -7,7 +7,7 @@ import { RUNTIME_CONFIG_EVENT } from '../../lib/runtime-config';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** Deliver config as the Worker does: global, then event (late answer). */
+/** Config as Worker: global, then event. */
 async function configArrives(config: Window['__OZ_CONFIG__']): Promise<void> {
   await act(async () => {
     window.__OZ_CONFIG__ = config;
@@ -16,7 +16,7 @@ async function configArrives(config: Window['__OZ_CONFIG__']): Promise<void> {
   });
 }
 
-/** Set React-controlled value via native setter so React picks it up. */
+/** Native setter so React picks value up. */
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
   const proto = el instanceof HTMLTextAreaElement
     ? HTMLTextAreaElement.prototype
@@ -56,7 +56,7 @@ function getInputByPlaceholder(container: HTMLElement, placeholder: string): HTM
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // Production shape: config advertises the route; read at submit.
+  // Config advertises route; read at submit.
   window.__OZ_CONFIG__ = { contactEndpoint: '/api/contact' };
 });
 
@@ -150,7 +150,7 @@ describe('ContactForm', () => {
   });
 
   it('offers a mailto fallback with the entered message in the error state', async () => {
-    // POST failure must still offer a prefilled mailto.
+    // Failure still offers prefilled mailto.
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
     const { container, root } = await renderContact('en');
     try {
@@ -215,8 +215,7 @@ describe('ContactForm', () => {
   });
 
   it('moves focus to the confirmation when the form is replaced by it', async () => {
-    // Disabled submit + replaced form stranded focus on <body>
-    // (measured 2026-09-23, 390/1440px, en/id).
+    // Focus stranded on <body> (2026-09-23).
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
     const { container, root } = await renderContact('en');
     try {
@@ -245,7 +244,7 @@ describe('ContactForm', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
     const { container, root } = await renderContact('en');
     try {
-      // Start focus in a field: jsdom doesn't model focus falling to <body>.
+      // jsdom: start focus in field.
       const email = container.querySelector('input[type="email"]') as HTMLInputElement;
       act(() => email.focus());
       expect(document.activeElement).toBe(email);
@@ -258,7 +257,7 @@ describe('ContactForm', () => {
         await new Promise((r) => setTimeout(r, 20));
       });
 
-      // Form survives; focus returns to the retry button.
+      // Focus returns to retry button.
       expect(container.querySelector('[role="alert"]')).not.toBeNull();
       expect(document.activeElement).toBe(getSubmitButton(container));
     } finally {
@@ -268,7 +267,7 @@ describe('ContactForm', () => {
   });
 
   it('focuses the first field when "Send another message" brings the form back', async () => {
-    // Panel control removed by the press; focus must not fall to <body>.
+    // Focus must not fall to <body>.
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
     const { container, root } = await renderContact('en');
     try {
@@ -411,11 +410,10 @@ describe('ContactForm', () => {
   });
 
   it('offers the mailto fallback and posts nothing when the form is used with no route', async () => {
-    // Empty PUBLIC_CONTACT_ENDPOINT contract: no hardcoded '/api/contact'
-    // POST to a route static hosts lack (measured 2026-09-23).
+    // No hardcoded '/api/contact' (2026-09-23).
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    // Engaged path: form was up when config answered, degrades on submit.
+    // Engaged: degrades on submit.
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderContact('en');
     try {
@@ -439,9 +437,7 @@ describe('ContactForm', () => {
   });
 });
 
-// ── Up-front state: does this deployment have a route? ──
-// Live 2026-09-23: 503 on every submit while form was offered. No route
-// in config => lead with mailto; other deployments unchanged.
+// No route in config => lead with mailto (live 503, 2026-09-23).
 
 describe('ContactForm — route availability', () => {
   const mailtoPrimary = (container: HTMLElement) =>
@@ -454,7 +450,7 @@ describe('ContactForm — route availability', () => {
       expect(container.querySelector('form')).toBeNull();
       const mailto = container.querySelector('a[href^="mailto:"]');
       expect(mailto?.getAttribute('href')).toContain('support@kasir.mu');
-      // The only control left: primary affordance, not a footnote.
+      // Primary affordance, not footnote.
       expect(container.querySelectorAll('a, button').length).toBe(1);
     } finally {
       act(() => root.unmount());
@@ -489,7 +485,7 @@ describe('ContactForm — route availability', () => {
         setNativeValue(getInputByPlaceholder(container, 'Your name') as HTMLInputElement, 'Audit Tester');
       });
       await configArrives({ contactEndpoint: null });
-      // Work survives; warning moves above the form.
+      // Warning moves above form.
       expect(container.querySelector('form')).not.toBeNull();
       expect((container.querySelector('input[type="text"]') as HTMLInputElement).value).toBe('Audit Tester');
       expect(container.textContent).toContain('available right now');
@@ -500,7 +496,7 @@ describe('ContactForm — route availability', () => {
   });
 
   it('does not swap the form out of the field a keyboard user is sitting in', async () => {
-    // Focus inside the form must survive the config landing.
+    // Focus survives config landing.
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderContact('en');
     try {
@@ -529,7 +525,7 @@ describe('ContactForm — route availability', () => {
   });
 
   it('leaves a host that never answers on the form', async () => {
-    // Silence is not an answer: no config (static host) keeps the form.
+    // No config (static host) keeps form.
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderContact('en');
     try {
@@ -542,8 +538,7 @@ describe('ContactForm — route availability', () => {
   });
 });
 
-// ── Regression: input background ──
-// Inputs must use bg-surface, never bg-primary (solid-blue fields bug).
+// Inputs bg-surface, never bg-primary.
 
 describe('ContactForm — input field styling regression', () => {
   it('name input does not have a blue (bg-primary) background', async () => {
@@ -586,8 +581,7 @@ describe('ContactForm — input field styling regression', () => {
   });
 });
 
-// ── Notify-me platform prefill ──
-// ?platform=<p> must reach message/mailto subject; unknown values ignored.
+// ?platform= prefill; unknown ignored.
 describe('ContactForm — notify-me platform', () => {
   it('prefills the message and shows the platform for a valid ?platform=', async () => {
     window.history.replaceState(null, '', '/en/contact/?platform=macos');
@@ -604,7 +598,7 @@ describe('ContactForm — notify-me platform', () => {
   });
 
   it('leads with mailto, not the dead form, when unconfigured and only prefilled', async () => {
-      // Live 2026-12-26: prefill counted as engagement, dead form shown.
+      // 2026-12-26: prefill != engagement.
     window.__OZ_CONFIG__ = { contactEndpoint: null };
     window.history.replaceState(null, '', '/en/contact/?platform=macos');
     const { container, root } = await renderContact('en');
@@ -653,6 +647,16 @@ describe('ContactForm — notify-me platform', () => {
       container.remove();
       window.history.replaceState(null, '', '/');
     }
+  });
+
+  it('intent=pilot prefills pilot feedback, not release-news notify', async () => {
+    window.history.replaceState(null, '', '/en/contact/?platform=macos&intent=pilot');
+    const { container, root } = await renderContact('en');
+    try {
+      expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toContain('macOS pilot');
+      expect(container.textContent).toContain('macOS pilot feedback');
+      expect(container.textContent).not.toContain('release news');
+    } finally { act(() => root.unmount()); container.remove(); window.history.replaceState(null, '', '/'); }
   });
 
   it('ignores an unknown ?platform= value', async () => {

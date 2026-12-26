@@ -84,6 +84,21 @@ describe('accountApi BFF transport', () => {
     ]);
   });
 
+  it('malformed list bodies are errors (null), not false empty states', async () => {
+    session.bffFetch
+      .mockResolvedValueOnce(okJson({ devices: 'not-an-array' }))
+      .mockResolvedValueOnce(okJson({ identities: null }))
+      .mockResolvedValueOnce(okJson([]));
+    await expect(fetchDevices()).resolves.toBeNull();
+    await expect(fetchIdentities()).resolves.toBeNull();
+    await expect(fetchDevices()).resolves.toBeNull();
+  });
+
+  it('fetchMe requires a tenant section (no subscription-only dashboard)', async () => {
+    session.bffFetch.mockResolvedValue(okJson({ tenant: { email: 42 }, license: null, subscription: null }));
+    await expect(fetchMe()).rejects.toThrow('me failed');
+  });
+
   it('fetchDevices / fetchIdentities stay best-effort (null on failure)', async () => {
     session.bffFetch.mockRejectedValue(new Error('offline'));
     await expect(fetchDevices()).resolves.toBeNull();

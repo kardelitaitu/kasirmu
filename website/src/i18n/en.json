@@ -124,7 +124,9 @@
         "q": "Is kasir.mu the same as kasirmu or kasir mu?",
         "a": "Yes, the same. kasir.mu is also often written kasirmu or kasir mu — all names for this POS app."
       }
-    ]
+    ],
+    "pilotPlatform": "macOS pilot feedback",
+    "pilotMessage": "I tried the kasir.mu macOS pilot. What happened: "
   },
   "docs": {
     "title": "Documentation",
@@ -362,7 +364,7 @@
       },
       {
         "q": "Can I get an invoice or receipt?",
-        "a": "Yes. Transaction receipts are available from your account's Billing & Receipts section. For a formal corporate tax invoice, contact sales@kasir.mu with your company NPWP/VAT details."
+        "a": "Email sales@kasir.mu for receipts and invoices, including a formal corporate tax invoice with your company NPWP/VAT details."
       },
       {
         "q": "What support does each plan include?",
@@ -406,7 +408,10 @@
     "trialCalloutEnterprise": "Referral — your trial key unlocks a 30-day Pro trial.",
     "notifyMe": "ask us",
     "macosUnsigned": "The macOS build is an unsigned pilot and is not yet notarized. On first launch macOS will block it: click Done, then open System Settings → Privacy & Security and choose Open Anyway (on macOS 14 or earlier, right-click kasir.mu in Applications and choose Open). Intel Macs are not supported yet. Verify the download against the .sha256 checksum file.",
-    "checksumLink": "Download the SHA-256 checksum (.sha256)"
+    "checksumLink": "Download the SHA-256 checksum (.sha256)",
+    "pilotFeedbackTitle": "Trying the macOS pilot?",
+    "pilotFeedbackBody": "Stuck on the first-launch approval, or something broke? Tell us what happened — pilot reports shape the signed release.",
+    "pilotFeedbackCta": "Send pilot feedback"
   },
   "login": {
     "title": "Sign in to your account",
@@ -531,6 +536,9 @@
     "devicesLoading": "Loading terminals…",
     "devicesLoadError": "Could not load your terminals.",
     "devicesRetry": "Try again",
+    "retry": "Try again",
+    "signInMethodsLoading": "Loading sign-in methods…",
+    "signInMethodsLoadError": "Could not load your sign-in methods.",
     "signInMethods": "Sign-in methods",
     "signInMethodsHint": "Ways you can sign in to this account.",
     "signInMethodsEmpty": "No linked sign-in methods yet. Use Continue with Google on the sign-in page to add one.",
