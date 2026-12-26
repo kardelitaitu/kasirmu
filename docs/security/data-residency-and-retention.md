@@ -167,10 +167,34 @@ Implemented today:
   file copy; restore is the operator re-importing it.
 - **Tenant deletion (license server)** — `handleAdminDeleteTenant`
   (`apps/license-server/admin_tenant_lifecycle.go`): admin-key gated,
-  confirm-email required, admin tenant protected. Deletes machines,
-  subscriptions, and web sessions, deletes the tenant record, and **unlinks
-  but keeps license keys** — minted keys are the financial audit trail for
-  real payments. The reason is logged.
+  confirm-email required, admin tenant protected. One transaction deletes
+  machines, subscriptions, identity links **and identity audit rows**
+  (deleted, not anonymized-retained — they are pure identity events with no
+  ledger value; owner ruling 2026-12-26), trial registrations/claims/email
+  logs, enterprise approvals, checkout intents, region events,
+  build-integrity rows, the persisted lockout row, and the tenant record;
+  in-memory sessions/OTP/exchange/pairing/limiter state drops after commit.
+  Retained classes, each disclosed in the privacy policy:
+  - **Trial-abuse hashes** (`trial_fraud_hashes`, `trial_fraud.go`):
+    HMAC-SHA-256 of the erased email, each claimed device fingerprint, and
+    each pair, keyed by a per-install salt — fraud-prevention retention
+    with no readable PII, so erasure cannot reset the one-trial-per-device
+    lock. A tenant who never claimed a trial retains no hashes.
+  - **License keys**: unlinked but kept as the financial audit trail;
+    provider identifiers stay on the key rows (support/refund linkage),
+    identifying notes scrubbed.
+  - **Revenue events/adjustments**: amounts/provider/tier kept for tax and
+    audit; tenant linkage, provider subscription id, and identifying notes
+    cleared (the provider-id split above is deliberate: keys need provider
+    linkage, revenue only needs amounts).
+  - **Postgres `audit_log`**: retained under legal/security obligation for
+    a 2-year policy period (owner ruling 2026-12-26), not purged per-tenant
+    — it is append-only and HMAC-chained, and mid-chain deletion would
+    break verification for remaining tenants. The tier retention sweep
+    (§3) is the deletion mechanism.
+  The Postgres sync-DB purge is the operator procedure in
+  `apps/license-server/DEPLOY.md` ("Tenant erasure: Postgres sync-DB
+  purge"). Response and log carry per-class counts only, never the email.
 
 **Open gaps — recorded, not glossed:**
 
@@ -187,9 +211,11 @@ Implemented today:
    deletion is the main unmet obligation of this policy.
 2. **No tenant self-service deletion or export request path.** Both are
    operator/admin actions today.
-3. **Backup retention vs. deletion.** PITR snapshots and PocketBase backups
-   (runbook §4) will retain deleted tenant data until their windows elapse —
-   stated so a "deleted" claim is never stronger than the backup windows
+3. **Backup/export retention vs. deletion.** PITR snapshots and PocketBase
+   backups (runbook §4) retain deleted tenant data until their windows
+   elapse, and exports already downloaded by the tenant are outside our
+   control and are not recalled — both disclosed to the requester so a
+   "deleted" claim is never stronger than these time-bounded copies
    (Postgres: ≥ 7-day PITR; PocketBase: the litestream/`VACUUM INTO` policy
    actually configured — 30 days in the runbook's example).
 

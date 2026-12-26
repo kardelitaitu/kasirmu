@@ -19506,7 +19506,7 @@
    "path": "docs/security/data-residency-and-retention.md",
    "class": "claims",
    "title": "Data Residency & Retention Policy — kasir.mu",
-   "lines": 226,
+   "lines": 252,
    "headings": [
     "Data Residency & Retention Policy — kasir.mu",
     "1. Where data lives (deployment topology)",
@@ -19516,7 +19516,7 @@
     "5. Handling a deletion/export request (operating procedure, today)",
     "6. Business dates, money, timestamps (§K invariants already true)"
    ],
-   "keywords": "admin api apps audit backup both cadangan cashier client cloud crates days delete device exists kasirmu key langganan licence license lisensi local memos metrics operator opname path pengguna pos purge rows runbook server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
+   "keywords": "api apps audit backup both cadangan cashier client cloud crates days delete device email exists hashes kasirmu key langganan licence license lisensi log memos metrics operator opname pengguna pos postgres purge refund retur rows server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
    "audited": "2026-10-11"
   },
   {
