@@ -2292,3 +2292,84 @@ async fn pg_rls_cutover_acceptance_builds_a_cluster_from_scripts() {
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await;
 }
+
+/// `describe_pg_error` is the only thing standing between an
+/// operator and the literal string `db error` when a migration or
+/// RLS read fails (the 2026-09-18 outage shape). A server-raised
+/// error carrying every diagnostic field must render all of them —
+/// message, SQLSTATE, constraint, table, column, detail, hint —
+/// and a failure where the server never answered (connection
+/// refused) must fall back to the transport error's own message
+/// without inventing a SQLSTATE.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_describe_pg_error_renders_server_detail_not_db_error() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match DbPool::connect_postgres(&url, false, 1, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let client = pool.pg_client().await.expect("pg_client");
+    let err = client
+        .batch_execute(
+            "DO $$ BEGIN \
+               RAISE EXCEPTION 'probe migration failure' \
+                 USING ERRCODE = '42P01', \
+                       DETAIL = 'probe detail', \
+                       HINT = 'probe hint', \
+                       COLUMN = 'probe_column', \
+                       CONSTRAINT = 'probe_constraint', \
+                       TABLE = 'probe_table'; \
+             END $$",
+        )
+        .await
+        .expect_err("the raised exception must surface as an error");
+    assert_eq!(
+        err.to_string(),
+        "db error",
+        "precondition: the bare Display really is the useless string"
+    );
+    let rendered = describe_pg_error(&err);
+    for needle in [
+        "probe migration failure",
+        "SQLSTATE 42P01",
+        "constraint=probe_constraint",
+        "table=probe_table",
+        "column=probe_column",
+        "detail=probe detail",
+        "hint=probe hint",
+    ] {
+        assert!(
+            rendered.contains(needle),
+            "rendered error must carry {needle:?}: {rendered}"
+        );
+    }
+
+    // No server answer: no DbError fields exist, so the transport
+    // message is rendered as-is.
+    let refused = tokio_postgres::connect(
+        "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=2",
+        tokio_postgres::NoTls,
+    )
+    .await;
+    let Err(refused) = refused else {
+        panic!("connecting to port 1 must be refused");
+    };
+    assert!(
+        refused.as_db_error().is_none(),
+        "precondition: a refused connect has no server error: {refused}"
+    );
+    let rendered = describe_pg_error(&refused);
+    assert_eq!(rendered, refused.to_string());
+    assert!(
+        !rendered.contains("SQLSTATE"),
+        "no SQLSTATE may be invented for a transport failure: {rendered}"
+    );
+}
