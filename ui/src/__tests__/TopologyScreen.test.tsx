@@ -5,7 +5,7 @@
 // Also covers typeKey change → archive+recreate (#1) and wire-based
 // store_id resolution (#5).
 
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, waitFor, act, screen, fireEvent, within } from '@testing-library/react';
 import TopologyScreen from '@/features/locations/TopologyScreen';
 import { makeSubscriptionCaps } from '@/__tests__/test-utils/mocks/subscriptionCaps';
@@ -53,21 +53,53 @@ vi.mock('@/api/workspaces', () => ({
 const mockApplyTopologyDiff = vi.fn();
 const mockCanSaveTopology = vi.fn(() => Promise.resolve(mockIsManager));
 const mockLoadTopology = vi.fn();
+const mockLoadTopologyRevision = vi.fn();
 vi.mock('@/api/topology', () => ({
   applyTopologyDiff: (...args: unknown[]) => mockApplyTopologyDiff(...args),
   canSaveTopology: () => mockCanSaveTopology(),
   loadTopology: (...args: unknown[]) => mockLoadTopology(...args),
+  loadTopologyRevision: (...args: unknown[]) => mockLoadTopologyRevision(...args),
 }));
 
+// The deploy-history browser has its own suite (TopologyRevisionBrowser.test.tsx);
+// here it is a probe so a case can drive the screen's restore/preview wiring —
+// the props the SCREEN owns — without a second revision-fetch harness.
+const browserProbe = vi.hoisted(() => ({
+  props: null as {
+    currentGraph?: unknown;
+    onClose?: () => void;
+    onPreview?: (graph: unknown) => void;
+    onRestore?: (revision: number) => void;
+    restoringRevision?: number | null;
+  } | null,
+}));
+vi.mock('@/features/locations/TopologyRevisionBrowser', () => ({
+  default: (props: NonNullable<typeof browserProbe.props>) => {
+    browserProbe.props = props;
+    return (
+      <div data-testid="revision-browser-probe">
+        <button type="button" onClick={() => props.onRestore?.(7)}>probe-restore</button>
+        <button type="button" onClick={() => props.onPreview?.({ nodes: [], wires: [] })}>probe-preview</button>
+        <button type="button" onClick={() => props.onClose?.()}>probe-close</button>
+      </div>
+    );
+  },
+}));
+
+// Mutable so a case can mount the screen before a session exists: every write
+// handler has a "still connecting" arm that refuses to send a null token.
+const workspaceScope = vi.hoisted(() => ({ sessionToken: 'test-session-token' }));
 vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'test-session-token' }),
+  useWorkspace: () => ({ sessionToken: workspaceScope.sessionToken }),
 }));
 
 // C2.2: per-file SubscriptionContext stub — plain object so the file's
 // `vi.resetAllMocks()` in beforeEach cannot wipe it; the caps value is a
 // hoisted fn the gate tests set per-test.
-const { mockUseSubscriptionCaps } = vi.hoisted(() => ({
+const { mockUseSubscriptionCaps, adminGate } = vi.hoisted(() => ({
   mockUseSubscriptionCaps: vi.fn<(v: SubscriptionCapabilities | null) => SubscriptionCapabilities | null>(() => null),
+  /** §B administrative gate: the editor locks while the subscription is not active. */
+  adminGate: { locked: false },
 }));
 vi.mock('@/contexts/SubscriptionContext', () => ({
   useSubscription: () => ({
@@ -76,7 +108,7 @@ vi.mock('@/contexts/SubscriptionContext', () => ({
     loading: false,
     refresh: vi.fn(),
   }),
-  useAdminGate: () => ({ locked: false, state: 'active' }),
+  useAdminGate: () => ({ locked: adminGate.locked, state: adminGate.locked ? 'locked' : 'active' }),
 }));
 
 // The screen derives canSave from session.permissions — the `topology:write`
@@ -200,6 +232,9 @@ vi.mock('@fluent/react', () => {
     'topology-branch-delete-confirm': 'Delete { $name }?',
     'topology-branch-selector-aria': 'Select topology branch',
     'topology-branch-session-pending': 'Still connecting to your store. Please try again in a moment.',
+    // The classification fallback every untyped failure maps to (shared.ftl).
+    // Without it l10nErrorMessage would echo the message id into the toast.
+    'app-error-generic': 'Something went wrong. Please try again.',
     'topology-discard-changes-title': 'Discard unsaved changes?',
     'topology-discard-changes-msg': '"{ $name }" has unsaved changes. Switching branches will discard them.',
     'topology-restore-discard-title': 'Discard unsaved edits?',
@@ -276,6 +311,10 @@ let capturedEditorProps: {
   webAuthoringManaged?: boolean;
   /** The tier the header badge renders from — asserted by the badge tests. */
   currentTier?: string;
+  /** §5 restore-to-draft: the revision graph armed onto the editor, under the
+   *  editor's own prop name (`restoreSeed` — the screen calls its state
+   *  restoreDraft and hands it over as the seed). */
+  restoreSeed?: unknown;
 } = {};
 let mockRenderRealHeader = false;
 vi.mock('@/features/locations/NodeTopologyEditor', async () => {
@@ -470,6 +509,10 @@ describe('TopologyScreen', () => {
     capturedBranchOptions = [];
     capturedBranchSelectProps = {};
     capturedCompareOtherOnChange = null;
+    workspaceScope.sessionToken = 'test-session-token';
+    adminGate.locked = false;
+    browserProbe.props = null;
+    mockLoadTopologyRevision.mockResolvedValue({ status: 'restorable', diagram: { nodes: [], wires: [] } });
     mockListStores.mockResolvedValue(sampleStores);
     mockListWorkspacesScoped.mockResolvedValue(loadedInstances);
     mockApplyTopologyDiff.mockResolvedValue({ revision: 1 });
@@ -2206,4 +2249,301 @@ describe('TopologyScreen', () => {
       expect.objectContaining({ instanceId: 'ws-existing', colour: '#ff0000' }),
     ]);
   });
+
+  // ── Route hints carried in the location hash ──────────────────────
+  //
+  // The screen is reachable by hash as well as by prop: AppShell routes
+  // `#/topology?branch=<id>` and `#/topology?create=1` (and the legacy
+  // `#/settings/topology` alias) straight at it, so the hints have to be read
+  // off window.location when no prop is supplied. The prop form is covered
+  // above; these pin the hash form and its one-shot consumption.
+
+  afterEach(() => {
+    window.location.hash = '';
+  });
+
+  it('reads the branch hint off the location hash when no prop is given', async () => {
+    window.location.hash = '#/settings/topology?branch=store-1';
+    render(<TopologyScreen />);
+    await waitFor(() => expect(capturedEditorProps.branchId).toBe('store-1'));
+    expect(capturedEditorProps.branchLocations).toEqual([
+      { id: 'store-1', name: 'Main Street' },
+    ]);
+  });
+
+  it('arms Add Branch from ?create=true in the hash', async () => {
+    window.location.hash = '#/settings/topology?create=true';
+    render(<TopologyScreen />);
+    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
+    expect(screen.getByRole('button', { name: 'Create' })).toBeInTheDocument();
+  });
+
+  it('closes the Add Branch form from the input Escape key', async () => {
+    await renderReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    const input = screen.getByRole('textbox', { name: 'New branch name' });
+    fireEvent.change(input, { target: { value: 'Rooftop' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
+    expect(mockCreateStore).not.toHaveBeenCalled();
+  });
+
+  // ── The subscription gate and the pre-session window ──────────────
+
+  it('locks the whole editor while the subscription is not active', async () => {
+    adminGate.locked = true;
+    render(<TopologyScreen />);
+
+    await waitFor(() => expect(document.querySelector('.tier-locked')).not.toBeNull());
+    // The lock is decided before the content body mounts: not one scoped read fires.
+    expect(mockListStores).not.toHaveBeenCalled();
+    expect(mockListWorkspacesScoped).not.toHaveBeenCalled();
+  });
+
+  it('mounts without a session, reads nothing and refuses a create honestly', async () => {
+    workspaceScope.sessionToken = '';
+    render(<TopologyScreen />);
+
+    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
+    expect(mockListStores).not.toHaveBeenCalled();
+    expect(mockListWorkspacesScoped).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    const input = screen.getByRole('textbox', { name: 'New branch name' });
+    fireEvent.change(input, { target: { value: 'Ghost branch' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(mockCreateStore).not.toHaveBeenCalled();
+    expect(mockAddToast).toHaveBeenCalledWith({
+      message: 'Could not create branch: Still connecting to your store. Please try again in a moment.',
+      type: 'error',
+    });
+  });
+
+  it('refuses a save with no session and names the reason', async () => {
+    workspaceScope.sessionToken = '';
+    render(<TopologyScreen />);
+    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
+
+    await expect(capturedEditorProps.onSave!([], [])).rejects.toThrow(
+      'No active session — cannot save workspaces.',
+    );
+    expect(mockApplyTopologyDiff).not.toHaveBeenCalled();
+    expect(mockAddToast).toHaveBeenCalledWith({
+      message: 'No active session — cannot save workspaces.',
+      type: 'error',
+    });
+  });
+
+  // ── Comparison failure ────────────────────────────────────────────
+
+  it('reports a failed comparison instead of leaving an empty panel', async () => {
+    mockListStores.mockResolvedValue([
+      ...sampleStores,
+      { id: 'store-2', name: 'Second Street', is_primary: false, address: '', tax_id: '', currency: 'USD', timezone: 'UTC', created_at: '', updated_at: '' },
+    ]);
+    await renderReady();
+
+    mockLoadTopology.mockRejectedValue(new Error('boom'));
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith({
+        message: 'Could not compare branches: Something went wrong. Please try again.',
+        type: 'error',
+      }),
+    );
+  });
+
+  // ── Deploy history: the screen's half of ADR #46 §5 ───────────────
+  //
+  // The browser itself has its own suite; what the SCREEN owns is the saved
+  // graph it hands over, the preview it draws on the canvas, and the restore
+  // that arms an unsaved draft. All three are driven through a probe here.
+
+  it('opens deploy history with the branch saved graph, then arms a restored revision as a draft', async () => {
+    mockLoadTopology.mockResolvedValue({ nodes: [], wires: [] });
+    await renderReady();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy history' }));
+
+    await waitFor(() => expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull());
+    // The SAVED graph is fetched for the browser: a revision diffed against
+    // unsaved canvas edits would report changes nobody deployed.
+    expect(mockLoadTopology).toHaveBeenCalledWith('test-session-token', 'store-1');
+    expect(browserProbe.props?.currentGraph).toEqual({ nodes: [], wires: [] });
+
+    // Preview reuses the compare overlay slot.
+    fireEvent.click(screen.getByRole('button', { name: 'probe-preview' }));
+    expect(capturedEditorProps.compareOverlay).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'probe-restore' }));
+
+    await waitFor(() => expect(capturedEditorProps.restoreSeed).toEqual({ nodes: [], wires: [] }));
+    expect(mockLoadTopologyRevision).toHaveBeenCalledWith('test-session-token', 7, 'store-1');
+    expect(mockAddToast).toHaveBeenCalledWith({
+      message: 'Loaded as an unsaved draft — review it, then Apply to publish a new revision.',
+      type: 'info',
+    });
+    // The browser closes once the draft is armed; nothing is applied.
+    expect(screen.queryByTestId('revision-browser-probe')).toBeNull();
+    expect(mockApplyTopologyDiff).not.toHaveBeenCalled();
+  });
+
+  it('closes deploy history from the browser close control', async () => {
+    mockLoadTopology.mockResolvedValue({ nodes: [], wires: [] });
+    await renderReady();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy history' }));
+    await waitFor(() => expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: 'probe-close' }));
+
+    expect(screen.queryByTestId('revision-browser-probe')).toBeNull();
+    // Reopening works: closing is not a one-shot.
+    expect(screen.getByRole('button', { name: 'Deploy history' })).not.toBeDisabled();
+  });
+
+  it('reports a failed branch create instead of leaving the form silent', async () => {
+    await renderReady();
+    mockCreateStore.mockRejectedValue(new Error('boom'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    const input = screen.getByRole('textbox', { name: 'New branch name' });
+    fireEvent.change(input, { target: { value: 'Fifth Floor' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith({
+        message: 'Could not create branch: Something went wrong. Please try again.',
+        type: 'error',
+      }),
+    );
+    // The typed name survives the failure so the operator can retry it.
+    expect((screen.getByRole('textbox', { name: 'New branch name' }) as HTMLInputElement).value).toBe('Fifth Floor');
+  });
+
+  it('opens deploy history even when the saved graph cannot be read', async () => {
+    mockLoadTopology.mockRejectedValue(new Error('boom'));
+    await renderReady();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy history' }));
+
+    await waitFor(() => expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull());
+    expect(browserProbe.props?.currentGraph ?? null).toBeNull();
+  });
+
+  it('reports a revision whose snapshot is gone instead of arming an empty draft', async () => {
+    mockLoadTopology.mockResolvedValue({ nodes: [], wires: [] });
+    mockLoadTopologyRevision.mockResolvedValue({ status: 'deflated', diagram: null });
+    await renderReady();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy history' }));
+    await waitFor(() => expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'probe-restore' }));
+
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith({
+        message: 'This revision can no longer be restored — its snapshot is gone.',
+        type: 'error',
+      }),
+    );
+    expect(capturedEditorProps.restoreSeed ?? null).toBeNull();
+    // The browser stays open so the operator can pick another revision.
+    expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull();
+  });
+
+  it('reports a failed revision fetch and leaves the browser open', async () => {
+    mockLoadTopology.mockResolvedValue({ nodes: [], wires: [] });
+    mockLoadTopologyRevision.mockRejectedValue(new Error('boom'));
+    await renderReady();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy history' }));
+    await waitFor(() => expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'probe-restore' }));
+
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith({
+        message: 'Could not restore that revision',
+        type: 'error',
+      }),
+    );
+    expect(capturedEditorProps.restoreSeed ?? null).toBeNull();
+    expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull();
+  });
+
+  it('asks before restoring over unsaved canvas edits', async () => {
+    mockLoadTopology.mockResolvedValue({ nodes: [], wires: [] });
+    await renderReady();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy history' }));
+    await waitFor(() => expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull());
+    act(() => { capturedEditorProps.onDirtyChange?.(true); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'probe-restore' }));
+
+    // Intercepted: the seed would silently discard the unsaved canvas.
+    expect(mockLoadTopologyRevision).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('Discard unsaved edits?')).toBeInTheDocument();
+
+    act(() => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Discard and restore' }));
+    });
+
+    await waitFor(() => expect(mockLoadTopologyRevision).toHaveBeenCalledTimes(1));
+    expect(capturedEditorProps.restoreSeed).toEqual({ nodes: [], wires: [] });
+  });
+
+  it('keeps the unsaved canvas when the restore discard prompt is cancelled', async () => {
+    mockLoadTopology.mockResolvedValue({ nodes: [], wires: [] });
+    await renderReady();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy history' }));
+    await waitFor(() => expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull());
+    act(() => { capturedEditorProps.onDirtyChange?.(true); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'probe-restore' }));
+    const dialog = screen.getByRole('dialog');
+    act(() => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    });
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(mockLoadTopologyRevision).not.toHaveBeenCalled();
+    expect(capturedEditorProps.restoreSeed ?? null).toBeNull();
+    // The browser stays open: cancelling the prompt is not closing the panel.
+    expect(screen.queryByTestId('revision-browser-probe')).not.toBeNull();
+  });
+
+  // ── Residual arms, measured ───────────────────────────────────────
+  //
+  // What is left uncovered in TopologyScreen.tsx is guard duplication or a
+  // control that cannot exist in the state the guard needs, not untested
+  // behaviour:
+  //
+  //  :143, :154  parseTopologyHash's window-less branch and its
+  //              URLSearchParams throw — no such input in jsdom.
+  //  :755, :769  canSaveTopologyLocally / canViewTopologyHistory with no AUTH
+  //              session; this suite's AuthContext always supplies one.
+  //  :826, :962, :1444, :1450, :1451
+  //              the no-token arms of the history and compare flows: those
+  //              controls only render once a selected branch exists, and the
+  //              branch comes from the store read the token gates.
+  //  :860, :1030, :1033, :1035, :1042
+  //              .catch arrows on callbacks that swallow their own failures
+  //              (load, loadWorkspaceInstances, loadCompare, armRestoreDraft),
+  //              so the arrow itself has no reachable throw.
+  //  :1069       records lastBranchRef when the selection appears outside the
+  //              defaulting effect; every path that sets it records the ref first.
+  //  :1150       the add-branch in-flight guard behind the input's own guard
+  //              (:375) and the disabled confirm button.
+  //  :1186, :1189, :1193, :1240, :1244
+  //              delete/rename no-target and no-token guards behind controls
+  //              that cannot render without a resolved branch and a session.
+  //  :1375       the second isTabletShell() read: the first one (:693) already
+  //              returned the notice on the same render.
+  //  :640        the fallback-branch ternary's own statement slot: the default
+  //              path is exercised, but the arm resolves in resolveDeepLinkBranch.
 });
