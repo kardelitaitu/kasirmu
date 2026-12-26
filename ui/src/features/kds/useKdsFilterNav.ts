@@ -49,6 +49,7 @@ export interface UseKdsFilterNavResult {
   handleFilterBtnKeyDown: (e: KeyboardEvent) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useKdsFilterNav({
   zones,
   setKdsZone,

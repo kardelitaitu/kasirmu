@@ -69,6 +69,7 @@ beforeEach(() => {
 
 afterEach(() => assertAllInvokesHandled('TaxConfigurationScreen'));
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function waitForTable() {
   // The tax rates table has exact aria-label "Tax rates" (from Fluent key tax-config-table-aria).
   // The category table has "Category tax rates" — don't match that one.
@@ -83,7 +84,7 @@ describe('TaxConfigurationScreen', () => {
   });
 
   it('shows loading skeleton while fetching tax rates', async () => {
-    invokeMock.mockImplementation(() => new Promise(() => {}));
+    invokeMock.mockImplementation(() => new Promise(() => undefined));
     renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
     expect(document.querySelector('.tax-config-loading-skeleton')).toBeInTheDocument();
     expect(screen.queryByText(/loading tax rates/i)).not.toBeInTheDocument();
@@ -407,7 +408,7 @@ describe('TaxConfigurationScreen', () => {
   it('disables the confirm button while deletion is in progress', async () => {
     // Make delete slow so we can see the pending state
     invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === 'delete_tax_rate_scoped') return new Promise(() => {});
+      if (cmd === 'delete_tax_rate_scoped') return new Promise(() => undefined);
       if (cmd === 'get_tax_rate_dependency_counts_scoped') return Promise.resolve({ products: 0, categories: 0, sale_lines: 0 });
       if (cmd === 'list_tax_rates_scoped') return Promise.resolve(SAMPLE_TAX_RATES);
       if (cmd === 'list_categories' || cmd === 'list_categories_scoped') return Promise.resolve(SAMPLE_CATEGORIES);

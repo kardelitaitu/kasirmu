@@ -31,6 +31,7 @@ const LOCATION_TYPE_KEYS: Record<InventoryLocation['type'], string> = {
   virtual: 'loc-type-virtual',
 };
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function locationTypeLabel(l10n: ReturnType<typeof useLocalization>['l10n'], type: string): string {
   const key = LOCATION_TYPE_KEYS[type as InventoryLocation['type']] ?? 'loc-type-unknown';
   return requiredLocalized(l10n, key);

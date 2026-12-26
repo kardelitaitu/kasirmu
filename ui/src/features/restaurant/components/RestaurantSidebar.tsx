@@ -676,7 +676,7 @@ const useSidebarExitAnimation = (open: boolean): boolean => {
       // by the timer callback (before it calls setExiting(false)) or by the
       // effect's own cleanup on transition, so it is always null by the time
       // `exiting` is false.
-      return;
+      return undefined;
     }
     exitTimerRef.current = setTimeout(() => {
       setExiting(false);

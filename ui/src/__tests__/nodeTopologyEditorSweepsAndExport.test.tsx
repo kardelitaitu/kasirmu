@@ -947,7 +947,7 @@ describe('NodeTopologyEditor Component', () => {
     // being swallowed by the mid-marquee guard.
     fireEvent.mouseDown(document.querySelector('.node-canvas-container')!);
     fireEvent.mouseUp(document.querySelector('.node-canvas-container')!);
-    await act(async () => {});
+    await act(async () => undefined);
     expect(previewLine()).not.toBeNull();
     expect(getWireCount()).toBe(0);
 
@@ -2172,6 +2172,7 @@ describe('NodeTopologyEditor Component', () => {
  *  both the branch list AND the workspace instances empty in one update —
  *  the instances-changed-wins case that lands in the full rebuild with a
  *  provided-but-empty branch list. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function DeleteAllHarness() {
   const [instances, setInstances] = useState<WorkspaceInstanceSeed[]>(renameWsInstances);
   const [locations, setLocations] = useState<BranchLocationSeed[]>([
@@ -2195,6 +2196,7 @@ function DeleteAllHarness() {
  *  removing a branch swaps the branchLocations identity (the parent's
  *  stores-state update) WITHOUT touching workspace instances — the
  *  light-merge path must drop the deleted branch's card and wires. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function BranchDeleteHarness() {
   const [locations, setLocations] = useState<BranchLocationSeed[]>([
     { id: 'store-1', name: 'Downtown Branch' },

@@ -38,6 +38,7 @@ export interface TopologyEditorContextMenuDeps {
  *  handlers. The returned names are the original locals, so every consumer
  *  (pointer/touch hooks, resetTransientCanvasState, the JSX mount) keeps
  *  its pre-extraction text. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useTopologyEditorContextMenu(deps: TopologyEditorContextMenuDeps) {
   const { canvasRef, selectOnly, selectWire } = deps;
 

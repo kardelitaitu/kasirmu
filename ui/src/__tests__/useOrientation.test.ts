@@ -8,6 +8,7 @@ import { useOrientation } from '@/hooks/useOrientation';
  * Create a mock screen.orientation object that duck-types the
  * ScreenOrientation API accessed via bracket notation in the hook.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function createMockOrientation() {
   let _angle = 0;
   let _resolveLock: (() => void) | null = null;
@@ -58,10 +59,10 @@ beforeEach(() => {
           : false,
     media: query,
     onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
     dispatchEvent: () => true,
   })) as typeof window.matchMedia;
   mockOrientation = createMockOrientation();

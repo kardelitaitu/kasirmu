@@ -100,7 +100,7 @@ const setup = (
     history.length = 0;
     history.push(...next);
   });
-  const selectWire = vi.fn((_id: string) => {});
+  const selectWire = vi.fn((_id: string) => undefined);
   /** Mirrors the editor's pushHistory for everything the bend gesture uses:
    *  an explicit snapshot wins, otherwise the live refs. (Redo-clearing and
    *  the 50-entry cap are pushHistory's own business and already covered by

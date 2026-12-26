@@ -47,6 +47,7 @@ export interface TooltipProps {
  * - Optional `portal` mode renders to document.body via createPortal with
  *   position:fixed, escaping parent overflow clipping
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function Tooltip({
   content,
   position = 'right',

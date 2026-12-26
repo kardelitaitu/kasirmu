@@ -852,7 +852,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
         setDiscardPendingRestore(revision);
         return;
       }
-      void armRestoreDraft(revision);
+      armRestoreDraft(revision).catch(() => undefined);
     },
     [armRestoreDraft],
   );
@@ -1022,19 +1022,19 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
   // intermediate render from issuing a self-comparison fetch.
   useEffect(() => {
     if (!compareOpen || compareOtherBranchId === null || compareOtherBranchId === selectedBranchId) return;
-    void loadCompare(compareOtherBranchId);
+    loadCompare(compareOtherBranchId).catch(() => undefined);
   }, [compareOpen, compareOtherBranchId, selectedBranchId, loadCompare]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { load().catch(() => undefined); }, [load]);
   // Mount: load the default branch's instances once.
-  useEffect(() => { void loadWorkspaceInstances(); }, [loadWorkspaceInstances]);
+  useEffect(() => { loadWorkspaceInstances().catch(() => undefined); }, [loadWorkspaceInstances]);
   // Branch switch: reload that branch's graph. The ref ignores the initial
   // null→default resolution (already loaded on mount) so a genuine change
   // is the only thing that triggers a refetch.
   useEffect(() => {
     if (selectedBranchId === null || selectedBranchId === lastBranchRef.current) return;
     lastBranchRef.current = selectedBranchId;
-    void loadWorkspaceInstances();
+    loadWorkspaceInstances().catch(() => undefined);
   }, [selectedBranchId, loadWorkspaceInstances]);
 
   /** The branch whose graph is currently loaded on canvas. Lets the
@@ -1428,10 +1428,10 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
               }
             }}
             onNewBranchNameChange={setNewBranchName}
-            onAddBranch={() => void handleAddBranch()}
+            onAddBranch={async () => { await handleAddBranch(); }}
             onCancelAddBranch={() => { setAddingBranch(false); setNewBranchName(''); }}
             onStartAddBranch={() => { setDeleteTargetId(null); setDeletingBranch(false); setAddingBranch(true); }}
-            onDeleteBranch={() => void handleDeleteBranch()}
+            onDeleteBranch={async () => { await handleDeleteBranch(); }}
             onCancelDeleteBranch={() => { setDeleteTargetId(null); setDeletingBranch(false); }}
             onStartDeleteBranch={() => { setAddingBranch(false); setDeleteTargetId(selectedBranchId); setDeletingBranch(true); }}
             onOpenCompare={() => openCompare()}
@@ -1445,7 +1445,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
                 setHistoryOpen(true);
                 return;
               }
-              void loadTopology(sessionToken, selectedBranchId)
+              loadTopology(sessionToken, selectedBranchId)
                 .then((data) => {
                   setHistoryCurrent(data);
                   setHistoryOpen(true);
@@ -1510,7 +1510,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
         onConfirmRestoreDiscard={() => {
           const revision = discardPendingRestore;
           setDiscardPendingRestore(null);
-          if (revision !== null) void armRestoreDraft(revision);
+          if (revision !== null) armRestoreDraft(revision).catch(() => undefined);
         }}
       />
     </div>

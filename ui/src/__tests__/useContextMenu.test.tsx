@@ -44,6 +44,7 @@ afterEach(() => {
 
 /* ── Helpers ──────────────────────────────────────────────────────── */
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function createInput(value = ''): HTMLInputElement {
   const el = document.createElement('input');
   el.value = value;

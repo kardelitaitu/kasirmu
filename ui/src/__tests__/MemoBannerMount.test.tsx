@@ -53,6 +53,7 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => mockAuthSession(),
 }));
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function mockSession(roleName = 'cashier') {
   mockAuthSession.mockReturnValue({
     session: {
@@ -158,6 +159,7 @@ vi.mock('@/hooks/useOrientation', () => ({
 // bails on a falsy token before touching the API, making every reading 0).
 vi.mocked(useWorkspace).mockImplementation(() => workspaceValue());
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function workspaceValue(overrides: Record<string, unknown> = {}) {
   return {
     activeWorkspace: null,

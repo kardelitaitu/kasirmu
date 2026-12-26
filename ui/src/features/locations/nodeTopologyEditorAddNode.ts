@@ -73,6 +73,7 @@ export interface TopologyAddNodeDeps {
  * The spawn handler, with the same per-render identity the inline original
  * had (a fresh closure every render — nothing memoizes it, by design).
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useTopologyEditorAddNode(deps: TopologyAddNodeDeps): {
   handleAddNode: (type: NodeType, at?: { x: number; y: number }, workspaceTypeKey?: WorkspaceTypeKey) => void;
 } {

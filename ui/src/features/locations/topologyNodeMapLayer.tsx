@@ -76,6 +76,7 @@ export interface TopologyNodeMapLayerProps {
 }
 
 /** The node map the editor previously rendered inline. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function TopologyNodeMapLayer({
   nodes,
   selectedNodeIds,

@@ -17,6 +17,7 @@ export interface CacheMetricsPanelProps {
   popoverRef: RefObject<HTMLDivElement | null>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function CacheMetricsPanel({ open, onToggle, onClear, chipRef, popoverRef }: CacheMetricsPanelProps) {
   const { l10n } = useLocalization();
   return (

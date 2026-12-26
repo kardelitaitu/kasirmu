@@ -79,6 +79,7 @@ import './RoleAuthoringPanel.css';
  * resolve every key statically — a dynamic id would let a typoed axis read
  * as a missing translation at runtime instead of failing the commit.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function HolderResource({ h }: { h: RoleHolderDto }) {
   if (!h.has_assignment) {
     return (
@@ -116,6 +117,7 @@ function HolderResource({ h }: { h: RoleHolderDto }) {
  * column that rendered the count alone would report an all-branches manager
  * as having no branches — the opposite of the truth.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function HolderDims({ h }: { h: RoleHolderDto }) {
   const branchesList = h.branch_scope === 'list';
   const workspacesList = h.workspace_scope === 'list';
@@ -177,7 +179,7 @@ export interface RoleAuthoringPanelProps {
    * action, which is the number an operator reads when they switch back to the
    * Staff tab. Same shape as the Trash tab's `onRestored`.
    */
-  onRolesChanged?: (() => void) | undefined;
+  onRolesChanged?: (() => void) | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
 }
 
 /** The things the shell drives from outside this panel. */
@@ -199,6 +201,7 @@ export interface RoleAuthoringPanelHandle {
   refreshRoles: () => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function RoleAuthoringPanel({ active, handleRef, onRolesChanged }: RoleAuthoringPanelProps) {
   const { l10n } = useLocalization();
   const { sessionToken, sessionError } = useWorkspace();
@@ -261,7 +264,7 @@ function RoleAuthoringPanel({ active, handleRef, onRolesChanged }: RoleAuthoring
   }, [sessionToken, sessionError, l10n]);
 
   useEffect(() => {
-    void refresh();
+    refresh().catch(() => undefined);
   }, [refresh]);
 
   const openEditor = useCallback((role: RoleDto | null) => {

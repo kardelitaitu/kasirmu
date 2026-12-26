@@ -40,6 +40,7 @@ export interface TopologyWireRenameOverlayProps {
 }
 
 /** The wire-rename input the editor previously rendered via an inline IIFE. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function TopologyWireRenameOverlay({
   renamingWireId,
   wireGeometries,

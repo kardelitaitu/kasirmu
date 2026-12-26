@@ -57,6 +57,7 @@ export interface UseKdsTabIndicatorResult {
   tabIndicatorRef: RefObject<HTMLSpanElement | null>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useKdsTabIndicator({
   activeTab,
   orderCount,

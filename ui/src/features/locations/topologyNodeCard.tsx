@@ -95,6 +95,7 @@ export interface TopologyNodeCardProps {
   onDisconnect?: (nodeId: string) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TopologyNodeCardImpl({
   node,
   isSelected,
@@ -224,7 +225,7 @@ function TopologyNodeCardImpl({
               onChange={(e) => onRenameDraftChange(e.target.value)}
               onMouseDown={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') { e.preventDefault(); void onCommitRename(node.id, true); }
+                if (e.key === 'Enter') { e.preventDefault(); onCommitRename(node.id, true); }
                 if (e.key === 'Escape') { e.preventDefault(); onCancelRename(); }
               }}
               onBlur={() => void onCommitRename(node.id)}
@@ -427,7 +428,7 @@ function TopologyNodeCardImpl({
               onChange={(e) => onSetNodeName(node.id, e.target.value)}
               onFocus={() => { renameBaselineRef.current = node.name; }}
               onBlur={() => void onPersistRename(node.id, node.name)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void onPersistRename(node.id, node.name); } }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onPersistRename(node.id, node.name); } }}
             />
             <input
               type="checkbox"

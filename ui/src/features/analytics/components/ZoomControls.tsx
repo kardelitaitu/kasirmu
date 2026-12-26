@@ -37,6 +37,7 @@ export interface ZoomControlsProps {
   shortcutsPopoverRef: RefObject<HTMLDivElement | null>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function ZoomControls({
   zoomLevel,
   onZoomOut,

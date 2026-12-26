@@ -364,6 +364,7 @@ const sampleStores = [
 // ── Helpers ────────────────────────────────────────────────────────
 
 /** Simulate a canvas save with the given workspace nodes and wires. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function triggerSave(
   workspaceNodes: unknown[],
   wires: unknown[] = [],
@@ -375,6 +376,7 @@ async function triggerSave(
 }
 
 /** Minimal workspace node factory. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function wsNode(overrides: Record<string, unknown> = {}) {
   return {
     id: 'ws-1',
@@ -388,6 +390,7 @@ function wsNode(overrides: Record<string, unknown> = {}) {
 }
 
 /** Minimal store node factory for wire-based resolution testing. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function storeNode(overrides: Record<string, unknown> = {}) {
   return {
     id: 'store-1',
@@ -400,6 +403,7 @@ function storeNode(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function locationWire(
   fromNodeId: string,
   toNodeId: string,
@@ -419,6 +423,7 @@ function locationWire(
 }
 
 /** Get the first call's args array for applyTopologyDiff. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function appliedArgs() {
   const call = mockApplyTopologyDiff.mock.calls[0];
   if (!call) throw new Error('applyTopologyDiff was not called');

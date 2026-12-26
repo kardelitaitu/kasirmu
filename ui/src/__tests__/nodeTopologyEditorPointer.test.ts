@@ -142,7 +142,7 @@ const dupStoreHarness = (
     cancelDrag: vi.fn(() => {
       dragSetMirror.current = new Set();
     }),
-    setLiveAnnouncement: vi.fn(() => {}),
+    setLiveAnnouncement: vi.fn(() => undefined),
     setRedo: vi.fn((value: SetStateAction<DupRedoList>) => {
       redoStore = typeof value === 'function' ? value(redoStore) : value;
     }),
@@ -162,7 +162,7 @@ const dupStoreHarness = (
     setHistory: vi.fn((value: SetStateAction<DupHistoryList>) => {
       historyStore = typeof value === 'function' ? value(historyStore) : value;
     }),
-    setAlignmentGuide: vi.fn(() => {}),
+    setAlignmentGuide: vi.fn(() => undefined),
     addToast: vi.fn(() => null),
     getNodes: () => nodesStore,
     getWires: () => wiresStore,
@@ -357,10 +357,10 @@ const setup = (
     ? dupStoreHarness(opts.nodes ?? [], nodesRef, draggingNodeIdsRef)
     : dupInertHarness();
 
-  const selectMany = vi.fn((_ids: string[], _primary: string | null) => {});
-  const clearSelection = vi.fn(() => {});
-  const clearWire = vi.fn(() => {});
-  const dismissPicker = vi.fn(() => {});
+  const selectMany = vi.fn((_ids: string[], _primary: string | null) => undefined);
+  const clearSelection = vi.fn(() => undefined);
+  const clearWire = vi.fn(() => undefined);
+  const dismissPicker = vi.fn(() => undefined);
 
   const deps: PointerDeps = {
     pan: pan0,
@@ -411,8 +411,8 @@ const setup = (
     setWires: dup.setWires,
     setHistory: dup.setHistory,
     setAlignmentGuide: dup.setAlignmentGuide,
-    selectOnly: () => {},
-    addToSelection: () => {},
+    selectOnly: () => undefined,
+    addToSelection: () => undefined,
     duplicateRefusal: opts.duplicateRefusal ?? (() => null),
     addToast: dup.addToast,
     l10n,

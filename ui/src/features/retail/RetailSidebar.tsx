@@ -68,10 +68,12 @@ type RovingKey = 'ArrowDown' | 'ArrowUp' | 'Home' | 'End';
 
 const ROVING_KEYS: readonly RovingKey[] = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function isRovingKey(key: string): key is RovingKey {
   return (ROVING_KEYS as readonly string[]).includes(key);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function computeRovingIndex(current: number, count: number, key: RovingKey): number | null {
   if (count <= 0) return null;
   if (key === 'Home') return 0;
@@ -172,6 +174,7 @@ const ExitGlyph = () => (
 );
 
 /** A row's icon tile. `aria-hidden` because the button already carries the accessible name. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function Tile({ children }: { children: React.ReactNode }) {
   return (
     <span className="retail-sidebar-tile" aria-hidden="true">
@@ -180,6 +183,7 @@ function Tile({ children }: { children: React.ReactNode }) {
   );
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function RetailSidebar({
   open,
   onOpenChange,

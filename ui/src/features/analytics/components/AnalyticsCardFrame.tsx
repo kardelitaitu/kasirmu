@@ -18,7 +18,7 @@ import { Localized, useLocalization } from '@fluent/react';
 export interface AnalyticsCardFrameProps {
   /** Stable per-workspace card id (class suffix + aria wiring). */
   cid: string;
-  size?: string | undefined;
+  size?: string | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   titleKey: string;
   title: string;
   /** Per-card description key — the info button's aria/title (NOT the title). */
@@ -55,6 +55,7 @@ export interface AnalyticsCardFrameProps {
   children: ReactNode;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function AnalyticsCardFrame({
   cid,
   size,

@@ -21,6 +21,7 @@ const host = process.env.TAURI_DEV_HOST;
  * `scripts/checks/check-bundle.mjs` already accepts either basename, preferring
  * `index.html`, so emitting the alias does not disturb the bundle budget gate.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function mobileEntryAtRoot(): Plugin {
   return {
     name: 'kasirmu-mobile-entry-at-root',
@@ -124,12 +125,14 @@ export default defineConfig(({ command }) => ({
         // two vite configs in step.
         manualChunks(id: string) {
           const path = id.replace(/\\/g, '/');
-          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(path)) return 'vendor-react';
-          if (/\/node_modules\/@fluent\/(bundle|react)\//.test(path)) return 'vendor-fluent';
-          if (/\/node_modules\/recharts\//.test(path)) return 'vendor-charts';
-          if (/\/node_modules\/fuse\.js\//.test(path)) return 'vendor-search';
-          if (/\/node_modules\/react-window\//.test(path)) return 'vendor-window';
-          return undefined;
+          const vendorChunks: Array<[RegExp, string]> = [
+            [/\/node_modules\/(react|react-dom|scheduler)\//, 'vendor-react'],
+            [/\/node_modules\/@fluent\/(bundle|react)\//, 'vendor-fluent'],
+            [/\/node_modules\/recharts\//, 'vendor-charts'],
+            [/\/node_modules\/fuse\.js\//, 'vendor-search'],
+            [/\/node_modules\/react-window\//, 'vendor-window'],
+          ];
+          return vendorChunks.find(([pattern]) => pattern.test(path))?.[1];
         },
       },
     },

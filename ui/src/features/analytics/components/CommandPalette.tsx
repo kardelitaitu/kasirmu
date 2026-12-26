@@ -28,6 +28,7 @@ export interface CommandPaletteProps<T extends PaletteItemShape> {
   onRunItem: (item: T) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function CommandPalette<T extends PaletteItemShape>({
   open,
   query,

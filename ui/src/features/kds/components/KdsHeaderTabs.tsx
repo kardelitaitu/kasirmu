@@ -58,6 +58,7 @@ export interface KdsHeaderTabsProps {
 }
 
 /** The prototype Open/Completed tab bar, with its sliding indicator pill. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function KdsHeaderTabs({
   activeTab,
   setActiveTab,

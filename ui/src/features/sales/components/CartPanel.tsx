@@ -1050,7 +1050,7 @@ const cartLineOverrideProps = (props: CartPanelLineProps) => {
   return {
     onOverride: (line: CartLine) => {
       props.setOverrideTarget(line);
-      void props.ensureCart(line.unit_price.currency);
+      props.ensureCart(line.unit_price.currency).catch(() => undefined);
     },
   };
 };
@@ -1629,7 +1629,7 @@ export function CartPanel({
             customerName={customerName}
             onNewTab={() => {
               if (activeOpenBillId) {
-                void releaseLease(activeOpenBillId);
+                releaseLease(activeOpenBillId).catch(() => undefined);
               }
               resetCart();
               setTableNumber('');
@@ -1666,7 +1666,7 @@ export function CartPanel({
             activeOpenBillId={activeOpenBillId}
             tabConflict={tabConflict}
             onTakeover={() => {
-              if (activeOpenBillId) void forceTakeover(activeOpenBillId, tableNumber);
+              if (activeOpenBillId) forceTakeover(activeOpenBillId, tableNumber).catch(() => undefined);
             }}
           />
           <CartOrderContextBar

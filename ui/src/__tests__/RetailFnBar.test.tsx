@@ -23,11 +23,13 @@ vi.mock('@/hooks/useFeatures', () => ({
   },
 }));
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluent(ui: React.ReactElement) {
   const wrapped = withFluent(<ToastProvider>{ui}</ToastProvider>, salesFtl, kdsFtl, tablesFtl);
   await renderInAct(wrapped);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluentId(ui: React.ReactElement) {
   const wrapped = withFluentLocale('id', <ToastProvider>{ui}</ToastProvider>, salesIdFtl, kdsIdFtl, tablesIdFtl);
   await renderInAct(wrapped);

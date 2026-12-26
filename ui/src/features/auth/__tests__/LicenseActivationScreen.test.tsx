@@ -151,6 +151,7 @@ vi.mock('@/app/ThemeToggle', () => ({
 // ── Helpers ──────────────────────────────────────────────────────
 
 /** Fill all 3 form fields with fireEvent.change (sync, no per-char overhead). */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function fillForm(email = 'test@test.com', phone = '08123456789', key = 'KEY123') {
   fireEvent.change(screen.getByLabelText(/^Email Address$/i), { target: { value: email } });
   fireEvent.change(screen.getByLabelText(/^Phone Number$/i), { target: { value: phone } });
@@ -158,6 +159,7 @@ function fillForm(email = 'test@test.com', phone = '08123456789', key = 'KEY123'
 }
 
 /** Click the Activate License submit button via fireEvent.click (sync). */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function clickSubmit() {
   fireEvent.click(screen.getByRole('button', { name: /Activate License/i }));
 }
@@ -297,7 +299,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('5. Component unmounting during getVersion fetch prevents state updates', () => {
-      let resolveVersion: (value: VersionInfo) => void = () => {};
+      let resolveVersion: (value: VersionInfo) => void = () => undefined;
       const promise = new Promise<VersionInfo>(resolve => { resolveVersion = resolve; });
       vi.mocked(getVersion).mockReturnValue(promise);
       
@@ -307,7 +309,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('6. Component unmounting during getLocalIp fetch prevents state updates', () => {
-      let resolveIp: (value: string) => void = () => {};
+      let resolveIp: (value: string) => void = () => undefined;
       const promise = new Promise<string>(resolve => { resolveIp = resolve; });
       vi.mocked(getLocalIp).mockReturnValue(promise);
       
@@ -404,7 +406,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
 
   describe('3. Loading State Behavior', () => {
     it('18. Inputs become disabled when loading is true', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       const promise = new Promise<boolean>(resolve => { resolveActivate = resolve; });
       vi.mocked(activateLicense).mockReturnValue(promise);
       
@@ -420,7 +422,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('19. Clear buttons disappear while loading is true', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       renderOnForm();
@@ -432,7 +434,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('20. The Submit button becomes disabled while loading is true', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       renderOnForm();
@@ -445,7 +447,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('21. The Submit button text changes to "Activating..." when loading', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       renderOnForm();
@@ -457,7 +459,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('22. A loading spinner SVG is rendered inside the Submit button while loading', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       const { container } = render(<LicenseActivationScreen onActivated={mockOnActivated} />);
@@ -550,7 +552,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('31. Multiple rapid submission attempts are blocked', async () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       renderOnForm();
@@ -717,7 +719,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('45. Component unmounting while readText() is awaiting does not cause errors', async () => {
-      let resolveReadText: (value: string) => void = () => {};
+      let resolveReadText: (value: string) => void = () => undefined;
       mockClipboardReadText.mockReturnValue(new Promise<string>(resolve => { resolveReadText = resolve; }));
       
       const { unmount } = render(<LicenseActivationScreen onActivated={mockOnActivated} />);

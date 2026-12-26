@@ -13,6 +13,7 @@ import sharedIdFtl from '@/locales/shared.id.ftl?raw';
 
 // ── Mock data factories ────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeWire(overrides: Partial<TopologyWireData> = {}): TopologyWireData {
   return {
     id: 'wire-1',
@@ -30,6 +31,7 @@ function makeWire(overrides: Partial<TopologyWireData> = {}): TopologyWireData {
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeError(overrides: Partial<TopologyValidationError> = {}): TopologyValidationError {
   return {
     code: 'warehouse-at-capacity',
@@ -56,6 +58,7 @@ async function renderWithFluentId(ui: React.ReactElement) {
 
 // ── Default props factory ──────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function defaultProps(overrides: Partial<{
   wire: TopologyWireData;
   x1: number;
@@ -106,6 +109,7 @@ function defaultProps(overrides: Partial<{
 }
 
 // Helper to get the wire group container (the <g> element)
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function getWireGroup() {
   return document.querySelector('.wire-group');
 }

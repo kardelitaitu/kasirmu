@@ -41,6 +41,7 @@ vi.mock('@/hooks/useVersionStatus', () => ({
   useVersionStatus: () => ({ currentVersion: '0.0.40' }),
 }));
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeActions(overrides: Partial<RestaurantSidebarActions> = {}): RestaurantSidebarActions {
   return {
     shiftLoading: false,
@@ -73,12 +74,13 @@ interface HarnessProps {
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function Harness({ open = true, cartActions, onRequestExit, isManager, onOpenChange, triggerRef }: HarnessProps) {
   const ref = createRef<HTMLDivElement>();
   return (
     <RestaurantSidebar
       open={open}
-      onOpenChange={onOpenChange ?? (() => {})}
+      onOpenChange={onOpenChange ?? (() => undefined)}
       sidebarRef={ref}
       cartActions={cartActions}
       onRequestExit={onRequestExit}

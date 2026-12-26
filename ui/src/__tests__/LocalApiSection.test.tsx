@@ -115,11 +115,12 @@ const testL10n = {
     }
     return result;
   },
-  reportError: () => {},
+  reportError: () => undefined,
   getBundle: () => null,
   getChildren: (str: string) => str,
 };
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function Wrapper({ children }: { children: ReactNode }) {
   return (
     <LocalizationProvider l10n={testL10n as unknown as React.ComponentProps<typeof LocalizationProvider>['l10n']}>

@@ -63,6 +63,7 @@ export interface TopologyEditorClipboardDeps {
 /** Owns the clipboard refs and the copy/duplicate/paste callbacks. The
  *  returned names are the original locals, so the keyboard deps object and
  *  the inspector drawer prop keep their pre-extraction text. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useTopologyEditorClipboard(deps: TopologyEditorClipboardDeps) {
   const {
     nodes,

@@ -170,6 +170,7 @@ const bundle = new FluentBundle('en-US');
 bundle.addResource(new FluentResource(kdsFtl));
 const l10n = new ReactLocalization([bundle]);
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function renderScreen() {
   return render(
     <LocalizationProvider l10n={l10n}>
@@ -180,6 +181,7 @@ function renderScreen() {
   );
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeOrder(overrides: Partial<KdsOrder> = {}): KdsOrder {
   return {
     id: 'o-1',

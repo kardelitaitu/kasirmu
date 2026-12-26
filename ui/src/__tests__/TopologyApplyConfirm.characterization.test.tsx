@@ -133,8 +133,8 @@ const openDialog = async () => {
 beforeEach(() => {
   pinGate.accept = true;
   pinGate.calls.length = 0;
-  vi.spyOn(console, 'log').mockImplementation(() => {});
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
 describe('Apply confirmation dialog — characterization (pre-extraction net)', () => {

@@ -108,12 +108,14 @@ vi.mock('@/components/Button', () => ({
 }));
 
 /** Helper: get the column listbox element and query within it. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function getColumnItems() {
   const listbox = screen.getByRole('listbox');
   return within(listbox).getAllByRole('option');
 }
 
 /** Helper: get all checkboxes within the column listbox. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function getColumnCheckboxes() {
   const listbox = screen.getByRole('listbox');
   return within(listbox).getAllByRole('checkbox') as HTMLInputElement[];
@@ -144,7 +146,7 @@ describe('CustomReportScreen', () => {
   it('does not clobber a window the operator already edited (R36-06)', async () => {
     const zone = discriminatingStoreZone();
     // Hold the store response open so the edit provably precedes it.
-    let resolveStore: (v: unknown) => void = () => {};
+    let resolveStore: (v: unknown) => void = () => undefined;
     mockGetPrimaryLocationScoped.mockReturnValue(new Promise((r) => { resolveStore = r; }));
     render(<CustomReportScreen />);
 

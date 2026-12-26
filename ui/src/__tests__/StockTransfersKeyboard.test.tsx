@@ -90,11 +90,13 @@ const sampleDetailInTransit = {
 
 /* ── Modal helpers (fireEvent.click ~1ms vs userEvent.click ~60ms) ─ */
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function setupMocks() {
   mockListProducts.mockResolvedValue([]);
   mockListTerminals.mockResolvedValue([]);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function openDetailModal() {
   setupMocks();
   mockListTransfers.mockResolvedValue(sampleTransfers);
@@ -110,6 +112,7 @@ async function openDetailModal() {
   await screen.findByText('Widget');
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function openCreateModal() {
   setupMocks();
   mockListTransfers.mockResolvedValue(sampleTransfers);
@@ -121,6 +124,7 @@ async function openCreateModal() {
   fireEvent.click(screen.getByRole('button', { name: /new transfer/i }));
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function openReceiveModal() {
   setupMocks();
   mockListTransfers.mockResolvedValue([sampleTransfers[1]!]); // in_transit
@@ -137,6 +141,7 @@ async function openReceiveModal() {
 
 // ── Form field helper (fireEvent.change ~1ms vs userEvent.type ~20ms/char) ─
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function fillField(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
@@ -218,7 +223,7 @@ describe('StockTransfersScreen — modal keyboard interaction', () => {
   // ── Create modal: form interaction ──────────────────────────
 
   it('blocks Escape when creating a transfer', async () => {
-    vi.mocked(createStockTransfer).mockReturnValue(new Promise(() => {}));
+    vi.mocked(createStockTransfer).mockReturnValue(new Promise(() => undefined));
     await openCreateModal();
 
     // Fill in required fields with fireEvent.change (saves ~20ms/char)

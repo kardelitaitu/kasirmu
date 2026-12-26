@@ -139,54 +139,6 @@ export interface LoyaltyTenderPanelProps {
   onRedeemCancel: () => void;
 }
 
-/** The loyalty balance row, the Use Points affordance and the active redeem row. */
-// skipcq: JS-0067 -- ES module scope, not the global scope
-export default function LoyaltyTenderPanel({
-  loyaltyOffered,
-  points,
-  pointsWorthMinor,
-  currency,
-  redeemPoints,
-  pointsToRedeem,
-  loyaltyDiscount,
-  onRedeemStart,
-  onPointsChange,
-  onRedeemCancel,
-}: LoyaltyTenderPanelProps) {
-  if (!loyaltyOffered) return null;
-
-  return (
-              <div className="payment-loyalty-section">
-                <LoyaltyBalanceRow
-                  points={points}
-                  pointsWorthMinor={pointsWorthMinor}
-                  currency={currency}
-                />
-                {points > 0 && !redeemPoints && (
-                  <Localized id="payment-loyalty-use-points">
-                    <button
-                      type="button"
-                      className="payment-loyalty-redeem-btn"
-                      onClick={onRedeemStart}
-                    >
-                      <span>Use Points</span>
-                    </button>
-                  </Localized>
-                )}
-                {redeemPoints && (
-                  <LoyaltyRedeemRow
-                    points={points}
-                    pointsToRedeem={pointsToRedeem}
-                    loyaltyDiscount={loyaltyDiscount}
-                    currency={currency}
-                    onPointsChange={onPointsChange}
-                    onRedeemCancel={onRedeemCancel}
-                  />
-                )}
-              </div>
-  );
-}
-
 interface LoyaltyBalanceRowProps {
   points: number;
   pointsWorthMinor: number | null;
@@ -274,3 +226,51 @@ const LoyaltyRedeemRow = ({
                   </div>
   );
 };
+
+/** The loyalty balance row, the Use Points affordance and the active redeem row. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+export default function LoyaltyTenderPanel({
+  loyaltyOffered,
+  points,
+  pointsWorthMinor,
+  currency,
+  redeemPoints,
+  pointsToRedeem,
+  loyaltyDiscount,
+  onRedeemStart,
+  onPointsChange,
+  onRedeemCancel,
+}: LoyaltyTenderPanelProps) {
+  if (!loyaltyOffered) return null;
+
+  return (
+              <div className="payment-loyalty-section">
+                <LoyaltyBalanceRow
+                  points={points}
+                  pointsWorthMinor={pointsWorthMinor}
+                  currency={currency}
+                />
+                {points > 0 && !redeemPoints && (
+                  <Localized id="payment-loyalty-use-points">
+                    <button
+                      type="button"
+                      className="payment-loyalty-redeem-btn"
+                      onClick={onRedeemStart}
+                    >
+                      <span>Use Points</span>
+                    </button>
+                  </Localized>
+                )}
+                {redeemPoints && (
+                  <LoyaltyRedeemRow
+                    points={points}
+                    pointsToRedeem={pointsToRedeem}
+                    loyaltyDiscount={loyaltyDiscount}
+                    currency={currency}
+                    onPointsChange={onPointsChange}
+                    onRedeemCancel={onRedeemCancel}
+                  />
+                )}
+              </div>
+  );
+}

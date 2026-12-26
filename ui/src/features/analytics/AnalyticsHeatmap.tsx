@@ -22,6 +22,7 @@ interface HeatmapQueryData {
  * the query since the export button in the card header also needs
  * `heatmapData` / `heatmapGranularity` / `heatmapRange`).
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function AnalyticsHeatmap({
   granularity,
   range,

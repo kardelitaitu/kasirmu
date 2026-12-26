@@ -63,6 +63,7 @@ export interface TopologyBendDragDeps {
 /**
  * The three bend gestures, with the same identities the inline originals had.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useTopologyEditorBendDrag(deps: TopologyBendDragDeps): {
   startBendDrag: (e: React.MouseEvent, wireId: string, index: number, startX: number, startY: number, created?: boolean) => void;
   startGhostBendDrag: (e: React.MouseEvent, wireId: string, segmentIndex: number, mx: number, my: number) => void;
