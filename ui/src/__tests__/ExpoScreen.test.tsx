@@ -33,6 +33,7 @@ import ExpoScreen, {
 import kdsFtl from '@/locales/kds.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import type { KdsOrder } from '@/api/kds';
+import { KDS_EXPO_STATION_KEY_PREFIX } from '@/features/kds/kdsStationPrefs';
 
 const { wsBox } = vi.hoisted(() => ({
   // Mutable so a case can place the board in a STORE scope (the store filter is
@@ -129,6 +130,16 @@ vi.mock('@/api/tauri', async (importOriginal) => ({
 /** The kds:orders-changed subscriptions made so far — the seam this case pins. */
 function expoSubs(): FakeListen[] {
   return tauri.subs.filter((s) => s.event === 'kds:orders-changed');
+}
+
+/** Remove every persisted Expo station selection, whatever user id wrote it. */
+function clearExpoStationPrefs() {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(KDS_EXPO_STATION_KEY_PREFIX)) keys.push(key);
+  }
+  for (const key of keys) localStorage.removeItem(key);
 }
 
 function makeOrder(overrides: Partial<KdsOrder>): KdsOrder {
@@ -674,8 +685,11 @@ describe('ExpoScreen — store scoping and the push arm (round 66)', () => {
     mockList.mockReset();
     // The station choice is PERSISTED per user (kdsStationPrefs.ts:21), so a
     // case that ran earlier can leave the board filtered to a zone these
-    // fixtures do not use. Start from "all stations".
-    localStorage.removeItem('oz-kds-expo-station-user-1');
+    // fixtures do not use. Sweep EVERY user's key rather than the one id this
+    // file happens to assert on: the board latches its station from
+    // localStorage at mount (ExpoScreen.tsx:158), so a sticky pref under any
+    // other id silently drops the fixture tickets.
+    clearExpoStationPrefs();
   });
 
   it('drops tickets belonging to another store and keeps the unscoped ones', async () => {
@@ -689,7 +703,7 @@ describe('ExpoScreen — store scoping and the push arm (round 66)', () => {
       makeOrder({ id: 'o-other', display_number: 13, store_id: 'store-2', kitchen_zone: 'Grill' }),
     ]);
 
-    renderExpo();
+    await renderExpo();
     expect(await screen.findByTestId('kds-order-card-11')).toBeInTheDocument();
     expect(screen.getByTestId('kds-order-card-12')).toBeInTheDocument();
     expect(screen.queryByTestId('kds-order-card-13')).toBeNull();
@@ -697,7 +711,7 @@ describe('ExpoScreen — store scoping and the push arm (round 66)', () => {
 
   it('reloads on the kds:orders-changed push and on becoming visible, never while hidden', async () => {
     mockList.mockResolvedValue([makeOrder({ id: 'o-1', display_number: 1, kitchen_zone: 'Grill' })]);
-    renderExpo();
+    await renderExpo();
     await screen.findByTestId('kds-order-card-1');
     await waitFor(() => expect(mockList).toHaveBeenCalled());
     const before = mockList.mock.calls.length;
@@ -755,7 +769,7 @@ describe('ExpoScreen — the item ladder and its refusals (round 67)', () => {
     mockList.mockResolvedValue([makeOrder({ id: 'o-1', display_number: 7, status: 'pending', kitchen_zone: 'Grill' })]);
     mockLines.mockResolvedValue([item({})]);
     mockUpdateLineItem.mockResolvedValue(undefined);
-    renderExpo();
+    await renderExpo();
 
     const dish = await screen.findByTestId('kds-order-card-7-item-item-1');
     await act(async () => { fireEvent.click(dish); });
@@ -774,7 +788,7 @@ describe('ExpoScreen — the item ladder and its refusals (round 67)', () => {
     mockList.mockResolvedValue([makeOrder({ id: 'o-2', display_number: 9, status: 'preparing', kitchen_zone: 'Grill' })]);
     mockLines.mockResolvedValue([]);
     mockUpdateStatus.mockResolvedValue(undefined);
-    renderExpo();
+    await renderExpo();
 
     const advance = await screen.findByTestId('kds-order-card-9-status-advance');
     await act(async () => { fireEvent.click(advance); });
@@ -789,7 +803,7 @@ describe('ExpoScreen — the item ladder and its refusals (round 67)', () => {
     mockList.mockResolvedValue([makeOrder({ id: 'o-3', display_number: 10, status: 'preparing', kitchen_zone: 'Grill' })]);
     mockLines.mockResolvedValue([]);
     mockUpdateStatus.mockRejectedValue(new Error('link down'));
-    renderExpo();
+    await renderExpo();
 
     const advance = await screen.findByTestId('kds-order-card-10-status-advance');
     await act(async () => { fireEvent.click(advance); });
