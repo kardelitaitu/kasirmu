@@ -843,6 +843,7 @@ interface CartGuestPillProps {
    tooltip was the same string twice — and it is the OS-square kind the tooltip
    rule bans (nativeTooltipCompliance). The glyph is aria-hidden; the input's
    own label is what a screen reader announces. */
+const guestCountInputValue = (guestCount: CartPanelProps['guestCount']): string => guestCount ?? '';
 const CartGuestPill = (props: CartGuestPillProps) => {
   const { l10n } = useLocalization();
   const { setGuestCount, guestCountEnabled, orderType } = props;
@@ -863,7 +864,7 @@ const CartGuestPill = (props: CartGuestPillProps) => {
         min={1}
         max={99}
         className="pos-cart-guest-input"
-        value={props.guestCount ?? ''}
+        value={guestCountInputValue(props.guestCount)}
         onChange={(event) => setGuestCount(event.target.value)}
         aria-label={l10n.getString('pos-cart-guest-count-label')}
         placeholder={requiredLocalized(l10n, 'pos-cart-guest-placeholder')}
@@ -981,7 +982,6 @@ const CartShiftErrorBanner = (props: CartShiftErrorBannerProps) => {
     </div>
   );
 };
-
 interface CartCourseFiringAreaProps {
   lines: CartPanelProps['lines'];
   activeWorkspace: CartPanelProps['activeWorkspace'];
@@ -1050,7 +1050,6 @@ const cartLineOverrideProps = (props: CartPanelLineProps) => {
     },
   };
 };
-
 const cartLineCourseProps = (props: CartPanelLineProps) => {
   const { assignCourse } = props;
   if (!assignCourse || props.activeWorkspace !== 'restaurant-pos' || props.courseFiringEnabled === false) {
