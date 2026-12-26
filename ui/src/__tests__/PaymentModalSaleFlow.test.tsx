@@ -4954,7 +4954,7 @@ describe('PaymentModal — a split tender survives a stock shortfall', () => {
       // carried through untouched: the retry does not re-derive the split.
       expect(retry![1].args.paymentSplits).toHaveLength(2);
       expect(
-        retry![1].args.paymentSplits?.map((ps) => `${ps.method}:${ps.amountMinor}`),
+        retry![1].args.paymentSplits?.map((ps) => `${ps['method']}:${ps['amountMinor']}`),
       ).toEqual(['cash:100', 'gift_card:600']);
     });
     // The retry result's sale id reaches the paper when the read-back is absent.
