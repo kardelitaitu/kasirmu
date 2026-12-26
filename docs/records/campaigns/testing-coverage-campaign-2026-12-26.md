@@ -6316,3 +6316,34 @@ Branch 201[1] is `bucketed.get(key) ?? []`: the map is pre-seeded with every BUC
 - 15/15 new cases; 17/17 with the sibling suite; 85/85 with KdsScreen and KdsBoardFiltered.
 - UI typecheck back at the standing 26 production errors after two fixes the count caught: an optional prop that exactOptionalPropertyTypes refuses to receive `undefined` (the element is now built conditionally) and a module binding reassigned during render, which the react-hooks lint rules reject - the setter is published from an effect instead.
 - ESLint exit 0. Committed as 00bff9052 (392 insertions, create mode).
+
+## Round 112 - the modifier modal's seeds, fade and batched cap (2026-12-27)
+
+ui/src/features/sales/components/ItemModifierModal.tsx measured 94/111 statements (84.7%), 72/88 branches and two dark handlers across its four suites (ItemModifierModal, itemModifierModalChrome, the a11y spec, modifierGroupBounds). The 34-case sibling drives one click at a time through userEvent, which is exactly what hides the arms below.
+
+| Metric | Before | After |
+| --- | --- | --- |
+| Statements | 94/111 (84.7%) | 109/111 (98.2%) |
+| Functions | 16/18 | 18/18 |
+| Branches | 72/88 | 86/88 |
+
+New suite: ui/src/__tests__/itemModifierModalExitSeeds.test.tsx, 12 cases.
+
+- **Seeded selections** (both copies: the useState initializer and the reset-on-open effect) - an edited cart line reopens on what the cashier chose, not the menu defaults; several seeds naming one group accumulate into one set; a caller that seeds only SOME groups leaves the rest absent, so the first click there has to create the set; swapping the seeds while the modal stays open replaces the working set rather than merging it.
+- **The exit fade** - onClose is synchronous by contract, but the surface must survive the 300ms fade even when the parent flips open to false (the render gate's whole purpose); the reopen-inside-the-window case cancels the pending timer so it cannot later hide a modal in use; a second close during the fade is refused by the exiting latch, including a backdrop press on the still-mounted overlay.
+- **Escape** - the focus trap's own callback closes the modal, and once exiting the trap is suspended so a second Escape cannot tell the parent twice.
+- **The cap under batching** - three clicks inside one act() reach the state updater before React re-renders and disables the third button, so the max check inside the updater is what holds the line (the disabled attribute never sees it). 5000 + 3000 reach the confirm callback and the refused 7000 does not. A required radio re-click keeps its choice rather than emptying the group.
+- **Single-select swap** - two clicks in one tick replace rather than stack.
+
+### Ceilings
+
+Two statements remain, each with a proof rather than an excuse:
+
+- ItemModifierModal.tsx:148 - `if (!group) return prev;` needs a click whose group id is no longer in `groups`. The click handler closes over the groups of the render that produced the button, and that render unmounts the fieldset, so the only way in is a group removed between paint and press, which React does not allow to dispatch.
+- ItemModifierModal.tsx:181 - `if (!allGroupsValid) return;` is behind a Confirm button whose `disabled={!allGroupsValid}` is the same predicate; a disabled form control neither runs activation behaviour nor reaches React's synthetic click path.
+
+### Verification
+
+- 12/12 new cases; 63/63 across the five suites; 46/46 with the sibling alone.
+- UI typecheck back at the standing 26 production errors after one fix the count caught: the mock handles were typed as bare `ReturnType<typeof vi.fn>`, which exactOptionalPropertyTypes refuses to pass to the onConfirm/onClose props - they are now Mock<signature>.
+- ESLint exit 0. Committed as 1fa44c01a (363 insertions, create mode).
