@@ -17640,12 +17640,13 @@
    "path": "docs/records/journal/JOURNAL-part-13.md",
    "class": "records",
    "title": "Engineering Journal - part 13",
-   "lines": 12,
+   "lines": 20,
    "headings": [
     "Engineering Journal - part 13",
-    "2026-12-26 — Journal rotation: part 12 frozen, part 13 opened"
+    "2026-12-26 — Journal rotation: part 12 frozen, part 13 opened",
+    "2026-12-27 — PR #160 shard-2 RLS red was a stale test fixture, not the CI schema"
    ],
-   "keywords": "allowlisted append budget cap check commit entries lines"
+   "keywords": "check commit count cutover expected lines name set"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
