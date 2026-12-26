@@ -88,6 +88,9 @@ describe('sale-detail numbers are non-optional outbound and tolerant inbound', (
   });
 
   it.each(PAIRS)('%s stays optional on the inbound shape, because serde default tolerates absence', (rustName, tsName) => {
+    // The inbound tolerance is a property of the SAME Rust field, not of a
+    // hand-typed DTO: pin that the field is still there before grading it.
+    expect(rustField(rustName)).toContain(rustName);
     const prop = tsProperty(generatedShape('SaleDetail_Deserialize'), tsName);
     expect(prop, tsName + ' is required inbound, so a payload that omits it fails to type-check: ' + prop).toMatch(
       /\?: number,/,
