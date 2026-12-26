@@ -1482,55 +1482,52 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
           <Localized id="sales-history-table-aria" attrs={{ 'aria-label': true }}>
             <table className="sales-history-table" aria-label={l10n.getString('sales-history-aria')}>
             <thead>
+              {/*
+                ⚠️ Do NOT wrap these <th> cells in <Localized>, as the six sortable
+                ones originally were: Fluent's Localized replaces an element child's
+                CONTENT with the translation, so wrapping the <th> deleted the sort
+                <button> inside it and column sorting was unreachable in the UI
+                (the aria-sort attribute still moved, so nothing failed loudly).
+                The label span is localized INSIDE the button instead — measured
+                2026-12-26 while adding the sort cases.
+              */}
               <tr>
-                <Localized id="sales-history-col-receipt">
-                  <th className="sales-history-th" aria-sort={sortKey === 'id' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('id')}>
-                      Receipt
-                      {sortKey === 'id' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-date">
-                  <th className="sales-history-th" aria-sort={sortKey === 'createdAt' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('createdAt')}>
-                      Date
-                      {sortKey === 'createdAt' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-total">
-                  <th className="sales-history-th" aria-sort={sortKey === 'total' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('total')}>
-                      Total
-                      {sortKey === 'total' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-items">
-                  <th className="sales-history-th" aria-sort={sortKey === 'lineCount' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('lineCount')}>
-                      Items
-                      {sortKey === 'lineCount' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-status">
-                  <th className="sales-history-th" aria-sort={sortKey === 'status' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('status')}>
-                      Status
-                      {sortKey === 'status' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-payment">
-                  <th className="sales-history-th" aria-sort={sortKey === 'paymentMethod' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('paymentMethod')}>
-                      Payment
-                      {sortKey === 'paymentMethod' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
+                <th className="sales-history-th" aria-sort={sortKey === 'id' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('id')}>
+                    <Localized id="sales-history-col-receipt"><span>Receipt</span></Localized>
+                    {sortKey === 'id' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'createdAt' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('createdAt')}>
+                    <Localized id="sales-history-col-date"><span>Date</span></Localized>
+                    {sortKey === 'createdAt' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'total' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('total')}>
+                    <Localized id="sales-history-col-total"><span>Total</span></Localized>
+                    {sortKey === 'total' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'lineCount' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('lineCount')}>
+                    <Localized id="sales-history-col-items"><span>Items</span></Localized>
+                    {sortKey === 'lineCount' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'status' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('status')}>
+                    <Localized id="sales-history-col-status"><span>Status</span></Localized>
+                    {sortKey === 'status' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'paymentMethod' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('paymentMethod')}>
+                    <Localized id="sales-history-col-payment"><span>Payment</span></Localized>
+                    {sortKey === 'paymentMethod' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
                 <Localized id="sales-history-col-cashier">
                   <th><span>Cashier</span></th>
                 </Localized>
