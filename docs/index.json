@@ -1514,7 +1514,7 @@
    "path": "docs/decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md",
    "class": "claims",
    "title": "ADR #38: Retail POS Row Context Menu — View Product Images in Browser",
-   "lines": 151,
+   "lines": 162,
    "headings": [
     "ADR #38: Retail POS Row Context Menu — View Product Images in Browser",
     "Context",
@@ -1528,7 +1528,7 @@
     "Verification",
     "Implementation Status"
    ],
-   "keywords": "add apps barcode both brand capabilities cashier click clients command default dev focus google https image item json kasir key keyboard lib mobile name open percent produk query return right seam src stored url v2 window",
+   "keywords": "allow apps back barcode both brand call capabilities cashier click clients command dev focus google https image item json kasir key keyboard lib name open percent produk query return right scoped src stored url v2 window",
    "audited": "2026-10-11"
   },
   {
@@ -4176,7 +4176,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1999,
+   "lines": 2008,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4243,7 +4243,7 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false form full function gate github grep holds host increase init itself job json kasirmu keep licence license limiter line lisensi local longer matches means measured mobile must name names needs none note nothing open origin outlet paddle page password path pembayaran permission platform probe production push rather read records recovery registered release reports restart role scripts section server session set settings shell since sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until v0 v1 v2 value verified verify volume web window without workflow yml",
+   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false form full function gate github grep holds host increase init itself job json kasirmu keep licence license limiter line lisensi local longer matches means measured mobile must name names needs none note nothing open origin outlet paddle password path pembayaran permission platform probe production push rather read records recovery registered release reports restart role scripts section server session set settings shell since sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until v0 v1 v2 value verified verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {

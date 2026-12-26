@@ -552,7 +552,14 @@ Sessions are in-memory and per-process (`web_otp.go:13-19`), so a restart drops 
 > `@request.auth.id != ""` rules admitted any authenticated PocketBase
 > identity, not just admins. Operator consequence: generic
 > `/api/collections/...` access needs superuser credentials; the Go
-> handlers are unaffected.
+> handlers are unaffected. **The admin surface is also not
+> publicly routable (2026-12-26, `ab3fddd26`):** `/_`, `/_/*` and the twelve
+> `/api/{collections,backups,settings,logs,files,realtime,batch,sql,crons,admins}*`
+> prefixes answer 404 before the `/api/*` default, so `curl "$BASE/_/"` returning
+> 404 is CORRECT, not a regression. Reach the admin UI by exec'ing into the
+> container (`http://127.0.0.1:8080/_/` on the container's own loopback, which
+> is the only published bind) or by SSH-tunnelling that port — never by
+> re-opening a public path.
 
 > **Scaling beyond the free tier:** the unified image defaults to SQLite
 > (sync `/data/kasir.db` + PocketBase `/data/pb_data/`), which is fine for
@@ -617,7 +624,7 @@ curl -s "$BASE/health"                                  # sync pill → 200 ok
 curl -s "$BASE/api/health"                              # auth pill → 200
 curl -s -X POST "$BASE/api/v1/license/activate" \
   -H 'Content-Type: application/json' -d '{}'           # PocketBase 400 (not 404)
-curl -s -o /dev/null -w '%{http_code}' "$BASE/_/"       # admin UI → 200
+curl -s -o /dev/null -w '%{http_code}' "$BASE/_/"       # admin UI → 404 (denied publicly; see below)
 curl -s -o /dev/null -w '%{http_code}' -X POST \
   "$BASE/api/v1/paddle/webhook"                          # 503 paddle is disabled in declared disabled mode; 401 when enabled (not 404)
 
@@ -705,8 +712,10 @@ inside the running app; there is no Settings repair path. Recovery means re-runn
 fresh install. The wizard's failure copy says "continue without linking" rather than promising a
 later path, because there is none.
 
-Also: create the PocketBase superuser via the `/_/` first-boot installer
-link (or shell: `pocketbase superuser upsert EMAIL PASS`).
+Also: create the PocketBase superuser from INSIDE the container —
+`pocketbase superuser upsert EMAIL PASS` (exec or `docker exec`). The `/_/`
+first-boot installer link is not reachable publicly since `ab3fddd26`; use it
+through a port-forward to the container's loopback if you prefer the UI.
 
 ### App-side URL references (ADR #55 — one compiled list, not five hardcoded spots)
 
