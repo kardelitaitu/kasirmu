@@ -1977,10 +1977,12 @@ fn lan_psk_state_calls_shaped_undecryptable_bytes_unreadable() {
 #[test]
 fn lan_psk_state_returns_a_stored_key_untrimmed() {
     let conn = fresh();
-    Settings::set_lan_server_psk(&conn, " hunter2 ").unwrap();
+    // Strong enough for the set-door strength gate, padded to pin
+    // that the stored key is returned exactly, never trimmed.
+    Settings::set_lan_server_psk(&conn, " kucing oranye tidur ").unwrap();
     assert_eq!(
         Settings::lan_psk_state(&conn),
-        LanPskState::Set(" hunter2 ".to_string())
+        LanPskState::Set(" kucing oranye tidur ".to_string())
     );
 }
 
