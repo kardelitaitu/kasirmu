@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Automates the common onboarding steps:
-    1. Verify prerequisites (Rust, Node.js, Git)
+    1. Verify prerequisites (Rust, Node.js, Git, Python >= 3.12 for the gates)
     2. Enable Git hooks (pre-commit content gates; fmt moved to pre-push/CI on 2026-09-13)
     3. Install npm dependencies (respects the pinned install-script approvals in ui/package.json;
        see ui/README.md#install-script-approvals)
@@ -78,14 +78,46 @@ step -Label "Prerequisites" -Block {
     $git = git --version
     if ($LASTEXITCODE -ne 0) { throw "Git not found" }
     Write-Host "  Git:  $git"
+
+    # Parity with doctor.sh / setup-mac.sh: gate scripts need Python >= 3.12.
+    # (There is no doctor.sh equivalent on Windows -- it is a bash/macOS
+    # script -- so this check plus the hooks step below are the parity guard.)
+    $pythonOk = $false
+    foreach ($candidate in @("python", "py")) {
+        try {
+            & $candidate -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)"
+            if ($LASTEXITCODE -eq 0) {
+                $pythonVersion = & $candidate --version
+                Write-Host "  Python: $pythonVersion (via $candidate)"
+                $pythonOk = $true
+                break
+            }
+        } catch {
+            # Candidate not installed; try the next one.
+        }
+    }
+    if (-not $pythonOk) { throw "Python >= 3.12 not found -- install from https://www.python.org/downloads/ (gate scripts need it)" }
+    $global:LASTEXITCODE = 0
 }
 
 # Step 2: Git hooks
+# Same no-clobber rule as setup-mac.sh: set core.hooksPath only when unset
+# (fresh clone) or already .githooks; a foreign value fails loudly instead
+# of being silently overwritten.
 step -Label "Git hooks" -Block {
     $hooksDir = Join-Path $WorkspaceRoot ".githooks"
     if (Test-Path $hooksDir) {
-        git config core.hooksPath ".githooks"
-        Write-Host "  hooksPath set to .githooks"
+        $currentHooksPath = git config core.hooksPath
+        if ($LASTEXITCODE -ne 0) { $currentHooksPath = "" }
+        if ($currentHooksPath -eq ".githooks") {
+            Write-Host "  hooksPath already .githooks"
+        } elseif (-not $currentHooksPath) {
+            git config core.hooksPath ".githooks"
+            Write-Host "  hooksPath set to .githooks (was unset)"
+        } else {
+            throw "core.hooksPath is '$currentHooksPath', not .githooks -- refusing to overwrite it; if it is stale, run: git config core.hooksPath .githooks"
+        }
+        $global:LASTEXITCODE = 0
     } else {
         Write-Host "  .githooks not found -- skip hooks setup" -ForegroundColor Yellow
     }

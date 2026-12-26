@@ -2729,7 +2729,7 @@
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 380,
+   "lines": 388,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -2751,7 +2751,7 @@
     "Drift guard reports findings on day 1",
     "Where to go next"
    ],
-   "keywords": "agents any app below cli clippy command crates every feature features file files fmt gate git grep job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
+   "keywords": "agents any app below cli clippy command crates every feature features file files fmt gate grep hook job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
    "audited": "2026-12-09"
   },
   {

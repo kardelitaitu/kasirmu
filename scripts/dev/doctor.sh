@@ -9,22 +9,37 @@
 # point their dev/build commands at the real ui/ directory.
 #
 # Usage:
-#   bash scripts/dev/doctor.sh
+#   bash scripts/dev/doctor.sh          read-only checks (default)
+#   bash scripts/dev/doctor.sh --fix    set core.hooksPath=.githooks, then re-check
 #   bash scripts/dev/doctor.sh --help
+#
+# --fix is explicit consent to overwrite a foreign core.hooksPath (e.g. a
+# fresh clone has it unset, so no hooks run until it is set); it prints
+# old -> new before writing. Without --fix doctor never writes anything.
+# setup-mac.sh, by contrast, refuses to clobber a foreign value.
 #
 # Prints PASS / WARN / FAIL per item. Exit code is nonzero only on FAIL
 # (something that will break a build, a gate, or `cargo tauri dev`).
+# Unknown arguments exit 2.
 
 set -uo pipefail
 
-if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
-  exit 0
-fi
-if [[ $# -gt 0 ]]; then
-  echo "doctor.sh: unknown argument: $1 (try --help)" >&2
-  exit 2
-fi
+FIX=0
+for arg in "$@"; do
+  case "${arg}" in
+    --help|-h)
+      sed -n '2,${/^#/!q; s/^# \{0,1\}//; p;}' "$0"
+      exit 0
+      ;;
+    --fix)
+      FIX=1
+      ;;
+    *)
+      echo "doctor.sh: unknown argument: ${arg} (try --help)" >&2
+      exit 2
+      ;;
+  esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -106,11 +121,24 @@ else
 fi
 
 # --- git hooks ---------------------------------------------------------------
+# Fresh clones have core.hooksPath unset (git config is not versioned), so no
+# hooks run until it is set. --fix writes it (explicit consent, so a foreign
+# value is overwritten) and the check below then re-reads it; without --fix
+# this section is read-only.
 HOOKS_PATH="$(git config core.hooksPath 2>/dev/null || true)"
+if [[ "${FIX}" -eq 1 && "${HOOKS_PATH}" != ".githooks" ]]; then
+  echo "FIX   core.hooksPath: '${HOOKS_PATH:-unset}' -> '.githooks'"
+  if git config core.hooksPath .githooks; then
+    HOOKS_PATH="$(git config core.hooksPath 2>/dev/null || true)"
+  else
+    echo "doctor.sh: --fix could not write git config core.hooksPath" >&2
+    HOOKS_PATH="$(git config core.hooksPath 2>/dev/null || true)"
+  fi
+fi
 if [[ "${HOOKS_PATH}" == ".githooks" ]]; then
   pass "core.hooksPath = .githooks"
 else
-  fail "core.hooksPath is '${HOOKS_PATH:-unset}', want .githooks — git config core.hooksPath .githooks (fresh clones have no gates until set)"
+  fail "core.hooksPath is '${HOOKS_PATH:-unset}', want .githooks — run: bash scripts/dev/doctor.sh --fix (or git config core.hooksPath .githooks); fresh clones have no gates until set"
 fi
 
 # --- Postgres for pg tests (warn only) ---------------------------------------

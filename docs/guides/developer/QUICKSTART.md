@@ -32,8 +32,10 @@ This guide gets kasir.mu building and running on your machine in under 15 minute
 
 ## Quick setup (macOS — current dev machine)
 
-`scripts/dev/setup-dev.ps1` is PowerShell-only, so macOS has no single-command twin yet.
-Run these in order from the checkout root; every step is idempotent.
+`scripts/dev/setup-dev.ps1` is PowerShell-only; the macOS counterpart is
+`scripts/dev/setup-mac.sh` (hooks + Python check + Cargo/sccache tuning, ending
+with `scripts/dev/doctor.sh`). Run these in order from the checkout root; every
+step is idempotent.
 
 ```bash
 # 1. Tauri's macOS prerequisite (skip if Xcode Command Line Tools are installed)
@@ -47,7 +49,12 @@ brew install python@3.12           # system python3 is 3.9.6; gate scripts need 
 cargo install tauri-cli --locked   # provides `cargo tauri` (or use the prebuilt release zip)
 
 # 3. Gates, dependencies, env file
-git config core.hooksPath .githooks
+bash scripts/dev/setup-mac.sh      # sets core.hooksPath=.githooks (refuses to
+                                   # clobber a foreign value), verifies
+                                   # Python >= 3.12, ends with doctor.sh;
+                                   # a fresh clone has NO hooks until this runs
+# Guarded alternative / repair:  bash scripts/dev/doctor.sh --fix
+# Manual fallback:               git config core.hooksPath .githooks
 cd ui && npm ci --no-audit --no-fund && cd ..
 cp .env.example .env               # then fill the names listed in AGENTS.md §4
 
@@ -73,8 +80,9 @@ powershell -ExecutionPolicy Bypass -File scripts\dev\setup-dev.ps1
 This single command does everything below automatically — **seven** steps, read from
 the `step -Label` calls in `scripts/dev/setup-dev.ps1` itself (grep for them; the script's
 own `.DESCRIPTION` header still lists six and omits idempotency):
-1. Prerequisites (Rust, Node.js, Git)
-2. Git hooks (`git config core.hooksPath .githooks`)
+1. Prerequisites (Rust, Node.js, Git, Python >= 3.12 for the gates)
+2. Git hooks (sets `core.hooksPath` to `.githooks` when unset; refuses to
+   overwrite a foreign value — same no-clobber rule as `setup-mac.sh`)
 3. npm install
 4. database migration
 5. migration idempotency (re-runs it to prove it is safe to run twice)
