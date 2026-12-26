@@ -1572,3 +1572,63 @@ async fn oversized_error_body_is_taken_capped_not_buffered_whole() {
         other => panic!("expected Transport error, got: {other:?}"),
     }
 }
+
+/// The pull and snapshot legs carry the same terminal classifications
+/// as push (403 plan_required, 426 upgrade_required), but only the
+/// push arms were pinned. A regression collapsing either leg to a
+/// generic Transport error would make the daemon retry a terminal
+/// verdict forever — hammering a plan-gated tenant, or never pausing
+/// for the upgrade floor — instead of surfacing the paused state.
+#[tokio::test]
+async fn pull_and_snapshot_map_terminal_plan_and_upgrade_verdicts() {
+    use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+
+    async fn upgrade() -> impl IntoResponse {
+        (
+            StatusCode::UPGRADE_REQUIRED,
+            Json(serde_json::json!({"error": "upgrade_required", "min_app_version": "0.2.0"})),
+        )
+    }
+    async fn plan() -> impl IntoResponse {
+        (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "plan_required"})),
+        )
+    }
+
+    // Pull: 426 is terminal UpgradeRequired carrying the floor.
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route("/api/sync/pull", post(upgrade));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+    let err = transport.pull_updates(None, None).await.unwrap_err();
+    assert!(
+        matches!(&err, SyncError::UpgradeRequired { min_app_version: Some(v) } if v == "0.2.0"),
+        "a pull 426 must surface as UpgradeRequired with the floor, got: {err:?}"
+    );
+
+    // Snapshot: 403 plan_required is terminal PlanRequired.
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route("/api/sync/snapshot", axum::routing::get(plan));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+    let err = transport.fetch_snapshot().await.unwrap_err();
+    assert!(
+        matches!(err, SyncError::PlanRequired),
+        "a snapshot 403 plan_required must surface as PlanRequired, got: {err:?}"
+    );
+
+    // Snapshot: 426 is terminal UpgradeRequired carrying the floor.
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route("/api/sync/snapshot", axum::routing::get(upgrade));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+    let err = transport.fetch_snapshot().await.unwrap_err();
+    assert!(
+        matches!(&err, SyncError::UpgradeRequired { min_app_version: Some(v) } if v == "0.2.0"),
+        "a snapshot 426 must surface as UpgradeRequired with the floor, got: {err:?}"
+    );
+}
