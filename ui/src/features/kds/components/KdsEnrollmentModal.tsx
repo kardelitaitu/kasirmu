@@ -192,6 +192,27 @@ export const KdsEnrollmentModal = memo(function KdsEnrollmentModal({
     }
   }, [name, stations, sessionToken, restaurantPosId, l10n, onEnrolled, onClose]);
 
+  // The failure banner used to live inside the `step === 'form'` branch, so
+  // entering the error step HID the message and its Retry button: the operator
+  // saw a spinner-shaped dead end with only "Done", and the retry path was
+  // unreachable code. Hoisting it lets both steps show the same banner.
+  const errorBanner = error && (
+    <div className="kds-enrollment-error" role="alert">
+      <span>{error}</span>
+      <button
+        type="button"
+        className="kds-enrollment-retry"
+        onClick={() => {
+          setError(null);
+          setStep('form');
+        }}
+        data-testid="kds-enrollment-error-retry"
+      >
+        {requiredLocalized(l10n, 'retry')}
+      </button>
+    </div>
+  );
+
   const handleBackdropClick = useCallback(
     (e: React.MouseEvent) => {
       if (e.target === e.currentTarget) onClose();
@@ -310,23 +331,13 @@ export const KdsEnrollmentModal = memo(function KdsEnrollmentModal({
             </div>
 
             {/* Error */}
-            {error && (
-              <div className="kds-enrollment-error" role="alert">
-                <span>{error}</span>
-                <button
-                  type="button"
-                  className="kds-enrollment-retry"
-                  onClick={() => {
-                    setError(null);
-                    setStep('form');
-                  }}
-                  data-testid="kds-enrollment-error-retry"
-                >
-                  {requiredLocalized(l10n, 'retry')}
-                </button>
-              </div>
-            )}
+            {errorBanner}
           </div>
+        )}
+
+        {/* Step: Error -- the same banner the form step shows. */}
+        {step === 'error' && (
+          <div className="kds-enrollment-body">{errorBanner}</div>
         )}
 
         {/* Step: Generating */}
