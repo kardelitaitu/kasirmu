@@ -84,6 +84,7 @@ export default function WarehouseConsole() {
   const sessionToken = rawToken ?? '';
   const instanceId = activeInstance?.instance_id ?? '';
   const session = useWarehouseSession();
+  const setSessionMode = session.setMode;
   const { toggleFullscreen } = useFullscreen();
 
   // Shared by the FnBar button and the keydown case, so Shift-less F5 / ? cannot
@@ -96,6 +97,16 @@ export default function WarehouseConsole() {
   }, [addToast]);
 
   const [mode, setMode] = useState<WarehouseMode>('receive');
+
+  // The tab state and the session's own mode are two pieces of state for one
+  // fact, and nothing used to join them: `useWarehouseSession` defaults to
+  // 'receive' and `setMode` was never called, so in SEND the pick-verify button
+  // never rendered and a scan never counted as a pick -- the SEND flow could not
+  // be completed from the UI at all. Mirror the tab into the session so
+  // `session.mode` is the same answer the tab shows.
+  useEffect(() => {
+    setSessionMode(mode);
+  }, [mode, setSessionMode]);
   const [locationId, setLocationId] = useState('');
   const [products, setProducts] = useState<ProductDto[]>([]);
   const [loading, setLoading] = useState(false);
@@ -180,8 +191,9 @@ export default function WarehouseConsole() {
       session.addLine(product.sku, product.name, product.rack_location ?? null);
       // In SEND mode, a scan counts as a pick-verify of the newest line.
       if (session.mode === 'send') {
-        const line = session.lines.find((l) => l.sku === product.sku);
-        if (line) session.pickLine(line.id, line.pickedQty + 1);
+        // By SKU, not by the id from a closed-over array: the line may have been
+        // created by the addLine above, which this render's `lines` cannot see.
+        session.pickBySku(product.sku);
       }
       setRefreshKey((k) => k + 1);
     },
@@ -305,7 +317,11 @@ export default function WarehouseConsole() {
         return s?.action;
       };
 
-      const action = actionFor(e.key);
+      // `KeyboardEvent.key` is "Escape"; the manifest spells the binding "Esc"
+      // because that is the label the FnBar prints. Without this normalisation the
+      // close binding is unreachable: actionFor("Escape") matches nothing, so the
+      // Esc row in the help overlay was a documented key that did nothing.
+      const action = actionFor(e.key === 'Escape' ? 'Esc' : e.key);
       if (!action) return;
       if (typing && WAREHOUSE_SHORTCUTS.find((x) => x.action === action)?.editableGuard) return;
 
@@ -744,7 +760,14 @@ export default function WarehouseConsole() {
                 </div>
               ))}
             </div>
-            <Button variant="primary" onClick={completeSend} disabled={!session.fullyPicked}>
+            {/* Same two guards as the popup's copy: fully picked AND a destination.
+                The footer used to check only `fullyPicked`, so it offered a send
+                that `completeSend` cannot perform — no destination id to send to. */}
+            <Button
+              variant="primary"
+              onClick={completeSend}
+              disabled={!session.destinationLocationId || !session.fullyPicked}
+            >
               {requiredLocalized(l10n, 'warehouse-session-complete-send')}
             </Button>
           </div>
