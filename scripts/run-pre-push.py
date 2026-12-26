@@ -656,7 +656,7 @@ def main():
     web_dir = REPO_ROOT / "website"
     hygiene = ("Tier 1: Website", "website asset hygiene", [py, "scripts/verify/verify-website-assets.py"], REPO_ROOT)
     web_installed = [
-        ("Tier 1: Website", "website astro check", [npx, "astro", "check"], web_dir),
+        ("Tier 1: Website", "website astro check", [npm, "run", "check"], web_dir),
         ("Tier 1: Website", "website vitest", [npx, "vitest", "run"], web_dir),
     ]
     if run_web:

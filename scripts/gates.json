@@ -3438,7 +3438,7 @@
       "id": "website-astro-check",
       "label": "Website astro check",
       "status": "required",
-      "_note": "Added 2026-12-26 with the hooks metadata: the pre-push Tier 1 Website task 'website astro check' (npx astro check) had no roster row. CI runs the same check as dev-ci.yml#website 'Typecheck & Lint' (cd website && npm run check, whose check script is astro check); no check.sh runner is declared because check.sh has no website astro step.",
+      "_note": "Added 2026-12-26 with the hooks metadata: the pre-push Tier 1 Website task 'website astro check' had no roster row. CI runs the same check as dev-ci.yml#website 'Typecheck & Lint' (cd website && npm run check, whose check script is astro sync + tsc --noEmit --runExternalCode via @astrojs/ts-content-mapper since the TypeScript 7 adoption; pre-push runs npm run check too, not astro check, which refuses TypeScript 7); no check.sh runner is declared because check.sh has no website astro step.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "website",
