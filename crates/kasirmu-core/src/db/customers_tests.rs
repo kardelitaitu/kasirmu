@@ -368,9 +368,11 @@ fn delete_customer_with_sales_erases_in_place_and_preserves_the_ledger() {
 }
 
 /// The loyalty referrer takes the same erasure path, and the points
-/// balance — a ledger fact — survives it.
+/// balance is forfeited (owner ruling 2026-12-26): points are personal
+/// data tied to the identity, so they do not survive on a nameless row.
+/// Lifetime points and total spent — aggregate accounting — stay.
 #[test]
-fn delete_customer_with_a_loyalty_account_erases_and_keeps_points() {
+fn delete_customer_with_a_loyalty_account_erases_and_forfeits_points() {
     let conn = fresh();
     seed_customers(&conn);
     let account = store(&conn)
@@ -381,17 +383,103 @@ fn delete_customer_with_a_loyalty_account_erases_and_keeps_points() {
         [&account.id],
     )
     .unwrap();
+    conn.execute(
+        "UPDATE customers SET loyalty_points = 40, total_spent_minor = 12345 WHERE id = 'cust-1'",
+        [],
+    )
+    .unwrap();
 
     let outcome = store(&conn).delete_customer("cust-1").unwrap();
     assert_eq!(outcome, CustomerDeletion::Erased);
-    let points: i64 = conn
+    let (points, lifetime): (i64, i64) = conn
         .query_row(
-            "SELECT points FROM loyalty_accounts WHERE customer_id = 'cust-1'",
+            "SELECT points, lifetime_points FROM loyalty_accounts WHERE customer_id = 'cust-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(points, 0, "points balance is forfeited on erasure");
+    assert_eq!(lifetime, 90, "lifetime aggregate is accounting, kept");
+    let tombstone = store(&conn).get_customer("cust-1").unwrap().unwrap();
+    assert_eq!(tombstone.loyalty_points, 0, "projection zeroed too");
+    assert_eq!(tombstone.total_spent_minor, 12345, "total spent kept");
+}
+
+/// Erasure scrubs the held-cart name copy in the same transaction:
+/// `held_carts.customer_name` is free text with no customer FK, so the
+/// scrub matches the name being erased. Other customers' carts and
+/// the cart money are untouched.
+#[test]
+fn erase_customer_scrubs_held_cart_customer_name() {
+    let conn = fresh();
+    seed_customers(&conn);
+    conn.execute_batch(
+        "INSERT INTO held_carts (id, label, cart_data, item_count, total_minor, currency, bill_type, customer_name)
+         VALUES ('h-1', 'Table 4', '{}', 1, 500, 'USD', 'open_bill', 'Alice'),
+                ('h-2', 'Table 5', '{}', 1, 700, 'USD', 'open_bill', 'Bob');",
+    )
+    .unwrap();
+
+    store(&conn).erase_customer("cust-1").unwrap();
+
+    let scrubbed: Option<String> = conn
+        .query_row(
+            "SELECT customer_name FROM held_carts WHERE id = 'h-1'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(points, 40);
+    assert_eq!(scrubbed, None, "erased name leaves held carts");
+    let (kept, total): (Option<String>, i64) = conn
+        .query_row(
+            "SELECT customer_name, total_minor FROM held_carts WHERE id = 'h-2'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kept.as_deref(), Some("Bob"));
+    assert_eq!(total, 700);
+}
+
+/// Owner ruling 2026-12-26: an erased tombstone whose ledger
+/// references have vanished is hard-deletable through the same door;
+/// while references remain the repeat stays an idempotent no-op.
+#[test]
+fn erased_tombstone_hard_deletes_once_references_vanish() {
+    let conn = fresh();
+    seed_customers(&conn);
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id,
+                          created_at, updated_at, subtotal_minor, tax_total_minor)
+         VALUES ('s-1', 2500, 'USD', 1, 'completed', 'cust-1',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 2500, 0)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        store(&conn).delete_customer("cust-1").unwrap(),
+        CustomerDeletion::Erased
+    );
+    assert!(
+        store(&conn).customer_erasure_required("cust-1").unwrap(),
+        "referenced tombstone still requires the owner erasure door"
+    );
+    assert_eq!(
+        store(&conn).delete_customer("cust-1").unwrap(),
+        CustomerDeletion::AlreadyErased
+    );
+
+    conn.execute("DELETE FROM sales WHERE id = 's-1'", [])
+        .unwrap();
+    assert!(
+        !store(&conn).customer_erasure_required("cust-1").unwrap(),
+        "no references: plain delete, no owner gate"
+    );
+    assert_eq!(
+        store(&conn).delete_customer("cust-1").unwrap(),
+        CustomerDeletion::Deleted
+    );
+    assert!(store(&conn).get_customer("cust-1").unwrap().is_none());
 }
 
 /// Direct erasure scrubs the receivable free-text notes (the one PII

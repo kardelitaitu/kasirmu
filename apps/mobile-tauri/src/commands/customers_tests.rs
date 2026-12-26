@@ -919,3 +919,87 @@ async fn get_customer_scoped_denies_view_holder_out_of_scope() {
         "a customers:view holder scoped to another branch must be denied, got {result:?}"
     );
 }
+
+#[tokio::test]
+async fn delete_customer_scoped_manager_cannot_erase_transacted_customer() {
+    // Tablet parity with the bridge door (owner ruling 2026-12-26):
+    // manager plain delete works, manager erasure of a transacted
+    // customer is refused with the row intact, owner erasure works.
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_owner_user(&conn);
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager =
+        StoreDatabaseManager::new(temp_dir.path().to_path_buf(), kasirmu_core::migrations::ALL);
+    for (token, user, role) in [
+        ("manager-token", "user-manager", "role-manager"),
+        ("owner-token", "user-owner", "role-owner"),
+    ] {
+        state.session_store.write().unwrap().insert(
+            token.into(),
+            SessionContext::new(
+                user.into(),
+                role.into(),
+                "terminal-1".into(),
+                "store-a".into(),
+                "instance-1".into(),
+                "pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    {
+        let store_a = app
+            .state::<AppState>()
+            .db_manager
+            .open_store("store-a")
+            .unwrap();
+        let db = store_a.lock().unwrap();
+        seed_customer_in_store(&db, "cust-1", "Alice");
+        seed_customer_in_store(&db, "cust-2", "Bob");
+        db.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id, created_at, updated_at, subtotal_minor, tax_total_minor)
+             VALUES ('s-1', 2500, 'USD', 1, 'completed', 'cust-1', '2025-01-01T00:00:00.000Z', '2026-07-31T00:00:00.000Z', 2500, 0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    delete_customer_scoped("manager-token".into(), "cust-2".into(), app.state())
+        .await
+        .unwrap();
+    let result = delete_customer_scoped("manager-token".into(), "cust-1".into(), app.state()).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "manager erasure must be refused: {result:?}"
+    );
+    {
+        let store_a = app
+            .state::<AppState>()
+            .db_manager
+            .open_store("store-a")
+            .unwrap();
+        let db = store_a.lock().unwrap();
+        let name: String = db
+            .query_row("SELECT name FROM customers WHERE id = 'cust-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, "Alice", "refused erasure leaves the person intact");
+    }
+    delete_customer_scoped("owner-token".into(), "cust-1".into(), app.state())
+        .await
+        .unwrap();
+}

@@ -4217,7 +4217,10 @@ fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
              INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id,
                                 created_at, updated_at, subtotal_minor, tax_total_minor)
              VALUES ('s-1', 2500, 'USD', 1, 'completed', 'cust-1',
-                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 2500, 0);",
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 2500, 0);
+             INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, created_at, updated_at)
+             VALUES ('la-1', 'cust-1', 40, 90,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
         )
         .unwrap();
 
@@ -4233,6 +4236,17 @@ fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
     assert_eq!(tombstone.name, "Erased customer");
     assert!(tombstone.email.is_none() && tombstone.phone.is_none());
     assert_eq!(tombstone.total_spent_minor, 2500, "the ledger is preserved");
+    // The tombstone carries the loyalty forfeit (ruling 2026-12-26):
+    // the receiver runs the same scrub, so points zero here too.
+    let points: i64 = store
+        .conn()
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE customer_id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(points, 0, "receiver forfeits the points balance");
     assert!(store.list_customers().unwrap().is_empty());
     let echoed: i64 = store
         .conn()

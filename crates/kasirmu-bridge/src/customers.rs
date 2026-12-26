@@ -209,6 +209,28 @@ pub async fn require_customer_permission(
         .map_err(map_gate_error)
 }
 
+/// Whether the actor is an active Owner (global identity DB, same
+/// assignment-first resolution as the permission gates). Erasure of a
+/// transacted customer is owner-only by ruling 2026-12-26; plain
+/// delete stays `customers:delete`.
+///
+/// # Errors
+///
+/// [`BridgeError::PermissionDenied`] on a corrupt assignment,
+/// [`BridgeError::Core`] on DB errors.
+pub async fn actor_is_owner(ctx: &BridgeCtx<'_>, user_id: &str) -> Result<bool, BridgeError> {
+    let db = ctx.lock_global().await;
+    let store = Store::new(&db);
+    store.is_active_owner(user_id).map_err(map_gate_error)
+}
+
+/// The owner-only erasure refusal, shared by both delete doors.
+fn erasure_owner_refusal() -> BridgeError {
+    BridgeError::PermissionDenied(
+        "erasing a customer with transaction history is owner-only".into(),
+    )
+}
+
 /// Validate the fields shared by customer create and update commands.
 ///
 /// # Errors
@@ -357,6 +379,13 @@ pub async fn delete_global(
     store
         .require_permission(&args.user_id, permissions::CUSTOMERS_DELETE)
         .map_err(map_gate_error)?;
+    if store.customer_erasure_required(&args.id)?
+        && !store
+            .is_active_owner(&args.user_id)
+            .map_err(map_gate_error)?
+    {
+        return Err(erasure_owner_refusal());
+    }
 
     let outcome = store.delete_customer(&args.id)?;
     record_customer_deletion_audit(&store, &args.user_id, &args.id, outcome);
@@ -537,10 +566,12 @@ pub async fn update_scoped(
 ///
 /// A customer the ledger references (sales, loyalty, receivables) is
 /// erased in place rather than refused — see
-/// `Store::delete_customer`. Either outcome is audited
-/// (`customer.deleted` / `customer.erased`) under the same
-/// `customers:delete` gate; no separate erase command exists, so the
-/// IPC surface and its Specta registration are unchanged.
+/// `Store::delete_customer`. Plain delete rides `customers:delete`;
+/// the erasure outcome is owner-only (ruling 2026-12-26), checked
+/// against the global identity DB before the store opens so the lock
+/// order stays global-then-store. Either outcome is audited
+/// (`customer.deleted` / `customer.erased`); no separate erase
+/// command exists, so the IPC surface is unchanged.
 ///
 /// # Errors
 ///
@@ -553,11 +584,15 @@ pub async fn delete_scoped(
 ) -> Result<(), BridgeError> {
     let session = ctx.resolve_session(session_token)?;
     require_customer_permission(ctx, &session.user_id, permissions::CUSTOMERS_DELETE).await?;
+    let is_owner = actor_is_owner(ctx, &session.user_id).await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
+    if store.customer_erasure_required(id)? && !is_owner {
+        return Err(erasure_owner_refusal());
+    }
     let outcome = store.delete_customer(id)?;
     record_customer_deletion_audit(&store, &session.user_id, id, outcome);
     Ok(())

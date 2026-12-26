@@ -463,9 +463,12 @@ impl Store<'_> {
     /// and `receivables.customer_id` reference this row with no
     /// cascade, so deleting the row would orphan the ledger and
     /// deleting the ledger would take the books with it. What goes is
-    /// the person — name, email, phone, notes, credit limit, and the
-    /// free-text receivable notes that can carry contact details. What
-    /// stays is the money: id, `total_spent_minor`, `loyalty_points`,
+    /// the person — name, email, phone, notes, credit limit, the
+    /// free-text receivable notes that can carry contact details, the
+    /// held-cart name copy, and the loyalty points balance (forfeited,
+    /// owner ruling 2026-12-26: points are personal data, and keeping
+    /// them on a nameless row is a re-identification hint). What stays
+    /// is the money: id, `total_spent_minor`, lifetime points,
     /// currency, and every referencing row untouched.
     ///
     /// Idempotent: erasing a tombstone re-runs the scrub (defence in
@@ -522,18 +525,18 @@ impl Store<'_> {
         id: &str,
         erased_at: &str,
     ) -> Result<CustomerErasure, CoreError> {
-        let existing: Option<Option<String>> = tx
+        let existing: Option<(String, Option<String>)> = tx
             .query_row(
-                "SELECT erased_at FROM customers WHERE id = ?1",
+                "SELECT name, erased_at FROM customers WHERE id = ?1",
                 params![id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map(Some)
             .or_else(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => Ok(None),
                 other => Err(CoreError::from(other)),
             })?;
-        let Some(previous_stamp) = existing else {
+        let Some((previous_name, previous_stamp)) = existing else {
             return Err(CoreError::NotFound {
                 entity: "customer",
                 id: id.to_owned(),
@@ -541,7 +544,7 @@ impl Store<'_> {
         };
         tx.execute(
             "UPDATE customers SET name = 'Erased customer', email = NULL, phone = NULL, \
-                 notes = '', credit_limit_minor = NULL, \
+                 notes = '', credit_limit_minor = NULL, loyalty_points = 0, \
                  erased_at = COALESCE(erased_at, ?1), updated_at = ?1 \
              WHERE id = ?2",
             params![erased_at, id],
@@ -556,6 +559,24 @@ impl Store<'_> {
             "UPDATE receivables SET note = '' WHERE customer_id = ?1 AND note <> ''",
             params![id],
         )?;
+        // Loyalty forfeit: the spendable balance goes with the person;
+        // lifetime_points is aggregate accounting and stays. The sync
+        // receiver runs this same scrub, so the tombstone carries the
+        // forfeit to every terminal without a payload change.
+        tx.execute(
+            "UPDATE loyalty_accounts SET points = 0 WHERE customer_id = ?1 AND points <> 0",
+            params![id],
+        )?;
+        // `held_carts.customer_name` is a free-text copy with no
+        // customer FK; match the name being erased. An already-erased
+        // row's name is the tombstone label, which matches nothing a
+        // cart should carry — the repeat scrub stays harmless.
+        if previous_name != "Erased customer" {
+            tx.execute(
+                "UPDATE held_carts SET customer_name = NULL WHERE customer_name = ?1",
+                params![previous_name],
+            )?;
+        }
         tx.execute(
             "UPDATE receivable_payments SET note = '' \
              WHERE note <> '' AND receivable_id IN \
@@ -567,6 +588,42 @@ impl Store<'_> {
         } else {
             CustomerErasure::Erased
         })
+    }
+
+    /// Whether deleting this customer would erase rather than
+    /// hard-delete — i.e. a ledger row (sales, loyalty account,
+    /// receivables, the three NO ACTION FK referrers) still points at
+    /// it. The shells gate that outcome owner-only (ruling
+    /// 2026-12-26): plain delete of a never-transacted customer stays
+    /// `customers:delete`, irreversible erasure does not. An erased
+    /// tombstone with references reports `true` (the repeat scrub is
+    /// owner-only too); once the references vanish it reports
+    /// `false` and the tombstone hard-deletes like any plain row.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::NotFound`] when no row has this id;
+    /// [`CoreError::Db`] on a failed statement.
+    pub fn customer_erasure_required(&self, id: &str) -> Result<bool, CoreError> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM customers WHERE id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(CoreError::NotFound {
+                entity: "customer",
+                id: id.to_owned(),
+            });
+        }
+        let referenced: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sales WHERE customer_id = ?1)
+                  OR EXISTS(SELECT 1 FROM loyalty_accounts WHERE customer_id = ?1)
+                  OR EXISTS(SELECT 1 FROM receivables WHERE customer_id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )?;
+        Ok(referenced)
     }
 
     /// Delete a customer by id.

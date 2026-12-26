@@ -309,6 +309,32 @@ impl Store<'_> {
         Ok(count)
     }
 
+    /// Whether this user is an active Owner under the same
+    /// assignment-first role resolution every permission gate uses
+    /// ([`Self::authorize_with`]): an assignment naming another role
+    /// demotes an owner row, and a corrupt assignment fails closed.
+    /// For doors that are owner-only by ruling rather than by a
+    /// grantable permission (transacted-customer erasure).
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::PermissionDenied`] on a corrupt assignment;
+    /// [`CoreError::Db`] on a failed statement. An unknown or
+    /// inactive user is `Ok(false)`, not an error.
+    pub fn is_active_owner(&self, user_id: &str) -> Result<bool, CoreError> {
+        let Some(user) = self.get_user(user_id)? else {
+            return Ok(false);
+        };
+        if !user.is_active {
+            return Ok(false);
+        }
+        let assignment = self.assignment_for_authorization(user_id)?;
+        let role_id = assignment
+            .as_ref()
+            .map_or(user.role_id.as_str(), |a| a.role_id.as_str());
+        Ok(role_id == crate::builtin_roles::OWNER)
+    }
+
     /// Enforce the subscription tier's staff-user limit before creating a
     /// new staff member (C1.1 — §9 pre-launch item 1: prevents revenue
     /// leakage from unlimited Free/Plus team accounts).

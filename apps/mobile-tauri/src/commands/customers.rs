@@ -213,11 +213,27 @@ pub async fn delete_customer_scoped(
     // `PermissionDenied`. Matches `kasirmu_bridge::customers::*` gate-first order.
     let session = state.resolve_session(&session_token)?;
     require_customer_permission(&state, &session.user_id, permissions::CUSTOMERS_DELETE).await?;
+    // Owner-only erasure (ruling 2026-12-26), tablet parity with the
+    // bridge door: plain delete stays `customers:delete`, erasing a
+    // transacted customer requires the Owner role. Resolved on the
+    // global identity DB before the store opens (lock order).
+    let is_owner = {
+        let db = state.db.lock().await;
+        let store = Store::new(&db);
+        store
+            .is_active_owner(&session.user_id)
+            .map_err(|e| AppError::PermissionDenied(e.to_string()))?
+    };
     let conn = state.resolve_store(&session_token)?;
     let db = conn
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
+    if store.customer_erasure_required(&id)? && !is_owner {
+        return Err(AppError::PermissionDenied(
+            "erasing a customer with transaction history is owner-only".into(),
+        ));
+    }
     let outcome = store.delete_customer(&id)?;
     // Audit parity with the bridge door (this body is not delegated,
     // ADR #49 §4): a hard delete records `customer.deleted`, the

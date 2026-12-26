@@ -909,3 +909,76 @@ fn slice6_customer_args_deserialize_refuses_wrong_types() {
         assert!(parsed.is_err(), "{json} must not deserialize");
     }
 }
+
+#[tokio::test]
+async fn delete_customer_scoped_manager_cannot_erase_transacted_customer() {
+    // Owner ruling 2026-12-26: plain delete of a never-transacted
+    // customer stays `customers:delete` (the manager preset holds
+    // it), but irreversible erasure of a transacted customer is
+    // owner-only. The refusal must leave the row fully intact.
+    let conn = crate::testing::temp_conn();
+    seed_owner_user(&conn);
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let state = TestBridge::new().with_conn(conn);
+    for (token, user, role) in [
+        ("manager-token", "user-manager", "role-manager"),
+        ("owner-token", "user-owner", "role-owner"),
+    ] {
+        state.sessions().write().unwrap().insert(
+            token.into(),
+            SessionContext::new(
+                user.into(),
+                role.into(),
+                "terminal-1".into(),
+                "store-a".into(),
+                "instance-1".into(),
+                "pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    {
+        let store_a = state.db_manager().open_store("store-a").unwrap();
+        let db = store_a.lock().unwrap();
+        seed_customer_in_store(&db, "cust-1", "Alice");
+        seed_customer_in_store(&db, "cust-2", "Bob");
+        db.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id, created_at, updated_at, subtotal_minor, tax_total_minor)
+             VALUES ('s-1', 2500, 'USD', 1, 'completed', 'cust-1', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 2500, 0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Manager plain-deletes the never-transacted customer: allowed.
+    delete_scoped(&state.ctx(), "manager-token", "cust-2")
+        .await
+        .unwrap();
+    // Manager erasing the transacted customer: refused, row intact.
+    let result = delete_scoped(&state.ctx(), "manager-token", "cust-1").await;
+    assert!(
+        matches!(result, Err(BridgeError::PermissionDenied(_))),
+        "manager erasure must be refused: {result:?}"
+    );
+    {
+        let store_a = state.db_manager().open_store("store-a").unwrap();
+        let db = store_a.lock().unwrap();
+        let name: String = db
+            .query_row("SELECT name FROM customers WHERE id = 'cust-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, "Alice", "refused erasure leaves the person intact");
+    }
+    // Owner erases: allowed.
+    delete_scoped(&state.ctx(), "owner-token", "cust-1")
+        .await
+        .unwrap();
+}
