@@ -915,8 +915,6 @@ fn freeze_gift_card_race_cannot_overwrite_a_competing_transition() {
         updated_at, "2020-01-01T00:00:00.000Z",
         "the refused freeze must leave the row untouched"
     );
-
-    drop(conn_a);
 }
 
 /// C18 (slice P1.4): the same compare-and-set in the other direction.
@@ -1010,8 +1008,6 @@ fn unfreeze_gift_card_race_cannot_overwrite_a_competing_transition() {
         updated_at, "2020-01-01T00:00:00.000Z",
         "the refused unfreeze must leave the row untouched"
     );
-
-    drop(conn_a);
 }
 
 /// The idempotency read must tell "no prior redemption" apart from a read that
@@ -1256,8 +1252,6 @@ fn redeem_gift_card_race_cannot_double_spend_the_same_balance() {
         )
         .unwrap();
     assert_eq!(rows, 0, "a refused redemption must not write a ledger row");
-
-    drop(conn_a);
 }
 
 /// The CORE currency guard, which the UI guard cannot substitute for.

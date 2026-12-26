@@ -1142,9 +1142,6 @@ fn open_shift_race_cannot_create_a_second_open_shift() {
         open_rows, 1,
         "the losing open must not leave a second open shift"
     );
-
-    drop(check);
-    drop(conn_a);
 }
 
 /// A counted drawer cannot be negative, and `open_shift` has said so since it was

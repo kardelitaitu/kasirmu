@@ -321,7 +321,8 @@ impl Store<'_> {
             tendered_minor: row.get("tendered_minor")?,
             discount_percent: row
                 .get::<_, Option<i64>>("discount_percent")
-                .unwrap_or(Some(0))
+                .ok()
+                .flatten()
                 .unwrap_or(0),
             discount_label: row.get("discount_label")?,
             user_id: row.get("user_id")?,

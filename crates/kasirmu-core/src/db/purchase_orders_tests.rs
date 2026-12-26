@@ -1299,8 +1299,6 @@ fn update_po_status_race_cannot_overwrite_a_competing_transition() {
         updated_at, "2020-01-01T00:00:00.000Z",
         "the refused transition must leave the row untouched"
     );
-
-    drop(conn_a);
 }
 /// COR-29: the `received + damaged` guard must not be defeated by integer wrap.
 ///

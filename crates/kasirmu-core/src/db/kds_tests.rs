@@ -1507,24 +1507,25 @@ fn list_kds_orders_ordered_by_received_at_desc() {
     // LATER stamp and the SECOND the earlier one, so a passing result cannot be
     // satisfied by insertion order or rowid: only `ORDER BY received_at DESC`
     // puts `o1` first.
-    let mut set_received_at: rusqlite::Statement<'_> = conn
-        .prepare("UPDATE kds_orders SET received_at = ?1 WHERE id = ?2")
-        .unwrap();
-    assert_eq!(
-        set_received_at
-            .execute(params!["2025-01-02T00:00:00.000Z", o1.id])
-            .unwrap(),
-        1,
-        "the first order must be stamped for real"
-    );
-    assert_eq!(
-        set_received_at
-            .execute(params!["2025-01-01T00:00:00.000Z", o2.id])
-            .unwrap(),
-        1,
-        "the second order must be stamped for real"
-    );
-    drop(set_received_at);
+    {
+        let mut set_received_at: rusqlite::Statement<'_> = conn
+            .prepare("UPDATE kds_orders SET received_at = ?1 WHERE id = ?2")
+            .unwrap();
+        assert_eq!(
+            set_received_at
+                .execute(params!["2025-01-02T00:00:00.000Z", o1.id])
+                .unwrap(),
+            1,
+            "the first order must be stamped for real"
+        );
+        assert_eq!(
+            set_received_at
+                .execute(params!["2025-01-01T00:00:00.000Z", o2.id])
+                .unwrap(),
+            1,
+            "the second order must be stamped for real"
+        );
+    }
 
     let all = s.list_kds_orders(None).unwrap();
     assert_eq!(all.len(), 2);

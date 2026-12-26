@@ -634,93 +634,75 @@ fn snowflake_insert_statement(
     Ok(sql)
 }
 
+/// Stamp one report row with the bundle export metadata.
+fn stamp_report_row(
+    meta: &crate::ExportMetadata,
+    report_type: &str,
+    data: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "exported_at": meta.exported_at,
+        "tenant_id": meta.tenant_id,
+        "store_name": meta.store_name,
+        "version": meta.version,
+        "report_type": report_type,
+        "data": data,
+    })
+}
+
+/// Append every serializable item of one report section as a stamped row.
+fn append_report_rows<T: serde::Serialize>(
+    rows: &mut Vec<serde_json::Value>,
+    meta: &crate::ExportMetadata,
+    report_type: &str,
+    items: &[T],
+) {
+    for item in items {
+        if let Ok(val) = serde_json::to_value(item) {
+            rows.push(stamp_report_row(meta, report_type, val));
+        }
+    }
+}
+
 /// Convert an `AnalyticsBundle` to NDJSON rows, one per report type.
 fn bundle_to_ndjson(bundle: &crate::AnalyticsBundle) -> Vec<serde_json::Value> {
-    let mut rows = Vec::new();
+    let mut rows: Vec<serde_json::Value> = Vec::new();
     let meta = &bundle.metadata;
-
-    // Helper to stamp each row with export metadata.
-    let stamp = |report_type: &str, data: serde_json::Value| -> serde_json::Value {
-        serde_json::json!({
-            "exported_at": meta.exported_at,
-            "tenant_id": meta.tenant_id,
-            "store_name": meta.store_name,
-            "version": meta.version,
-            "report_type": report_type,
-            "data": data,
-        })
-    };
-
-    // Daily revenue
-    for r in &bundle.daily_revenue {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("daily_revenue", val));
-        }
-    }
-
-    // Weekly revenue
-    for r in &bundle.weekly_revenue {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("weekly_revenue", val));
-        }
-    }
-
-    // Monthly revenue
-    for r in &bundle.monthly_revenue {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("monthly_revenue", val));
-        }
-    }
-
-    // Top products
-    for r in &bundle.top_products {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("top_products", val));
-        }
-    }
-
-    // Hourly heatmap
-    for r in &bundle.hourly_heatmap {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("hourly_heatmap", val));
-        }
-    }
-
-    // Category breakdown
-    for r in &bundle.category_breakdown {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("category_breakdown", val));
-        }
-    }
-
-    // Low stock alerts
-    for r in &bundle.low_stock_alerts {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("low_stock_alerts", val));
-        }
-    }
-
-    // Active stock alerts
-    for r in &bundle.active_stock_alerts {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("active_stock_alerts", val));
-        }
-    }
-
-    // Category popularity (top products nested per category row)
-    for r in &bundle.category_popularity {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("category_popularity", val));
-        }
-    }
-
-    // Category demand forecast
-    for r in &bundle.category_forecast {
-        if let Ok(val) = serde_json::to_value(r) {
-            rows.push(stamp("category_forecast", val));
-        }
-    }
-
+    append_report_rows(&mut rows, meta, "daily_revenue", &bundle.daily_revenue);
+    append_report_rows(&mut rows, meta, "weekly_revenue", &bundle.weekly_revenue);
+    append_report_rows(&mut rows, meta, "monthly_revenue", &bundle.monthly_revenue);
+    append_report_rows(&mut rows, meta, "top_products", &bundle.top_products);
+    append_report_rows(&mut rows, meta, "hourly_heatmap", &bundle.hourly_heatmap);
+    append_report_rows(
+        &mut rows,
+        meta,
+        "category_breakdown",
+        &bundle.category_breakdown,
+    );
+    append_report_rows(
+        &mut rows,
+        meta,
+        "low_stock_alerts",
+        &bundle.low_stock_alerts,
+    );
+    append_report_rows(
+        &mut rows,
+        meta,
+        "active_stock_alerts",
+        &bundle.active_stock_alerts,
+    );
+    append_report_rows(
+        &mut rows,
+        meta,
+        "category_popularity",
+        &bundle.category_popularity,
+    );
+    append_report_rows(
+        &mut rows,
+        meta,
+        "category_forecast",
+        &bundle.category_forecast,
+    );
     rows
 }
 

@@ -518,10 +518,7 @@ fn payout_refused_when_shift_closes_between_read_and_write() {
         .unwrap();
     assert_eq!(status, "closed");
 
-    // Release the verify connection first, then the one the real call ran on
-    // (`writer_conn` owns the busy handler). The mailbox is cleared so a later
-    // run cannot send into this test's dead channel.
-    drop(conn_a);
+    // The mailbox is cleared so a later run cannot send into this
+    // test's dead channel; both connections close at scope end.
     A_WAITING_TX.lock().unwrap().take();
-    drop(writer_conn);
 }
