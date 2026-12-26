@@ -724,9 +724,20 @@ pub async fn start_with_audit(
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
-        let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
-            let _ = shutdown_rx.await;
-        });
+        // Door limits (kasirmu_api::door): connection ceiling and a
+        // header-read timeout axum::serve does not install — a local
+        // process or a rebinding browser must not be able to park
+        // unbounded half-open requests on the register. 128 connections
+        // is far past any script fleet this surface serves; the router
+        // itself sheds past 64 in-flight requests.
+        let serve = kasirmu_api::door::serve_with_limits(
+            listener,
+            app,
+            kasirmu_api::door::DoorLimits::new(128),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+        );
         if let Err(e) = serve.await {
             tracing::error!(error = %e, "local API server exited with error");
         }
