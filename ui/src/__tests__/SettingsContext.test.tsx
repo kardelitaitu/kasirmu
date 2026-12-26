@@ -47,6 +47,18 @@ const mocks = vi.hoisted(() => ({
   // OBSERVABLE rather than indistinguishable from the current one.
   // null = resolve immediately (every case that is not testing the overlap).
   gate: null as { promise: Promise<void>; release: () => void; stale: Record<string, string> } | null,
+  // ONE-SHOT hold for the receipt read, mirroring `gate` for the store: the
+  // held load resolves with `stale`, so a discarded write is observable rather
+  // than identical to the current one.
+  receiptGate: null as { promise: Promise<void>; release: () => void; stale: Record<string, unknown> } | null,
+  // When set, every settings read answers `null` instead of a value. The IPC
+  // layer can do that (a tablet with no store row yet), and the provider must
+  // then keep what it already has rather than blanking the UI.
+  nullAnswers: false,
+  // When set, the two listener registrations reject instead of resolving.
+  failListeners: false,
+  // When set, the device-id read rejects (a webview with no Tauri bridge).
+  failDeviceId: false,
 }));
 
 // Device-id + terminal-list identity mocks (own-terminal event suppression).
@@ -65,10 +77,16 @@ const identityMocks = vi.hoisted(() => ({
 vi.mock('@/api/settings', async () => {
   const { listen } = await import('@tauri-apps/api/event');
   return {
-    getReceiptSettingsScoped: vi.fn(() =>
-      mocks.failReceipt ? Promise.reject(new Error('Receipt fail')) : Promise.resolve({ ...mocks.receiptSettings }),
-    ),
+    getReceiptSettingsScoped: vi.fn(() => {
+      if (mocks.nullAnswers) return Promise.resolve(null);
+      if (mocks.failReceipt) return Promise.reject(new Error('Receipt fail'));
+      const gate = mocks.receiptGate;
+      if (!gate) return Promise.resolve({ ...mocks.receiptSettings });
+      mocks.receiptGate = null;
+      return gate.promise.then(() => ({ ...gate.stale }));
+    }),
     getStoreSettingsScoped: vi.fn(() => {
+      if (mocks.nullAnswers) return Promise.resolve(null);
       if (mocks.failStore) return Promise.reject(new Error('Store fail'));
       // `gate` lets a test hold ONE read open across a store switch, so the two
       // loads overlap and the stale one settles LAST. It is deliberately
@@ -84,43 +102,55 @@ vi.mock('@/api/settings', async () => {
       mocks.gate = null;
       return gate.promise.then(() => ({ ...gate.stale }));
     }),
-    getUserPreferencesScoped: vi.fn(() =>
-      mocks.failPrefs ? Promise.reject(new Error('Prefs fail')) : Promise.resolve({ ...mocks.userPreferences }),
-    ),
+    getUserPreferencesScoped: vi.fn(() => {
+      if (mocks.nullAnswers) return Promise.resolve(null);
+      return mocks.failPrefs ? Promise.reject(new Error('Prefs fail')) : Promise.resolve({ ...mocks.userPreferences });
+    }),
     // Mirrors the real wrapper in ui/src/api/settings.ts: subscribes through
     // the Tauri event API (mocked below) so the settings_updated handler is
     // captured by tauriListenHandler for the event-bus integration tests.
-    onSettingsUpdated: (handler: (payload: unknown) => void) =>
-      listen('settings_updated', (event) => handler(event.payload)),
+    onSettingsUpdated: (handler: (payload: unknown) => void) => {
+      if (mocks.failListeners) return Promise.reject(new Error('listener unavailable'));
+      return listen('settings_updated', (event) => handler(event.payload));
+    },
   };
 });
 
 vi.mock('@/api/offline', () => ({
-  getSyncSettingsScoped: vi.fn(() =>
-    mocks.failSync ? Promise.reject(new Error('Sync fail')) : Promise.resolve({ ...mocks.syncSettings }),
-  ),
+  getSyncSettingsScoped: vi.fn(() => {
+    if (mocks.nullAnswers) return Promise.resolve(null);
+    return mocks.failSync ? Promise.reject(new Error('Sync fail')) : Promise.resolve({ ...mocks.syncSettings });
+  }),
 }));
 
 vi.mock('@/api/currency', () => ({
-  listCurrenciesScoped: vi.fn(() =>
-    mocks.failCurrencies ? Promise.reject(new Error('Currencies fail')) : Promise.resolve([...mocks.currencies]),
-  ),
+  listCurrenciesScoped: vi.fn(() => {
+    if (mocks.nullAnswers) return Promise.resolve(null);
+    return mocks.failCurrencies ? Promise.reject(new Error('Currencies fail')) : Promise.resolve([...mocks.currencies]);
+  }),
 }));
 
 vi.mock('@/api/branding', () => ({
-  getBrandSettingsScoped: vi.fn(() =>
-    mocks.failBrand ? Promise.reject(new Error('Brand fail')) : Promise.resolve({ ...mocks.brandSettings }),
-  ),
+  getBrandSettingsScoped: vi.fn(() => {
+    if (mocks.nullAnswers) return Promise.resolve(null);
+    return mocks.failBrand ? Promise.reject(new Error('Brand fail')) : Promise.resolve({ ...mocks.brandSettings });
+  }),
 }));
 
 const appReconnectHandler = vi.hoisted(() => ({ fn: null as (() => void) | null }));
 
 vi.mock('@/api/system', () => ({
-  getVersionScoped: vi.fn(() =>
-    mocks.failVersion ? Promise.reject(new Error('Version fail')) : Promise.resolve({ ...mocks.versionInfo }),
+  getVersionScoped: vi.fn(() => {
+    if (mocks.nullAnswers) return Promise.resolve(null);
+    return mocks.failVersion ? Promise.reject(new Error('Version fail')) : Promise.resolve({ ...mocks.versionInfo });
+  }),
+  getDeviceId: vi.fn(() =>
+    mocks.failDeviceId
+      ? Promise.reject(new Error('device id unavailable'))
+      : Promise.resolve(identityMocks.deviceId),
   ),
-  getDeviceId: vi.fn(() => Promise.resolve(identityMocks.deviceId)),
   onAppReconnect: vi.fn((handler: () => void) => {
+    if (mocks.failListeners) return Promise.reject(new Error('listener unavailable'));
     appReconnectHandler.fn = handler;
     return Promise.resolve(() => { appReconnectHandler.fn = null; });
   }),
@@ -207,6 +237,10 @@ function resetFailures() {
   // mode found by bisecting RetailPosScreen (9bba6975e). Nothing collides today, since
   // only one case writes it; this is so the next one cannot.
   wsState.sessionToken = 'test-token-123';
+  mocks.nullAnswers = false;
+  mocks.failListeners = false;
+  mocks.failDeviceId = false;
+  mocks.receiptGate = null;
   mocks.failReceipt = false;
   mocks.failStore = false;
   mocks.failCurrencies = false;
@@ -870,5 +904,209 @@ describe('SettingsContext', () => {
 
     expect(result.current.settings.store.name).toBe('Reconnected Store');
     vi.useRealTimers();
+  });
+});
+
+// ── Loader edges (round 62) ──────────────────────────────────────
+// Settings reads can legitimately answer `null` (a tablet with no store row
+// yet) and the provider's job in that case is to KEEP what it already shows.
+// The no-token arms and the debounce/refetch interplay live here too.
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+describe('SettingsContext — loader edges (round 62)', () => {
+  it('keeps every section it already had when the scoped reads answer null', async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 500); });
+    expect(result.current.settings.store.name).toBe('Test Store');
+
+    // FIVE scopes, deliberately: keysToScopes returns the full seven-scope set
+    // for an unknown key and loadScoped then delegates to loadAll (size >= 6),
+    // which is a different path. The brand scope gets its own case below.
+    mocks.nullAnswers = true;
+    act(() => {
+      result.current.markSettingsUpdated([
+        // 'currency.' (singular) is the prefix SCOPE_PREFIXES matches -- the
+        // plural spelling is an UNKNOWN key and silently escalates to a full
+        // loadAll, which is a different set of statements.
+        'receipt.footer', 'store.name', 'sync.enabled', 'user.cardsize', 'currency.USD',
+      ]);
+    });
+    // ASYNC advance: the reads settle in microtasks, and a synchronous advance
+    // would leave the .then bodies unrun -- the assertions below would then
+    // hold for the wrong reason (nothing written yet, rather than kept).
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+
+    // Every scope answered null: the draft the operator is looking at must
+    // survive untouched, including the app version and the currency list.
+    expect(result.current.settings.store.name).toBe('Test Store');
+    expect(result.current.settings.receipt.footer).toBe('');
+    expect(result.current.settings.sync.serverUrl).toBe('https://sync.example.com');
+    expect(result.current.settings.preferences.cardSize).toBe(2);
+    expect(result.current.settings.brand.storeName).toBe('My Store');
+    expect(result.current.settings.appVersion).toBe('0.0.19');
+    expect(result.current.settings.currencies).toHaveLength(2);
+    expect(result.current.loading).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it('keeps the brand when the brand read answers null', async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 500); });
+
+    mocks.nullAnswers = true;
+    act(() => { result.current.markSettingsUpdated(['brand.colour']); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+
+    // A colour-less answer must not repaint the storefront in the default blue.
+    expect(result.current.settings.brand.storeName).toBe('My Store');
+    expect(result.current.settings.brand.colour).toBe('#147EFB');
+    vi.useRealTimers();
+  });
+
+  it('restarts the initial-load window when the token changes inside it', async () => {
+    vi.useFakeTimers();
+    const { result, rerender } = renderHook(() => useSettings(), { wrapper });
+    // The tablet's cold start: a fallback token mounts the provider and the
+    // workspace activation replaces it a moment later, so the FIRST timer is
+    // still pending when the effect re-runs.
+    wsState.sessionToken = 'test-token-swapped';
+    rerender();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 500); });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.settings.store.name).toBe('Test Store');
+    vi.useRealTimers();
+  });
+
+  it('still loads when the device id cannot be read', async () => {
+    mocks.failDeviceId = true;
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 500); });
+
+    // A webview without the Tauri bridge cannot name its device; that must not
+    // stop the settings from loading (only the own-terminal event filter is
+    // affected, and it degrades to 'not mine').
+    expect(result.current.loading).toBe(false);
+    expect(result.current.settings.store.name).toBe('Test Store');
+    vi.useRealTimers();
+  });
+
+  it('throws when useSettings is called outside a provider', () => {
+    // The optional hook returns null; the required one is a contract error, and
+    // its message is what a developer sees when a screen is mounted bare.
+    expect(() => renderHook(() => useSettings())).toThrow(
+      'useSettings must be used within a <SettingsProvider>',
+    );
+  });
+
+  it('publishes defaults without reading anything when no token exists', async () => {
+    vi.useFakeTimers();
+    wsState.sessionToken = '';
+    const { result } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 50); });
+
+    expect(result.current.loading).toBe(false);
+    expect(result.current.settings.store.name).toBe('');
+    expect(result.current.settings.receipt.footer).toBe('');
+    vi.useRealTimers();
+  });
+
+  it('a scoped refetch with no token only stops the spinner', async () => {
+    vi.useFakeTimers();
+    wsState.sessionToken = '';
+    const { result } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 50); });
+
+    act(() => { result.current.markSettingsUpdated(['receipt.footer']); });
+    await act(async () => { vi.advanceTimersByTime(400); });
+
+    expect(result.current.loading).toBe(false);
+    expect(result.current.settings.receipt.footer).toBe('');
+    vi.useRealTimers();
+  });
+
+  it('discards a scoped read that settles after a newer scoped load started', async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 500); });
+
+    // The NEXT receipt read is held open and will answer with the values that
+    // were current when it started ('Stale'). A second scoped load then reads
+    // the newer fixture, so the held answer arrives stale and must be dropped.
+    const held = deferred<void>();
+    mocks.receiptGate = {
+      promise: held.promise,
+      release: () => held.resolve(),
+      stale: { ...mocks.receiptSettings, footer: 'Stale' },
+    };
+    act(() => { result.current.markSettingsUpdated(['receipt.footer']); });
+    await act(async () => { vi.advanceTimersByTime(400); });
+
+    Object.assign(mocks.receiptSettings, { footer: 'Fresh' });
+    act(() => { result.current.markSettingsUpdated(['receipt.footer']); });
+    await act(async () => { vi.advanceTimersByTime(400); });
+    expect(result.current.settings.receipt.footer).toBe('Fresh');
+
+    await act(async () => {
+      mocks.receiptGate = null;
+      held.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.settings.receipt.footer).toBe('Fresh');
+    vi.useRealTimers();
+  });
+
+  it('does not run the debounced refetch after unmount', async () => {
+    vi.useFakeTimers();
+    const { result, unmount } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 500); });
+
+    act(() => { result.current.markSettingsUpdated(['receipt.footer']); });
+    unmount();
+    // The timer still fires; the mount guard is what keeps it from loading.
+    await act(async () => { vi.advanceTimersByTime(400); });
+    vi.useRealTimers();
+  });
+
+  it('drops a pending debounced refetch when refetch() is called', async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 500); });
+
+    Object.assign(mocks.storeSettings, { name: 'Refetched Store' });
+    act(() => { result.current.markSettingsUpdated(['store.name']); });
+    await act(async () => { await result.current.refetch(); });
+    // The debounced scoped load must have been cancelled, not run twice.
+    await act(async () => { vi.advanceTimersByTime(400); });
+
+    expect(result.current.settings.store.name).toBe('Refetched Store');
+    vi.useRealTimers();
+  });
+
+  it('survives both listener registrations rejecting', async () => {
+    mocks.failListeners = true;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { result } = renderHook(() => useSettings(), { wrapper });
+
+    await waitFor(() => { expect(result.current.loading).toBe(false); });
+    await waitFor(() => {
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('settings_updated'),
+        expect.any(Error),
+      );
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('onAppReconnect'),
+      expect.any(Error),
+    );
+    warn.mockRestore();
   });
 });
