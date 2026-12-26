@@ -35,7 +35,11 @@
 //! - Each export uses a fresh random salt and random nonce.
 //! - Import is BOUNDED (H4): the file size is capped before it is read,
 //!   the payload is decoded through a zstd stream wrapped in a
-//!   byte-limited reader, and every collection is row-capped. A crafted
+//!   byte-limited reader, and the JSON is deserialised through a
+//!   budgeted parser that refuses past the per-collection row cap,
+//!   the nested sale-lines budget and a total node budget DURING the
+//!   parse — minimal rows (`null`) cannot amplify a small package
+//!   into tens of millions of materialised `Value`s first. A crafted
 //!   package therefore cannot expand without bound into memory.
 
 use std::collections::HashMap;
@@ -103,8 +107,30 @@ pub const MAX_DECOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
 /// `serde_json::Value` entries out of 256 MiB, each costing far more in
 /// memory than its bytes in the file, and the import arms then walk them
 /// row by row. One million rows per collection is far past any real store
-/// and keeps the insertion phase bounded too.
+/// and keeps the insertion phase bounded too. The cap is enforced
+/// DURING deserialisation (see `deserialize_payload_bounded`): the
+/// parser refuses the row at cap + 1 without materialising it, and
+/// the same budget covers the nested `lines` arrays of every sale in
+/// the package combined.
 pub const MAX_ROWS_PER_COLLECTION: usize = 1_000_000;
+
+/// Decompressed bytes budgeted per JSON node (value or object key).
+///
+/// A minimal node (`null,`) is 5 bytes of JSON but a full
+/// `serde_json::Value` in memory, so the byte cap alone permits
+/// roughly 50M nodes out of 256 MiB. Budgeting one node per 16
+/// decompressed bytes caps that amplification at a small multiple of
+/// the decompressed size itself, while a real row — hundreds of
+/// bytes carrying a couple of dozen nodes — stays far inside it.
+const PAYLOAD_BYTES_PER_NODE: u64 = 16;
+
+/// Largest number of JSON nodes accepted in one payload: the
+/// decompressed cap divided by [`PAYLOAD_BYTES_PER_NODE`]
+/// (16,777,216 at the production caps). Enforced during
+/// deserialisation, node by node, so a single row holding a huge
+/// nested array is refused at the budget instead of after it has
+/// been materialised.
+pub const MAX_PAYLOAD_NODES: u64 = MAX_DECOMPRESSED_BYTES / PAYLOAD_BYTES_PER_NODE;
 
 // ── Header types ──────────────────────────────────────────────────────
 
@@ -307,6 +333,482 @@ fn check_row_counts(payload: &KasirpkgPayload, cap: usize) -> Result<(), CoreErr
         }
     }
     Ok(())
+}
+
+// ── Bounded payload deserialisation ───────────────────────────────────
+//
+// `serde_json::from_slice::<KasirpkgPayload>` materialises every
+// `Value` in the payload before any row count can be checked, so a
+// payload of minimal rows amplifies first and is refused afterwards
+// — the memory has already been spent. The seeds below parse the
+// same shape with three budgets enforced as the parser walks:
+//
+// * each top-level collection refuses the row at
+//   `rows_per_collection + 1`, peeked with `IgnoredAny` so the
+//   crossing row is never materialised;
+// * the nested `lines` arrays of all sales share that same budget
+//   (one sale inside the row cap could otherwise carry unbounded
+//   lines);
+// * every JSON node (value or object key) charges a total node
+//   budget, so one row holding a huge nested array or object is
+//   refused at the budget, node by node.
+//
+// A crossed budget is stored as the typed
+// `CoreError::PackageLimitExceeded` and returned in place of the
+// serde error, so callers keep the named-limit refusal shape.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+/// The three parse budgets and their running counts.
+struct ParseBudget {
+    /// Per-collection row cap; also the shared sale-lines budget.
+    rows_cap: usize,
+    /// Total JSON node cap.
+    node_cap: u64,
+    /// Nodes charged so far.
+    nodes: Cell<u64>,
+    /// Sale lines charged so far, across every sale.
+    sale_lines: Cell<usize>,
+    /// The first crossed bound, as the typed refusal to return.
+    limit_error: RefCell<Option<CoreError>>,
+}
+
+impl ParseBudget {
+    /// Record a crossed bound and return the serde error that stops
+    /// the parse. The typed refusal is recovered by
+    /// [`deserialize_payload_bounded`]; the serde message is only a
+    /// carrier and is never shown when a limit was crossed.
+    fn fail<E: de::Error>(&self, limit: String, actual: u64, cap: u64) -> E {
+        let mut slot = self.limit_error.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(limit_error(&limit, actual, cap));
+        }
+        E::custom("kasirpkg import limit exceeded")
+    }
+
+    /// Charge one JSON node against the total budget.
+    fn charge_node<E: de::Error>(&self) -> Result<(), E> {
+        let nodes = self.nodes.get() + 1;
+        self.nodes.set(nodes);
+        if nodes > self.node_cap {
+            return Err(self.fail("payload JSON nodes".to_owned(), nodes, self.node_cap));
+        }
+        Ok(())
+    }
+}
+
+/// What a `Value` being parsed represents, for the lines budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueContext {
+    /// An ordinary value: only the node budget applies.
+    Generic,
+    /// A sale row: its `lines` array is budgeted.
+    SaleRow,
+    /// A sale's `lines` value: if it is an array, its elements
+    /// charge the shared sale-lines budget.
+    SaleLines,
+}
+
+/// A `serde_json::Value` parsed under the node (and lines) budget.
+struct BoundedValueSeed {
+    budget: Rc<ParseBudget>,
+    context: ValueContext,
+}
+
+impl<'de> DeserializeSeed<'de> for BoundedValueSeed {
+    type Value = serde_json::Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: de::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(BoundedValueVisitor {
+            budget: self.budget,
+            context: self.context,
+        })
+    }
+}
+
+struct BoundedValueVisitor {
+    budget: Rc<ParseBudget>,
+    context: ValueContext,
+}
+
+impl<'de> Visitor<'de> for BoundedValueVisitor {
+    type Value = serde_json::Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+        self.budget.charge_node()?;
+        Ok(serde_json::Value::Bool(v))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        self.budget.charge_node()?;
+        Ok(serde_json::Value::Number(v.into()))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        self.budget.charge_node()?;
+        Ok(serde_json::Value::Number(v.into()))
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        self.budget.charge_node()?;
+        Ok(serde_json::Number::from_f64(v)
+            .map_or(serde_json::Value::Null, serde_json::Value::Number))
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        self.budget.charge_node()?;
+        Ok(serde_json::Value::String(v.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+        self.budget.charge_node()?;
+        Ok(serde_json::Value::String(v))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.budget.charge_node()?;
+        Ok(serde_json::Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        self.budget.charge_node()?;
+        let mut items = Vec::new();
+        loop {
+            if self.context == ValueContext::SaleLines
+                && self.budget.sale_lines.get() >= self.budget.rows_cap
+            {
+                // Peek the crossing line without materialising it.
+                if seq.next_element::<IgnoredAny>()?.is_some() {
+                    let cap = self.budget.rows_cap;
+                    return Err(self.budget.fail(
+                        "rows in the sale lines collection".to_owned(),
+                        cap as u64 + 1,
+                        cap as u64,
+                    ));
+                }
+                break;
+            }
+            let element = seq.next_element_seed(BoundedValueSeed {
+                budget: Rc::clone(&self.budget),
+                context: ValueContext::Generic,
+            })?;
+            match element {
+                Some(value) => {
+                    if self.context == ValueContext::SaleLines {
+                        self.budget.sale_lines.set(self.budget.sale_lines.get() + 1);
+                    }
+                    items.push(value);
+                }
+                None => break,
+            }
+        }
+        Ok(serde_json::Value::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.budget.charge_node()?;
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            // The key is a node too: many small keys amplify the
+            // same way many small values do.
+            self.budget.charge_node()?;
+            let context = if self.context == ValueContext::SaleRow && key == "lines" {
+                ValueContext::SaleLines
+            } else {
+                ValueContext::Generic
+            };
+            let value = map.next_value_seed(BoundedValueSeed {
+                budget: Rc::clone(&self.budget),
+                context,
+            })?;
+            object.insert(key, value);
+        }
+        Ok(serde_json::Value::Object(object))
+    }
+}
+
+/// One top-level collection, row-capped during the parse.
+struct CollectionSeed {
+    budget: Rc<ParseBudget>,
+    /// Collection name, for the refusal (`rows in the {name} collection`).
+    name: &'static str,
+    /// Whether rows are sales (their `lines` arrays are budgeted).
+    sales: bool,
+}
+
+impl<'de> DeserializeSeed<'de> for CollectionSeed {
+    type Value = Vec<serde_json::Value>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: de::Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(CollectionVisitor {
+            budget: self.budget,
+            name: self.name,
+            sales: self.sales,
+        })
+    }
+}
+
+struct CollectionVisitor {
+    budget: Rc<ParseBudget>,
+    name: &'static str,
+    sales: bool,
+}
+
+impl<'de> Visitor<'de> for CollectionVisitor {
+    type Value = Vec<serde_json::Value>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a collection of rows")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        self.budget.charge_node()?;
+        let mut rows = Vec::new();
+        loop {
+            if rows.len() >= self.budget.rows_cap {
+                // Peek the crossing row without materialising it:
+                // `IgnoredAny` skips its bytes, so the refusal costs
+                // no allocation for the row it refuses.
+                if seq.next_element::<IgnoredAny>()?.is_some() {
+                    let cap = self.budget.rows_cap;
+                    return Err(self.budget.fail(
+                        format!("rows in the {} collection", self.name),
+                        cap as u64 + 1,
+                        cap as u64,
+                    ));
+                }
+                break;
+            }
+            let row = seq.next_element_seed(BoundedValueSeed {
+                budget: Rc::clone(&self.budget),
+                context: if self.sales {
+                    ValueContext::SaleRow
+                } else {
+                    ValueContext::Generic
+                },
+            })?;
+            match row {
+                Some(value) => rows.push(value),
+                None => break,
+            }
+        }
+        Ok(rows)
+    }
+}
+
+/// An optional collection: absent and `null` both mean `None`, as
+/// the derived `Option<Vec<_>>` field read them.
+struct OptionalCollectionSeed {
+    budget: Rc<ParseBudget>,
+    name: &'static str,
+    sales: bool,
+}
+
+impl<'de> DeserializeSeed<'de> for OptionalCollectionSeed {
+    type Value = Option<Vec<serde_json::Value>>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: de::Deserializer<'de>,
+    {
+        deserializer.deserialize_option(OptionalCollectionVisitor {
+            budget: self.budget,
+            name: self.name,
+            sales: self.sales,
+        })
+    }
+}
+
+struct OptionalCollectionVisitor {
+    budget: Rc<ParseBudget>,
+    name: &'static str,
+    sales: bool,
+}
+
+impl<'de> Visitor<'de> for OptionalCollectionVisitor {
+    type Value = Option<Vec<serde_json::Value>>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an optional collection of rows")
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.budget.charge_node()?;
+        Ok(None)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.budget.charge_node()?;
+        Ok(None)
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: de::Deserializer<'de>,
+    {
+        CollectionSeed {
+            budget: self.budget,
+            name: self.name,
+            sales: self.sales,
+        }
+        .deserialize(deserializer)
+        .map(Some)
+    }
+}
+
+/// The payload object itself, with the same field rules the derived
+/// `Deserialize` applied: `products`/`categories` required, the
+/// rest optional, duplicates refused, unknown fields skipped
+/// (unmaterialised, through `IgnoredAny`).
+struct PayloadSeed {
+    budget: Rc<ParseBudget>,
+}
+
+impl<'de> DeserializeSeed<'de> for PayloadSeed {
+    type Value = KasirpkgPayload;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: de::Deserializer<'de>,
+    {
+        deserializer.deserialize_map(PayloadVisitor {
+            budget: self.budget,
+        })
+    }
+}
+
+struct PayloadVisitor {
+    budget: Rc<ParseBudget>,
+}
+
+impl<'de> Visitor<'de> for PayloadVisitor {
+    type Value = KasirpkgPayload;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a kasirpkg payload object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.budget.charge_node()?;
+        let mut products = None;
+        let mut categories = None;
+        let mut sales = None;
+        let mut customers = None;
+        let mut users = None;
+        let mut settings = None;
+        // Present-but-null optional arms are `Some(None)` here, so a
+        // duplicate arm is still refused rather than overwritten.
+        let mut seen: Vec<&'static str> = Vec::new();
+        while let Some(key) = map.next_key::<String>()? {
+            self.budget.charge_node()?;
+            let budget = Rc::clone(&self.budget);
+            match key.as_str() {
+                "products" | "categories" => {
+                    let name: &'static str = if key == "products" {
+                        "products"
+                    } else {
+                        "categories"
+                    };
+                    if seen.contains(&name) {
+                        return Err(de::Error::duplicate_field(name));
+                    }
+                    seen.push(name);
+                    let rows = map.next_value_seed(CollectionSeed {
+                        budget,
+                        name,
+                        sales: false,
+                    })?;
+                    if name == "products" {
+                        products = Some(rows);
+                    } else {
+                        categories = Some(rows);
+                    }
+                }
+                "sales" | "customers" | "users" | "settings" => {
+                    let name: &'static str = match key.as_str() {
+                        "sales" => "sales",
+                        "customers" => "customers",
+                        "users" => "users",
+                        _ => "settings",
+                    };
+                    if seen.contains(&name) {
+                        return Err(de::Error::duplicate_field(name));
+                    }
+                    seen.push(name);
+                    let rows = map.next_value_seed(OptionalCollectionSeed {
+                        budget,
+                        name,
+                        sales: name == "sales",
+                    })?;
+                    match name {
+                        "sales" => sales = Some(rows),
+                        "customers" => customers = Some(rows),
+                        "users" => users = Some(rows),
+                        _ => settings = Some(rows),
+                    }
+                }
+                _ => {
+                    // Unknown arm: skipped without materialising it.
+                    // Its bytes are already bounded by the
+                    // decompressed cap.
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(KasirpkgPayload {
+            products: products.ok_or_else(|| de::Error::missing_field("products"))?,
+            categories: categories.ok_or_else(|| de::Error::missing_field("categories"))?,
+            sales: sales.flatten(),
+            customers: customers.flatten(),
+            users: users.flatten(),
+            settings: settings.flatten(),
+        })
+    }
+}
+
+/// Deserialise the decompressed payload under the row, sale-lines
+/// and node budgets. A crossed budget returns the typed
+/// [`CoreError::PackageLimitExceeded`] naming the bound, with
+/// `actual` at cap + 1 — the parse stopped at the bound instead of
+/// materialising past it.
+fn deserialize_payload_bounded(
+    decompressed: &[u8],
+    limits: ImportLimits,
+) -> Result<KasirpkgPayload, CoreError> {
+    let budget = Rc::new(ParseBudget {
+        rows_cap: limits.rows_per_collection,
+        node_cap: (limits.decompressed_bytes / PAYLOAD_BYTES_PER_NODE).max(1),
+        nodes: Cell::new(0),
+        sale_lines: Cell::new(0),
+        limit_error: RefCell::new(None),
+    });
+    let mut deserializer = serde_json::Deserializer::from_slice(decompressed);
+    let parsed = PayloadSeed {
+        budget: Rc::clone(&budget),
+    }
+    .deserialize(&mut deserializer)
+    .and_then(|payload| deserializer.end().map(|()| payload));
+    match parsed {
+        Ok(payload) => Ok(payload),
+        Err(e) => Err(budget
+            .limit_error
+            .borrow_mut()
+            .take()
+            .unwrap_or_else(|| CoreError::Internal(format!("JSON deserialize: {e}")))),
+    }
 }
 
 // ── Export / Import functions ─────────────────────────────────────────
@@ -628,13 +1130,15 @@ fn import_kasirpkg_inner(
     //    crafted package is refused at the bound, not after expanding.
     let decompressed = decompress_bounded(&compressed, limits.decompressed_bytes)?;
 
-    // 6. Deserialize payload.
-    let payload: KasirpkgPayload = serde_json::from_slice(&decompressed)
-        .map_err(|e| CoreError::Internal(format!("JSON deserialize: {e}")))?;
+    // 6. Deserialize payload through the budgeted parser: row caps,
+    //    the nested sale-lines budget and the total node budget are
+    //    refused DURING the parse, at cap + 1, so minimal rows cannot
+    //    amplify into materialised `Value`s before a count runs.
+    let payload = deserialize_payload_bounded(&decompressed, limits)?;
 
-    // 7. Bound the row counts (H4). The JSON is already bounded by step 5;
-    //    this keeps a payload made of minimal rows from exhausting memory
-    //    during insertion.
+    // 7. Re-check the row counts as a belt-and-braces invariant on
+    //    the parsed shape; the parser above is the refusal that
+    //    bounds memory, this one can only fire if it regresses.
     check_row_counts(&payload, limits.rows_per_collection)?;
 
     Ok((header, payload))
