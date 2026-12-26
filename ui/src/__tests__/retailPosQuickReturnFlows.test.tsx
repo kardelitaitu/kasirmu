@@ -73,6 +73,14 @@ vi.mock('@/features/sales/usePosState', async () => {
             ];
           });
         }) as never,
+        // removeLine is stateful for the same reason: the undo case needs the
+        // line to actually leave the cart, or undo looks like a second add.
+        removeLine: ((id: string) => {
+          setLines((prev) => prev.filter((l) => l?.id !== id));
+        }) as never,
+        // resetCart backs the confirmed clear; inert it would leave the cart
+        // looking untouched after the dialog closes.
+        resetCart: (() => { setLines([]); }) as never,
       });
     },
   };
@@ -344,6 +352,122 @@ describe('RetailPosScreen column sorting', () => {
   });
 });
 
+describe('RetailPosScreen cart affordances', () => {
+  const cartQty = () => qs<HTMLElement>('.retail-cart-qty-value');
+
+  const addFromGrid = async (name: string): Promise<void> => {
+    const row = screen.getByText(name).closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: `Add ${name} to cart` }));
+  };
+
+  const removeButton = () => screen.getByRole('button', { name: /^Remove .* from cart$/ });
+
+  it('removes a line, restores it from the undo bar, and can dismiss that bar', async () => {
+    await mount();
+    await addFromGrid('Indomie Goreng');
+    await waitFor(() => expect(cartQty()!.textContent).toBe('1'));
+
+    fireEvent.click(removeButton());
+    await waitFor(() => expect(qs('.retail-undo-bar')).not.toBeNull());
+    // The bar counts what it can restore (:157), so the remove actually landed in
+    // the stack rather than only on the hook.
+    expect(qs('.retail-undo-bar-label')!.textContent).toMatch(/1/);
+
+    fireEvent.click(qs<HTMLElement>('.retail-undo-bar-btn')!);
+    await waitFor(() => expect(cartQty()!.textContent).toBe('1'));
+    await waitFor(() => expect(qs('.retail-undo-bar')).toBeNull());
+
+    fireEvent.click(removeButton());
+    await waitFor(() => expect(qs('.retail-undo-bar')).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss undo notification' }));
+    await waitFor(() => expect(qs('.retail-undo-bar')).toBeNull());
+    // Dismissing is NOT an undo: the line stays gone.
+    expect(cartQty()).toBeNull();
+  });
+
+  it('opens the quantity picker on a touch long-press, clamps the box and commits the typed quantity', async () => {
+    await mount();
+    const tile = screen.getByText('Indomie Goreng').closest('button')!;
+    fireEvent.pointerDown(tile, { pointerType: 'touch', clientX: 20, clientY: 20 });
+    await waitFor(() => expect(qs('.retail-qty-input')).not.toBeNull(), { timeout: 2000 });
+
+    const input = qs<HTMLInputElement>('.retail-qty-input')!;
+    // The box is the only way to reach a quantity beyond tapping +, and it is
+    // also the money surface: the modal prices the raw value before confirm.
+    fireEvent.change(input, { target: { value: '99999' } });
+    await waitFor(() => expect(input.value).toBe('9999'));
+    fireEvent.change(input, { target: { value: '' } });
+    await waitFor(() => expect(input.value).toBe('1'));
+    fireEvent.change(input, { target: { value: '3' } });
+    fireEvent.click(qs<HTMLElement>('.retail-qty-confirm')!);
+    await waitFor(() => expect(cartQty()!.textContent).toBe('3'));
+  });
+
+  it('refuses a picker quantity that would pass the stock on hand and keeps the picker open', async () => {
+    await mount();
+    // Aqua 600ml ships with stock_qty 3 in the shared retail fixtures.
+    const tile = screen.getByText('Aqua 600ml').closest('button')!;
+    fireEvent.pointerDown(tile, { pointerType: 'touch', clientX: 20, clientY: 20 });
+    await waitFor(() => expect(qs('.retail-qty-input')).not.toBeNull(), { timeout: 2000 });
+
+    const input = qs<HTMLInputElement>('.retail-qty-input')!;
+    fireEvent.change(input, { target: { value: '4' } });
+    fireEvent.click(qs<HTMLElement>('.retail-qty-confirm')!);
+    await waitFor(() => expect(screen.getByText('Insufficient stock for Aqua 600ml')).toBeInTheDocument());
+    // A refusal, not a silent clamp: the picker stays up with the value typed and
+    // nothing entered the cart.
+    expect(qs('.retail-qty-input')).not.toBeNull();
+    expect(cartQty()).toBeNull();
+    fireEvent.keyDown(qs<HTMLElement>('.retail-qty-overlay')!, { key: 'Escape' });
+    await waitFor(() => expect(qs('.retail-qty-input')).toBeNull());
+  });
+
+  it('asks before clearing the cart and only clears on the confirm button', async () => {
+    await mount();
+    await addFromGrid('Indomie Goreng');
+    await waitFor(() => expect(cartQty()!.textContent).toBe('1'));
+
+    // The footer control is labelled with pos-cart-clear ('Clear'); the confirm
+    // button inside the dialog carries the same word, so this one is taken
+    // before the dialog exists.
+    const clear = screen.getAllByRole('button', { name: 'Clear' })[0]!;
+    fireEvent.click(clear);
+    await waitFor(() => expect(qs('.retail-clear-overlay')).not.toBeNull());
+    fireEvent.click(within(qs<HTMLElement>('.retail-clear-overlay')!).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(qs('.retail-clear-overlay')).toBeNull());
+    expect(cartQty()!.textContent).toBe('1');
+
+    fireEvent.click(clear);
+    await waitFor(() => expect(qs('.retail-clear-overlay')).not.toBeNull());
+    fireEvent.click(within(qs<HTMLElement>('.retail-clear-overlay')!).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(qs('.retail-clear-overlay')).toBeNull());
+    expect(cartQty()).toBeNull();
+  });
+
+  it('resizes the cart panel by drag, flushing the pending frame on release', async () => {
+    await mount();
+    const main = document.getElementById('retail-main')!;
+    main.getBoundingClientRect = () => ({
+      left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, x: 0, y: 0,
+      toJSON: () => ({}),
+    }) as DOMRect;
+
+    const handle = screen.getByRole('separator', { name: 'Resize cart panel' });
+    const before = Number(handle.getAttribute('aria-valuenow'));
+    fireEvent.mouseDown(handle);
+    // One move schedules a frame; releasing before that frame runs is the PERF-04
+    // path that flushes synchronously instead of losing the final position.
+    fireEvent.mouseMove(window, { clientX: 700 });
+    fireEvent.mouseUp(window);
+
+    await waitFor(() => expect(handle.getAttribute('aria-valuenow')).toBe('300'));
+    expect(Number(handle.getAttribute('aria-valuenow'))).toBeLessThan(before);
+    await waitFor(() => expect(localStorage.getItem('retail-cart-width')).toBe('300'));
+    // The drag restores the body styles it borrowed.
+    expect(document.body.style.cursor).toBe('');
+    expect(document.body.style.userSelect).toBe('');
+  });
+});
 describe('RetailPosScreen store settings', () => {
   it('reports a failed settings read once and keeps the till usable', async () => {
     mockSettings.mockRejectedValueOnce(new Error('ipc down'));
