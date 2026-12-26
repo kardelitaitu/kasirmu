@@ -1,191 +1,101 @@
 {
-  "_note": "Expiring allowlist for scripts/security/check-audit-allowlist.py. Entries fail the audit leg after expiry, present or not. Added 2026-12-26 when dependency-audit legs went blocking; the two-clean-weeks promotion criteria in dev-ci.yml were not met (job landed 2026-12-25, findings exist), so pre-existing findings are dated here instead of blocking every PR.",
+  "_note": "Expiring allowlist for scripts/security/check-audit-allowlist.py. Entries fail the audit leg after expiry, present or not. Added 2026-12-26 when dependency-audit legs went blocking. Wave 4 burn-down 2026-12-26: 31 -> 16 entries. All 5 govulncheck entries cleared by pocketbase 0.39.7 / x/net 0.64.0 / x/image 0.45.0; 10 ui npm entries cleared by targeted transitive patch bumps. Remaining: 6 website domutils (no semver-safe fix, build-time only) and 10 ui entries fixed by Dependabot PR #154, to be removed when it merges.",
   "entries": [
     {
       "tool": "npm",
       "id": "GHSA-2883-xcg3-v3hh",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "ui transitive js-yaml (dev/test tooling). Cleared in Dependabot PR #154 head lockfile (verified by audit 2026-12-26; jsdom 31.3.0 for parse5); remove this entry when #154 merges, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-37g9-w4hg-h9qr",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "ui transitive ws (dev/test tooling). Cleared in Dependabot PR #154 head lockfile (verified by audit 2026-12-26; jsdom 31.3.0 for parse5); remove this entry when #154 merges, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-42h4-gpjh-8xhf",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "Website build-time only: astro 7.5.3 > svgo 4.1.0 > css-select 6.0.0 > domutils 3.2.2; DoS via deeply nested documents, input is own SVG assets at build time, nothing shipped. No semver-safe fix at 2026-12-26 re-audit: domutils fix is 4.1.0+ (major), css-select 7 exists but svgo latest 4.1.0 still pins css-select ^6. Remove on astro/svgo bump that reaches domutils 4.1+, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-587h-7wmj-h5pm",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "ui devDependency vite 6.4.3 (dev server/build only, not shipped in the app bundle). Fixed by Dependabot PR #154 (vite 8.4.5, verified by auditing the PR head lockfile 2026-12-26); remove this entry when #154 merges, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-5pwf-qwq7-cwxj",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "Website build-time only: astro 7.5.3 > svgo 4.1.0 > css-select 6.0.0 > domutils 3.2.2; DoS via deeply nested documents, input is own SVG assets at build time, nothing shipped. No semver-safe fix at 2026-12-26 re-audit: domutils fix is 4.1.0+ (major), css-select 7 exists but svgo latest 4.1.0 still pins css-select ^6. Remove on astro/svgo bump that reaches domutils 4.1+, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-67qx-9g9r-35qr",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "Website build-time only: astro 7.5.3 > svgo 4.1.0 > css-select 6.0.0 > domutils 3.2.2; DoS via deeply nested documents, input is own SVG assets at build time, nothing shipped. No semver-safe fix at 2026-12-26 re-audit: domutils fix is 4.1.0+ (major), css-select 7 exists but svgo latest 4.1.0 still pins css-select ^6. Remove on astro/svgo bump that reaches domutils 4.1+, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-68fv-2mgg-jv7q",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "ui transitive source-map-js (dev/test tooling). Cleared in Dependabot PR #154 head lockfile (verified by audit 2026-12-26; jsdom 31.3.0 for parse5); remove this entry when #154 merges, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-698v-4r3x-3vcv",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-6j4f-fj2g-mc7p",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-73wf-gq98-2v4g",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "ui devDependency vite 6.4.3 (dev server/build only, not shipped in the app bundle). Fixed by Dependabot PR #154 (vite 8.4.5, verified by auditing the PR head lockfile 2026-12-26); remove this entry when #154 merges, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-9jrq-w75r-8gcw",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-c83g-rgw3-j3cx",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "ui devDependency vite 6.4.3 (dev server/build only, not shipped in the app bundle). Fixed by Dependabot PR #154 (vite 8.4.5, verified by auditing the PR head lockfile 2026-12-26); remove this entry when #154 merges, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-f3vc-4w2g-4762",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-ghv9-86vm-4v8m",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-m6qr-m48x-3xhh",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-mc5p-3gj7-h877",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-mrhx-c7xc-m3w5",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "Website build-time only: astro 7.5.3 > svgo 4.1.0 > css-select 6.0.0 > domutils 3.2.2; DoS via deeply nested documents, input is own SVG assets at build time, nothing shipped. No semver-safe fix at 2026-12-26 re-audit: domutils fix is 4.1.0+ (major), css-select 7 exists but svgo latest 4.1.0 still pins css-select ^6. Remove on astro/svgo bump that reaches domutils 4.1+, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-p4f5-76q4-ffq7",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "ui devDependency vite 6.4.3 (dev server/build only, not shipped in the app bundle). Fixed by Dependabot PR #154 (vite 8.4.5, verified by auditing the PR head lockfile 2026-12-26); remove this entry when #154 merges, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-pvqx-4ghw-x6gp",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-q2hr-2g5m-vwhr",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-qhr7-859c-m2p7",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "Website build-time only: astro 7.5.3 > svgo 4.1.0 > css-select 6.0.0 > domutils 3.2.2; DoS via deeply nested documents, input is own SVG assets at build time, nothing shipped. No semver-safe fix at 2026-12-26 re-audit: domutils fix is 4.1.0+ (major), css-select 7 exists but svgo latest 4.1.0 still pins css-select ^6. Remove on astro/svgo bump that reaches domutils 4.1+, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-qx47-vpjg-465w",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "Website build-time only: astro 7.5.3 > svgo 4.1.0 > css-select 6.0.0 > domutils 3.2.2; DoS via deeply nested documents, input is own SVG assets at build time, nothing shipped. No semver-safe fix at 2026-12-26 re-audit: domutils fix is 4.1.0+ (major), css-select 7 exists but svgo latest 4.1.0 still pins css-select ^6. Remove on astro/svgo bump that reaches domutils 4.1+, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-r825-w8mm-5pxw",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "ui devDependency vite 6.4.3 (dev server/build only, not shipped in the app bundle). Fixed by Dependabot PR #154 (vite 8.4.5, verified by auditing the PR head lockfile 2026-12-26); remove this entry when #154 merges, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-rq7h-c2jc-7f22",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "npm",
-      "id": "GHSA-w3gc-668g-rf8f",
-      "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
+      "reason": "ui devDependency vite 6.4.3 (dev server/build only, not shipped in the app bundle). Fixed by Dependabot PR #154 (vite 8.4.5, verified by auditing the PR head lockfile 2026-12-26); remove this entry when #154 merges, or re-justify by expiry."
     },
     {
       "tool": "npm",
       "id": "GHSA-wp8c-jm64-5g84",
       "expires": "2027-01-25",
-      "reason": "Pre-existing high/critical at blocking flip 2026-12-26; mostly build/dev transitive (vite, cross-spawn, domutils). Dependabot PRs in flight; fix or re-justify by expiry."
-    },
-    {
-      "tool": "govulncheck",
-      "id": "GO-2026-5026",
-      "expires": "2027-01-25",
-      "reason": "Symbol-called via PocketBase dependency tree at blocking flip 2026-12-26; fixed upstream in newer x/* modules. Bump go.mod or re-justify by expiry."
-    },
-    {
-      "tool": "govulncheck",
-      "id": "GO-2026-6222",
-      "expires": "2027-01-25",
-      "reason": "Symbol-called via PocketBase dependency tree at blocking flip 2026-12-26; fixed upstream in newer x/* modules. Bump go.mod or re-justify by expiry."
-    },
-    {
-      "tool": "govulncheck",
-      "id": "GO-2026-6489",
-      "expires": "2027-01-25",
-      "reason": "Symbol-called via PocketBase dependency tree at blocking flip 2026-12-26; fixed upstream in newer x/* modules. Bump go.mod or re-justify by expiry."
-    },
-    {
-      "tool": "govulncheck",
-      "id": "GO-2026-6860",
-      "expires": "2027-01-25",
-      "reason": "Symbol-called via PocketBase dependency tree at blocking flip 2026-12-26; fixed upstream in newer x/* modules. Bump go.mod or re-justify by expiry."
-    },
-    {
-      "tool": "govulncheck",
-      "id": "GO-2026-7051",
-      "expires": "2027-01-25",
-      "reason": "Symbol-called via PocketBase dependency tree at blocking flip 2026-12-26; fixed upstream in newer x/* modules. Bump go.mod or re-justify by expiry."
+      "reason": "ui transitive parse5 via jsdom (dev/test tooling). Cleared in Dependabot PR #154 head lockfile (verified by audit 2026-12-26; jsdom 31.3.0 for parse5); remove this entry when #154 merges, or re-justify by expiry."
     }
   ]
 }

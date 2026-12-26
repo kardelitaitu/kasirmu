@@ -60,20 +60,28 @@
 # cloud image is caught by nothing: this list buys readiness, not
 # protection. Re-review it during the next base-image refresh (see
 # DOCKER-02) — once Debian backports a fix, remove the entry and rebuild.
+#
+# ── Wave 4 re-audit 2026-12-26 ─────────────────────────────────────
+# Re-scanned locally with aquasec/trivy:0.61.0 (CRITICAL,HIGH): the
+# pinned debian:bookworm-slim runtime base and the cloud image built
+# from it (2026-12-24 digest-refresh build, same base + apt layer).
+# Cloud image findings: 10. Seven were already listed below; ten
+# listed entries no longer appear in either scan (perl-base Archive::Tar/
+# Storable set, mount/bsdutils set, libssl3, 32-bit perl overflow) and
+# are removed — the blocking scan re-catches them if a future base
+# refresh reintroduces them. Three findings were NOT listed and would
+# have failed the blocking leg; they are added below with the same
+# expiry (all no-fix-available in bookworm: affected/fix_deferred).
+# Licence image: 19 findings at re-audit, now 0 after the go1.27.5
+# builder, x/* module bumps, and runtime apk upgrade — no licence
+# entries belong in this file. Listed today: 10.
 CVE-2023-45853 exp:2027-01-25 # zlib1g — no bookworm fix at scan time
 CVE-2025-69720 exp:2027-01-25 # ncurses-base/bin, libtinfo6 — fix_deferred
-CVE-2026-13221 exp:2027-01-25 # perl-base — no bookworm fix at scan time
 CVE-2026-41992 exp:2027-01-25 # gzip — fix_deferred
-CVE-2026-42496 exp:2027-01-25 # perl-base (Archive::Tar) — fix_deferred
-CVE-2026-42497 exp:2027-01-25 # perl-base (Archive::Tar) — fix_deferred
-CVE-2026-48962 exp:2027-01-25 # perl-base — no bookworm fix at scan time
-CVE-2026-53615 exp:2027-01-25 # mount/bsdutils/libblkid/libmount/libsmartcols/libuuid — affected
 CVE-2026-54369 exp:2027-01-25 # libacl1 — fix_deferred
-CVE-2026-57432 exp:2027-01-25 # perl-base — affected
-CVE-2026-57433 exp:2027-01-25 # perl-base (Storable) — affected
-CVE-2026-58471 exp:2027-01-25 # perl-base — affected
-CVE-2026-58472 exp:2027-01-25 # perl-base — affected
-CVE-2026-8376 exp:2027-01-25  # perl-base — heap overflow on 32-bit builds (runtime is amd64/arm64)
+CVE-2026-58471 exp:2027-01-25 # wget — fix_deferred (perl-base at first listing)
+CVE-2026-58472 exp:2027-01-25 # wget — fix_deferred (perl-base at first listing)
 CVE-2026-9538 exp:2027-01-25  # perl-base — no bookworm fix at scan time
-CVE-2026-53613 exp:2027-01-25 # bsdutils/libblkid1/libmount1/libsmartcols1 — no bookworm fix
-CVE-2026-14456 exp:2027-01-25 # libssl3 (openssl) — no bookworm fix at scan time
+CVE-2026-146838 exp:2027-01-25 # libc-bin — affected, no bookworm fix at 2026-12-26 re-audit
+CVE-2026-16742 exp:2027-01-25 # libsystemd0 (via libudev1) — fix_deferred at 2026-12-26 re-audit
+CVE-2026-91094 exp:2027-01-25 # dpkg — fix_deferred; package manager not exercised at runtime
