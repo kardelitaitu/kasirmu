@@ -460,8 +460,7 @@ def _shell_ladder_body() -> int:
         shutil.rmtree(root, ignore_errors=True)
         shutil.rmtree(root2, ignore_errors=True)
     finally:
-        import shutil as _shutil
-        _shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(base, ignore_errors=True)
 
     print(f"LADDER OK ({shell} shell rungs through main(): in-budget, over-cap named, "
           f"waiver, stale record, nested --self-test)")
