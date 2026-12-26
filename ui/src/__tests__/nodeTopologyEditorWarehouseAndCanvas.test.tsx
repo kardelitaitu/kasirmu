@@ -1053,7 +1053,7 @@ describe('NodeTopologyEditor — tool-slot shortcuts', () => {
 
 describe('NodeTopologyEditor — unsaved-changes indicator', () => {
   it('shows the chip after an edit and clears it on Apply', async () => {
-    renderEditor({ onSave: async () => undefined });
+    renderEditor({ onSave: () => Promise.resolve() });
     expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
 
     // A name edit is validation-safe (unlike adding a second branch), so

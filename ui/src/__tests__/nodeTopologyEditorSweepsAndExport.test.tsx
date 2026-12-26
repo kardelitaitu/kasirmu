@@ -947,7 +947,7 @@ describe('NodeTopologyEditor Component', () => {
     // being swallowed by the mid-marquee guard.
     fireEvent.mouseDown(document.querySelector('.node-canvas-container')!);
     fireEvent.mouseUp(document.querySelector('.node-canvas-container')!);
-    await act(async () => undefined);
+    await act(async () => { await Promise.resolve(); });
     expect(previewLine()).not.toBeNull();
     expect(getWireCount()).toBe(0);
 
