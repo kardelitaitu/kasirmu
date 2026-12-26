@@ -83,9 +83,9 @@ describe('SoftwareApplication structured data', () => {
     // platforms as available.
     const os = BASE.match(/"operatingSystem":\s*"([^"]*)"/)?.[1] ?? '';
     expect(os).toBe('macOS (Apple Silicon)');
-    expect(BASE).toContain('"downloadUrl"');
-    expect(BASE).toContain('_aarch64.dmg');
-    expect(BASE).toContain('"softwareVersion": pkg.version');
+    expect(BASE).toContain('"downloadUrl": MACOS_DOWNLOAD_URL');
+    expect(BASE).toContain('"softwareVersion": PUBLISHED_VERSION');
+    expect(BASE).toContain("from '../lib/release'");
   });
 });
 

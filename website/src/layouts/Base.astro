@@ -3,7 +3,7 @@ import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
 import SiteHead from '../components/SiteHead.astro';
 import { t } from '../i18n';
-import pkg from '../../package.json';
+import { PUBLISHED_VERSION, MACOS_DOWNLOAD_URL } from '../lib/release';
 import type { SearchDoc } from '../lib/search-index';
 import '../styles/global.css';
 
@@ -87,10 +87,11 @@ const desc = description ?? t(locale, 'meta.description');
         // Only macOS (Apple Silicon) ships today; Windows/Android/Linux
         // are coming soon in the visible copy, so schema must not claim
         // them as available. Qualifier + direct asset URL mirror the
-        // download page; version single-sourced from package.json.
+        // download page; version is the latest published release
+        // (lib/release.ts), not the in-development package.json version.
         "operatingSystem": "macOS (Apple Silicon)",
-        "softwareVersion": pkg.version,
-        "downloadUrl": `https://github.com/kardelitaitu/kasirmu/releases/download/v${pkg.version}/kasir.mu_${pkg.version}_aarch64.dmg`,
+        "softwareVersion": PUBLISHED_VERSION,
+        "downloadUrl": MACOS_DOWNLOAD_URL,
         "offers": {
           "@type": "Offer",
           "price": offerPrice,

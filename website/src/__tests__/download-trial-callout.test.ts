@@ -218,9 +218,12 @@ describe('Download version single source', () => {
     readFileSync(join(import.meta.dirname, '..', '..', 'package.json'), 'utf-8'),
   );
 
-  it('download.astro imports the version from package.json', () => {
-    expect(DOWNLOAD_SRC).toContain("from '../../../package.json'");
-    expect(DOWNLOAD_SRC).toContain('pkg.version');
+  it('download.astro imports the published version from lib/release', () => {
+    // package.json tracks the in-development version; the download page
+    // must name and link the latest published release instead.
+    expect(DOWNLOAD_SRC).toContain("from '../../lib/release'");
+    expect(DOWNLOAD_SRC).toContain('PUBLISHED_VERSION');
+    expect(DOWNLOAD_SRC).not.toContain('pkg.version');
   });
 
   it('dictionaries carry a {version} placeholder, not the literal', () => {
@@ -328,17 +331,18 @@ describe('Download platform detection', () => {
   });
 
   it('macOS card links the direct arm64 asset; checksum is its .sha256 sibling', () => {
-    // v0.0.43 publishes only kasir.mu_<version>_aarch64.dmg plus the
-    // matching .dmg.sha256 — no Windows/Android/Linux download exists.
-    expect(DOWNLOAD_SRC).toContain(
-      'releases/download/v${appVersion}/kasir.mu_${appVersion}_aarch64.dmg',
-    );
-    expect(DOWNLOAD_SRC).toContain('const checksumUrl = `${macosDownloadUrl}.sha256`;');
+    // The published release carries only kasir.mu_<version>_aarch64.dmg
+    // plus the matching .dmg.sha256 — no Windows/Android/Linux download
+    // exists. Targets come from lib/release.ts (latest published), never
+    // the in-development package.json version, whose assets do not exist
+    // until the release is cut.
+    expect(DOWNLOAD_SRC).toContain("from '../../lib/release'");
+    expect(DOWNLOAD_SRC).toContain('const macosDownloadUrl = MACOS_DOWNLOAD_URL;');
+    expect(DOWNLOAD_SRC).toContain('const checksumUrl = MACOS_CHECKSUM_URL;');
+    expect(DOWNLOAD_SRC).toContain('const releaseUrl = RELEASE_URL;');
     expect(DOWNLOAD_SRC).toContain('href={macosDownloadUrl}');
     expect(DOWNLOAD_SRC).toContain('href={checksumUrl}');
-    expect(DOWNLOAD_SRC).toContain(
-      'releases/tag/v${appVersion}',
-    );
+    expect(DOWNLOAD_SRC).not.toContain('pkg.version');
     expect(DOWNLOAD_SRC).not.toContain('SHA256SUMS');
     expect(DOWNLOAD_SRC).not.toMatch(/[0-9a-f]{64}/);
   });
