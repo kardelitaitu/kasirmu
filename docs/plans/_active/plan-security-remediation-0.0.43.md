@@ -98,20 +98,36 @@ Run by the lead at the committed tree on 2026-12-26 evening.
 
 Each row is a decision the owner still has to make, not an oversight.
 
-1. **H3 row-less caller** - a staff caller with no assignment row is treated as unrestricted
-   (`bridge/src/staff.rs:488-489`). Needs a backfill migration plus a deny default; the
-   migration is owner-approval work.
-2. **M3 optional migration** - the settings-held revocation record needs no schema, but a
-   cheap per-device epoch would be
-   `ALTER TABLE sync_terminals ADD COLUMN token_epoch BIGINT NOT NULL DEFAULT 0;`
-   (plus the generated `20260813_init.pg.sql`). Today's limits: 1 s cutoff granularity and
-   a 5 s propagation window across processes.
-3. **M6 identity pinning** - v2 derives a strong PSK and each device has its own static key,
-   but nothing persists an accepted-peer allowlist, so a passphrase holder can still complete
-   a handshake with their own device key. Needs the pairing-flow redesign, plus a salt
-   transport for tablets (they remain v1-only this release).
-4. **M8 PG image path** - the `image_refs` table is still in `RLS_EXEMPT` until
-   `init.pg.sql` is regenerated; the PG GC loop has no end-to-end test.
+1. **H3 row-less caller** - **RESOLVED 2026-12-26 (`9f654689a`).** A caller with no
+   assignment row is now REFUSED (`bridge/src/staff.rs:543-551`), and
+   `20261227_staff_assignment_backfill.sql` gives every existing user the org-wide row the
+   absent row used to imply — so no user's effective reach narrows, and an absent row can
+   only mean a user this database does not know. Tests:
+   `scoped_update_staff_denies_rowless_caller` (bridge) and
+   `staff_assignment_backfill_covers_rowless_users_once` (core, runs the file body twice).
+2. **M3 optional epoch migration** - **RESOLVED 2026-12-26 (`bb375adca`) WITHOUT the
+   column.** The `iat`-vs-cutoff comparison in the settings-held record already is the
+   per-device kill switch (`POST /api/v1/terminals/<id>/revoke`), so `token_epoch` would be a
+   second mechanism for the same bit. What was missing is now fixed: a terminal cutoff used
+   to be kept forever, and it now retires after `TERMINAL_CUTOFF_HORIZON_SECS` (the 168 h
+   terminal token cap), when every token it covers is expired by `exp` alone. Limits
+   unchanged and documented: 1 s cutoff granularity, 5 s cross-process propagation.
+3. **M6 identity pinning** - **PARTIALLY RESOLVED 2026-12-26 (`6b542688c`, `864ceedc4`).**
+   A store can now pin accepted peer identities: `lan_server.noise_v2.pinned_peers` (JSON
+   array of 32-byte hex X25519 keys, public material, outside the sealed blob) is enforced
+   at accept time (`kasirmu-lan/src/peer.rs`, via `PskV2Config::peer_key_allowed`), loaded
+   at startup by `apps/desktop-tauri/src/setup_lan.rs`, and an empty list keeps the
+   documented enrolment mode with a once-per-process warning plus an INFO line naming each
+   learned key so an operator can pin it. Operator procedure:
+   [docs/operations/lan-noise-pinning.md](../operations/lan-noise-pinning.md). STILL OPEN:
+   the tablet salt transport — tablets speak v1 this release, so a v2 table needs the salt
+   provisioned out of band.
+4. **M8 PG image path** - **RESOLVED 2026-12-26 (`9a2ee29aa`).** `image_refs` moved from
+   `RLS_EXEMPT` into `RLS_TABLES` and `init.pg.sql` was regenerated, so the table now has
+   the `tenant_isolation` policy; the GC's two cross-tenant reads are guarded by
+   `image_refs_globally_visible`, which refuses to sweep when the role cannot see the whole
+   table (a partial read would delete a file another tenant still references). Covered by
+   `image_refs_globally_visible_tracks_bypass_and_force` (PG test).
 5. **M10b UI** - **RESOLVED 2026-12-26 (`609aef223`).** `ImportPreviewResult` now carries
    `header_authenticated: boolean` (`ui/src/api/data.ts:78`, wire key pinned by
    `ui/src/__tests__/api-data-contract.test.ts`), and the preview step renders an amber
