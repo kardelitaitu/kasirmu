@@ -1119,6 +1119,29 @@ fn avatar_write_leaves_the_rest_of_the_profile_alone() {
 }
 
 #[test]
+fn avatar_write_refuses_hash_outside_the_hash16_grammar() {
+    // The avatar hash is interpolated into `{hash}.webp` paths when the
+    // photo is rendered, so the setter must refuse a traversal-shaped or
+    // otherwise non-hash16 value instead of storing it.
+    let (conn, user) = avatar_fixture();
+    let store = Store::new(&conn);
+    for bad in ["../escape", "0123456789ABCDEF", "abc123", ""] {
+        let err = store
+            .set_user_avatar(&user.id, Some(bad))
+            .expect_err("set_user_avatar must refuse a non-hash16 hash");
+        assert!(
+            matches!(err, CoreError::Validation { field: "hash", .. }),
+            "set_user_avatar({bad:?}) must be a hash validation error, got {err:?}"
+        );
+    }
+    assert_eq!(
+        store.get_user_avatar(&user.id).unwrap(),
+        None,
+        "a refused avatar hash must not be stored"
+    );
+}
+
+#[test]
 fn avatar_write_to_an_unknown_user_is_not_found() {
     // The write is conditional on the row existing; a silent Ok here would let
     // the renderer believe a photo was stored that never was.

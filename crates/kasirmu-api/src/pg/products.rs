@@ -948,6 +948,11 @@ pub async fn ref_image(
     hash: &str,
     bytes: i64,
 ) -> Result<(), PgError> {
+    // Same hash16 grammar the SQLite setter enforces: a stored hash is
+    // later interpolated into `{hash}.webp` paths and image URLs.
+    let hash = kasirmu_core::db::Hash16::parse(hash)
+        .map_err(|_| PgError::Validation("hash must be 16 lowercase hex characters".into()))?;
+    let hash = hash.as_str();
     let mut client = pool
         .get()
         .await

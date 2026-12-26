@@ -184,6 +184,7 @@ pub mod workspaces;
 // ── Re-exports ──────────────────────────────────────────────────────
 
 pub use customers::{CustomerDeletion, CustomerErasure};
+pub use image_refs::Hash16;
 pub use products::{CreateProductAttributes, ProductWithDetails, UpdateProductAttributes};
 pub use recovery::{
     CandidateReport, CandidateVerdict, MAX_CANDIDATE_BYTES, candidate_sha256,

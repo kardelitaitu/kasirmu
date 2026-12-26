@@ -21,22 +21,36 @@ fn fresh_db() -> rusqlite::Connection {
 fn ref_image_inserts_new_row() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.ref_image("tenant-a", "abc123", 1024).unwrap();
-    assert!(store.image_ref_exists("tenant-a", "abc123").unwrap());
+    store
+        .ref_image("tenant-a", "abc123abc123abc1", 1024)
+        .unwrap();
+    assert!(
+        store
+            .image_ref_exists("tenant-a", "abc123abc123abc1")
+            .unwrap()
+    );
 }
 
 #[test]
 fn ref_image_increments_refcount_on_duplicate() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.ref_image("tenant-a", "abc123", 1024).unwrap();
-    store.ref_image("tenant-a", "abc123", 2048).unwrap();
+    store
+        .ref_image("tenant-a", "abc123abc123abc1", 1024)
+        .unwrap();
+    store
+        .ref_image("tenant-a", "abc123abc123abc1", 2048)
+        .unwrap();
     // refcount should be 2
-    assert!(store.image_ref_exists("tenant-a", "abc123").unwrap());
+    assert!(
+        store
+            .image_ref_exists("tenant-a", "abc123abc123abc1")
+            .unwrap()
+    );
     // bytes should be updated to the latest value
     let bytes: i64 = conn
         .query_row(
-            "SELECT bytes FROM image_refs WHERE tenant_id = 'tenant-a' AND hash = 'abc123'",
+            "SELECT bytes FROM image_refs WHERE tenant_id = 'tenant-a' AND hash = 'abc123abc123abc1'",
             [],
             |r| r.get(0),
         )
@@ -48,10 +62,16 @@ fn ref_image_increments_refcount_on_duplicate() {
 fn unref_image_decrements_refcount() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.ref_image("tenant-a", "abc123", 1024).unwrap();
-    store.unref_image("tenant-a", "abc123").unwrap();
+    store
+        .ref_image("tenant-a", "abc123abc123abc1", 1024)
+        .unwrap();
+    store.unref_image("tenant-a", "abc123abc123abc1").unwrap();
     // refcount went to 0 — still exists but refcount=0
-    assert!(!store.image_ref_exists("tenant-a", "abc123").unwrap());
+    assert!(
+        !store
+            .image_ref_exists("tenant-a", "abc123abc123abc1")
+            .unwrap()
+    );
 }
 
 #[test]
@@ -66,13 +86,22 @@ fn unref_image_idempotent_when_nonexistent() {
 fn missing_hashes_returns_absent_hashes() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.ref_image("tenant-a", "present1", 100).unwrap();
-    store.ref_image("tenant-a", "present2", 200).unwrap();
-    let candidates = ["present1", "absent1", "present2", "absent2"];
+    store
+        .ref_image("tenant-a", "1111111111111111", 100)
+        .unwrap();
+    store
+        .ref_image("tenant-a", "2222222222222222", 200)
+        .unwrap();
+    let candidates = [
+        "1111111111111111",
+        "3333333333333333",
+        "2222222222222222",
+        "4444444444444444",
+    ];
     let missing = store.missing_hashes("tenant-a", &candidates).unwrap();
     assert_eq!(missing.len(), 2);
-    assert!(missing.contains(&"absent1"));
-    assert!(missing.contains(&"absent2"));
+    assert!(missing.contains(&"3333333333333333"));
+    assert!(missing.contains(&"4444444444444444"));
 }
 
 /// The batched `image_refs_present` must agree with the per-hash
@@ -85,23 +114,31 @@ fn missing_hashes_returns_absent_hashes() {
 fn image_refs_present_matches_image_ref_exists_for_a_mixed_list() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.ref_image("tenant-a", "present01", 100).unwrap();
-    store.ref_image("tenant-a", "present02", 200).unwrap();
+    store
+        .ref_image("tenant-a", "0000000000000101", 100)
+        .unwrap();
+    store
+        .ref_image("tenant-a", "0000000000000102", 200)
+        .unwrap();
     // refcount is now 0 — the ROW still exists with refcount = 0 until GC,
     // so a batched query that dropped its `refcount > 0` filter would report
     // a stale row as referenced.
-    store.ref_image("tenant-a", "unrefd01", 100).unwrap();
-    store.unref_image("tenant-a", "unrefd01").unwrap();
+    store
+        .ref_image("tenant-a", "0000000000000301", 100)
+        .unwrap();
+    store.unref_image("tenant-a", "0000000000000301").unwrap();
     // A different tenant's active ref must not leak through the filter.
-    store.ref_image("tenant-b", "otherten", 100).unwrap();
+    store
+        .ref_image("tenant-b", "0000000000000401", 100)
+        .unwrap();
     let candidates = [
-        "present01",
-        "absent01",
-        "present02",
-        "unrefd01",
-        "otherten",
-        "absent02",
-        "present01", // repeated on purpose
+        "0000000000000101",
+        "0000000000000201",
+        "0000000000000102",
+        "0000000000000301",
+        "0000000000000401",
+        "0000000000000202",
+        "0000000000000101", // repeated on purpose
     ];
     let expected: Vec<bool> = candidates
         .iter()
@@ -144,11 +181,8 @@ fn image_refs_present_survives_a_list_longer_than_the_chunk() {
     let total = IMAGE_REFS_IN_CHUNK + 100;
     let candidates: Vec<String> = (0..total)
         .map(|i| {
-            if i % 5 == 0 {
-                format!("absent{i:06}")
-            } else {
-                format!("present{i:06}")
-            }
+            // Hash16-shaped candidates: the setters refuse anything else.
+            format!("{i:016x}")
         })
         .collect();
     for (i, hash) in candidates.iter().enumerate() {
@@ -172,20 +206,28 @@ fn gc_images_deletes_old_zero_refcount_rows() {
     let conn = fresh_db();
     let store = Store::new(&conn);
     // Insert a row and unref it (refcount → 0)
-    store.ref_image("tenant-a", "gc-me", 100).unwrap();
-    store.unref_image("tenant-a", "gc-me").unwrap();
+    store
+        .ref_image("tenant-a", "5555555555555555", 100)
+        .unwrap();
+    store.unref_image("tenant-a", "5555555555555555").unwrap();
     // GC with grace=0 should delete it
     let deleted = store.gc_images("tenant-a", 0).unwrap();
-    assert_eq!(deleted, vec!["gc-me"]);
+    assert_eq!(deleted, vec!["5555555555555555"]);
 }
 
 #[test]
 fn image_bytes_used_sums_active_refs() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.ref_image("tenant-a", "h1", 1000).unwrap();
-    store.ref_image("tenant-a", "h2", 2000).unwrap();
-    store.ref_image("tenant-b", "h3", 4000).unwrap(); // different tenant
+    store
+        .ref_image("tenant-a", "6666666666666661", 1000)
+        .unwrap();
+    store
+        .ref_image("tenant-a", "6666666666666662", 2000)
+        .unwrap();
+    store
+        .ref_image("tenant-b", "6666666666666663", 4000)
+        .unwrap(); // different tenant
     let bytes = store.image_bytes_used("tenant-a").unwrap();
     assert_eq!(bytes, 3000);
 }
@@ -196,10 +238,10 @@ fn image_bytes_used_sums_active_refs() {
 fn enqueue_image_push_inserts_row() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.enqueue_image_push("hash1", 500).unwrap();
+    store.enqueue_image_push("7777777777777777", 500).unwrap();
     let batch = store.peek_push_batch(10).unwrap();
     assert_eq!(batch.len(), 1);
-    assert_eq!(batch[0].0, "hash1");
+    assert_eq!(batch[0].0, "7777777777777777");
     assert_eq!(batch[0].1, 500);
     assert_eq!(batch[0].2, 0);
 }
@@ -208,8 +250,8 @@ fn enqueue_image_push_inserts_row() {
 fn push_queue_ignores_duplicate_enqueue() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.enqueue_image_push("hash1", 500).unwrap();
-    store.enqueue_image_push("hash1", 999).unwrap(); // ignored
+    store.enqueue_image_push("7777777777777777", 500).unwrap();
+    store.enqueue_image_push("7777777777777777", 999).unwrap(); // ignored
     let batch = store.peek_push_batch(10).unwrap();
     assert_eq!(batch.len(), 1);
     assert_eq!(batch[0].1, 500); // original size preserved
@@ -219,8 +261,8 @@ fn push_queue_ignores_duplicate_enqueue() {
 fn mark_push_success_deletes_row() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.enqueue_image_push("hash1", 500).unwrap();
-    store.mark_push_attempt("hash1", true).unwrap();
+    store.enqueue_image_push("7777777777777777", 500).unwrap();
+    store.mark_push_attempt("7777777777777777", true).unwrap();
     let batch = store.peek_push_batch(10).unwrap();
     assert!(batch.is_empty());
 }
@@ -229,13 +271,13 @@ fn mark_push_success_deletes_row() {
 fn mark_push_failure_bumps_attempts() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.enqueue_image_push("hash1", 500).unwrap();
-    store.mark_push_attempt("hash1", false).unwrap();
+    store.enqueue_image_push("7777777777777777", 500).unwrap();
+    store.mark_push_attempt("7777777777777777", false).unwrap();
     // The row is still queued, but scheduled into the future (backoff), so
     // it must not be due yet. Verify attempts directly.
     let (attempts,): (i32,) = conn
         .query_row(
-            "SELECT attempts FROM image_push_queue WHERE hash = 'hash1'",
+            "SELECT attempts FROM image_push_queue WHERE hash = '7777777777777777'",
             [],
             |r| Ok((r.get(0)?,)),
         )
@@ -254,7 +296,7 @@ fn mark_push_failure_bumps_attempts() {
     let scheduled = {
         let (next,): (String,) = conn
             .query_row(
-                "SELECT next_attempt_at FROM image_push_queue WHERE hash = 'hash1'",
+                "SELECT next_attempt_at FROM image_push_queue WHERE hash = '7777777777777777'",
                 [],
                 |r| Ok((r.get(0)?,)),
             )
@@ -263,7 +305,7 @@ fn mark_push_failure_bumps_attempts() {
     };
     let (enqueued,): (String,) = conn
         .query_row(
-            "SELECT enqueued_at FROM image_push_queue WHERE hash = 'hash1'",
+            "SELECT enqueued_at FROM image_push_queue WHERE hash = '7777777777777777'",
             [],
             |r| Ok((r.get(0)?,)),
         )
@@ -292,10 +334,10 @@ fn mark_push_failure_bumps_attempts() {
 fn push_queue_dead_letters_after_8_attempts() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.enqueue_image_push("hash1", 500).unwrap();
+    store.enqueue_image_push("7777777777777777", 500).unwrap();
     // Simulate 8 failed attempts
     for _ in 0..8 {
-        store.mark_push_attempt("hash1", false).unwrap();
+        store.mark_push_attempt("7777777777777777", false).unwrap();
     }
     let batch = store.peek_push_batch(10).unwrap();
     assert!(batch.is_empty(), "dead-lettered entry should be removed");
@@ -305,8 +347,8 @@ fn push_queue_dead_letters_after_8_attempts() {
 fn clear_push_entry_removes_row() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.enqueue_image_push("hash1", 500).unwrap();
-    store.clear_push_entry("hash1").unwrap();
+    store.enqueue_image_push("7777777777777777", 500).unwrap();
+    store.clear_push_entry("7777777777777777").unwrap();
     let batch = store.peek_push_batch(10).unwrap();
     assert!(batch.is_empty());
 }
@@ -338,11 +380,8 @@ fn missing_hashes_survives_a_list_longer_than_the_chunk() {
     let total = IMAGE_REFS_IN_CHUNK + 100; // forces exactly 2 chunks
     let candidates: Vec<String> = (0..total)
         .map(|i| {
-            if i % 5 == 0 {
-                format!("absent{i:06}")
-            } else {
-                format!("present{i:06}")
-            }
+            // Hash16-shaped candidates: the setters refuse anything else.
+            format!("{i:016x}")
         })
         .collect();
     for (i, hash) in candidates.iter().enumerate() {
@@ -387,17 +426,17 @@ fn image_refs_in_chunk_stays_under_the_sqlite_ceiling() {
 fn mark_push_attempt_propagates_db_error_when_reading_attempts() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.enqueue_image_push("hash-err-1", 1024).unwrap();
+    store.enqueue_image_push("8888888888888888", 1024).unwrap();
 
     // Corrupt the attempts column with a blob so reading i32 fails
     conn.execute(
-        "UPDATE image_push_queue SET attempts = X'FFFF' WHERE hash = 'hash-err-1'",
+        "UPDATE image_push_queue SET attempts = X'FFFF' WHERE hash = '8888888888888888'",
         [],
     )
     .unwrap();
 
     let err = store
-        .mark_push_attempt("hash-err-1", false)
+        .mark_push_attempt("8888888888888888", false)
         .expect_err("database error reading attempts must propagate, not fallback to (0,)");
     assert!(
         matches!(err, CoreError::Db(_)),
@@ -411,20 +450,28 @@ fn mark_push_attempt_propagates_db_error_when_reading_attempts() {
 fn image_hash_still_referenced_sees_another_tenants_row() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    store.ref_image("tenant-a", "shared-photo", 100).unwrap();
-    store.ref_image("tenant-b", "shared-photo", 100).unwrap();
+    store
+        .ref_image("tenant-a", "9999999999999999", 100)
+        .unwrap();
+    store
+        .ref_image("tenant-b", "9999999999999999", 100)
+        .unwrap();
 
     // Tenant A retires its last product: its row hits zero, tenant B's does not.
-    store.unref_image("tenant-a", "shared-photo").unwrap();
+    store.unref_image("tenant-a", "9999999999999999").unwrap();
     assert!(
-        store.image_hash_still_referenced("shared-photo").unwrap(),
+        store
+            .image_hash_still_referenced("9999999999999999")
+            .unwrap(),
         "tenant B's active reference must keep the shared file alive"
     );
 
     // Only when the LAST tenant lets go may the file be reclaimed.
-    store.unref_image("tenant-b", "shared-photo").unwrap();
+    store.unref_image("tenant-b", "9999999999999999").unwrap();
     assert!(
-        !store.image_hash_still_referenced("shared-photo").unwrap(),
+        !store
+            .image_hash_still_referenced("9999999999999999")
+            .unwrap(),
         "no active reference left anywhere means the file is reclaimable"
     );
 }
@@ -462,7 +509,7 @@ fn mark_push_failure_serializes_across_workers() {
     let (path, setup) = race_db();
     let mut lost = 0usize;
     for round in 0..ROUNDS {
-        let hash = format!("hash-race-{round}");
+        let hash = format!("{round:016x}");
         {
             let store = Store::new(&setup);
             store.enqueue_image_push(&hash, 1024).unwrap();
@@ -500,5 +547,76 @@ fn mark_push_failure_serializes_across_workers() {
     assert_eq!(
         lost, 0,
         "{lost} of {ROUNDS} rounds lost an update across {WORKERS} workers"
+    );
+}
+
+// ── Hash16 grammar at the setters ────────────────────────────────────
+//
+// A stored hash is later interpolated into filesystem paths
+// (`{hash}.webp`) and URLs (`/api/v1/images/{hash}`), so the setters that
+// WRITE hash strings must refuse anything outside the 16-lowercase-hex
+// grammar instead of persisting it for a later consumer to trip over.
+
+#[test]
+fn ref_and_enqueue_refuse_hashes_outside_the_hash16_grammar() {
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    for bad in [
+        "../escape",
+        "..%2fescape",
+        "0123456789ABCDEF",  // uppercase
+        "0123456789abcde",   // too short
+        "0123456789abcdef0", // too long
+        "0123456789abcdeg",  // non-hex
+        "",
+        "abc123",
+    ] {
+        let err = store
+            .ref_image("tenant-a", bad, 100)
+            .expect_err("ref_image must refuse a non-hash16 hash");
+        assert!(
+            matches!(err, CoreError::Validation { field: "hash", .. }),
+            "ref_image({bad:?}) must be a hash validation error, got {err:?}"
+        );
+        let err = store
+            .enqueue_image_push(bad, 100)
+            .expect_err("enqueue_image_push must refuse a non-hash16 hash");
+        assert!(
+            matches!(err, CoreError::Validation { field: "hash", .. }),
+            "enqueue_image_push({bad:?}) must be a hash validation error, got {err:?}"
+        );
+    }
+    let refs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM image_refs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(refs, 0, "no refused hash may be stored");
+    let queued: i64 = conn
+        .query_row("SELECT COUNT(*) FROM image_push_queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(queued, 0, "no refused hash may be queued");
+    // The grammar itself still passes.
+    store
+        .ref_image("tenant-a", "0123456789abcdef", 100)
+        .unwrap();
+    store.enqueue_image_push("0123456789abcdef", 100).unwrap();
+}
+
+#[test]
+fn hash16_newtype_parses_only_the_grammar() {
+    let hash = Hash16::parse("0123456789abcdef").unwrap();
+    assert_eq!(hash.as_str(), "0123456789abcdef");
+    assert_eq!(hash.to_string(), "0123456789abcdef");
+    assert_eq!(&*hash, "0123456789abcdef");
+    assert!(Hash16::is_valid("0123456789abcdef"));
+    for bad in ["", "0123456789ABCDEF", "../escape", "0123456789abcdeg"] {
+        assert!(!Hash16::is_valid(bad), "{bad:?}");
+        assert!(Hash16::parse(bad).is_err(), "{bad:?}");
+        assert!(Hash16::try_from(bad).is_err(), "{bad:?}");
+    }
+    // The refusal must not echo the caller-controlled value.
+    let err = Hash16::parse("../escape").unwrap_err();
+    assert!(
+        !err.to_string().contains("escape"),
+        "error must not echo the refused hash: {err}"
     );
 }

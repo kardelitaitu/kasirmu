@@ -73,7 +73,7 @@ pub struct UserProfile {
     pub address: Option<String>,
     /// UI language preference, optional.
     pub language: Option<String>,
-    /// Avatar reference (path/URL), optional.
+    /// Avatar image content hash (16 lowercase hex chars), optional.
     pub avatar: Option<String>,
     /// Tax identification number, optional (distinct from the national id).
     pub tax_id: Option<String>,
@@ -236,7 +236,19 @@ impl UserProfile {
             }
         }
 
-        // 7. Monthly take-home pay: strictly positive minor units.
+        // 7. Avatar: when present it is an image content hash that later
+        // reaches `{hash}.webp` paths, so only the hash16 grammar may be
+        // stored — the same rule `set_user_avatar` enforces.
+        if let Some(avatar) = self.avatar.as_deref()
+            && !super::image_refs::Hash16::is_valid(avatar)
+        {
+            return Err(validation(
+                "avatar",
+                "avatar must be a 16-lowercase-hex image hash",
+            ));
+        }
+
+        // 8. Monthly take-home pay: strictly positive minor units.
         if let Some(pay) = self.monthly_take_home_minor
             && pay <= 0
         {

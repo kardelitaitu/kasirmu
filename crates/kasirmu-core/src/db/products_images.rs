@@ -27,7 +27,8 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// - [`CoreError::Validation`] if `slot` is out of range.
+    /// - [`CoreError::Validation`] if `slot` is out of range, or `hash`
+    ///   is outside the 16-lowercase-hex grammar.
     /// - [`CoreError::NotFound`] if `product_id` does not exist.
     /// - [`CoreError::Validation`] if the product is a menu item and `slot != 1`
     ///   (menu items always have exactly 1 image).
@@ -44,12 +45,10 @@ impl Store<'_> {
                 message: format!("slot must be between 1 and 5, got {slot}"),
             });
         }
-        if hash.is_empty() {
-            return Err(CoreError::Validation {
-                field: "hash",
-                message: "hash must not be empty".into(),
-            });
-        }
+        // The stored hash is later interpolated into `{hash}.webp` paths
+        // and image URLs, so only the hash16 grammar may be stored.
+        let hash = crate::db::Hash16::parse(hash)?;
+        let hash = hash.as_str();
 
         let tx = self
             .conn
