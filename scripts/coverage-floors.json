@@ -124,7 +124,8 @@
     "modules-terminal": 91.2,
     "modules-settings": 88.5,
     "kasirmu-license": 92.9,
-    "kasirmu-media": 96.4
+    "kasirmu-media": 96.4,
+    "kasirmu-logging": 90.9
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -281,6 +282,15 @@
       "modules-settings": "none -> 88.5 (new floor, Modules/support target 80)"
     },
     "volatile_caveat": "Small module denominators are volatile: a handful of lines moves these percentages materially, so a floor red on a small denominator change is re-measured canonically (twice, identical denominators) before any re-baseline, and re-baselining stays a recorded act per _moving_a_floor -- never a silent lowering. Per-crate method, graded in CI from a workspace nextest run; feature unification can move denominators and the 2-point margin is the method-delta buffer."
+  },
+  "_ratchet_logging_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: floor kasirmu-logging for the first time at measured minus 2, rounded down. Modules/support target stays 80; measurement sits above target, so the floor freezes that level.",
+    "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential; figure supplied by the measuring lane.",
+    "measured": {
+      "kasirmu-logging": { "line_pct": 92.90, "floor": "none -> 90.9 (new floor, Modules/support target 80)" }
+    },
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_tier_rulings_2026_12_26": {
     "date": "2026-12-26",

@@ -157,6 +157,9 @@ CRATE_PREFIXES = {
     # Media floor added 2026-12-26 (see _ratchet_crypto_media_2026_12_26
     # in scripts/coverage-floors.json); previously unfloored.
     "kasirmu-media": "crates/kasirmu-media/",
+    # Logging floor added 2026-12-26 (see _ratchet_logging_2026_12_26
+    # in scripts/coverage-floors.json); previously unfloored.
+    "kasirmu-logging": "crates/kasirmu-logging/",
 }
 
 
