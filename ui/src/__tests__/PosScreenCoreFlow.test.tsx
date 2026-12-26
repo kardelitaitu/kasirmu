@@ -5031,3 +5031,67 @@ describe('PosScreen — splitting a bill and printing the check', () => {
     expect(vi.mocked(salesApi.printSalesReceipt)).toHaveBeenCalledTimes(1);
   });
 });
+
+// ── The two guards that decide whether the till may act at all ───────────
+//
+// handleOpenCashDrawer's session guard (PosScreen.tsx:1929-1933) is the last money
+// refusal on this screen nobody had ever seen fire: with no token there is nothing to
+// authorise, and the row stays visible so the refusal has to be spoken, not silent.
+//
+// Its twin, handlePay's shift guard (:817-830), is a ceiling: it needs lines in the cart
+// while activeShiftRef is null AND shiftUnavailableRef false — a shift that closed
+// mid-session. A scan with no shift adds no line (measured), so no mount can reach it.
+describe('PosScreen — the pay and drawer guards', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    vi.mocked(settingsApi.getReceiptSettingsScoped).mockReset();
+    localStorage.clear();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'store-pos';
+    wsState.scopeTypeKey = 'store-pos';
+    mockedBarcode.reset();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockReset();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
+      code: string) => mockLookupByBarcode(code)) as never);
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+    vi.mocked(hardwareApi.openCashDrawerScoped).mockReset().mockResolvedValue({ opened: true });
+  });
+
+  afterEach(() => {
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockReset();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
+      code: string) => mockLookupByBarcode(code)) as never);
+    vi.mocked(settingsApi.getReceiptSettingsScoped).mockReset().mockResolvedValue(receiptSettingsFixture);
+  });
+
+  it('refuses the cash drawer when the session is gone, with a message', async () => {
+    // The drawer is a money action: with no token there is nothing to authorise, and
+    // the row stays visible so the refusal has to be spoken rather than silent.
+    // '' is the shape the guard tests (`if (!sessionToken)`); the storefront token
+    // type is non-nullable, so a real mount never carries null anyway.
+    wsState.sessionToken = '';
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await user.click(document.querySelector('.restaurant-sidebar-btn') as HTMLElement);
+    // The drawer row is a SimpleSidebarRow with `testId={undefined}`
+    // (RestaurantSidebar.tsx:526-534), so it has no test id to query — the visible
+    // label is the only handle, and its labelKey carries a fallback ('Open Cash Drawer').
+    const drawerRow = await waitFor(() => {
+      const el = screen.getByText(/open cash drawer/i) as HTMLElement;
+      expect(el).toBeTruthy();
+      return el;
+    });
+    await user.click(drawerRow);
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/please sign in again to continue/i);
+    });
+    expect(
+      vi.mocked(hardwareApi.openCashDrawerScoped),
+      'the drawer was opened without a session',
+    ).not.toHaveBeenCalled();
+  });
+});
