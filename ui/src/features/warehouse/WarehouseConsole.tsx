@@ -615,7 +615,7 @@ export default function WarehouseConsole() {
                         <button
                           type="button"
                           className="warehouse-session-pick-btn"
-                          onClick={() => session.pickLine(line.id, line.pickedQty + 1)}
+                          onClick={() => session.pickLine(line.id, Math.min(line.qty, line.pickedQty + 1))}
                         >
                           {requiredLocalized(l10n, 'warehouse-session-line-picked')}: {line.pickedQty}/{line.qty}
                         </button>
