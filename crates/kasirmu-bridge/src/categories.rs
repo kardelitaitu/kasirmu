@@ -6,7 +6,9 @@
 //! [`delete_scoped`](crate::categories::delete_scoped) operations, each consuming a [`BridgeCtx`](crate::ctx::BridgeCtx).
 //!
 //! Gate order, store construction (`Store::new`, cache-free — as the shell
-//! used) and error paths are verbatim ports of the command bodies: a shim
+//! used) and error paths are verbatim ports of the command bodies, except
+//! the write doors gate scope-aware like `list_scoped` (see
+//! [`require_category_permission`](crate::categories::require_category_permission)): a shim
 //! builds the context, calls one function here, and maps [`BridgeError`](crate::error::BridgeError)
 //! back to `AppError` so the wire shape never moves.
 
@@ -14,9 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use kasirmu_core::db::Store;
 use kasirmu_core::permissions;
+use kasirmu_core::session::SessionContext;
 use rusqlite::Connection;
 
-use crate::ctx::{BridgeCtx, map_gate_error};
+use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// A category DTO for the front-end.
@@ -86,29 +89,31 @@ pub struct DeleteCategoryResult {
     pub affected_products: i64,
 }
 
-/// Verify a category permission against the global identity database.
+/// Verify a category permission for `session` against the global
+/// identity database, scope-aware.
 ///
 /// Users and roles are global authentication records (ADR #4 / ADR #7);
 /// category business data is read from the store-scoped connection after
-/// this check succeeds. Port of `require_category_permission` in the desktop
-/// command module: same global-DB `Store::new`, same non-scope-aware
-/// `require_permission`, so a legacy user without an assignment row keeps
-/// behaving exactly as before.
+/// this check succeeds. The gate is the same scope-aware session gate
+/// `list_scoped` and the products / product-image doors use (ADR #35 D5):
+/// a member whose assignment covers another store is denied here too,
+/// while global assignments and legacy users without an assignment row
+/// are not scope-restricted. The write doors previously asked the
+/// non-scope-aware `require_permission`, so a scoped member who could
+/// not list another store's categories could still create, rename and
+/// delete them.
 ///
 /// # Errors
 ///
 /// Returns [`BridgeError::PermissionDenied`] when the role does not grant
-/// `permission`; [`BridgeError::Core`] on DB errors.
+/// `permission` or the assignment does not cover the session's store;
+/// [`BridgeError::Core`] on DB errors.
 pub async fn require_category_permission(
     ctx: &BridgeCtx<'_>,
-    user_id: &str,
+    session: &SessionContext,
     permission: &str,
 ) -> Result<(), BridgeError> {
-    let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-    store
-        .require_permission(user_id, permission)
-        .map_err(map_gate_error)
+    ctx.require_session_permission(session, permission).await
 }
 
 /// Business logic for listing categories over a locked store connection.
@@ -161,9 +166,8 @@ pub async fn list_scoped(
 
 /// Create a category in the store resolved from a session token (CAT-01).
 ///
-/// `products:create` is checked against the GLOBAL identity DB (ADR #4/#7)
-/// before the store-scoped connection is opened — the same order as the
-/// command body.
+/// `products:create` is checked scope-aware against the GLOBAL identity
+/// DB (ADR #4/#7) before the store-scoped connection is opened.
 ///
 /// # Errors
 ///
@@ -175,7 +179,7 @@ pub async fn create_scoped(
     args: &CreateCategoryArgs,
 ) -> Result<CreateCategoryResult, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_category_permission(ctx, &session.user_id, permissions::PRODUCTS_CREATE).await?;
+    require_category_permission(ctx, &session, permissions::PRODUCTS_CREATE).await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()
@@ -203,7 +207,7 @@ pub async fn update_scoped(
     args: &UpdateCategoryArgs,
 ) -> Result<UpdateCategoryResult, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_category_permission(ctx, &session.user_id, permissions::PRODUCTS_UPDATE).await?;
+    require_category_permission(ctx, &session, permissions::PRODUCTS_UPDATE).await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()
@@ -233,7 +237,7 @@ pub async fn delete_scoped(
     args: &DeleteCategoryArgs,
 ) -> Result<DeleteCategoryResult, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_category_permission(ctx, &session.user_id, permissions::PRODUCTS_DELETE).await?;
+    require_category_permission(ctx, &session, permissions::PRODUCTS_DELETE).await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()

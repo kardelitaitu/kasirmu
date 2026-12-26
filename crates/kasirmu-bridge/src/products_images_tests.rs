@@ -735,25 +735,23 @@ async fn s25a_ingest_refuses_directory_at_destination_and_cleans_temp() {
         "directory destination refuses as Internal naming it, got {err:?}"
     );
 
-    // A directory squatting at the temp path: creating the temp
-    // file faults as Internal and no destination file appears.
+    // Slice 26a: the temp name is unique per ingest and created
+    // with create_new, so debris squatting at the legacy predictable
+    // temp path — a directory, or a symlink to /dev/full — neither
+    // blocks the ingest nor is written through or removed.
     let root = scratch.path().join("media-temp-dir");
-    std::fs::create_dir_all(root.join("images").join(format!(".{hash}.tmp"))).unwrap();
-    let err = ingest_to_store(&source, &root)
+    let legacy_temp = root.join("images").join(format!(".{hash}.tmp"));
+    std::fs::create_dir_all(&legacy_temp).unwrap();
+    let ingested = ingest_to_store(&source, &root)
         .await
-        .expect_err("a blocked temp path must refuse");
+        .expect("debris at the legacy temp path must not block the ingest");
+    assert_eq!(ingested.hash16, hash);
+    assert!(legacy_temp.is_dir(), "the planted directory is left alone");
     assert!(
-        matches!(&err, BridgeError::Internal(m) if m.contains("creating temp file")),
-        "blocked temp refuses as Internal naming it, got {err:?}"
-    );
-    assert!(
-        !root.join("images").join(format!("{hash}.webp")).exists(),
-        "no destination file appears past a refused ingest"
+        root.join("images").join(format!("{hash}.webp")).exists(),
+        "the destination lands past the planted debris"
     );
 
-    // A temp file that cannot be written (/dev/full through a
-    // symlink at the temp path — the create refuses on macOS, the
-    // write on Linux): Internal naming the temp file, temp removed.
     #[cfg(unix)]
     {
         let root = scratch.path().join("media-dev-full");
@@ -761,47 +759,46 @@ async fn s25a_ingest_refuses_directory_at_destination_and_cleans_temp() {
         std::fs::create_dir_all(&images).unwrap();
         let temp = images.join(format!(".{hash}.tmp"));
         std::os::unix::fs::symlink("/dev/full", &temp).unwrap();
-        let err = ingest_to_store(&source, &root)
+        let ingested = ingest_to_store(&source, &root)
             .await
-            .expect_err("a temp write to /dev/full must refuse");
+            .expect("a planted /dev/full temp symlink must not hijack the ingest");
+        assert_eq!(ingested.hash16, hash);
         assert!(
-            matches!(&err, BridgeError::Internal(m) if m.contains("temp file")),
-            "blocked temp refuses as Internal naming it, got {err:?}"
+            std::fs::symlink_metadata(&temp)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the planted link is left alone"
         );
-        assert!(!temp.exists(), "a refused ingest strands no temp file");
-        assert!(
-            !images.join(format!("{hash}.webp")).exists(),
-            "no destination file appears past a refused write"
-        );
+        assert!(images.join(format!("{hash}.webp")).exists());
     }
 
-    // A rename that cannot land (images/ made read-only after the
-    // temp file is pre-created writable) faults as Internal. Temp
-    // cleanup is best-effort here — removing the temp needs the
-    // same directory write the rename was refused — so only the
-    // refusal and the absent destination are pinned.
+    // A read-only images/ refuses at temp creation as Internal,
+    // and no destination file appears.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let root = scratch.path().join("media-readonly");
         let images = root.join("images");
         std::fs::create_dir_all(&images).unwrap();
-        let temp = images.join(format!(".{hash}.tmp"));
-        std::fs::write(&temp, b"stale").unwrap();
         std::fs::set_permissions(&images, std::fs::Permissions::from_mode(0o555)).unwrap();
         let err = ingest_to_store(&source, &root)
             .await
-            .expect_err("a rename into a read-only dir must refuse");
+            .expect_err("a read-only images dir must refuse");
         std::fs::set_permissions(&images, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
-            matches!(&err, BridgeError::Internal(m) if m.contains("renaming image file")),
-            "blocked rename refuses as Internal naming it, got {err:?}"
+            matches!(&err, BridgeError::Internal(m) if m.contains("creating temp file")),
+            "read-only images dir refuses as Internal naming temp creation, got {err:?}"
         );
         assert!(
             !images.join(format!("{hash}.webp")).exists(),
-            "no destination file appears past a refused rename"
+            "no destination file appears past a refused ingest"
         );
-        let _ = std::fs::remove_file(&temp);
+        assert_eq!(
+            std::fs::read_dir(&images).unwrap().count(),
+            0,
+            "a refused temp creation strands nothing"
+        );
     }
 }
 
@@ -930,5 +927,249 @@ async fn s25a_ingest_refuses_unreadable_regular_file() {
     assert!(
         !root.join("images").exists(),
         "nothing is stored past a refused read"
+    );
+}
+
+// ── Slice 26a: ingest filesystem doors — planted links, races, faults ──
+//
+// The temp path used to be the predictable `.{hash16}.tmp`, opened
+// with File::create: a symlink planted there was followed, so the
+// ingest truncated and overwrote whatever it pointed at before
+// renaming the link itself onto the destination, and two concurrent
+// ingests of the same image wrote one shared temp file. The
+// destination check also followed links, so a symlink squatting at
+// {hash16}.webp counted as a dedupe hit for bytes stored elsewhere.
+
+#[cfg(unix)]
+#[tokio::test]
+async fn s26a_ingest_never_follows_a_planted_temp_symlink() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s26a-temp-link");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let probe_root = scratch.path().join("probe");
+    let hash = ingest_to_store(&source, &probe_root).await.unwrap().hash16;
+
+    // A symlink at the legacy predictable temp path, pointing at a
+    // file the ingest has no business touching.
+    let root = scratch.path().join("media");
+    let images = root.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    let victim = scratch.path().join("victim.txt");
+    std::fs::write(&victim, b"do not overwrite").unwrap();
+    let planted = images.join(format!(".{hash}.tmp"));
+    std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+    let ingested = ingest_to_store(&source, &root)
+        .await
+        .expect("a planted temp symlink must not block or hijack the ingest");
+    assert_eq!(ingested.hash16, hash);
+    assert_eq!(
+        std::fs::read(&victim).unwrap(),
+        b"do not overwrite",
+        "the symlink target is never written through"
+    );
+    assert!(
+        std::fs::symlink_metadata(&planted)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the planted link itself is left alone"
+    );
+    let stored = std::fs::read(images.join(format!("{hash}.webp"))).unwrap();
+    assert_eq!(sha256_hex16(&stored), hash);
+
+    // The source side stays permissive: a picker path that is a
+    // symlink to a regular image still ingests.
+    let linked_source = scratch.path().join("linked-source.png");
+    std::os::unix::fs::symlink(&source, &linked_source).unwrap();
+    let root2 = scratch.path().join("media-linked-source");
+    let ingested = ingest_to_store(linked_source.to_str().unwrap(), &root2)
+        .await
+        .expect("a symlinked source image still ingests");
+    assert_eq!(ingested.hash16, hash);
+}
+
+#[tokio::test]
+async fn s26a_concurrent_ingests_of_one_image_all_land() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s26a-concurrent");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let root = scratch.path().join("media");
+
+    // The same image ingested from several doors at once (product
+    // slot + avatar, a double-tap): every caller succeeds with the
+    // same hash, and no temp file is stranded.
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let source = source.clone();
+        let root = root.clone();
+        handles.push(tokio::spawn(async move {
+            ingest_to_store(&source, &root).await
+        }));
+    }
+    let mut hashes = Vec::new();
+    for handle in handles {
+        let ingested = handle
+            .await
+            .expect("ingest task must not panic")
+            .expect("every concurrent ingest of one image lands");
+        hashes.push(ingested.hash16);
+    }
+    assert!(hashes.iter().all(|h| h == &hashes[0]), "{hashes:?}");
+    let images = root.join("images");
+    let stored = std::fs::read(images.join(format!("{}.webp", hashes[0]))).unwrap();
+    assert_eq!(sha256_hex16(&stored), hashes[0]);
+    let leftovers: Vec<String> = std::fs::read_dir(&images)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no temp files stranded: {leftovers:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn s26a_ingest_refuses_a_symlink_at_the_destination() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s26a-dest-link");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let probe_root = scratch.path().join("probe");
+    let hash = ingest_to_store(&source, &probe_root).await.unwrap().hash16;
+
+    // A symlink squatting at {hash}.webp, pointing at a regular
+    // file: the bytes are not stored at the destination, so this
+    // is not a dedupe hit and the ingest must refuse rather than
+    // hand back a hash that resolves through the link.
+    let root = scratch.path().join("media");
+    let images = root.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    let victim = scratch.path().join("elsewhere.bin");
+    std::fs::write(&victim, b"not the image").unwrap();
+    let dest = images.join(format!("{hash}.webp"));
+    std::os::unix::fs::symlink(&victim, &dest).unwrap();
+
+    let err = ingest_to_store(&source, &root)
+        .await
+        .expect_err("a symlink at the destination must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("not a regular file")),
+        "symlink destination refuses as Internal naming it, got {err:?}"
+    );
+    assert_eq!(std::fs::read(&victim).unwrap(), b"not the image");
+    assert!(
+        std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the refused ingest leaves the link in place for the operator"
+    );
+
+    // A dangling symlink is refused the same way, not silently
+    // replaced by the rename.
+    let root = scratch.path().join("media-dangling");
+    let images = root.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    let dest = images.join(format!("{hash}.webp"));
+    std::os::unix::fs::symlink(scratch.path().join("missing.bin"), &dest).unwrap();
+    let err = ingest_to_store(&source, &root)
+        .await
+        .expect_err("a dangling symlink at the destination must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("not a regular file")),
+        "dangling symlink destination refuses as Internal, got {err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn s26a_ingest_destination_metadata_fault_is_internal() {
+    use std::os::unix::fs::PermissionsExt;
+    // images/ exists but cannot be searched: checking the
+    // destination faults with something other than NotFound, which
+    // must surface as Internal — never as "not stored yet, write
+    // blind" and never as a claimed dedupe hit.
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s26a-dest-meta");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let root = scratch.path().join("media");
+    let images = root.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    std::fs::set_permissions(&images, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let err = ingest_to_store(&source, &root)
+        .await
+        .expect_err("an unsearchable images dir must refuse");
+    std::fs::set_permissions(&images, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("checking image store destination")),
+        "destination metadata fault refuses as Internal naming the check, got {err:?}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&images).unwrap().count(),
+        0,
+        "nothing is stored past the refused check"
+    );
+}
+
+#[tokio::test]
+async fn s26a_clear_refuses_out_of_range_slots_and_ghost_product() {
+    let bridge = crate::testing::TestBridge::new();
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    s25a_seed_image_product(&bridge, "prod-s26a-clear", "SKU-S26A-CLEAR");
+    let ctx = bridge.ctx();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s26a-clear");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let root = scratch.path().join("media");
+    set_image_scoped(&ctx, &update, "prod-s26a-clear", 1, &source, &root)
+        .await
+        .unwrap();
+
+    // The clear door carries no slot check of its own, so the core
+    // refusal is the invariant: out-of-range slots fault as
+    // Validation and the standing assignment survives.
+    for slot in [0, 6, -1] {
+        let err = clear_image_scoped(&ctx, &update, "prod-s26a-clear", slot)
+            .await
+            .expect_err("out-of-range clear slot must refuse");
+        assert!(
+            matches!(
+                err,
+                BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Validation,
+                    ..
+                }
+            ),
+            "slot {slot} must refuse as Validation, got {err:?}"
+        );
+    }
+    assert_eq!(
+        list_images_scoped(&ctx, &read, "prod-s26a-clear")
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "refused clears leave the assignment standing"
+    );
+
+    // A ghost product is NotFound on clear and an empty list on
+    // read — pinned exactly, not "either is fine".
+    let err = clear_image_scoped(&ctx, &update, "prod-s26a-ghost", 1)
+        .await
+        .expect_err("clearing a ghost product must refuse");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                ..
+            }
+        ),
+        "ghost clear must be NotFound, got {err:?}"
+    );
+    assert!(
+        list_images_scoped(&ctx, &read, "prod-s26a-ghost")
+            .await
+            .unwrap()
+            .is_empty(),
+        "ghost product lists no images"
     );
 }

@@ -169,22 +169,23 @@ pub async fn ingest_to_store(
     let hash16 = sha256_hex16(&webp_bytes);
 
     // --- Atomic write to the injected media root ---
-    let store_path = image_root.join("images").join(format!("{hash16}.webp"));
-    let parent_dir = store_path
-        .parent()
-        .ok_or_else(|| BridgeError::Internal("image store path has no parent".into()))?;
+    let parent_dir = image_root.join("images");
+    let store_path = parent_dir.join(format!("{hash16}.webp"));
 
-    tokio::fs::create_dir_all(parent_dir)
+    tokio::fs::create_dir_all(&parent_dir)
         .await
         .map_err(|e| BridgeError::Internal(format!("creating image store dir: {e}")))?;
 
     // Only write if the file doesn't exist (dedupe hit). An existing
-    // destination that is not a regular file (a directory squatting
-    // at {hash16}.webp) is NOT a dedupe hit: the bytes are not
-    // stored there, so handing back the hash would point every
-    // reference at a directory. Refuse instead of claiming success.
-    match tokio::fs::metadata(&store_path).await {
-        Ok(existing) if existing.is_file() => {}
+    // destination that is not itself a regular file (a directory or
+    // a symlink squatting at {hash16}.webp) is NOT a dedupe hit: the
+    // bytes are not stored there, so handing back the hash would
+    // point every reference at a directory or through a link to
+    // bytes stored elsewhere. `symlink_metadata` judges the
+    // destination itself, never its target. Refuse instead of
+    // claiming success.
+    match tokio::fs::symlink_metadata(&store_path).await {
+        Ok(existing) if existing.file_type().is_file() => {}
         Ok(_) => {
             return Err(BridgeError::Internal(format!(
                 "image store destination is not a regular file: {}",
@@ -192,11 +193,28 @@ pub async fn ingest_to_store(
             )));
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let temp_path = parent_dir.join(format!(".{hash16}.tmp"));
-            let mut tmp = match tokio::fs::File::create(&temp_path).await {
+            // A unique temp name per ingest, created with
+            // `create_new`: the predictable `.{hash16}.tmp` opened
+            // with File::create followed a planted symlink and
+            // overwrote its target, and concurrent ingests of one
+            // image shared (and renamed away) a single temp file.
+            // A failed create removes nothing — this ingest did
+            // not create whatever is already at the path.
+            static TEMP_COUNTER: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let temp_path = parent_dir.join(format!(
+                ".{hash16}.{}.{}.tmp",
+                std::process::id(),
+                TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let mut tmp = match tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)
+                .await
+            {
                 Ok(tmp) => tmp,
                 Err(e) => {
-                    let _ = tokio::fs::remove_file(&temp_path).await;
                     return Err(BridgeError::Internal(format!("creating temp file: {e}")));
                 }
             };
