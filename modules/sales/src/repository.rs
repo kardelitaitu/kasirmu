@@ -183,8 +183,68 @@ impl<'a> SalesRepository<'a> {
         )
     }
 
+    /// Refuse a sale whose parts disagree with each other, before any row
+    /// is written.
+    ///
+    /// The stored shape cannot represent the disagreement, so persisting it
+    /// silently rewrites it: the header keeps only minor units beside
+    /// `sale.currency` and [`load_lines`](Self::load_lines) re-denominates
+    /// every line amount into that currency, so foreign-currency money
+    /// would read back converted at par; a line keyed to another sale is
+    /// invisible to `load_lines` under this header; and `line_count` is
+    /// read back as the sale's own count. Each is a caller bug the door
+    /// can name precisely, instead of a stored lie or a raw FK failure
+    /// after the header INSERT has already landed in the transaction.
+    fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
+        if sale.line_count != i64::try_from(sale.lines.len()).unwrap_or(-1) {
+            return Err(SalesError::validation(
+                "line_count",
+                format!(
+                    "line_count {} disagrees with {} line(s)",
+                    sale.line_count,
+                    sale.lines.len()
+                ),
+            ));
+        }
+        for money in [&sale.total, &sale.subtotal, &sale.tax_total] {
+            if money.currency != sale.currency {
+                return Err(SalesError::validation(
+                    "currency",
+                    format!(
+                        "sale money is in {} but the sale is in {}",
+                        money.currency, sale.currency
+                    ),
+                ));
+            }
+        }
+        for line in &sale.lines {
+            if line.sale_id != sale.id {
+                return Err(SalesError::validation(
+                    "sale_id",
+                    format!(
+                        "line {} is keyed to sale {} but inserted under {}",
+                        line.id, line.sale_id, sale.id
+                    ),
+                ));
+            }
+            for money in [&line.unit_price, &line.line_total, &line.tax_amount] {
+                if money.currency != sale.currency {
+                    return Err(SalesError::validation(
+                        "currency",
+                        format!(
+                            "line {} money is in {} but the sale is in {}",
+                            line.id, money.currency, sale.currency
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Insert a new sale and its line items inside a transaction.
     pub fn create_sale_tx(&self, tx: &Transaction, sale: &Sale) -> Result<(), SalesError> {
+        Self::validate_sale_coherence(sale)?;
         // O-L22 (first clause only): the stored status is the enum's own
         // canonical spelling. The previous path round-tripped through
         // `serde_json::to_string` and then stripped the JSON quotes
