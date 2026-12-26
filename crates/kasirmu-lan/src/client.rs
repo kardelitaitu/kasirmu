@@ -17,6 +17,33 @@ use crate::kds_sync::{KDS_EVENT_TAG_PREFIX, KdsSyncEvent};
 use crate::noise::{noise_handshake_initiator, read_bounded_line, read_frame, write_frame};
 use crate::table_sync::{TABLE_EVENT_TAG_PREFIX, TableSyncEvent};
 
+/// Bound on dialling the forwarder. Without it a firewalled or
+/// black-holed address pinned the client in `connect` for the OS TCP
+/// timeout (minutes) and shutdown could not interrupt it.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound on the discovery request/response exchange. A fake or wedged
+/// server that accepts and goes silent must not pin the client forever;
+/// the connection is dropped and the reconnect loop redials.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound on one uplink write; a server that stops reading must not pin
+/// the client loop (and its shutdown signal) on a full socket buffer.
+const UPLINK_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Run `fut` under `limit`, mapping expiry to a `TimedOut` io error.
+async fn timed<T>(
+    limit: Duration,
+    what: &str,
+    fut: impl std::future::Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    match tokio::time::timeout(limit, fut).await {
+        Ok(result) => result,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("LAN client {what} timed out"),
+        )),
+    }
+}
+
 /// Configuration for a LAN peer client connection.
 #[derive(Debug, Clone)]
 pub struct LanClientConfig {
@@ -125,7 +152,13 @@ async fn run_client_loop(
     while !*shutdown_rx.borrow() {
         tracing::debug!(server = %config.server_addr, "dialing LAN forwarder");
 
-        match TcpStream::connect(&config.server_addr).await {
+        match timed(
+            CONNECT_TIMEOUT,
+            "connect",
+            TcpStream::connect(&config.server_addr),
+        )
+        .await
+        {
             Ok(stream) => {
                 tracing::info!(server = %config.server_addr, "connected to LAN forwarder");
 
@@ -205,10 +238,16 @@ async fn handle_connection(
         let n = transport
             .write_message(discover_str.as_bytes(), &mut out)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        write_frame(reader.get_mut(), &out[..n]).await?;
+        timed(
+            DISCOVERY_TIMEOUT,
+            "discovery write",
+            write_frame(reader.get_mut(), &out[..n]),
+        )
+        .await?;
 
         // Read discovery response frame
-        let resp_frame = read_frame(&mut reader).await?;
+        let resp_frame =
+            timed(DISCOVERY_TIMEOUT, "discovery read", read_frame(&mut reader)).await?;
         let mut pt = vec![0u8; resp_frame.len()];
         let n = transport
             .read_message(&resp_frame, &mut pt)
@@ -234,7 +273,12 @@ async fn handle_connection(
                     let n = transport
                         .write_message(outgoing.as_bytes(), &mut out)
                         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-                    write_frame(reader.get_mut(), &out[..n]).await?;
+                    timed(
+                        UPLINK_WRITE_TIMEOUT,
+                        "uplink write",
+                        write_frame(reader.get_mut(), &out[..n]),
+                    )
+                    .await?;
                 }
 
                 frame_res = read_frame(&mut reader) => {
@@ -257,11 +301,22 @@ async fn handle_connection(
     } else {
         // ── Cleartext JSON transport ──
         let discover_line = format!("{discover_str}\n");
-        reader.get_mut().write_all(discover_line.as_bytes()).await?;
+        timed(
+            DISCOVERY_TIMEOUT,
+            "discovery write",
+            reader.get_mut().write_all(discover_line.as_bytes()),
+        )
+        .await?;
 
         // Read discovery response line (bounded: a peer that never sends
         // a newline must not grow this buffer without limit).
-        let resp_line = read_bounded_line(&mut reader).await?.ok_or_else(|| {
+        let resp_line = timed(
+            DISCOVERY_TIMEOUT,
+            "discovery read",
+            read_bounded_line(&mut reader),
+        )
+        .await?
+        .ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "server closed connection",
@@ -287,7 +342,12 @@ async fn handle_connection(
 
                 Some(outgoing) = uplink_rx.recv() => {
                     let line = format!("{}\n", outgoing.trim());
-                    reader.get_mut().write_all(line.as_bytes()).await?;
+                    timed(
+                        UPLINK_WRITE_TIMEOUT,
+                        "uplink write",
+                        reader.get_mut().write_all(line.as_bytes()),
+                    )
+                    .await?;
                 }
 
                 line_res = async {

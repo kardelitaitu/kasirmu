@@ -230,3 +230,43 @@ async fn lan_client_sends_uplink_and_triggers_server_handler() {
 
     client_handle.stop();
 }
+
+#[tokio::test]
+async fn lan_client_reconnects_when_discovery_is_never_answered() {
+    // A fake or wedged server that accepts and then goes silent must not
+    // pin the client forever: the discovery wait is bounded, the client
+    // drops the connection and redials (observed as a second accept).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sink = std::sync::Arc::clone(&accepts);
+    let server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            sink.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            held.push(stream); // never answer discovery
+        }
+    });
+    let config = LanClientConfig {
+        server_addr: addr,
+        psk: None,
+        device_id: Some("tablet-slow".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (handle, _event_rx) = start_lan_client(config);
+    let deadline = std::time::Instant::now() + Duration::from_secs(9);
+    while accepts.load(std::sync::atomic::Ordering::SeqCst) < 2
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let seen = accepts.load(std::sync::atomic::Ordering::SeqCst);
+    handle.stop();
+    server.abort();
+    assert!(
+        seen >= 2,
+        "client never redialled a silent server (accepts={seen}); discovery wait is unbounded"
+    );
+}

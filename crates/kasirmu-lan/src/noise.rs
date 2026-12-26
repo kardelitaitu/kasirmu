@@ -638,7 +638,15 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let dur = std::time::Duration::from_secs(crate::PSK_HANDSHAKE_TIMEOUT_SECS);
-    tokio::io::AsyncWriteExt::write_all(stream, &[NOISE_MAGIC_BYTE]).await?;
+    match tokio::time::timeout(
+        dur,
+        tokio::io::AsyncWriteExt::write_all(stream, &[NOISE_MAGIC_BYTE]),
+    )
+    .await
+    {
+        Ok(result) => result?,
+        Err(_) => return Err(handshake_timeout("selector write")),
+    }
 
     let params: snow::params::NoiseParams = NOISE_PATTERN
         .parse()
@@ -826,7 +834,15 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let dur = std::time::Duration::from_secs(crate::PSK_HANDSHAKE_TIMEOUT_SECS);
-    tokio::io::AsyncWriteExt::write_all(stream, &[NOISE_V2_MAGIC_BYTE]).await?;
+    match tokio::time::timeout(
+        dur,
+        tokio::io::AsyncWriteExt::write_all(stream, &[NOISE_V2_MAGIC_BYTE]),
+    )
+    .await
+    {
+        Ok(result) => result?,
+        Err(_) => return Err(handshake_timeout("v2 selector write")),
+    }
 
     let mut hs = v2_initiator_state(cfg)?;
     let mut buf = vec![0u8; NOISE_MAX_FRAME];
