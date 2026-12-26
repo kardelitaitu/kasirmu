@@ -16582,7 +16582,7 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 18048,
+   "lines": 18069,
    "headings": [
     "Audit Open Findings — Consolidated",
     "PLUGIN-SQL-DDL-BYPASS-01 — CLOSED (2026-12-26, High)",
@@ -16593,7 +16593,7 @@
     "SECRET-DEBUG-DERIVE-01 — CLOSED (2026-12-26, gate wired)",
     "PIN-LOCKOUT-BACKOFF-01 — CLOSED (2026-12-26, High)",
     "WEB-LOGIN-TIMING-ORACLE-01 — CLOSED (2026-12-26)",
-    "NETWORK-DOORS-01 — PARTIAL (2026-12-26, High)",
+    "NETWORK-DOORS-01 — CLOSED (2026-12-26, High)",
     "IPC-CENSUS-01 — CLOSED (2026-12-26, High)",
     "PARSER-BOUNDS-01 — CLOSED (2026-12-26)",
     "RESTORE-CANDIDATE-SCHEMA-AUDIT-01 — CLOSED (2026-12-26)",

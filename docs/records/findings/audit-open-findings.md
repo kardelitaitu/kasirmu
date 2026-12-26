@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 23 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=23 h2-closed=558 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=22 h2-closed=559 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -115,7 +115,7 @@
   Argon2. (The `/web/register` 409 enumeration twin closed the same
   day with the uniform register response, `e09d1f1f4`.)
 
-## `NETWORK-DOORS-01` — PARTIAL (2026-12-26, High)
+## `NETWORK-DOORS-01` — CLOSED (2026-12-26, High)
 
 - **PARTIAL 2026-12-26** (`340c00e47`, `04997cc5c`, `e307cec8a`,
   `0d7ddec09`, `b6968c0c9`, `babef1550`, `8872e5294`, `acb340381`,
@@ -139,10 +139,31 @@
   echo/verify (`87d4e926e`); CRL publishes key hashes only, never
   cleartext (`674a56cef`); uniform register response, no account
   enumeration (`e09d1f1f4`, website `1828935cd`).
-- **Residue:** no Caddy edge timeouts/body cap/rate limit
-  (validate with the caddy binary first); distributed LAN
-  slowloris fairness; admin guessing relies on key entropy. Entry
-  stays PARTIAL on the Caddy edge item only.
+- **CLOSED 2026-12-26 (Wave 6, Caddy edge):** both shipped Caddyfiles
+  (unified image + gateway example) now bound the edge to the apps
+  behind it (`182da4d57`, docs `655f0c36b`): global `servers` timeouts
+  (read_header 10s, read_body 30s, write 2m, idle 1m),
+  `max_header_size 65536`, `request_body` caps aligned to the apps
+  (2097152 cloud routes, 262144 licence routes), and trusted-proxy
+  client-IP parsing (`trusted_proxies static private_ranges` +
+  `trusted_proxies_strict`) with every `reverse_proxy` overwriting
+  `X-Forwarded-For`/`X-Real-IP` with the single parsed `{client_ip}` —
+  so the cloud token-mint limiter's first-hop key and the licence
+  limiters' hop-count key both resolve to the real client, never a
+  client-prepended value. Validated with a real Caddy v2.10.2 binary
+  (adapt + validate both files; runtime probe: spoofed prepend
+  stripped, 413 over each body cap, 431 over the header cap, admin
+  deny intact) and pinned by an edge-limits guard in
+  `check-unified-routes.mjs` grading both files. Edge rate limiting
+  needs the `mholt/caddy-ratelimit` xcaddy plugin (stock Caddy has no
+  `rate_limit` handler; the unified image ships the stock binary), so
+  conservative zones (mint 30/min/IP, licence admin 60/min/IP, general
+  1200/min/IP) ship commented with the build requirement stated, and
+  the app-level limiters (mint 30/min/IP, licence admin auth failures
+  10/15min/IP) remain the enforced layer; the mint limiter also
+  rejects non-IP forwarded values instead of minting a bucket per
+  garbage string (`b83bfcba6`). Distributed LAN slowloris fairness
+  landed in the LAN lane (`3ef43cf96`, pre-auth handshake cap).
 
 ## `IPC-CENSUS-01` — CLOSED (2026-12-26, High)
 
