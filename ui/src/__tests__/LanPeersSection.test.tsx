@@ -65,6 +65,7 @@ const testL10n = {
       'settings-lan-peers-desktop-only': 'LAN terminals are managed on the desktop app.',
       'settings-lan-peers-first-seen': `First seen ${vars?.['date'] ?? ''}`,
       'settings-lan-peers-last-seen': `Last seen ${vars?.['date'] ?? ''}`,
+      'pos-toast-auth-required': 'Please sign in again to continue',
     };
     return defaults[id] ?? id;
   },

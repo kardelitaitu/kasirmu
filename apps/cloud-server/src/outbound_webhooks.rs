@@ -82,7 +82,6 @@ pub struct WebhookEndpoint {
 
 /// One row decoded from `webhook_endpoints` (secret included — internal
 /// fan-out use only; never serialize this shape).
-
 struct EndpointRow {
     id: String,
     tenant_id: String,

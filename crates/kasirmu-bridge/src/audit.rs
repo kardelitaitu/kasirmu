@@ -499,7 +499,7 @@ fn csv_cell_is_formula(field: &str) -> bool {
 
 /// Build an RFC-4180 CSV row from the given fields (quotes embedded quotes).
 ///
-/// Formula cells (see [`csv_cell_is_formula`]) get a leading `'` inside
+/// Formula cells (leading `=`, `+`, `-`, `@`, `|` or `%`) get a leading `'` inside
 /// the quotes, before any padding, so the spreadsheet treats the cell
 /// as text instead of evaluating attacker-controlled audit details.
 pub fn csv_row(fields: &[&str]) -> String {

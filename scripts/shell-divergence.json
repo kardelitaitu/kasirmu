@@ -9,6 +9,10 @@
       "shell": "desktop",
       "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
     },
+    "approve_lan_peer_scoped": {
+      "shell": "desktop",
+      "reason": "LAN peer pin enrolment is a desktop-shell surface: the pending list is recorded by the desktop LAN accept path and an approved pin takes effect on the next desktop start, so the tablet registers no door."
+    },
     "apply_topology_diff": {
       "shell": "desktop",
       "reason": "Topology authoring is a desktop-only management surface; the tablet renders a notice instead of the editor (TopologyScreen.tsx returns before mounting it)."
@@ -137,6 +141,10 @@
       "shell": "desktop",
       "reason": "Memo AUTHORING is a manager surface registered only on desktop. The tablet registers the consumer pair (list_active_memos_scoped / acknowledge_memo_scoped), which is a different screen."
     },
+    "list_pending_lan_peers_scoped": {
+      "shell": "desktop",
+      "reason": "LAN peer pin enrolment is a desktop-shell surface: the pending list is recorded by the desktop LAN accept path and an approved pin takes effect on the next desktop start, so the tablet registers no door."
+    },
     "list_payables_scoped": {
       "shell": "desktop",
       "reason": "Accounts-payable (utang) is a back-office ledger with no tablet screen; the AR side has a tablet path, the AP side does not."
@@ -252,6 +260,10 @@
     "recover_workspace_instances_scoped": {
       "shell": "desktop",
       "reason": "Topology authoring is a desktop-only management surface; the tablet renders a notice instead of the editor (TopologyScreen.tsx returns before mounting it)."
+    },
+    "reject_lan_peer_scoped": {
+      "shell": "desktop",
+      "reason": "LAN peer pin enrolment is a desktop-shell surface: the pending list is recorded by the desktop LAN accept path and an approved pin takes effect on the next desktop start, so the tablet registers no door."
     },
     "renew_license_scoped": {
       "shell": "desktop",
