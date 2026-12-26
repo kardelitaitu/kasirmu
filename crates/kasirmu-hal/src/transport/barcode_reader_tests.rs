@@ -441,11 +441,14 @@ fn eof_never_blocks_a_poll_that_has_nothing_buffered() {
 // ── Buffer cap ──────────────────────────────────────────────────
 
 #[test]
-fn buffer_cap_returns_a_full_code_and_leaves_no_residue() {
+fn buffer_cap_refuses_the_oversize_frame_and_leaves_no_residue() {
+    // Was: the cap handed over "12345" and stranded "67890" as a second
+    // code. Reject-not-split: the whole 10-byte frame is refused and
+    // only the genuine code behind it is served.
     let mut port = ScriptedPort::new(vec![
         Step::Bytes(b"12345".to_vec()),
         Step::WouldBlock,
-        Step::Bytes(b"67890\r".to_vec()),
+        Step::Bytes(b"67890\rNEXT\r".to_vec()),
     ]);
     let mut reader = BarcodeReader::new();
 
@@ -453,7 +456,7 @@ fn buffer_cap_returns_a_full_code_and_leaves_no_residue() {
         .next_barcode_capped(&mut port, 100, 5)
         .unwrap()
         .unwrap();
-    assert_eq!(code.code, "12345");
+    assert_eq!(code.code, "NEXT");
     assert_eq!(
         reader.buffered_bytes(),
         0,
@@ -463,14 +466,17 @@ fn buffer_cap_returns_a_full_code_and_leaves_no_residue() {
 
 #[test]
 fn cap_is_never_exceeded_by_a_single_huge_read() {
+    // One huge frame in a single read: refused whole, not truncated
+    // to its first cap-many bytes.
     let mut port = ScriptedPort::new(vec![Step::Bytes(b"AAAAABBBBBCCCCC\r".to_vec())]);
     let mut reader = BarcodeReader::new();
 
-    let code = reader
-        .next_barcode_capped(&mut port, 100, 5)
-        .unwrap()
-        .unwrap();
-    assert_eq!(code.code, "AAAAA");
+    assert!(
+        reader
+            .next_barcode_capped(&mut port, 100, 5)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(reader.buffered_bytes(), 0);
 }
 
@@ -594,4 +600,74 @@ fn zero_cap_yields_no_empty_barcode() {
             .is_none()
     );
     assert_eq!(port.read_count(), 0);
+}
+
+// ── Oversize frames refuse whole, never split ───────────────────
+
+#[test]
+fn oversize_frame_is_refused_whole_and_next_code_served() {
+    // Six bytes before the terminator at a cap of five: the frame is
+    // oversize, so neither its 5-byte prefix nor its 1-byte tail may
+    // surface as a valid-looking code; the code behind it still lands.
+    let mut port = ScriptedPort::new(vec![bytes("123456\rNEXT\r")]);
+    let mut reader = BarcodeReader::new();
+    assert_eq!(
+        reader
+            .next_barcode_capped(&mut port, 100, 5)
+            .unwrap()
+            .unwrap()
+            .code,
+        "NEXT"
+    );
+    assert!(
+        reader
+            .next_barcode_capped(&mut port, 1, 5)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn oversize_frame_split_across_polls_stays_refused() {
+    // The cap is reached in one poll and the proof byte (a sixth
+    // non-terminator) arrives in the next: the prefix must not have
+    // been handed over at the first poll's deadline, and the tail
+    // must not surface either.
+    let mut port = ScriptedPort::new(vec![bytes("12345"), Step::WouldBlock, bytes("6\rNEXT\r")]);
+    let mut reader = BarcodeReader::new();
+    assert!(
+        reader
+            .next_barcode_capped(&mut port, 1, 5)
+            .unwrap()
+            .is_none(),
+        "a buffer exactly at the cap is unproven: it may be an exact code or an oversize prefix"
+    );
+    assert_eq!(
+        reader
+            .next_barcode_capped(&mut port, 100, 5)
+            .unwrap()
+            .unwrap()
+            .code,
+        "NEXT"
+    );
+}
+
+#[test]
+fn exact_cap_code_with_terminator_in_next_poll_is_served() {
+    let mut port = ScriptedPort::new(vec![bytes("12345"), Step::WouldBlock, bytes("\r")]);
+    let mut reader = BarcodeReader::new();
+    assert!(
+        reader
+            .next_barcode_capped(&mut port, 1, 5)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reader
+            .next_barcode_capped(&mut port, 100, 5)
+            .unwrap()
+            .unwrap()
+            .code,
+        "12345"
+    );
 }

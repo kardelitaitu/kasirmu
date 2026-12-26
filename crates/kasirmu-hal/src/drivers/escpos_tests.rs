@@ -98,13 +98,18 @@ fn barcode_code39_data_integrity() {
 }
 
 #[test]
-fn barcode_clamps_data_over_255_bytes_preventing_truncation() {
+fn barcode_over_255_bytes_is_refused_whole_not_truncated() {
+    // Was: data clamped to 255, printing a valid-looking barcode for a
+    // DIFFERENT (truncated) code than the caller asked for. The GS k
+    // length byte cannot carry more, so oversize refuses whole — no
+    // command at all, like empty data (HAL-2).
     let large_data = vec![b'A'; 300];
-    let cmd = barcode(BarcodeType::Code128, &large_data);
-    // Preamble is 10 bytes: GS h A0 (3), GS H 02 (3), GS k 73 255 (4)
+    assert!(barcode(BarcodeType::Code128, &large_data).is_empty());
+    assert!(barcode(BarcodeType::Code128, &vec![b'A'; 256]).is_empty());
+    // Exactly at the length-byte ceiling still prints whole.
+    let cmd = barcode(BarcodeType::Code128, &vec![b'A'; 255]);
     assert!(cmd.windows(4).any(|w| w == [0x1D, 0x6B, 73, 255]));
     assert_eq!(cmd.len(), 10 + 255);
-    assert_eq!(&cmd[10..], &vec![b'A'; 255][..]);
 }
 
 // ── QR code commands ─────────────────────────────────────────────

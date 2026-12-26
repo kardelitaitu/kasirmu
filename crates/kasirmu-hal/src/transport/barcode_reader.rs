@@ -34,8 +34,15 @@ next: none | perf: 64-byte reads; a 13-char barcode is one read() not thirteen
 //!   it, exactly like a leading terminator. It must never surface as an
 //!   empty `Barcode` or a lossy-decoded replacement-character string that
 //!   a product lookup then fails on opaquely.
-//! - **Bounded.** At most [`MAX_BARCODE_LEN`] bytes are held in total (current
-//!   code plus retained remainder), so a silent port cannot grow the buffer.
+//! - **Bounded.** At most [`MAX_BARCODE_LEN`] bytes are held for a code, plus
+//!   at most one read chunk of retained remainder, so a silent port cannot
+//!   grow the buffer.
+//! - **Oversize refuses whole.** A frame longer than the cap is discarded
+//!   entire — prefix and tail alike — and scanning resumes after its
+//!   terminator. Splitting it at the cap would mint two valid-looking
+//!   codes out of one frame that was never a barcode. A buffer sitting
+//!   exactly AT the cap is unproven (exact code or oversize prefix), so
+//!   it is held for the next byte rather than flushed at a deadline.
 
 use std::collections::VecDeque;
 
@@ -68,6 +75,10 @@ pub struct BarcodeReader {
     pending: VecDeque<u8>,
     /// The code currently being assembled.
     current: Vec<u8>,
+    /// Inside an oversize frame: bytes are dropped until its terminator.
+    /// Persists across polls, so a frame split by a poll deadline is
+    /// still refused whole.
+    discarding: bool,
 }
 
 impl BarcodeReader {
@@ -122,18 +133,20 @@ impl BarcodeReader {
 
         loop {
             if std::time::Instant::now() >= deadline {
-                return Ok(self.flush_if_any());
+                return Ok(self.flush_if_any(max_len));
             }
 
-            let room = max_len.saturating_sub(self.buffered_bytes());
-            if room == 0 {
-                // Full buffer (or a degenerate zero cap): hand over the
-                // accumulated code if it is one; never an empty Barcode.
-                return Ok(self.take_current());
+            if max_len == 0 {
+                // Degenerate zero cap: nothing may be read or returned.
+                return Ok(None);
             }
 
+            // Always offer a full chunk, even with a full buffer: the
+            // next byte is the proof that distinguishes an exact-cap
+            // code (terminator next) from an oversize frame (anything
+            // else), and scan_pending drops oversize bytes as they land.
             let mut chunk = [0u8; READ_CHUNK];
-            let to_read = room.min(READ_CHUNK);
+            let to_read = READ_CHUNK;
             match port.read(&mut chunk[..to_read]) {
                 // n == 0 means nothing was available in this slice of time —
                 // a would-block (the port's read timeout expired) or EOF; the
@@ -149,12 +162,15 @@ impl BarcodeReader {
                 // on, since no bytes are coming.
                 Ok(0) => {
                     if self.buffered_bytes() == 0 {
+                        // Nothing held, or an oversize frame still being
+                        // discarded: either way this poll has no code.
+                        // The discarding state persists for the next.
                         return Ok(None);
                     }
                 }
                 // A hard error is not a gap: hand over what was read.
                 Err(_) => {
-                    return Ok(self.flush_if_any());
+                    return Ok(self.flush_if_any(max_len));
                 }
                 Ok(n) => {
                     let n = n.min(to_read);
@@ -177,21 +193,32 @@ impl BarcodeReader {
             return None;
         }
         while let Some(&byte) = self.pending.front() {
-            if self.current.len() >= max_len {
-                // The buffer holds a full code. A terminator sitting at
-                // exactly the cap belongs to THIS code, so consume it;
-                // anything else stays in `pending` for the next poll.
-                // (Returning None here, as before, stranded a complete
-                // code in `current` and relied on the caller's room check
-                // to rescue it.)
+            if self.discarding {
+                // Oversize frame: drop everything up to and including
+                // its terminator, then resume normal scanning.
+                self.pending.pop_front();
                 if is_terminator(byte) {
+                    self.discarding = false;
+                }
+                continue;
+            }
+            if self.current.len() >= max_len {
+                if is_terminator(byte) {
+                    // A terminator at exactly the cap belongs to THIS
+                    // code: it is an exact-cap code, served whole.
                     self.pending.pop_front();
+                    if let Some(code) = self.take_current() {
+                        return Some(code);
+                    }
+                    // A full buffer of whitespace/noise is discarded;
+                    // keep scanning the bytes behind it.
+                    continue;
                 }
-                if let Some(code) = self.take_current() {
-                    return Some(code);
-                }
-                // A full buffer of whitespace/noise is discarded; keep
-                // scanning the bytes behind it.
+                // One byte past the cap proves the frame oversize.
+                // Refuse it whole: drop the prefix, and drop the tail
+                // (starting with this byte) until the terminator.
+                self.current.clear();
+                self.discarding = true;
                 continue;
             }
             self.pending.pop_front();
@@ -203,11 +230,9 @@ impl BarcodeReader {
             }
             self.current.push(byte);
         }
-        // Pending exhausted with a full buffer: the code is complete by
-        // cap even though no terminator arrived.
-        if self.current.len() >= max_len {
-            return self.take_current();
-        }
+        // Pending exhausted. A buffer exactly at the cap is NOT
+        // complete by cap: without the next byte it is indistinguishable
+        // from an oversize prefix, so it is held, not handed over.
         None
     }
 
@@ -224,7 +249,13 @@ impl BarcodeReader {
         code.map(Barcode::new)
     }
 
-    fn flush_if_any(&mut self) -> Option<Barcode> {
+    fn flush_if_any(&mut self, max_len: usize) -> Option<Barcode> {
+        if self.discarding || self.current.len() >= max_len {
+            // An oversize frame has nothing to flush, and an at-cap
+            // buffer is unproven (see scan_pending): hold it for the
+            // next poll's proof byte instead of minting a prefix code.
+            return None;
+        }
         self.take_current()
     }
 }
