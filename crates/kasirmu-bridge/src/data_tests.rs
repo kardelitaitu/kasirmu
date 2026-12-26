@@ -5130,3 +5130,62 @@ async fn backup_status_and_backup_to_refuse_wrong_permission_and_session() {
     assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
     assert!(!target.exists(), "a refused backup-to writes nothing");
 }
+
+#[tokio::test]
+async fn import_data_skips_settings_arm_past_the_distinct_key_cap() {
+    // Mirror of the CLI kasirpkg preflight: more distinct admitted keys
+    // than the settings table may hold skips the WHOLE settings arm
+    // aggregated (one refusal). Feeding the rows to set_with_policy one
+    // by one re-scans the table for capacity on every row — quadratic
+    // work for rows the cap refuses anyway — and lands a partial arm.
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let rows: Vec<serde_json::Value> = (0..=kasirmu_core::settings::MAX_SETTINGS_KEYS)
+        .map(|i| serde_json::json!({ "key": format!("bulk.key{i:05}"), "value": "v" }))
+        .collect();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        products: vec![],
+        categories: vec![],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: Some(rows),
+    };
+    let bytes = kasirmu_core::kasirpkg::export_kasirpkg(
+        "pw",
+        "Bulk Store",
+        "0.0.1",
+        vec!["settings".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the fixture package must encrypt");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-settings-cap");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the fixture package");
+
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".to_owned(),
+        },
+    )
+    .await
+    .expect("an over-cap settings arm is skipped, not an import failure");
+    assert_eq!(result.settings_imported, 0, "no settings row may land");
+
+    let conn = ctx.db.lock().await;
+    let bulk: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM settings WHERE key LIKE 'bulk.%'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count bulk settings rows");
+    assert_eq!(bulk, 0, "the arm is skipped whole, never partially landed");
+}

@@ -183,6 +183,35 @@ pub fn exportable_settings_rows(rows: Vec<(String, String)>) -> Vec<serde_json::
         .collect()
 }
 
+/// Distinct admitted settings keys in a package arm, counted only up
+/// to one past the table cap.
+///
+/// Mirror of the CLI kasirpkg preflight
+/// (`crates/kasirmu-cli/src/commands/kasirpkg.rs`): `set_with_policy`
+/// re-scans the settings table for its capacity check on EVERY row, so
+/// feeding it a crafted arm with a million distinct keys is quadratic
+/// work for rows the cap would refuse anyway. The caller preflights
+/// with this count: past
+/// [`kasirmu_core::settings::MAX_SETTINGS_KEYS`] distinct admitted
+/// keys the whole arm is skipped aggregated (one refusal) instead.
+/// Counting stops at cap + 1 — the exact excess is never needed.
+/// Admission is the sealed policy's verdict, never a lane-local list.
+pub(super) fn distinct_admitted_settings_keys(settings: &[serde_json::Value]) -> usize {
+    let cap = kasirmu_core::settings::MAX_SETTINGS_KEYS;
+    let mut seen = std::collections::HashSet::new();
+    for row in settings {
+        if let Some(key) = row.get("key").and_then(|v| v.as_str())
+            && row.get("value").and_then(|v| v.as_str()).is_some()
+            && IngestPolicy::PortablePackage.admits(key)
+            && seen.insert(key)
+            && seen.len() > cap
+        {
+            return seen.len();
+        }
+    }
+    seen.len()
+}
+
 /// The arms a `.kasirpkg` export can carry, in package order.
 ///
 /// One list, read twice: [`resolve_export_types`] filters it to decide which arms

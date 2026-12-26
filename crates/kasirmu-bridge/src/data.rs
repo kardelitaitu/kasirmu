@@ -58,9 +58,10 @@ pub use helpers::{exportable_settings_rows, gate_import_product_batch, gate_impo
 // The three path/size helpers are private to the data MODULE (not IPC surface),
 // so the command bodies below import them rather than re-exporting.
 use helpers::{
-    EXPORT_ARMS, created_at_in_window, default_backup_path, export_date_window, human_size,
-    protected_db_paths, resolve_export_types, validate_contained_path, validate_new_output_path,
-    validate_overwrite_output_path, write_new_file,
+    EXPORT_ARMS, created_at_in_window, default_backup_path, distinct_admitted_settings_keys,
+    export_date_window, human_size, protected_db_paths, resolve_export_types,
+    validate_contained_path, validate_new_output_path, validate_overwrite_output_path,
+    write_new_file,
 };
 
 // ── Commands ──────────────────────────────────────────────────────
@@ -1372,7 +1373,21 @@ pub async fn import_data(
     // `Ok(true)` counts as imported.
     let mut settings_imported = 0;
     let mut settings_refused = 0;
-    if let Some(ref settings) = payload.settings {
+    if let Some(ref settings) = payload.settings
+        && distinct_admitted_settings_keys(settings) > kasirmu_core::settings::MAX_SETTINGS_KEYS
+    {
+        // Quadratic-preflight mirror of the CLI lane: past the
+        // distinct-key cap the whole arm is skipped aggregated (one refusal)
+        // instead of feeding set_with_policy rows its per-row capacity
+        // scan would refuse anyway.
+        settings_refused += settings.len();
+        tracing::warn!(
+            rows = settings.len(),
+            cap = kasirmu_core::settings::MAX_SETTINGS_KEYS,
+            policy = IngestPolicy::PortablePackage.label(),
+            "settings arm skipped aggregated: package carries more distinct portable settings keys than the table cap"
+        );
+    } else if let Some(ref settings) = payload.settings {
         for val in settings {
             if let Some(key) = val.get("key").and_then(|v| v.as_str())
                 && let Some(value) = val.get("value").and_then(|v| v.as_str())
