@@ -30,6 +30,68 @@ fn build_frames(files: &[(&str, &[u8])]) -> (Vec<u8>, Vec<String>) {
     (frames, hashes)
 }
 
+/// A gate-valid image: VP8L header declaring `seed`x1 (<=512), with its
+/// real content hash. Distinct seeds give distinct hashes/bytes.
+fn valid_image(seed: u32) -> (String, Vec<u8>) {
+    let packed = (seed - 1) | (0u32 << 14);
+    let mut payload = vec![0x2f];
+    payload.extend_from_slice(&packed.to_le_bytes());
+    let mut data = Vec::new();
+    data.extend_from_slice(b"RIFF");
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(b"WEBP");
+    data.extend_from_slice(b"VP8L");
+    data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    data.extend_from_slice(&payload);
+    if payload.len() % 2 == 1 {
+        data.push(0);
+    }
+    let riff_size = (data.len() - 8) as u32;
+    data[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    (sha256_hex16(&data), data)
+}
+
+#[tokio::test]
+async fn read_pushable_image_gates_hash_dimension_and_size() {
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let (hash, bytes) = valid_image(3);
+    std::fs::write(tmp.join("images").join(format!("{hash}.webp")), &bytes).unwrap();
+    assert_eq!(read_pushable_image(&tmp, &hash).await, Some(bytes));
+
+    // Traversal-shaped queue hash never reaches the filesystem path.
+    assert_eq!(read_pushable_image(&tmp, "../../etc/passwd").await, None);
+    assert_eq!(read_pushable_image(&tmp, "AAAAAAAAAAAAAAA1").await, None);
+
+    // Legacy oversize-dimension file under its real hash: refused.
+    let packed = (16384u32 - 1) | ((16384u32 - 1) << 14);
+    let mut payload = vec![0x2f];
+    payload.extend_from_slice(&packed.to_le_bytes());
+    let mut bomb = Vec::new();
+    bomb.extend_from_slice(b"RIFF");
+    bomb.extend_from_slice(&0u32.to_le_bytes());
+    bomb.extend_from_slice(b"WEBP");
+    bomb.extend_from_slice(b"VP8L");
+    bomb.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    bomb.extend_from_slice(&payload);
+    bomb.push(0);
+    let riff_size = (bomb.len() - 8) as u32;
+    bomb[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    let bomb_hash = sha256_hex16(&bomb);
+    std::fs::write(tmp.join("images").join(format!("{bomb_hash}.webp")), &bomb).unwrap();
+    assert_eq!(read_pushable_image(&tmp, &bomb_hash).await, None);
+
+    // Hash-mismatched content refused.
+    let (other_hash, _) = valid_image(4);
+    std::fs::write(
+        tmp.join("images").join(format!("{other_hash}.webp")),
+        valid_image(5).1,
+    )
+    .unwrap();
+    assert_eq!(read_pushable_image(&tmp, &other_hash).await, None);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 // ── Frame-building ──────────────────────────────────────────────────
 
 #[test]
@@ -133,10 +195,9 @@ async fn drain_once_enqueues_and_marks_failed_on_network_error() {
     std::fs::create_dir_all(tmp.join("images")).unwrap();
     let sched = test_scheduler(&tmp);
 
-    let hash_a = "a".repeat(16);
-    let bytes_a = b"fake-webp-bytes-a";
+    let (hash_a, bytes_a) = valid_image(1);
     // Write the WebP file to the cache dir.
-    std::fs::write(tmp.join("images").join(format!("{hash_a}.webp")), bytes_a).unwrap();
+    std::fs::write(tmp.join("images").join(format!("{hash_a}.webp")), &bytes_a).unwrap();
 
     {
         let db = sched.db.lock().await;
@@ -300,10 +361,14 @@ async fn drain_once_oversized_head_does_not_block_queue() {
     std::fs::create_dir_all(tmp.join("images")).unwrap();
     let sched = test_scheduler(&tmp);
     let big = "b".repeat(16);
-    let small = "a".repeat(16);
+    let (small, small_bytes) = valid_image(2);
     let big_bytes = vec![7u8; batch_max_bytes() + 1];
     std::fs::write(tmp.join("images").join(format!("{big}.webp")), &big_bytes).unwrap();
-    std::fs::write(tmp.join("images").join(format!("{small}.webp")), b"small").unwrap();
+    std::fs::write(
+        tmp.join("images").join(format!("{small}.webp")),
+        &small_bytes,
+    )
+    .unwrap();
     {
         let db = sched.db.lock().await;
         let store = Store::new(&db);
@@ -313,7 +378,9 @@ async fn drain_once_oversized_head_does_not_block_queue() {
         store
             .enqueue_image_push(&big, big_bytes.len() as i64)
             .unwrap();
-        store.enqueue_image_push(&small, 5).unwrap();
+        store
+            .enqueue_image_push(&small, small_bytes.len() as i64)
+            .unwrap();
     }
     sched.drain_once().await;
     let db = sched.db.lock().await;
@@ -381,9 +448,9 @@ async fn drain_once_applies_stored_duplicate_and_rejected_outcomes() {
     let captured: Arc<std::sync::Mutex<Vec<u8>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let hash_a = "a".repeat(16);
-    let hash_b = "b".repeat(16);
-    let hash_c = "c".repeat(16);
+    let (hash_a, bytes_a) = valid_image(11);
+    let (hash_b, bytes_b) = valid_image(12);
+    let (hash_c, bytes_c) = valid_image(13);
     let (ha, hb, hc) = (hash_a.clone(), hash_b.clone(), hash_c.clone());
     async fn handle(
         State(captured): State<Arc<std::sync::Mutex<Vec<u8>>>>,
@@ -392,7 +459,8 @@ async fn drain_once_applies_stored_duplicate_and_rejected_outcomes() {
         use axum::response::IntoResponse;
         let path = req.uri().path().to_owned();
         if path.ends_with("images:missing") {
-            return Json(serde_json::json!({ "missing_hashes": ["c".repeat(16)] })).into_response();
+            return Json(serde_json::json!({ "missing_hashes": [valid_image(13).0] }))
+                .into_response();
         }
         let body = axum::body::to_bytes(req.into_body(), usize::MAX)
             .await
@@ -400,9 +468,9 @@ async fn drain_once_applies_stored_duplicate_and_rejected_outcomes() {
         *captured.lock().unwrap() = body.to_vec();
         Json(serde_json::json!({
             "results": [
-                { "hash": "a".repeat(16), "status": "stored" },
-                { "hash": "b".repeat(16), "status": "duplicate" },
-                { "hash": "c".repeat(16), "status": "rejected" },
+                { "hash": valid_image(11).0, "status": "stored" },
+                { "hash": valid_image(12).0, "status": "duplicate" },
+                { "hash": valid_image(13).0, "status": "rejected" },
             ]
         }))
         .into_response()
@@ -418,9 +486,9 @@ async fn drain_once_applies_stored_duplicate_and_rejected_outcomes() {
     std::fs::create_dir_all(tmp.join("images")).unwrap();
     let sched = test_scheduler(&tmp);
     for (hash, bytes) in [
-        (&ha, &b"aaaaa"[..]),
-        (&hb, &b"bbbbbb"[..]),
-        (&hc, &b"ccccccc"[..]),
+        (&ha, &bytes_a[..]),
+        (&hb, &bytes_b[..]),
+        (&hc, &bytes_c[..]),
     ] {
         std::fs::write(tmp.join("images").join(format!("{hash}.webp")), bytes).unwrap();
     }
@@ -434,18 +502,24 @@ async fn drain_once_applies_stored_duplicate_and_rejected_outcomes() {
         )
         .unwrap();
         kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
-        for (hash, len) in [(&ha, 5), (&hb, 6), (&hc, 7)] {
+        for (hash, len) in [
+            (&ha, bytes_a.len() as i64),
+            (&hb, bytes_b.len() as i64),
+            (&hc, bytes_c.len() as i64),
+        ] {
             store.enqueue_image_push(hash, len).unwrap();
         }
     }
 
     sched.drain_once().await;
 
-    // Missing-set reorder: c's frame (7 bytes) leads the batch body.
+    // Missing-set reorder: c's frame leads the batch body.
     let body = captured.lock().unwrap().clone();
+    let mut expected = (bytes_c.len() as u32).to_be_bytes().to_vec();
+    expected.extend_from_slice(&bytes_c);
     assert_eq!(
-        &body[..11],
-        &[0, 0, 0, 7, b'c', b'c', b'c', b'c', b'c', b'c', b'c'],
+        &body[..expected.len()],
+        &expected[..],
         "missing hash must be pushed first"
     );
     let db = sched.db.lock().await;
@@ -561,7 +635,7 @@ async fn drain_once_trailing_slash_server_url_posts_to_canonical_path() {
     let paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let hash = "e".repeat(16);
+    let (hash, image_bytes) = valid_image(21);
     let h = hash.clone();
     async fn handle(
         State(paths): State<Arc<std::sync::Mutex<Vec<String>>>>,
@@ -574,7 +648,7 @@ async fn drain_once_trailing_slash_server_url_posts_to_canonical_path() {
             return Json(serde_json::json!({ "missing_hashes": [] })).into_response();
         }
         Json(serde_json::json!({
-            "results": [{ "hash": "e".repeat(16), "status": "stored" }]
+            "results": [{ "hash": valid_image(21).0, "status": "stored" }]
         }))
         .into_response()
     }
@@ -588,7 +662,7 @@ async fn drain_once_trailing_slash_server_url_posts_to_canonical_path() {
     let tmp = crate::test_helpers::scratch_dir("oz-ip");
     std::fs::create_dir_all(tmp.join("images")).unwrap();
     let sched = test_scheduler(&tmp);
-    std::fs::write(tmp.join("images").join(format!("{h}.webp")), b"eeeee").unwrap();
+    std::fs::write(tmp.join("images").join(format!("{h}.webp")), &image_bytes).unwrap();
     {
         let db = sched.db.lock().await;
         let store = Store::new(&db);
@@ -650,7 +724,7 @@ async fn drain_once_failure_matrix_retries_except_advisory_missing_set() {
         let paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
         let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let hash = "f".repeat(16);
+        let (hash, image_bytes) = valid_image(31);
         async fn handle(
             State((paths, mode)): State<(Arc<std::sync::Mutex<Vec<String>>>, &'static str)>,
             req: axum::extract::Request,
@@ -670,7 +744,7 @@ async fn drain_once_failure_matrix_retries_except_advisory_missing_set() {
                     (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
                 }
                 _ => axum::Json(serde_json::json!({
-                    "results": [{ "hash": "f".repeat(16), "status": "stored" }]
+                    "results": [{ "hash": valid_image(31).0, "status": "stored" }]
                 }))
                 .into_response(),
             }
@@ -686,7 +760,11 @@ async fn drain_once_failure_matrix_retries_except_advisory_missing_set() {
         std::fs::create_dir_all(tmp.join("images")).unwrap();
         let sched = test_scheduler(&tmp);
         if write_file {
-            std::fs::write(tmp.join("images").join(format!("{hash}.webp")), b"fffff").unwrap();
+            std::fs::write(
+                tmp.join("images").join(format!("{hash}.webp")),
+                &image_bytes,
+            )
+            .unwrap();
         }
         {
             let db = sched.db.lock().await;
@@ -800,7 +878,7 @@ async fn drain_once_invalid_server_url_burns_no_attempt_and_padded_url_drains() 
             return Json(serde_json::json!({ "missing_hashes": [] })).into_response();
         }
         Json(serde_json::json!({
-            "results": [{ "hash": "9".repeat(16), "status": "stored" }]
+            "results": [{ "hash": valid_image(41).0, "status": "stored" }]
         }))
         .into_response()
     }
@@ -812,8 +890,12 @@ async fn drain_once_invalid_server_url_burns_no_attempt_and_padded_url_drains() 
     let tmp = crate::test_helpers::scratch_dir("oz-ip");
     std::fs::create_dir_all(tmp.join("images")).unwrap();
     let sched = test_scheduler(&tmp);
-    let hash = "9".repeat(16);
-    std::fs::write(tmp.join("images").join(format!("{hash}.webp")), b"99999").unwrap();
+    let (hash, image_bytes) = valid_image(41);
+    std::fs::write(
+        tmp.join("images").join(format!("{hash}.webp")),
+        &image_bytes,
+    )
+    .unwrap();
     {
         let db = sched.db.lock().await;
         let store = Store::new(&db);
@@ -858,7 +940,7 @@ async fn drain_once_oversized_batch_verdict_retries_not_stored() {
         let padding = "x".repeat(1024 * 1024 + 100);
         format!(
             r#"{{"results":[{{"hash":"{}","status":"stored"}}],"padding":"{padding}"}}"#,
-            "f".repeat(16)
+            valid_image(51).0
         )
         .into_response()
     }
@@ -868,8 +950,12 @@ async fn drain_once_oversized_batch_verdict_retries_not_stored() {
     let tmp = crate::test_helpers::scratch_dir("oz-ip");
     std::fs::create_dir_all(tmp.join("images")).unwrap();
     let sched = test_scheduler(&tmp);
-    let hash = "f".repeat(16);
-    std::fs::write(tmp.join("images").join(format!("{hash}.webp")), b"fffff").unwrap();
+    let (hash, image_bytes) = valid_image(51);
+    std::fs::write(
+        tmp.join("images").join(format!("{hash}.webp")),
+        &image_bytes,
+    )
+    .unwrap();
     {
         let db = sched.db.lock().await;
         let store = Store::new(&db);
