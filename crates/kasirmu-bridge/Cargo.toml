@@ -27,6 +27,9 @@ modules-currency = { workspace = true }
 kasirmu-core = { workspace = true }
 kasirmu-crypto = { workspace = true }
 kasirmu-hal = { workspace = true }
+# LAN peer enrolment doors share the pending-list contract with the
+# accept path that records it (kasirmu-lan::enrolment).
+kasirmu-lan = { workspace = true }
 kasirmu-lua = { workspace = true }
 kasirmu-plugin = { workspace = true }
 kasirmu-reporting = { workspace = true }

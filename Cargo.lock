@@ -3485,6 +3485,7 @@ dependencies = [
  "kasirmu-core",
  "kasirmu-crypto",
  "kasirmu-hal",
+ "kasirmu-lan",
  "kasirmu-lua",
  "kasirmu-plugin",
  "kasirmu-reporting",
