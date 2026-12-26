@@ -1025,3 +1025,329 @@ fn topo15_crud_archiving_suspended_kds_does_not_free_quota() {
     );
     assert_eq!(topo15_row_field(&ctx, "kds-new-1", "name"), None);
 }
+
+// ── Slice 26e: workspace-CRUD fault doors ──────────────────────────
+//
+// crud.rs sat at 208/217 lines under the topology tests; the missing
+// regions were the open/lock/count/begin/insert/update/archive/commit
+// fault arms. Each test injects one fault and asserts the error kind
+// plus whole-batch rollback — a fault mid-batch must never leave a
+// partial workspace set behind.
+
+fn s26e_exec_on_store(ctx: &BridgeCtx<'_>, store_id: &str, sql: &str) {
+    let conn = ctx.db_manager.open_store(store_id).unwrap();
+    let db = conn.lock().unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+#[test]
+fn s26e_crud_open_and_lock_faults_are_internal_without_write() {
+    // Unsafe store id: the open faults path-free, naming the store the
+    // caller asked for, before any validation or write.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let creation = topo15_creation("s26e-open-ws", "admin", "../evil");
+    let err = apply_workspace_crud(
+        &ctx,
+        "../evil",
+        SubscriptionTier::Premium,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("opening store db for store '../evil'")),
+        "got {err:?}"
+    );
+
+    // Poisoned store lock: refuse as Internal naming the lock rather
+    // than recovering the guard and writing through a connection a
+    // panicked holder may have left mid-transaction.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let conn = ctx.db_manager.open_store("default").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+    let creation = topo15_creation("s26e-lock-ws", "admin", "default");
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("store db lock")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s26e_crud_broken_workspace_table_count_faults_pos_and_kds() {
+    // The quota counts are reads the batch depends on: with the table
+    // gone, a POS creation faults at the POS count and a KDS creation
+    // at the KDS count — never a quota answer invented from a fault.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    s26e_exec_on_store(&ctx, "default", "DROP TABLE workspace_instances");
+    let pos = topo15_creation("s26e-count-pos", "store-pos", "default");
+    let err =
+        apply_workspace_crud(&ctx, "default", SubscriptionTier::Pro, &[pos], &[], &[]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "POS count over a broken table is a Core Db fault, got {err:?}"
+    );
+
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    s26e_exec_on_store(&ctx, "default", "DROP TABLE workspace_instances");
+    let kds = topo15_creation("s26e-count-kds", KDS, "default");
+    let err =
+        apply_workspace_crud(&ctx, "default", SubscriptionTier::Pro, &[kds], &[], &[]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "KDS count over a broken table is a Core Db fault, got {err:?}"
+    );
+}
+
+#[test]
+fn s26e_crud_insert_update_archive_trigger_faults_roll_back_batch() {
+    // Insert fault on the second creation: the first creation in the
+    // same batch rolls back with it.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    s26e_exec_on_store(
+        &ctx,
+        "default",
+        "CREATE TRIGGER s26e_block_insert
+         BEFORE INSERT ON workspace_instances WHEN NEW.id = 's26e-bad-insert'
+         BEGIN SELECT RAISE(ABORT, 's26e insert blocked'); END;",
+    );
+    let batch = vec![
+        topo15_creation("s26e-good-insert", "admin", "default"),
+        topo15_creation("s26e-bad-insert", "admin", "default"),
+    ];
+    let err = apply_workspace_crud(&ctx, "default", SubscriptionTier::Premium, &batch, &[], &[])
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("create instance s26e-bad-insert")
+                && m.contains("s26e insert blocked")),
+        "got {err:?}"
+    );
+    assert_eq!(topo15_row_field(&ctx, "s26e-good-insert", "name"), None);
+
+    // Rename fault: a creation earlier in the batch rolls back and
+    // the target keeps its old name.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    s26e_exec_on_store(
+        &ctx,
+        "default",
+        "CREATE TRIGGER s26e_block_rename
+         BEFORE UPDATE OF name ON workspace_instances
+         WHEN NEW.name = 'S26e Blocked Name'
+         BEGIN SELECT RAISE(ABORT, 's26e rename blocked'); END;",
+    );
+    let creations = vec![topo15_creation("s26e-before-rename", "admin", "default")];
+    let updates = vec![UpdateInstanceRequest {
+        id: "default-admin".into(),
+        name: "S26e Blocked Name".into(),
+        purpose_key: None,
+    }];
+    let admin_before = topo15_row_field(&ctx, "default-admin", "name");
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &creations,
+        &updates,
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err}").contains("s26e rename blocked"),
+        "got {err:?}"
+    );
+    assert_eq!(topo15_row_field(&ctx, "s26e-before-rename", "name"), None);
+    assert_eq!(
+        topo15_row_field(&ctx, "default-admin", "name"),
+        admin_before
+    );
+
+    // Purpose-key fault: the rename in the same update rolls back —
+    // name and purpose are one batch, not two commits.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    s26e_exec_on_store(
+        &ctx,
+        "default",
+        "CREATE TRIGGER s26e_block_purpose
+         BEFORE UPDATE OF purpose_key ON workspace_instances
+         WHEN NEW.purpose_key = 's26e-blocked'
+         BEGIN SELECT RAISE(ABORT, 's26e purpose blocked'); END;",
+    );
+    let admin_before = topo15_row_field(&ctx, "default-admin", "name");
+    let updates = vec![UpdateInstanceRequest {
+        id: "default-admin".into(),
+        name: "Should Not Stick".into(),
+        purpose_key: Some("s26e-blocked".into()),
+    }];
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[],
+        &updates,
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err}").contains("s26e purpose blocked"),
+        "got {err:?}"
+    );
+    assert_eq!(
+        topo15_row_field(&ctx, "default-admin", "name"),
+        admin_before
+    );
+
+    // Archive fault: the creation rolls back and the archive target
+    // stays active.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    s26e_exec_on_store(
+        &ctx,
+        "default",
+        "CREATE TRIGGER s26e_block_archive
+         BEFORE UPDATE OF status ON workspace_instances
+         WHEN NEW.status = 'archived' AND OLD.id = 'default-kds'
+         BEGIN SELECT RAISE(ABORT, 's26e archive blocked'); END;",
+    );
+    let creations = vec![topo15_creation("s26e-before-archive", "admin", "default")];
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &creations,
+        &[],
+        &["default-kds".to_string()],
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err}").contains("s26e archive blocked"),
+        "got {err:?}"
+    );
+    assert_eq!(topo15_row_field(&ctx, "s26e-before-archive", "name"), None);
+    assert_eq!(
+        topo15_row_field(&ctx, "default-kds", "status").as_deref(),
+        Some("active")
+    );
+}
+
+#[test]
+fn s26e_crud_begin_fault_on_leaked_transaction_refuses_without_joining_it() {
+    // A connection left inside someone else's transaction: the batch
+    // must refuse at BEGIN rather than join (and later commit) a
+    // transaction it does not own.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    s26e_exec_on_store(&ctx, "default", "BEGIN");
+    let creation = topo15_creation("s26e-begin-ws", "admin", "default");
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("begin transaction")),
+        "got {err:?}"
+    );
+    s26e_exec_on_store(&ctx, "default", "ROLLBACK");
+    assert_eq!(topo15_row_field(&ctx, "s26e-begin-ws", "name"), None);
+    // The store is usable again once the leaked transaction ends.
+    let creation = topo15_creation("s26e-begin-ws", "admin", "default");
+    apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        topo15_row_field(&ctx, "s26e-begin-ws", "status").as_deref(),
+        Some("active")
+    );
+}
+
+#[test]
+fn s26e_crud_commit_fault_rolls_back_and_store_stays_usable() {
+    // Deferred foreign keys move the location FK check to COMMIT: a
+    // creation naming a store with no location row inserts cleanly
+    // and faults at commit. The batch must report the commit fault,
+    // leave no row, and leave the connection outside a transaction
+    // so the next batch is not poisoned by this one.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    s26e_exec_on_store(&ctx, "s26e-commit-store", "PRAGMA defer_foreign_keys = ON");
+    let creation = topo15_creation("s26e-commit-ws", "admin", "s26e-commit-store");
+    let err = apply_workspace_crud(
+        &ctx,
+        "s26e-commit-store",
+        SubscriptionTier::Premium,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("commit transaction")),
+        "got {err:?}"
+    );
+    let conn = ctx.db_manager.open_store("s26e-commit-store").unwrap();
+    let remaining: i64 = {
+        let db = conn.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM workspace_instances WHERE id = 's26e-commit-ws'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(remaining, 0, "a failed commit leaves no row behind");
+    // A following empty batch begins and commits cleanly: the failed
+    // commit did not leak its transaction onto the pooled connection.
+    apply_workspace_crud(
+        &ctx,
+        "s26e-commit-store",
+        SubscriptionTier::Premium,
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+}

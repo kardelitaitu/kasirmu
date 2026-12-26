@@ -944,9 +944,14 @@ pub async fn apply_topology_diff(
                 "topology save failed ({save_error}); diagram compensation pending ({restore_error})"
             )));
         }
-        {
+        let clear = {
             let db = ctx.db.lock().await;
-            clear_topology_recovery(&db)?;
+            clear_topology_recovery(&db)
+        };
+        if let Err(clear_error) = clear {
+            return Err(BridgeError::Internal(format!(
+                "topology save failed ({save_error}); recovery journal could not be cleared ({clear_error})"
+            )));
         }
         return Err(save_error);
     }

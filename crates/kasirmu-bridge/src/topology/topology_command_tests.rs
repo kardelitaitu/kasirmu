@@ -3160,3 +3160,701 @@ async fn s24b_apply_save_phase_effective_store_open_fault_keeps_journal() {
     );
     assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
 }
+
+// ── Slice 26e: topology command fault doors ────────────────────────
+//
+// The slice-25 measurement left commands.rs at 580/600 lines under the
+// topology tests, with the uncovered regions concentrated in fault
+// arms: broken settings/subscription tables, corrupt stored envelopes
+// and journals, ledger/journal write faults, and the legacy-diagram
+// gate refusal. Each test below drives one of those doors and asserts
+// the fault kind plus that nothing was mutated, journalled or leaked
+// by the refusal.
+
+fn s26e_workspace_exists(bridge: &crate::testing::TestBridge, store_id: &str, id: &str) -> bool {
+    let store = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store.lock().unwrap();
+    db.query_row(
+        "SELECT COUNT(*) > 0 FROM workspace_instances WHERE id = ?1",
+        rusqlite::params![id],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap()
+}
+
+async fn s26e_setting(ctx: &crate::ctx::BridgeCtx<'_>, key: &str) -> Option<String> {
+    let conn = ctx.db.lock().await;
+    kasirmu_core::Settings::get(&conn, key).unwrap()
+}
+
+#[tokio::test]
+async fn s26e_broken_settings_table_faults_read_template_and_apply_doors() {
+    // With the settings table gone, every door that reads or writes it
+    // must surface a Core fault — never an empty diagram, an empty
+    // template list or a "nothing to delete" a merchant would read as
+    // "my configuration is gone". The capability probe and authorize
+    // answer from permissions alone and stay available.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    save_topology_template(
+        &ctx,
+        writer.clone(),
+        "Weekend".into(),
+        serde_json::json!({"nodes": []}),
+        None,
+    )
+    .await
+    .unwrap();
+    slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s26e-settings-1",
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute("DROP TABLE settings", []).unwrap();
+    }
+
+    assert!(
+        can_save_topology(&ctx, writer.clone(), None).await.unwrap(),
+        "the probe is a permission answer, not a storage-health answer"
+    );
+    assert_eq!(
+        authorize_topology_write(&ctx, &writer, None).await.unwrap(),
+        TOPOLOGY_SETTING_KEY
+    );
+
+    // Settings-backed doors fault as Core Platform; template list
+    // queries the settings table directly and faults as Core Db.
+    let doors: Vec<(&str, &str, Result<(), BridgeError>)> = vec![
+        (
+            "load",
+            "Platform",
+            load_topology(&ctx, writer.clone(), None).await.map(|_| ()),
+        ),
+        (
+            "template load",
+            "Platform",
+            load_topology_template(&ctx, writer.clone(), "Weekend".into(), None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "template list",
+            "Db",
+            list_topology_templates(&ctx, writer.clone(), None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "template save",
+            "Platform",
+            save_topology_template(
+                &ctx,
+                writer.clone(),
+                "Weekend".into(),
+                serde_json::json!({"nodes": []}),
+                None,
+            )
+            .await,
+        ),
+        (
+            "template delete",
+            "Platform",
+            delete_topology_template(&ctx, writer.clone(), "Weekend".into(), None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "apply",
+            "Platform",
+            slice8_apply(
+                &ctx,
+                &writer,
+                vec![slice19c_creation("s26e-settings-ws")],
+                vec![],
+                vec![],
+                vec![slice8_branch_node("default")],
+                None,
+                1,
+                "s26e-settings-2",
+                None,
+            )
+            .await
+            .map(|_| ()),
+        ),
+    ];
+    for (door, expected_kind, result) in doors {
+        assert!(
+            matches!(
+                &result,
+                Err(BridgeError::Core { sub_kind, .. })
+                    if format!("{sub_kind:?}") == expected_kind
+            ),
+            "{door} over a broken settings table must be a Core {expected_kind} fault: {result:?}"
+        );
+    }
+    assert!(
+        !s26e_workspace_exists(&bridge, "default", "s26e-settings-ws"),
+        "the faulted Apply created nothing"
+    );
+    // Revision history lives in its own table and survives the fault.
+    let history = list_topology_revisions(&ctx, auditor, None, None)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].revision, 1);
+}
+
+#[tokio::test]
+async fn s26e_load_topology_envelope_shape_faults_are_not_healed_away() {
+    // Load-time healing covers display corruption (ports, directions,
+    // ghost wires), not envelope shape: a stored value that is not an
+    // object, carries an unsupported schema version, or lacks the
+    // nodes/wires arrays is a fault, not an empty diagram the editor
+    // would then Apply over the real one.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let cases: [(&str, &str); 4] = [
+        ("branch-string", "\"just a string\""),
+        (
+            "branch-version",
+            "{\"schema_version\":999,\"nodes\":[],\"wires\":[]}",
+        ),
+        ("branch-no-wires", "{\"nodes\":[]}"),
+        ("branch-no-nodes", "{\"wires\":[]}"),
+    ];
+    {
+        let conn = ctx.db.lock().await;
+        for (branch, raw) in cases {
+            kasirmu_core::Settings::set(&conn, &format!("{TOPOLOGY_SETTING_KEY}/{branch}"), raw)
+                .unwrap();
+        }
+    }
+    for (branch, _) in cases {
+        let err = load_topology(&ctx, writer.clone(), Some(branch.into()))
+            .await
+            .unwrap_err();
+        if branch == "branch-version" {
+            assert!(
+                matches!(
+                    err,
+                    BridgeError::TopologyValidation { ref code, .. }
+                        if code == "unsupported-schema-version"
+                ),
+                "an unsupported envelope version names its code, got {err:?}"
+            );
+        } else {
+            assert!(
+                matches!(err, BridgeError::Internal(_)),
+                "{branch} envelope shape fault is Internal, got {err:?}"
+            );
+        }
+    }
+
+    // The same fault in the legacy unscoped slot faults a branch load
+    // too: the legacy-ownership probe cannot prove the diagram belongs
+    // elsewhere, so it must not answer None and hide the corruption.
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(
+            &conn,
+            TOPOLOGY_SETTING_KEY,
+            "{\"schema_version\":999,\"nodes\":[],\"wires\":[]}",
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        load_topology(&ctx, writer, Some("branch-fresh".into())).await,
+        Err(BridgeError::TopologyValidation { ref code, .. })
+            if code == "unsupported-schema-version"
+    ));
+}
+
+#[tokio::test]
+async fn s26e_apply_pre_fingerprint_ledger_remove_fault_keeps_ledger() {
+    // A pre-fingerprint ledger entry is discarded before the Apply
+    // proceeds. If that discard faults, the Apply must refuse with the
+    // entry still in place — proceeding would treat an unbound request
+    // id as fresh, and clearing it silently would lose the evidence.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let request_key = topology_apply_request_key("s26e-ledger-remove").unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, &request_key, "{\"revision\":7}").unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s26e_block_ledger_delete
+             BEFORE DELETE ON settings WHEN OLD.key = '{request_key}'
+             BEGIN SELECT RAISE(ABORT, 's26e ledger delete blocked'); END;"
+        ))
+        .unwrap();
+    }
+
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s26e-ledger-ws")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s26e-ledger-remove",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err}").contains("s26e ledger delete blocked"),
+        "the discard fault is the reported error, got {err:?}"
+    );
+    assert_eq!(
+        s26e_setting(&ctx, &request_key).await.as_deref(),
+        Some("{\"revision\":7}"),
+        "the unbound ledger entry survives the refused Apply"
+    );
+    assert!(!s26e_workspace_exists(&bridge, "default", "s26e-ledger-ws"));
+    assert!(
+        load_topology(&ctx, writer.clone(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Once the fault clears, the same request id discards the stale
+    // entry and commits as a fresh Apply at revision 1 — not the
+    // ledger's invented 7.
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("DROP TRIGGER s26e_block_ledger_delete")
+            .unwrap();
+    }
+    let applied = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s26e-ledger-ws")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s26e-ledger-remove",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied.revision, 1);
+    assert!(s26e_workspace_exists(&bridge, "default", "s26e-ledger-ws"));
+}
+
+#[tokio::test]
+async fn s26e_apply_recovery_journal_doors_block_or_finalize_before_gate() {
+    // Corrupt journal: refuse, keep it verbatim, mutate nothing. A
+    // journal the door cannot read might describe a half-committed
+    // deploy; overwriting it would destroy the only recovery record.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, TOPOLOGY_APPLY_RECOVERY_KEY, "{not json").unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s26e-journal-ws")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s26e-journal-corrupt",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("invalid topology recovery journal")),
+        "got {err:?}"
+    );
+    assert_eq!(
+        slice19c_recovery_journal(&ctx).await.as_deref(),
+        Some("{not json")
+    );
+    assert!(!s26e_workspace_exists(
+        &bridge,
+        "default",
+        "s26e-journal-ws"
+    ));
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+
+    // Journal pending for another store: this Apply must not finalize
+    // or overwrite another branch's recovery.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let foreign = serde_json::json!({
+        "store_id": "other-store",
+        "topology_branch_id": null,
+        "creations": [],
+        "snapshots": [],
+        "previous_topology": null,
+        "desired_topology": null,
+    })
+    .to_string();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, TOPOLOGY_APPLY_RECOVERY_KEY, &foreign).unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s26e-journal-ws")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s26e-journal-foreign",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("recovery is pending for store other-store")),
+        "got {err:?}"
+    );
+    assert_eq!(
+        slice19c_recovery_journal(&ctx).await.as_deref(),
+        Some(foreign.as_str())
+    );
+    assert!(!s26e_workspace_exists(
+        &bridge,
+        "default",
+        "s26e-journal-ws"
+    ));
+
+    // Legacy geometric diagram (no semantic fields): the effective
+    // store falls back to the session store, so a journal pending for
+    // the session store is finalized first — then the gate refuses
+    // the diagram itself, with nothing mutated and no new journal.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let session_journal = serde_json::json!({
+        "store_id": "store-pin",
+        "topology_branch_id": null,
+        "creations": [],
+        "snapshots": [],
+        "previous_topology": null,
+        "desired_topology": null,
+    })
+    .to_string();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, TOPOLOGY_APPLY_RECOVERY_KEY, &session_journal).unwrap();
+    }
+    let legacy_nodes = vec![serde_json::json!({
+        "id": "store-1", "type": "store", "name": "Store", "x": 0.0, "y": 0.0
+    })];
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![CreateInstanceRequest {
+            id: "s26e-legacy-ws".into(),
+            type_key: "admin".into(),
+            store_id: "store-pin".into(),
+            name: "Legacy Admin".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        }],
+        vec![],
+        vec![],
+        legacy_nodes,
+        None,
+        0,
+        "s26e-legacy",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::TopologyValidation { ref code, .. }
+            if code == "semantic-contract-required"),
+        "a legacy geometric Apply is refused at the gate, got {err:?}"
+    );
+    assert!(
+        slice19c_recovery_journal(&ctx).await.is_none(),
+        "the session store's pending journal was finalized before the gate"
+    );
+    assert!(!s26e_workspace_exists(
+        &bridge,
+        "store-pin",
+        "s26e-legacy-ws"
+    ));
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn s26e_apply_corrupt_current_diagram_refuses_before_gate_and_journal() {
+    // The revision check reads the stored envelope before the gate:
+    // a corrupt current diagram faults there, verbatim preserved,
+    // rather than being treated as revision 0 and overwritten.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, TOPOLOGY_SETTING_KEY, "{not json").unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s26e-corrupt-ws")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s26e-corrupt-current",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("invalid topology JSON")),
+        "got {err:?}"
+    );
+    assert_eq!(
+        s26e_setting(&ctx, TOPOLOGY_SETTING_KEY).await.as_deref(),
+        Some("{not json"),
+        "the corrupt diagram is preserved for repair, not overwritten"
+    );
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(!s26e_workspace_exists(
+        &bridge,
+        "default",
+        "s26e-corrupt-ws"
+    ));
+}
+
+#[tokio::test]
+async fn s26e_apply_broken_subscription_table_refuses_before_journal() {
+    // Entitlement load faults (table gone, not just row gone): the
+    // Apply refuses before the recovery journal, so no compensation
+    // is owed for a deploy that never started.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute("DROP TABLE tenant_subscription", []).unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s26e-nosub-ws")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s26e-broken-subscription",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "a broken subscription table is a Core Db fault, got {err:?}"
+    );
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(!s26e_workspace_exists(&bridge, "default", "s26e-nosub-ws"));
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn s26e_apply_recovery_journal_write_fault_refuses_before_crud() {
+    // The journal is written BEFORE any store mutation: if that write
+    // faults, the CRUD batch must never run — a workspace created
+    // without a journal is exactly the unrecoverable half-Apply the
+    // journal exists to prevent.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s26e_block_journal_insert
+             BEFORE INSERT ON settings WHEN NEW.key = '{TOPOLOGY_APPLY_RECOVERY_KEY}'
+             BEGIN SELECT RAISE(ABORT, 's26e journal write blocked'); END;
+             CREATE TRIGGER s26e_block_journal_update
+             BEFORE UPDATE ON settings WHEN NEW.key = '{TOPOLOGY_APPLY_RECOVERY_KEY}'
+             BEGIN SELECT RAISE(ABORT, 's26e journal write blocked'); END;"
+        ))
+        .unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s26e-journal-write-ws")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s26e-journal-write",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err}").contains("s26e journal write blocked"),
+        "the journal write fault is the reported error, got {err:?}"
+    );
+    assert!(!s26e_workspace_exists(
+        &bridge,
+        "default",
+        "s26e-journal-write-ws"
+    ));
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(
+        load_topology(&ctx, writer.clone(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        list_topology_revisions(&ctx, auditor, None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // The refused request left no ledger entry: the same request id
+    // retries cleanly once the fault clears.
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "DROP TRIGGER s26e_block_journal_insert;
+             DROP TRIGGER s26e_block_journal_update;",
+        )
+        .unwrap();
+    }
+    let applied = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s26e-journal-write-ws")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s26e-journal-write",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied.revision, 1);
+    assert!(s26e_workspace_exists(
+        &bridge,
+        "default",
+        "s26e-journal-write-ws"
+    ));
+}
+
+#[tokio::test]
+async fn s26e_apply_save_failure_clear_journal_fault_reports_both_and_keeps_journal() {
+    // Save fails after CRUD commits; compensation restores both
+    // databases; then clearing the journal faults. The caller must
+    // hear BOTH facts — the save failed and the journal is still
+    // pending — like every sibling compensation arm reports, or the
+    // operator cannot tell a compensated deploy with a pending
+    // journal from a plain settings fault. The journal itself must
+    // survive so the next Apply/startup can finalize recovery.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+    slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "s26e-clearfail-1",
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute("DROP TABLE topology_revisions", []).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s26e_block_journal_delete
+             BEFORE DELETE ON settings WHEN OLD.key = '{TOPOLOGY_APPLY_RECOVERY_KEY}'
+             BEGIN SELECT RAISE(ABORT, 's26e journal delete blocked'); END;"
+        ))
+        .unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s26e-clearfail-ws")],
+        vec![],
+        vec![],
+        nodes,
+        None,
+        1,
+        "s26e-clearfail-2",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("topology save failed")
+                && m.contains("recovery journal could not be cleared")
+                && m.contains("s26e journal delete blocked")),
+        "save failure and pending journal are both reported, got {err:?}"
+    );
+    assert!(
+        !s26e_workspace_exists(&bridge, "default", "s26e-clearfail-ws"),
+        "compensation still removed the committed creation"
+    );
+    let loaded = load_topology(&ctx, writer, None)
+        .await
+        .unwrap()
+        .expect("the previous diagram survives");
+    assert_eq!(loaded["revision"], 1);
+    assert!(
+        slice19c_recovery_journal(&ctx).await.is_some(),
+        "the journal survives while its clear is faulting"
+    );
+}
