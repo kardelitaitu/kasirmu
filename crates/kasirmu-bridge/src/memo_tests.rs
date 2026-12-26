@@ -1951,3 +1951,104 @@ async fn a_partial_stored_pairing_is_never_reused_as_ack_credentials() {
         "the failed re-pair must not persist a half-credential"
     );
 }
+
+/// Argument-trust residual: `location_ids` is caller-supplied targeting,
+/// so create must resource-gate every named location and the empty
+/// (organization-wide) set must require organization coverage; publish
+/// must re-gate the stored targeting and refuse a non-author, however
+/// much `memo:write` the caller holds.
+#[tokio::test]
+async fn memo_create_and_publish_gate_locations_and_authorship() {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_user(&conn, "user-peer", "role-manager");
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('loc-1', 'Front'), ('loc-2', 'Back');
+         INSERT INTO terminals (id, name, device_id, bound_location_id)
+         VALUES ('term-front', 'Front POS', 'FRONT-POS', 'loc-1');",
+    )
+    .unwrap();
+    Store::new(&conn)
+        .set_assignment(
+            "user-manager",
+            "role-manager",
+            &AssignmentSpec {
+                scope_mode: ScopeMode::Scoped,
+                branches_all: false,
+                branches: vec!["store-a".into()],
+                workspaces_all: true,
+                workspaces: vec![],
+                scope_type: ScopeType::Location,
+                scope_id: Some("loc-1".into()),
+            },
+        )
+        .unwrap();
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    insert_memo_session(&tb, "peer-tok", "user-peer", "role-manager");
+    let ctx = tb.ctx();
+    let args = |location_ids: Vec<&str>| CreateMemoArgs {
+        location_ids: location_ids.into_iter().map(str::to_string).collect(),
+        title: "Heads up".into(),
+        body: "Close early".into(),
+        duration: None,
+    };
+
+    // Another location, a mixed set containing one, and the empty
+    // organization-wide set all refuse for a location-scoped author.
+    for location_ids in [vec!["loc-2"], vec!["loc-1", "loc-2"], vec![]] {
+        assert!(
+            matches!(
+                create_memo_scoped(&ctx, "manager-tok", args(location_ids)).await,
+                Err(BridgeError::PermissionDenied(_))
+            ),
+            "memo targeting outside assignment must refuse"
+        );
+    }
+    // Control: the author's own location lands.
+    let draft = create_memo_scoped(&ctx, "manager-tok", args(vec!["loc-1"]))
+        .await
+        .unwrap();
+
+    // A peer holding memo:write still may not publish another author's
+    // draft.
+    assert!(
+        matches!(
+            publish_memo_scoped(&ctx, "peer-tok", &draft.id).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "publish must refuse a non-author"
+    );
+    // The author publishes their own in-scope draft.
+    let published = publish_memo_scoped(&ctx, "manager-tok", &draft.id)
+        .await
+        .unwrap();
+    assert_eq!(published.status, "published");
+
+    // Publish re-gates stored targeting: a draft authored by the manager
+    // but targeting another location (seeded past the create gate, as a
+    // pre-narrowing draft would be) must not publish.
+    let foreign_draft = {
+        let global = ctx.lock_global().await;
+        Store::new(&global)
+            .create_memo_draft(&kasirmu_core::memo::NewMemo {
+                tenant_id: "default".into(),
+                location_ids: vec!["loc-2".into()],
+                author_user_id: "user-manager".into(),
+                author_role: "role-manager".into(),
+                title: "Heads up".into(),
+                body: "Close early".into(),
+                duration: kasirmu_core::memo::MemoDuration::Hours24,
+            })
+            .unwrap()
+    };
+    assert!(
+        matches!(
+            publish_memo_scoped(&ctx, "manager-tok", &foreign_draft.id).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "publish must resource-gate the stored location_ids"
+    );
+}
