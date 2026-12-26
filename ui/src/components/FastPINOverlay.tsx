@@ -5,7 +5,7 @@ import { staffLogin } from "@/api/staff";
 import { Localized } from "@/components/Localized";
 import { useLocalization } from "@fluent/react";
 import "./FastPINOverlay.css";
-import { plainErrorMessage } from "@/utils/app-error";
+import { plainErrorMessage, rejectionText } from "@/utils/app-error";
 import { animDuration } from "@/utils/animation";
 import { PIN_MAX_LENGTH, PIN_MIN_LENGTH, pinDotCount, shouldAutoSubmit } from "@/utils/pin-length";
 import { rememberPinLength, rememberedPinLength } from "@/utils/pin-length-memo";
@@ -345,13 +345,13 @@ export default function FastPINOverlay({ open, onClose, onVerified }: FastPINOve
       setPinAttempts((prev) => prev + 1);
       // Sync the client lockout timer with the server's retry window.
       //
-      // The hint is read from the RAW error, never from `message`:
+      // The hint is read through rejectionText(err), the shared raw-message
+      // normalizer, never from the display string:
       // plainErrorMessage maps an error onto the static USER_ERROR_FALLBACKS
       // table, so the server's "Try again in Ns" cannot survive into the text
       // the operator sees. Parsing the display string meant this block could
       // never run and the pad could never follow the server's cooldown.
-      const rawMessage = err instanceof Error ? err.message : "";
-      const lockoutMatch = rawMessage.match(/Try again in (\d+)s/);
+      const lockoutMatch = rejectionText(err).match(/Try again in (\d+)s/);
       if (lockoutMatch && lockoutMatch[1]) {
         const seconds = parseInt(lockoutMatch[1], 10);
         setLockedUntil(Date.now() + seconds * 1000);
