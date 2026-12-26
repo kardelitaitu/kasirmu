@@ -1010,76 +1010,82 @@ async fn snapshot_handler(
         }
     }
 
-    // Slow path: acquire the WRITE lock — this serialises recomputation
-    // per tenant (single-flight). Re-check freshness because another
-    // request may have just refreshed the entry while we waited.
-    let mut guard = entry.write().await;
-    if let Some(data) = guard.as_ref()
-        && data.generated_at.elapsed().as_secs() < SNAPSHOT_CACHE_TTL_SECS
-    {
-        // Single-flight loser: serves the winner's bytes, refcount only.
-        return Ok(json_snapshot_response(data.bytes.clone(), if_none_match));
+    // The write lock scopes to this block: it is released before the
+    // Redis write-back await below. `Some((version, bytes))` marks a
+    // full recompute that should also write through to Redis.
+    let (bytes, redis_write) = async {
+        // Slow path: acquire the WRITE lock — this serialises recomputation
+        // per tenant (single-flight). Re-check freshness because another
+        // request may have just refreshed the entry while we waited.
+        let mut guard = entry.write().await;
+        if let Some(data) = guard.as_ref()
+            && data.generated_at.elapsed().as_secs() < SNAPSHOT_CACHE_TTL_SECS
+        {
+            // Single-flight loser: serves the winner's bytes, refcount only.
+            return Ok((data.bytes.clone(), None));
+        }
+
+        let store = state.store();
+
+        // Version revalidation: cheap stamp first. If reference data is
+        // unchanged since the cached entry, serve the cached bytes and
+        // refresh the timestamp — no full 3-table re-serialise.
+        let version = match store.snapshot_version(tenant_id).await {
+            Ok(v) => v,
+            Err(e) => return Err(error_json(&e)),
+        };
+        if let Some(data) = guard.as_mut()
+            && data.version == version
+        {
+            let bytes = data.bytes.clone();
+            data.generated_at = std::time::Instant::now();
+            return Ok((bytes, None));
+        }
+
+        // Full recompute: query + serialise once, cache + serve the bytes.
+        let db_start = std::time::Instant::now();
+        let (products, tax_rates, users) = match store.snapshot_all(tenant_id).await {
+            Ok(v) => v,
+            Err(e) => return Err(error_json(&e)),
+        };
+
+        metrics::DB_CONTENTION_SECONDS
+            .with_label_values(&["snapshot"])
+            .observe(db_start.elapsed().as_secs_f64());
+
+        let snapshot = serde_json::json!({
+            "products": products,
+            "tax_rates": tax_rates,
+            "users": users,
+        });
+
+        // Serialize once: the bytes are both cached and served as the
+        // response body (SOTA finding C — no second JSON pass).
+        // O-M25: the serialised payload becomes an immutable `Bytes` handle, so
+        // the cached copy and the served copy share one allocation. The buffer is
+        // the exact buffer `to_vec` produced, moved — the wire bytes are
+        // unchanged.
+        let bytes = match serde_json::to_vec(&snapshot) {
+            Ok(bytes) => bytes::Bytes::from(bytes),
+            Err(e) => return Err(error_json(&e.to_string())),
+        };
+
+        *guard = Some(SnapshotData {
+            generated_at: std::time::Instant::now(),
+            version: version.clone(),
+            bytes: bytes.clone(),
+        });
+        Ok((bytes.clone(), Some((version, bytes))))
     }
-
-    let store = state.store();
-
-    // Version revalidation: cheap stamp first. If reference data is
-    // unchanged since the cached entry, serve the cached bytes and
-    // refresh the timestamp — no full 3-table re-serialise.
-    let version = match store.snapshot_version(tenant_id).await {
-        Ok(v) => v,
-        Err(e) => return Err(error_json(&e)),
-    };
-    if let Some(data) = guard.as_mut()
-        && data.version == version
-    {
-        let bytes = data.bytes.clone();
-        data.generated_at = std::time::Instant::now();
-        return Ok(json_snapshot_response(bytes, if_none_match));
-    }
-
-    // Full recompute: query + serialise once, cache + serve the bytes.
-    let db_start = std::time::Instant::now();
-    let (products, tax_rates, users) = match store.snapshot_all(tenant_id).await {
-        Ok(v) => v,
-        Err(e) => return Err(error_json(&e)),
-    };
-
-    metrics::DB_CONTENTION_SECONDS
-        .with_label_values(&["snapshot"])
-        .observe(db_start.elapsed().as_secs_f64());
-
-    let snapshot = serde_json::json!({
-        "products": products,
-        "tax_rates": tax_rates,
-        "users": users,
-    });
-
-    // Serialize once: the bytes are both cached and served as the
-    // response body (SOTA finding C — no second JSON pass).
-    // O-M25: the serialised payload becomes an immutable `Bytes` handle, so
-    // the cached copy and the served copy share one allocation. The buffer is
-    // the exact buffer `to_vec` produced, moved — the wire bytes are
-    // unchanged.
-    let bytes = match serde_json::to_vec(&snapshot) {
-        Ok(bytes) => bytes::Bytes::from(bytes),
-        Err(e) => return Err(error_json(&e.to_string())),
-    };
-
-    *guard = Some(SnapshotData {
-        generated_at: std::time::Instant::now(),
-        version: version.clone(),
-        bytes: bytes.clone(),
-    });
-    // Release the write lock before the Redis await below.
-    std::mem::drop(guard);
+    .await?;
 
     // ADR #43 D4: write the freshly-computed snapshot back to Redis so
     // other instances can serve it. A failure is non-fatal — the in-process
     // cache already holds the bytes for this instance.
-    if let Some(redis) = state.rate_limiter.redis()
+    if let Some((version, bytes)) = &redis_write
+        && let Some(redis) = state.rate_limiter.redis()
         && let Err(e) = redis
-            .snapshot_set(tenant_id, &version, &bytes, SNAPSHOT_CACHE_TTL_SECS)
+            .snapshot_set(tenant_id, version, bytes, SNAPSHOT_CACHE_TTL_SECS)
             .await
     {
         tracing::debug!(tenant_id, error = %e, "Redis snapshot write-back failed");

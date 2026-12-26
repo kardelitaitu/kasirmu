@@ -97,6 +97,9 @@ fn test_router_with_plan_enforcement(enforce: bool) -> Router {
 /// fail-closed direction asserted in the same breath: the control below sends
 /// the same request to the SAME broken connection with an empty cache and
 /// requires the 500.
+/// Env var naming the throwaway Postgres for integration tests.
+const TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 #[tokio::test]
 async fn plan_gate_second_request_is_served_without_reading_the_store() {
     let plan_cache = Arc::new(crate::sync_store::PlanCache::default());
@@ -709,8 +712,10 @@ async fn snapshot_cache_evicts_expired_entries_on_insert() {
             let tenant = format!("stale-tenant-{i}");
             let entry = state.snapshot_cache.entry(&tenant);
             *entry.write().await = Some(super::SnapshotData {
-                generated_at: std::time::Instant::now() - std::time::Duration::from_secs(1800),
-                version: String::new(),
+                generated_at: std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(1800))
+                    .expect("instant arithmetic"),
+                version: String::default(),
                 bytes: bytes::Bytes::from_static(b"{}"),
             });
         }
@@ -811,7 +816,9 @@ async fn snapshot_cache_refetches_after_expiry() {
             .expect("cache must be warm after the first request");
         let mut guard = entry.write().await;
         if let Some(data) = guard.as_mut() {
-            data.generated_at = std::time::Instant::now() - std::time::Duration::from_secs(1800);
+            data.generated_at = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1800))
+                .expect("instant arithmetic");
         }
     }
 
@@ -901,7 +908,9 @@ async fn snapshot_cache_version_revalidation_skips_recompute_when_unchanged() {
             .expect("cache must be warm after the first request");
         let mut guard = entry.write().await;
         if let Some(data) = guard.as_mut() {
-            data.generated_at = std::time::Instant::now() - std::time::Duration::from_secs(1800);
+            data.generated_at = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1800))
+                .expect("instant arithmetic");
         }
     }
 
@@ -952,7 +961,9 @@ async fn snapshot_cache_version_revalidation_skips_recompute_when_unchanged() {
             .expect("cache must still have the entry");
         let mut guard = entry.write().await;
         if let Some(data) = guard.as_mut() {
-            data.generated_at = std::time::Instant::now() - std::time::Duration::from_secs(1800);
+            data.generated_at = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1800))
+                .expect("instant arithmetic");
         }
     }
     let req3 = authed(
@@ -1308,7 +1319,9 @@ async fn snapshot_cache_sharded_sweep_keeps_fresh_and_evicts_stale() {
         let entry = state.snapshot_cache.get("tenant-a").unwrap();
         let mut guard = entry.write().await;
         let data = guard.as_mut().unwrap();
-        data.generated_at = std::time::Instant::now() - std::time::Duration::from_secs(1800);
+        data.generated_at = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1800))
+            .expect("instant arithmetic");
     }
 
     // A request for tenant-b is a HIT: it must not run the sweep, so it must
@@ -1480,7 +1493,7 @@ async fn snapshot_cache_shards_never_cross_tenants() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_snapshot_cache_roundtrip() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -2361,7 +2374,9 @@ async fn tenant_count_cache_refreshes_after_expiry() {
         let mut guard = state.tenant_count_cache.0.lock().await;
         let (_, count) = guard.as_ref().expect("cache must be warm");
         *guard = Some((
-            std::time::Instant::now() - std::time::Duration::from_secs(120),
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(120))
+                .expect("instant arithmetic"),
             *count,
         ));
     }
@@ -2383,7 +2398,7 @@ async fn tenant_count_cache_refreshes_after_expiry() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_tenant_count_cache() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection (raw, no schema) to create the throwaway DB.
     let admin_pool = match crate::db::DbPool::connect_postgres(&url, false, 20, false).await {
@@ -2424,7 +2439,6 @@ async fn pg_integration_tenant_count_cache() {
         Some(q) => format!("{head}/{db_name}?{q}"),
         None => format!("{head}/{db_name}"),
     };
-    drop(admin);
 
     // The dedicated DB: full schema applied here, no other test touches it.
     let pool = match crate::db::DbPool::connect_postgres(&db_url, false, 20, true).await {
@@ -2490,7 +2504,9 @@ async fn pg_integration_tenant_count_cache() {
         let mut guard = state.tenant_count_cache.0.lock().await;
         let (_, count) = guard.as_ref().expect("cache must be warm");
         *guard = Some((
-            std::time::Instant::now() - std::time::Duration::from_secs(120),
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(120))
+                .expect("instant arithmetic"),
             *count,
         ));
     }
@@ -3102,7 +3118,7 @@ async fn pg_router_with_pool_size(
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_push_returns_500_when_pool_exhausted() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((app, pool, _state)) = pg_router_with_pool_size(&url, 1).await else {
         return;
@@ -3139,7 +3155,7 @@ async fn pg_integration_push_returns_500_when_pool_exhausted() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_pool_recovers_after_exhaustion() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((app, pool, _state)) = pg_router_with_pool_size(&url, 1).await else {
         return;
