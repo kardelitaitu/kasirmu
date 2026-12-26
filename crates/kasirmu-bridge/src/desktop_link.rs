@@ -12,8 +12,10 @@
 //! into the browser), and a request carrying neither parameter — the favicon fetch a browser
 //! makes right after the redirect — is answered and ignored rather than ending the wait.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::error::BridgeError;
@@ -156,6 +158,20 @@ fn failure_page(reason: &str) -> String {
     )
 }
 
+/// Largest request line the callback listener will buffer. The real
+/// redirect is `GET /?link_code=<code> HTTP/1.1` — well under a kilobyte;
+/// 8 KiB leaves generous room for a long code while refusing a peer that
+/// streams bytes with no newline.
+const MAX_REQUEST_LINE_BYTES: u64 = 8 * 1024;
+
+/// How long one callback connection may take to deliver its request line
+/// (or accept the response) before it is dropped as a slowloris.
+const CALLBACK_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Callback connections served at once. The browser needs one (plus a
+/// favicon fetch); the cap bounds thread growth under a local flood.
+const MAX_CONCURRENT_CALLBACK_CONNECTIONS: usize = 16;
+
 /// A bound loopback listener waiting for one device-link redirect.
 #[derive(Debug)]
 pub struct LoopbackListener {
@@ -213,7 +229,24 @@ impl LoopbackListener {
         self.listener
             .set_nonblocking(true)
             .map_err(|e| BridgeError::Internal(format!("loopback listener setup: {e}")))?;
+        // Each accepted connection is served on its own thread: serving
+        // serially let one local connection that sent half a request line
+        // and went silent (slowloris) hold the whole wait past its deadline
+        // and starve the browser's real redirect behind it. Concurrency is
+        // capped so a flood of junk connections cannot grow the thread
+        // table without bound; excess connections are closed unserved.
+        let (tx, rx) = mpsc::channel::<LinkCallback>();
+        let active = Arc::new(AtomicUsize::new(0));
         loop {
+            match rx.try_recv() {
+                Ok(outcome) => return Ok(outcome),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(BridgeError::Internal(
+                        "loopback listener stopped before the browser returned".to_string(),
+                    ));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
             if Instant::now() >= deadline {
                 return Err(BridgeError::Internal(
                     "timed out waiting for the browser to return".to_string(),
@@ -221,9 +254,23 @@ impl LoopbackListener {
             }
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if let Some(outcome) = serve(stream, self.handoff)? {
-                        return Ok(outcome);
+                    if active.load(Ordering::SeqCst) >= MAX_CONCURRENT_CALLBACK_CONNECTIONS {
+                        // At capacity: close unserved rather than queue
+                        // behind connections that may never speak.
+                        drop(stream);
+                        continue;
                     }
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let active = Arc::clone(&active);
+                    let tx = tx.clone();
+                    let handoff = self.handoff;
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    std::thread::spawn(move || {
+                        if let Some(outcome) = serve(stream, handoff, remaining) {
+                            let _ = tx.send(outcome);
+                        }
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(20));
@@ -239,25 +286,42 @@ impl LoopbackListener {
 }
 
 /// Answers one request; `Some` when it carried the code or the reason.
+///
+/// A per-connection failure (reset, timeout, over-long line) is `None`,
+/// never an error that ends the wait: anything on this host can connect to
+/// the loopback port, so one junk connection must not be able to abort a
+/// sign-in the browser is about to complete.
 fn serve(
     mut stream: TcpStream,
     handoff: BrowserHandoff,
-) -> Result<Option<LinkCallback>, BridgeError> {
+    remaining: Duration,
+) -> Option<LinkCallback> {
     // The listener is non-blocking so the deadline is honoured; whether an accepted socket
     // inherits that is platform-defined, so say it explicitly — otherwise `read_line` can
     // return early on a request that has not arrived yet and the callback is lost.
-    if let Err(e) = stream.set_nonblocking(false) {
-        return Err(BridgeError::Internal(format!("loopback stream setup: {e}")));
+    if stream.set_nonblocking(false).is_err() {
+        return None;
     }
+    // Socket timeouts, not just the wait deadline: a peer that connects and
+    // then trickles (or never reads the response) must release its thread
+    // promptly instead of pinning it for the whole sign-in window.
+    let io_timeout = remaining
+        .min(CALLBACK_IO_TIMEOUT)
+        .max(Duration::from_millis(1));
+    let _ = stream.set_read_timeout(Some(io_timeout));
+    let _ = stream.set_write_timeout(Some(io_timeout));
     let mut request_line = String::new();
     {
-        let mut reader = BufReader::new(match stream.try_clone() {
-            Ok(clone) => clone,
-            Err(e) => return Err(BridgeError::Internal(format!("loopback clone: {e}"))),
-        });
-        // Only the request line is needed, and reading exactly one line keeps a browser
-        // that never finishes its request from holding the wait open.
+        let clone = stream.try_clone().ok()?;
+        // Only the request line is needed, and it is length-capped: an
+        // unbounded `read_line` let a local peer grow this buffer without
+        // limit by streaming bytes with no newline.
+        let mut reader = BufReader::new(clone).take(MAX_REQUEST_LINE_BYTES + 1);
         let _ = reader.read_line(&mut request_line);
+    }
+    if request_line.len() as u64 > MAX_REQUEST_LINE_BYTES && !request_line.ends_with('\n') {
+        let _ = write_response(&mut stream, "414 URI Too Long", "");
+        return None;
     }
     let outcome = parse_callback_target(&request_line);
     // The page states the outcome it actually has: a failed flow gets its reason and no
@@ -267,8 +331,10 @@ fn serve(
         Some(LinkCallback::Error(reason)) => ("200 OK", failure_page(reason)),
         None => ("404 Not Found", String::new()),
     };
-    write_response(&mut stream, status, &body)?;
-    Ok(outcome)
+    // A browser that vanished before the response must not lose a callback
+    // it already delivered.
+    let _ = write_response(&mut stream, status, &body);
+    outcome
 }
 
 /// Writes a minimal HTTP/1.1 response and closes the connection.

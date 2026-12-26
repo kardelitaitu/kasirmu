@@ -576,3 +576,83 @@ async fn slice14_link_device_start_failure_never_opens_browser() {
     assert!(result.is_err());
     assert!(!opened.load(Ordering::SeqCst));
 }
+
+#[test]
+fn a_slow_partial_request_does_not_starve_the_real_callback() {
+    // Slowloris on the loopback door: one local connection that sends half a
+    // request line and then goes silent must not hold the one-shot wait
+    // hostage past its deadline, and must not delay the browser's real
+    // redirect arriving behind it.
+    let listener = LoopbackListener::bind().expect("bind");
+    let port = listener.port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(listener.wait_for_callback(Duration::from_secs(10)));
+    });
+    let mut slow = TcpStream::connect(("127.0.0.1", port)).expect("slow connect");
+    slow.write_all(b"GET /?link_code=partial")
+        .expect("slow write");
+    std::thread::sleep(Duration::from_millis(150));
+    let browser = std::thread::spawn(move || send(port, "/?link_code=real"));
+    let outcome = rx.recv_timeout(Duration::from_secs(3));
+    // Cleanup either way so a failing (serial) implementation unblocks.
+    drop(slow);
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+            let _ = waiter.join();
+            let _ = browser.join();
+            panic!("real callback starved behind a slow partial request: {e}");
+        }
+    };
+    assert_eq!(
+        outcome.expect("callback"),
+        LinkCallback::Code("real".into())
+    );
+    let _ = waiter.join();
+    let response = browser.join().expect("browser thread");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+#[test]
+fn an_over_long_request_line_is_refused_without_a_newline() {
+    // The request line must be capped: a peer streaming bytes with no
+    // newline must be cut off (response or close) once past the cap, not
+    // buffered without bound while the wait's deadline is ignored.
+    let listener = LoopbackListener::bind().expect("bind");
+    let port = listener.port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(listener.wait_for_callback(Duration::from_secs(10)));
+    });
+    let mut flood = TcpStream::connect(("127.0.0.1", port)).expect("flood connect");
+    flood
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    let chunk = vec![b'x'; 64 * 1024];
+    let _ = flood.write_all(&chunk);
+    let mut buf = [0u8; 512];
+    let refused = match flood.read(&mut buf) {
+        Ok(0) => true,
+        Ok(n) => String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 4"),
+        Err(_) => false,
+    };
+    drop(flood);
+    if !refused {
+        // Unblock a serial implementation, then report the failure.
+        let _ = send(port, "/?link_code=cleanup");
+        let _ = rx.recv_timeout(Duration::from_secs(3));
+        let _ = waiter.join();
+        panic!("over-long request line was buffered instead of refused");
+    }
+    // The wait survives the refused connection and still takes the callback.
+    let browser = std::thread::spawn(move || send(port, "/?link_code=after-flood"));
+    let outcome = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("wait must survive a refused connection")
+        .expect("callback");
+    assert_eq!(outcome, LinkCallback::Code("after-flood".into()));
+    let _ = waiter.join();
+    let _ = browser.join();
+}
