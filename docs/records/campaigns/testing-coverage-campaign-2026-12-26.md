@@ -4512,3 +4512,73 @@ two ceilings in its own header.
 
 Round 74's LicenseSettings work is unaffected: that file was genuinely new
 (`create mode 100644`, `85adfd63b`).
+
+## Round 76 — the three API wrapper surfaces: every door now has a caller
+
+**Target.** The round-68 full-run ranking's worst percentages that were not
+already being worked: `ui/src/api/inventory.ts` 38/58 = 65.52%,
+`ui/src/api/products.ts` 30/44 = 68.18%, `ui/src/api/tables.ts` 31/44 =
+70.45% (report `/tmp/cov68a`). These are the hand-written wrappers the whole
+UI calls through; a dark wrapper means an IPC door no test has ever opened.
+
+**Method — extend, do not create.** All three files already had contract
+suites (`api-inventory-contract`, `api-products-contract`,
+`api-tables-contract`), each with its own invoke harness. The round-75 rule
+was applied literally: `git ls-files` and `git log -1` first, then cases
+were appended INSIDE the existing describes, each suite keeping its own mock
+shape (inventory mocks `@tauri-apps/api/core`; products mocks
+`@/utils/logged-invoke` with a strict three-element tuple that pins the
+trailing `undefined` options argument; tables mocks the same module through
+`trimTrailingUndefinedOptions`, so its two-argument expectations still hold).
+
+**Result (own-suite basis, report `/tmp/apicov2`).** All three modules at
+100% statements, functions, branches and lines:
+
+| module | before (union, round 68) | after (own suites alone) | tests |
+|---|---|---|---|
+| api/inventory.ts | 38/58 = 65.52% | 58/58 = 100% | 6 |
+| api/products.ts | 30/44 = 68.18% | 44/44 = 100% | 15 |
+| api/tables.ts | 31/44 = 70.45% | 44/44 = 100% | 15 |
+
+The before column is the union of the whole suite; the after column is what
+these three files achieve WITHOUT any other suite loading them, so the union
+can only be at or above it. 36 tests, all green; typecheck at the standing
+26 production errors; ESLint clean.
+
+**Two of the dark statements were not "another door".**
+
+1. `listWarehouseProductsAtLocation` (`api/products.ts:115-119`) is the one
+   wrapper that routes to the DESKTOP bindings
+   (`desktopCommands.listWarehouseProductsAtLocation` /
+   `list_warehouse_products_at_location`) while the tablet registers a scoped
+   twin with no location id. Calling the wrong twin typechecks — both exist —
+   and answers a different question, so the case pins the desktop command name
+   explicitly.
+2. `recordProductSearchScoped` (`api/products.ts:137-143`) is fire-and-forget
+   (ADR #37 D3). Its `.catch` IS the promise that a popularity-tracking
+   failure never fails an add-to-cart; the case rejects the write, asserts the
+   wrapper still resolves `undefined`, and asserts the `console.warn` text so a
+   future `throw` cannot pass silently.
+
+`claimTableLeaseScoped` was the third: both it and the release twin are void
+wrappers, and the claim takes a NULLABLE table number (ADR #7), so the case
+pins both the string and the null payload.
+
+**What the remaining dark statements turned out to be.** The first pass left 7
+inventory, 3 products and 2 tables statements dark — every one of them a
+one-line pass-through whose arrow body is attributed to the continuation line
+(`api/inventory.ts:89/106/121/153/166/179/186`,
+`api/products.ts:107/178/184`, `api/tables.ts:104/120`). A second case per
+file covered them; that is the V8 attribution caveat working in the OTHER
+direction from round 51 — the wrapper expression, not the arrow, is the
+statement, so "the wrapper is called somewhere" is not proof that its body ran.
+
+**Learning for the board.** API modules are the cheapest honest coverage in
+the tree: each statement is a distinct IPC door, the harness already mocks
+the transport, and a wrapper's only own logic (void normalisation, argument
+defaults, the desktop route, the swallowed failure) is exactly what a green
+suite would otherwise let a refactor break. They should be paid down before
+any more 90%-plus screen work.
+
+**Commits.** `b04fb706c` test(api): drive every inventory, product and table
+wrapper door.
