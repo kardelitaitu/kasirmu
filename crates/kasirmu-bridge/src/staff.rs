@@ -522,6 +522,39 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, Bridge
         || role_id == kasirmu_core::builtin_roles::ADMIN)
 }
 
+/// The caller's staff reach: `None` is unrestricted (org-global Owner/Admin,
+/// or a legacy caller with no assignment row — spec 0048 ruling 5, kept by
+/// owner ruling 2026-12-26); `Some(assignment)` restricts reads and writes
+/// alike to accounts that assignment covers. A corrupt caller row refuses,
+/// never reads as unrestricted.
+pub(crate) fn caller_staff_reach(
+    store: &Store<'_>,
+    caller_user_id: &str,
+) -> Result<Option<Assignment>, BridgeError> {
+    if is_org_global_caller(store, caller_user_id)? {
+        return Ok(None);
+    }
+    match store.assignment_for_scope_verdict(caller_user_id) {
+        Ok(reach) => Ok(reach),
+        Err(CoreError::PermissionDenied(_)) => Err(staff_scope_refusal()),
+        Err(other) => Err(other.into()),
+    }
+}
+
+/// Whether `target_user_id` is inside `reach` (see [`caller_staff_reach`]).
+/// A target with no readable assignment is covered by nobody restricted —
+/// the same verdict the write policy gives it.
+pub(crate) fn staff_within_reach(
+    store: &Store<'_>,
+    reach: &Option<Assignment>,
+    target_user_id: &str,
+) -> Result<bool, BridgeError> {
+    match reach {
+        None => Ok(true),
+        Some(caller) => Ok(store.assignment_covers_assignment(caller, target_user_id)?),
+    }
+}
+
 /// Enforce staff-change reach (H3): the caller's own assignment must COVER the
 /// target's current assignment, and every assignment the caller asks for must be
 /// a SUBSET of the caller's own reach.
@@ -557,39 +590,6 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, Bridge
 ///
 /// [`BridgeError::PermissionDenied`] carrying [`STAFF_SCOPE_REFUSAL`] for every
 /// refusal above, and [`BridgeError::Core`] on store errors.
-/// The caller's staff reach: `None` is unrestricted (org-global Owner/Admin,
-/// or a legacy caller with no assignment row — spec 0048 ruling 5, kept by
-/// owner ruling 2026-12-26); `Some(assignment)` restricts reads and writes
-/// alike to accounts that assignment covers. A corrupt caller row refuses,
-/// never reads as unrestricted.
-pub(crate) fn caller_staff_reach(
-    store: &Store<'_>,
-    caller_user_id: &str,
-) -> Result<Option<Assignment>, BridgeError> {
-    if is_org_global_caller(store, caller_user_id)? {
-        return Ok(None);
-    }
-    match store.assignment_for_scope_verdict(caller_user_id) {
-        Ok(reach) => Ok(reach),
-        Err(CoreError::PermissionDenied(_)) => Err(staff_scope_refusal()),
-        Err(other) => Err(other.into()),
-    }
-}
-
-/// Whether `target_user_id` is inside `reach` (see [`caller_staff_reach`]).
-/// A target with no readable assignment is covered by nobody restricted —
-/// the same verdict the write policy gives it.
-pub(crate) fn staff_within_reach(
-    store: &Store<'_>,
-    reach: &Option<Assignment>,
-    target_user_id: &str,
-) -> Result<bool, BridgeError> {
-    match reach {
-        None => Ok(true),
-        Some(caller) => Ok(store.assignment_covers_assignment(caller, target_user_id)?),
-    }
-}
-
 pub fn enforce_staff_scope_policy(
     store: &Store<'_>,
     caller_user_id: &str,
