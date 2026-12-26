@@ -209,3 +209,221 @@ fn a_charge_must_equal_the_sale_total() {
         .expect_err("an unknown sale must be refused");
     assert!(err.to_string().contains("not found"), "got: {err}");
 }
+
+// ── low15: scoped charge/status authz, binding, expiry ──────────────
+
+use crate::testing::TestBridge as Low15TestBridge;
+
+fn low15_seed_sale(tb: &Low15TestBridge, sale_id: &str, total_minor: i64, currency: &str) {
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at)
+         VALUES (?1, ?2, ?3, 1, 'completed', 'cashier-1', '2026-01-01T00:00:00.000Z')",
+        rusqlite::params![sale_id, total_minor, currency],
+    )
+    .unwrap();
+}
+
+fn low15_point_sync_at(tb: &Low15TestBridge, server_url: &str) {
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    kasirmu_core::Settings::set_sync_enabled(&db, true).unwrap();
+    kasirmu_core::Settings::set_sync_server_url(&db, server_url).unwrap();
+    kasirmu_core::Settings::set_sync_api_key(&db, "low15-fixture").unwrap();
+}
+
+#[tokio::test]
+async fn low15_charge_and_status_scoped_happy_path() {
+    let tb = Low15TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    low15_seed_sale(&tb, "low15-sale-1", 42_000, "IDR");
+
+    let body = r#"{"order_id":"QRIS-LOW15-1","qr_string":"000201010212","status":"qr_issued","amount_minor":42000,"currency":"IDR","sale_id":"low15-sale-1","expires_in_secs":180}"#;
+    let (server_url, captured) = serve_once(body, "200 OK").await;
+    low15_point_sync_at(&tb, &server_url);
+
+    let dto = qris_auto_charge_scoped(
+        &tb.ctx(),
+        &token,
+        "low15-sale-1",
+        42_000,
+        Some("low15-idem-1".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(dto.order_id, "QRIS-LOW15-1");
+    assert_eq!(dto.qr_string.as_deref(), Some("000201010212"));
+    assert_eq!(dto.status, "qr_issued");
+    assert_eq!(dto.amount_minor, 42_000);
+    assert_eq!(dto.currency, "IDR");
+    assert_eq!(dto.sale_id, "low15-sale-1");
+    assert_eq!(dto.expires_in_secs, 180);
+    let request = captured.lock().await.clone().unwrap();
+    assert!(request.contains("low15-sale-1"), "{request}");
+    assert!(request.contains("42000"), "{request}");
+    assert!(request.contains("low15-idem-1"), "{request}");
+
+    // Settlement poll against a fresh loopback endpoint.
+    let body = r#"{"order_id":"QRIS-LOW15-1","status":"settlement","settled":true}"#;
+    let (server_url, _captured) = serve_once(body, "200 OK").await;
+    low15_point_sync_at(&tb, &server_url);
+    let status = qris_auto_status_scoped(&tb.ctx(), &token, "QRIS-LOW15-1")
+        .await
+        .unwrap();
+    assert_eq!(status.order_id, "QRIS-LOW15-1");
+    assert_eq!(status.status, "settlement");
+    assert!(status.settled);
+}
+
+#[tokio::test]
+async fn low15_charge_scoped_refuses_before_network() {
+    let tb = Low15TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    low15_seed_sale(&tb, "low15-sale-idr", 42_000, "IDR");
+    low15_seed_sale(&tb, "low15-sale-usd", 42_000, "USD");
+
+    // A live loopback endpoint stands ready: any charge that escapes the
+    // local binding check would succeed against it and be captured.
+    let body = r#"{"order_id":"QRIS-LOW15-X","qr_string":"000201","status":"qr_issued","amount_minor":1,"currency":"IDR","sale_id":"x","expires_in_secs":60}"#;
+    let (server_url, captured) = serve_once(body, "200 OK").await;
+    low15_point_sync_at(&tb, &server_url);
+    let ctx = tb.ctx();
+
+    // Amount mismatch: stale/recomputed UI total, zero, and negative.
+    for wrong in [41_999, 42_001, 0, -42_000] {
+        let err = qris_auto_charge_scoped(&ctx, &token, "low15-sale-idr", wrong, None)
+            .await
+            .expect_err("mismatched amount must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("does not match")),
+            "amount {wrong}: got {err:?}"
+        );
+    }
+
+    // Non-IDR sale cannot be charged over QRIS even at its exact total.
+    let err = qris_auto_charge_scoped(&ctx, &token, "low15-sale-usd", 42_000, None)
+        .await
+        .expect_err("USD sale must be refused");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg) if msg.contains("only IDR")),
+        "got {err:?}"
+    );
+
+    // Unknown sale cannot be charged at all.
+    let err = qris_auto_charge_scoped(&ctx, &token, "low15-sale-missing", 42_000, None)
+        .await
+        .expect_err("missing sale must be refused");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg) if msg.contains("not found")),
+        "got {err:?}"
+    );
+
+    assert!(
+        captured.lock().await.is_none(),
+        "no refused charge may reach the network"
+    );
+}
+
+#[tokio::test]
+async fn low15_qris_scoped_auth_and_unconfigured_refusals() {
+    let tb = Low15TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let view_token = tb
+        .token_granting(kasirmu_core::permissions::SALES_VIEW)
+        .await;
+    low15_seed_sale(&tb, "low15-sale-2", 10_000, "IDR");
+    let ctx = tb.ctx();
+
+    // Unknown session refuses both entry points.
+    assert!(matches!(
+        qris_auto_charge_scoped(&ctx, "low15-no-such-session", "low15-sale-2", 10_000, None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        qris_auto_status_scoped(&ctx, "low15-no-such-session", "QRIS-LOW15-2").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // sales:view is not sales:process.
+    let err = qris_auto_charge_scoped(&ctx, &view_token, "low15-sale-2", 10_000, None)
+        .await
+        .expect_err("sales:view must not charge");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+    let err = qris_auto_status_scoped(&ctx, &view_token, "QRIS-LOW15-2")
+        .await
+        .expect_err("sales:view must not poll status");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+
+    // Authorized but cloud sync unconfigured: a typed refusal naming the
+    // missing setup, on both entry points, before any network attempt.
+    let err = qris_auto_charge_scoped(&ctx, &token, "low15-sale-2", 10_000, None)
+        .await
+        .expect_err("unconfigured sync must refuse the charge");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg) if msg.contains("not configured")),
+        "got {err:?}"
+    );
+    let err = qris_auto_status_scoped(&ctx, &token, "QRIS-LOW15-2")
+        .await
+        .expect_err("unconfigured sync must refuse the poll");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg) if msg.contains("not configured")),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn low15_status_scoped_expired_and_server_error() {
+    let tb = Low15TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+
+    // An expired QR is a definitive not-settled answer, not an error:
+    // the cashier must be able to re-issue.
+    let body = r#"{"order_id":"QRIS-LOW15-OLD","status":"expire","settled":false}"#;
+    let (server_url, _captured) = serve_once(body, "200 OK").await;
+    low15_point_sync_at(&tb, &server_url);
+    let status = qris_auto_status_scoped(&tb.ctx(), &token, "QRIS-LOW15-OLD")
+        .await
+        .unwrap();
+    assert_eq!(status.status, "expire");
+    assert!(!status.settled);
+
+    // A cloud 404 surfaces as an internal error carrying the status,
+    // never as a fabricated settled/unsettled answer.
+    let (server_url, _captured) = serve_once("no such order", "404 Not Found").await;
+    low15_point_sync_at(&tb, &server_url);
+    let err = qris_auto_status_scoped(&tb.ctx(), &token, "QRIS-LOW15-GONE")
+        .await
+        .expect_err("404 must surface as an error");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("404")),
+        "got {err:?}"
+    );
+
+    // A charge the cloud rejects likewise surfaces, with its status.
+    low15_seed_sale(&tb, "low15-sale-3", 10_000, "IDR");
+    let (server_url, _captured) = serve_once("gateway down", "502 Bad Gateway").await;
+    low15_point_sync_at(&tb, &server_url);
+    let err = qris_auto_charge_scoped(&tb.ctx(), &token, "low15-sale-3", 10_000, None)
+        .await
+        .expect_err("502 must surface as an error");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("502")),
+        "got {err:?}"
+    );
+}

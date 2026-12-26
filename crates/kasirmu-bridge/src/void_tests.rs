@@ -93,3 +93,123 @@ fn void_sale_scoped_args_deserialize_frontend_camelcase() {
     assert_eq!(args.sale_id, "s1");
     assert_eq!(args.reason, "Wrong item");
 }
+
+// ── low15: void_sale_scoped authz + refusal paths ───────────────────
+
+fn low15_seed_sale(tb: &TestBridge, sale_id: &str, status: &str) {
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at)
+         VALUES (?1, 25000, 'IDR', 1, ?2, 'cashier-1', '2026-01-01T00:00:00.000Z')",
+        rusqlite::params![sale_id, status],
+    )
+    .unwrap();
+}
+
+fn low15_sale_status(tb: &TestBridge, sale_id: &str) -> String {
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.query_row(
+        "SELECT status FROM sales WHERE id = ?1",
+        rusqlite::params![sale_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn low15_void_scoped_voids_active_sale_and_refuses_second_void() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_VOID)
+        .await;
+    low15_seed_sale(&tb, "low15-sale-active", "active");
+
+    let args = VoidSaleScopedArgs {
+        sale_id: "low15-sale-active".into(),
+        reason: "customer changed mind".into(),
+    };
+    let sale = void_sale_scoped(&tb.ctx(), &token, &args).await.unwrap();
+    assert_eq!(sale.id, "low15-sale-active");
+    assert_eq!(sale.status, kasirmu_core::SaleStatus::Voided);
+    assert_eq!(low15_sale_status(&tb, "low15-sale-active"), "voided");
+
+    // Exactly one audit row, attributed to the session user (the args
+    // carry no user_id — the session is the authority).
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let (count, actor): (i64, String) = db
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(user_id), '') FROM audit_log
+                 WHERE action = 'sale.void' AND target_id = 'low15-sale-active'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(actor, "user-pin-sales:void");
+    }
+
+    // A double-clicked Void must be refused, not re-applied.
+    let err = void_sale_scoped(&tb.ctx(), &token, &args)
+        .await
+        .expect_err("second void must be refused");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+    assert_eq!(low15_sale_status(&tb, "low15-sale-active"), "voided");
+}
+
+#[tokio::test]
+async fn low15_void_scoped_refusals() {
+    let tb = TestBridge::new();
+    let void_token = tb
+        .token_granting(kasirmu_core::permissions::SALES_VOID)
+        .await;
+    let view_token = tb
+        .token_granting(kasirmu_core::permissions::SALES_VIEW)
+        .await;
+    low15_seed_sale(&tb, "low15-sale-guarded", "active");
+    low15_seed_sale(&tb, "low15-sale-completed", "completed");
+    low15_seed_sale(&tb, "low15-sale-pending", "pending");
+    let ctx = tb.ctx();
+    let args = |sale_id: &str| VoidSaleScopedArgs {
+        sale_id: sale_id.into(),
+        reason: "low15 refusal probe".into(),
+    };
+
+    // Unknown session: refused before any store work.
+    assert!(matches!(
+        void_sale_scoped(&ctx, "low15-no-such-session", &args("low15-sale-guarded")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // A session without sales:void is denied and the sale is untouched.
+    let err = void_sale_scoped(&ctx, &view_token, &args("low15-sale-guarded"))
+        .await
+        .expect_err("sales:view must not void");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+    assert_eq!(low15_sale_status(&tb, "low15-sale-guarded"), "active");
+
+    // Authorized, but the sale does not exist.
+    let err = void_sale_scoped(&ctx, &void_token, &args("low15-sale-missing"))
+        .await
+        .expect_err("missing sale must be refused");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+
+    // Only active sales void: completed (paid) and pending both refuse
+    // and keep their status.
+    for (sale_id, status) in [
+        ("low15-sale-completed", "completed"),
+        ("low15-sale-pending", "pending"),
+    ] {
+        let err = void_sale_scoped(&ctx, &void_token, &args(sale_id))
+            .await
+            .expect_err("non-active sale must be refused");
+        assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+        assert_eq!(low15_sale_status(&tb, sale_id), status);
+    }
+}

@@ -69,3 +69,83 @@ fn version_info_field_access() {
     assert_eq!(v.rust_version, "1.80");
     assert_eq!(v.target, "wasm32");
 }
+
+// ── low15: scoped health surface + degraded host probes ─────────────
+
+use crate::testing::TestBridge as Low15TestBridge;
+
+#[tokio::test]
+async fn low15_scoped_health_valid_session() {
+    let tb = Low15TestBridge::new();
+    // Health commands resolve the session but carry no permission gate;
+    // a token holding an unrelated permission must still pass.
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_VIEW)
+        .await;
+    let ctx = tb.ctx();
+
+    assert_eq!(ping_scoped(&ctx, &token).await.unwrap(), "pong");
+
+    let v = version_scoped(
+        &ctx,
+        &token,
+        "kasir.mu",
+        "0.0.43",
+        "1.85",
+        "aarch64-apple-darwin",
+    )
+    .await
+    .unwrap();
+    assert_eq!(v.name, "kasir.mu");
+    assert_eq!(v.version, "0.0.43");
+    assert_eq!(v.rust_version, "1.85");
+    assert_eq!(v.target, "aarch64-apple-darwin");
+
+    let device_id = get_device_id_scoped(&ctx, &token).await.unwrap();
+    assert!(
+        !device_id.trim().is_empty(),
+        "device id must never be blank"
+    );
+    assert_eq!(device_id, get_device_id().await.unwrap());
+
+    let ip = get_local_ip_scoped(&ctx, &token).await.unwrap();
+    let parsed: std::net::IpAddr = ip.parse().expect("local ip must parse as an IP address");
+    assert!(!parsed.is_unspecified(), "local ip must not be 0.0.0.0/::");
+}
+
+#[tokio::test]
+async fn low15_scoped_health_rejects_unknown_session() {
+    let tb = Low15TestBridge::new();
+    let ctx = tb.ctx();
+    assert!(matches!(
+        ping_scoped(&ctx, "low15-no-such-session").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        version_scoped(&ctx, "low15-no-such-session", "n", "v", "r", "t").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_device_id_scoped(&ctx, "low15-no-such-session").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_local_ip_scoped(&ctx, "low15-no-such-session").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn low15_host_probes_degrade_to_usable_values() {
+    // With no COMPUTERNAME/HOSTNAME exported the documented fallback is
+    // "unknown-device"; with one exported it is that name. Either way the
+    // terminal-binding id is a non-blank string, never an error.
+    let device_id = get_device_id().await.unwrap();
+    assert!(!device_id.trim().is_empty());
+
+    // The UDP-connect trick either yields the LAN address or degrades to
+    // loopback; both parse, neither is the unspecified address.
+    let ip = get_local_ip().await.unwrap();
+    let parsed: std::net::IpAddr = ip.parse().expect("local ip must parse");
+    assert!(!parsed.is_unspecified());
+}
