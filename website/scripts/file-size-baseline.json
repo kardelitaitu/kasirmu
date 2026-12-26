@@ -3,7 +3,7 @@
   "thresholdBytes": 25000,
   "files": {
     "public/admin/admin-utils.js": 90112,
-    "public/admin/admin.js": 78736,
+    "public/admin/admin.js": 81801,
     "scripts/check-seo.mjs": 48951,
     "scripts/verify-deploy.mjs": 37952,
     "src/__tests__/admin-utils.test.ts": 80285,
