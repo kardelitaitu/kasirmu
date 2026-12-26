@@ -3055,7 +3055,7 @@
    "path": "docs/guides/platform/ios-build-guide.md",
    "class": "claims",
    "title": "iOS / iPad Build Guide",
-   "lines": 260,
+   "lines": 262,
    "headings": [
     "iOS / iPad Build Guide",
     "Prerequisites",
@@ -3082,14 +3082,14 @@
     "Code signing fails in CI",
     "IPA not generated"
    ],
-   "keywords": "android app apple attic automatically bak beta cargo cli connect developer file gen github live mobile never part path profile provisioning retired run scaffold select store team testers testing toko workflows xcodeproj yml",
+   "keywords": "android app apple attic automatically bak beta cargo cli connect developer file gen github live mobile never part path profile provisioning retired run scaffold select store team testers testing toko workflow xcodeproj yml",
    "audited": "2026-10-11"
   },
   {
    "path": "docs/guides/platform/ios-install-test.md",
    "class": "claims",
    "title": "iPad (iOS) Install Test — kasir.mu",
-   "lines": 730,
+   "lines": 731,
    "headings": [
     "iPad (iOS) Install Test — kasir.mu",
     "Prerequisites",
@@ -3130,7 +3130,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "airprint android any appears attempts back bak beta button card cashier certificate check cli column com criteria exists expected finger full gen guide input ipados item karyawan keyboard lanjutkan left load may memory mobile mode open orientation pass path pay pembayaran pin printer printing product produk receipt resume returns right run scan scroll search select shows sideload split staff status struk submit tab tablet tap targets tauri testers ticket toko version workflow works yml",
+   "keywords": "airprint android any appears attempts back beta button card cashier certificate check cli column com criteria elements exists expected finger full gen guide input ipados item karyawan keyboard lanjutkan left load may memory mobile mode open orientation pass path pay pembayaran pin printer printing product produk receipt resume returns right run scan scroll search select shows sideload split staff status struk submit tab tablet tap targets tauri testers ticket toko version workflow works yml",
    "audited": "2026-12-08"
   },
   {
@@ -3213,7 +3213,7 @@
    "path": "docs/guides/product/APP_STORE_REGISTRATION_GUIDE.md",
    "class": "claims",
    "title": "App Store Registration & Distribution Guide",
-   "lines": 127,
+   "lines": 128,
    "headings": [
     "App Store Registration & Distribution Guide",
     "🪟 1. Microsoft Store (Windows Desktop Client)",
@@ -3226,7 +3226,7 @@
     "Step 3: Create Play Store Release Submission",
     "🚀 3. CI/CD Automated Store Build Workflows"
    ],
-   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore live main mobile msi name never output package pos produk push retired runs sideload sideloading tauri toko upload version yml",
+   "keywords": "aab adr apk artifact bundle cashier cli click complete conf dev file github ios json kasir keystore live main mobile msi name never output package policy pos produk push retired runs sideload sideloading tauri toko upload version yml",
    "audited": "2026-12-08"
   },
   {
