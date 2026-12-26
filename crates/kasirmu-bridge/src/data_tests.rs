@@ -4538,3 +4538,35 @@ fn data_password_args_debug_never_prints_password() {
     };
     assert!(!format!("{c:?}").contains("SECRETVALUE"));
 }
+
+// ── bounded package read ────────────────────────────────────────────
+
+#[test]
+fn read_package_file_refuses_a_directory_as_not_a_regular_file() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-package-dir");
+    let err = read_package_file(dir.path().to_str().unwrap())
+        .expect_err("a directory is not a package file");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("not a regular file"),
+        "the refusal must say the input is not a regular file, got: {rendered}"
+    );
+}
+
+#[test]
+fn read_package_file_refuses_sparse_oversize() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-package-sparse");
+    let path = dir.path().join("oversize.kasirpkg");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES + 1)
+        .unwrap();
+    drop(file);
+
+    let err = read_package_file(path.to_str().unwrap())
+        .expect_err("a package past the compressed cap must not be read");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("compressed package size"),
+        "the refusal must name the compressed-size bound, got: {rendered}"
+    );
+}

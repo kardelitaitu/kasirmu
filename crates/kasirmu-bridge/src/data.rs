@@ -530,20 +530,48 @@ async fn export_data_direct(
     })
 }
 
-/// Read a `.kasirpkg` file, refusing it on its metadata size BEFORE the
-/// bytes are pulled into memory (H4).
+/// Read a `.kasirpkg` file through a bounded reader, refusing it
+/// BEFORE its body is materialised (H4).
 ///
-/// `check_package_size` is the parser's own bound, applied here to the
-/// file length: the parser can only refuse a buffer it has already been
-/// given, so this stat is what keeps a crafted multi-gigabyte package
-/// from being read at all. Both import doors (preview and import) go
-/// through this one helper so they cannot drift apart.
+/// `check_package_size` is the parser's own bound: the parser can
+/// only refuse a buffer it has already been given, so the bound has
+/// to be enforced here, at the read. The input must be a regular
+/// file (a directory, FIFO or device is refused by name), its
+/// metadata size is checked first, and the read itself is
+/// `take(cap + 1)` on the opened handle — re-statted after opening —
+/// so a file swapped or grown between the stat and the read still
+/// cannot pull more than one byte past the cap into memory. Both
+/// import doors (preview and import) go through this one helper so
+/// they cannot drift apart.
 fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
-    let size = std::fs::metadata(path)
-        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?
-        .len();
-    kasirmu_core::kasirpkg::check_package_size(size)?;
-    std::fs::read(path).map_err(|e| BridgeError::Internal(format!("reading file: {e}")))
+    use std::io::Read;
+
+    let metadata = std::fs::metadata(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
+    if !metadata.is_file() {
+        return Err(BridgeError::Internal(format!(
+            "reading file: {path} is not a regular file"
+        )));
+    }
+    kasirmu_core::kasirpkg::check_package_size(metadata.len())?;
+
+    let file = std::fs::File::open(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
+    if !metadata.is_file() {
+        return Err(BridgeError::Internal(format!(
+            "reading file: {path} is not a regular file"
+        )));
+    }
+    let cap = kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES;
+    let mut data = Vec::with_capacity(metadata.len().min(cap) as usize);
+    file.take(cap + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    kasirmu_core::kasirpkg::check_package_size(data.len() as u64)?;
+    Ok(data)
 }
 
 /// M10b: report a package whose plaintext header is NOT authenticated.
