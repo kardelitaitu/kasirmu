@@ -406,3 +406,843 @@ fn sort_template_names_is_a_total_order() {
     let b = sort_template_names(vec!["A".into(), "x".into(), "x".into()]);
     assert_eq!(a, b);
 }
+
+// ── topo15: recovery journal, save refusals, capacity branches ──────
+//
+// The cross-database Apply recovery cluster (persist/clear/restore/
+// recover/snapshot/compensate) had no bridge-side tests: a crash between
+// the workspace write and the global diagram write is exactly the state
+// these helpers exist to unwind, so each refusal must leave the journal
+// (and both databases) untouched for a retry.
+
+fn topo15_conn() -> rusqlite::Connection {
+    crate::testing::temp_conn()
+}
+
+fn topo15_creation(id: &str) -> CreateInstanceRequest {
+    CreateInstanceRequest {
+        id: id.into(),
+        type_key: "store-pos".into(),
+        store_id: "default".into(),
+        name: format!("Created {id}"),
+        description: None,
+        colour: None,
+        purpose_key: None,
+    }
+}
+
+fn topo15_recovery(
+    store_id: &str,
+    creations: Vec<CreateInstanceRequest>,
+    snapshots: Vec<WorkspaceApplySnapshot>,
+    previous_topology: Option<String>,
+    desired_topology: Option<String>,
+) -> TopologyApplyRecovery {
+    TopologyApplyRecovery {
+        store_id: store_id.into(),
+        topology_branch_id: None,
+        creations,
+        snapshots,
+        previous_topology,
+        desired_topology,
+    }
+}
+
+fn topo15_seed_store_workspace(tb: &crate::testing::TestBridge, id: &str, name: &str) {
+    let conn = tb.db_manager().open_store("default").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute(
+        "INSERT INTO workspace_instances \
+         (id, type_key, location_id, name, description, colour, purpose_key, status, last_accessed_at) \
+         VALUES (?1, 'store-pos', 'default', ?2, 'desc', '#123456', 'retail', 'active', \
+                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        rusqlite::params![id, name],
+    )
+    .unwrap();
+}
+
+fn topo15_store_workspace_field(
+    tb: &crate::testing::TestBridge,
+    id: &str,
+    column: &str,
+) -> Option<String> {
+    let conn = tb.db_manager().open_store("default").unwrap();
+    let db = conn.lock().unwrap();
+    db.query_row(
+        &format!("SELECT {column} FROM workspace_instances WHERE id = ?1"),
+        rusqlite::params![id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
+#[test]
+fn topo15_restore_setting_writes_exact_previous_and_none_removes() {
+    let conn = topo15_conn();
+    kasirmu_core::Settings::set(&conn, TOPOLOGY_SETTING_KEY, "current").unwrap();
+
+    // Compensation must restore the EXACT prior bytes, legacy envelope
+    // included — not a re-serialised approximation.
+    restore_topology_setting(&conn, TOPOLOGY_SETTING_KEY, Some("{\"legacy\":true}")).unwrap();
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("{\"legacy\":true}")
+    );
+
+    // No previous diagram (first Apply) means the key disappears again.
+    restore_topology_setting(&conn, TOPOLOGY_SETTING_KEY, None).unwrap();
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY).unwrap(),
+        None
+    );
+    // Removing an already-absent key is a retry-safe no-op.
+    restore_topology_setting(&conn, TOPOLOGY_SETTING_KEY, None).unwrap();
+}
+
+#[test]
+fn topo15_recovery_journal_persist_read_clear_roundtrip() {
+    let conn = topo15_conn();
+    let recovery = topo15_recovery(
+        "default",
+        vec![topo15_creation("ws-new")],
+        vec![],
+        Some("prev".into()),
+        Some("desired".into()),
+    );
+    persist_topology_recovery(&conn, &recovery).unwrap();
+
+    let raw = kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY)
+        .unwrap()
+        .expect("journal persisted");
+    let parsed: TopologyApplyRecovery = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed.store_id, "default");
+    assert_eq!(parsed.creations.len(), 1);
+    assert_eq!(parsed.creations[0].id, "ws-new");
+    assert_eq!(parsed.previous_topology.as_deref(), Some("prev"));
+    assert_eq!(parsed.desired_topology.as_deref(), Some("desired"));
+
+    clear_topology_recovery(&conn).unwrap();
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap(),
+        None
+    );
+    // Clearing twice (crash after clear, before ack) must not error.
+    clear_topology_recovery(&conn).unwrap();
+}
+
+#[tokio::test]
+async fn topo15_recover_without_journal_is_ok() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+        .await
+        .unwrap();
+    recover_pending_topology_apply_at_startup(ctx.db, ctx.db_manager, ctx.topology_apply_lock)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn topo15_recover_wrong_store_refuses_and_retains_journal() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    {
+        let db = ctx.db.lock().await;
+        persist_topology_recovery(
+            &db,
+            &topo15_recovery("other-store", vec![], vec![], None, None),
+        )
+        .unwrap();
+    }
+    let err = recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(message) if message.contains("other-store")),
+        "wrong-store journal must be an Internal refusal naming the owner"
+    );
+    // Retained: the owning store's recovery still needs it.
+    let db = ctx.db.lock().await;
+    assert!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn topo15_recover_desired_already_present_only_clears_journal() {
+    // Crash AFTER the global commit: compensating would undo a successful
+    // Apply, so recovery only finalises the journal.
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    {
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&db, TOPOLOGY_SETTING_KEY, "desired-json").unwrap();
+        persist_topology_recovery(
+            &db,
+            &topo15_recovery(
+                "default",
+                vec![topo15_creation("ws-created")],
+                vec![],
+                Some("previous-json".into()),
+                Some("desired-json".into()),
+            ),
+        )
+        .unwrap();
+    }
+    recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "ws-created", "name").as_deref(),
+        Some("Created"),
+        "a committed Apply's creations must survive recovery"
+    );
+    let db = ctx.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("desired-json")
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn topo15_recover_compensates_creations_snapshots_and_previous() {
+    // Crash BEFORE the global commit: creations are deleted, mutated rows
+    // restored from snapshots, previous diagram restored, journal cleared.
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    // The Apply renamed/repurposed/archived the seeded KDS before crashing.
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE workspace_instances SET name = 'Mutated', description = 'x', \
+             colour = '#000000', purpose_key = 'changed', status = 'archived' \
+             WHERE id = 'default-kds'",
+            [],
+        )
+        .unwrap();
+    }
+    let snapshot = WorkspaceApplySnapshot {
+        id: "default-kds".into(),
+        name: "Kitchen Display".into(),
+        description: "Kitchen order queue display".into(),
+        colour: None,
+        purpose_key: "general".into(),
+        status: "active".into(),
+    };
+    {
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&db, TOPOLOGY_SETTING_KEY, "half-written").unwrap();
+        persist_topology_recovery(
+            &db,
+            &topo15_recovery(
+                "default",
+                vec![topo15_creation("ws-created")],
+                vec![snapshot],
+                Some("previous-json".into()),
+                Some("desired-json".into()),
+            ),
+        )
+        .unwrap();
+    }
+    recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "ws-created", "name"),
+        None,
+        "compensated creation must be deleted"
+    );
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "default-kds", "name").as_deref(),
+        Some("Kitchen Display")
+    );
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "default-kds", "status").as_deref(),
+        Some("active")
+    );
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "default-kds", "purpose_key").as_deref(),
+        Some("general")
+    );
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "default-kds", "colour"),
+        None
+    );
+    let db = ctx.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("previous-json")
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn topo15_recover_without_previous_removes_half_written_diagram() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    {
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&db, TOPOLOGY_SETTING_KEY, "half-written").unwrap();
+        persist_topology_recovery(&db, &topo15_recovery("default", vec![], vec![], None, None))
+            .unwrap();
+    }
+    recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+        .await
+        .unwrap();
+    let db = ctx.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_SETTING_KEY).unwrap(),
+        None
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn topo15_recover_invalid_journal_is_internal_and_retained() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    {
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&db, TOPOLOGY_APPLY_RECOVERY_KEY, "{not json").unwrap();
+    }
+    let err = recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(message) if message.contains("invalid topology recovery journal")),
+        "corrupt journal must refuse, not silently drop compensation state"
+    );
+    // Startup recovery reads the store id first and refuses the same way.
+    let err =
+        recover_pending_topology_apply_at_startup(ctx.db, ctx.db_manager, ctx.topology_apply_lock)
+            .await
+            .unwrap_err();
+    assert!(matches!(err, BridgeError::Internal(_)));
+    let db = ctx.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("{not json"),
+        "an unreadable journal is retained for operator inspection"
+    );
+}
+
+#[tokio::test]
+async fn topo15_recover_at_startup_compensates_pending_apply() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    {
+        let db = ctx.db.lock().await;
+        persist_topology_recovery(
+            &db,
+            &topo15_recovery(
+                "default",
+                vec![topo15_creation("ws-created")],
+                vec![],
+                None,
+                Some("desired-json".into()),
+            ),
+        )
+        .unwrap();
+    }
+    recover_pending_topology_apply_at_startup(ctx.db, ctx.db_manager, ctx.topology_apply_lock)
+        .await
+        .unwrap();
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "ws-created", "name"),
+        None
+    );
+    let db = ctx.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn topo15_snapshot_rows_dedups_updates_and_archives() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    let updates = vec![
+        UpdateInstanceRequest {
+            id: "default-kds".into(),
+            name: "Renamed".into(),
+            purpose_key: None,
+        },
+        UpdateInstanceRequest {
+            id: "default-admin".into(),
+            name: "Renamed".into(),
+            purpose_key: None,
+        },
+    ];
+    // default-kds appears as both an update and an archive: one snapshot.
+    let snapshots = snapshot_workspace_rows(
+        ctx.db_manager,
+        "default",
+        &updates,
+        &["default-kds".to_string()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshots.len(), 2);
+    let kds = snapshots.iter().find(|s| s.id == "default-kds").unwrap();
+    assert_eq!(kds.name, "Kitchen Display");
+    assert_eq!(kds.status, "active");
+    assert!(!kds.purpose_key.is_empty());
+
+    // Empty diff snapshots nothing.
+    assert!(
+        snapshot_workspace_rows(ctx.db_manager, "default", &[], &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn topo15_snapshot_unknown_workspace_is_internal() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    let err = snapshot_workspace_rows(
+        ctx.db_manager,
+        "default",
+        &[],
+        &["no-such-workspace".to_string()],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(message) if message.contains("no-such-workspace")),
+        "snapshotting a missing row must fail before any mutation"
+    );
+}
+
+#[tokio::test]
+async fn topo15_compensate_deletes_creations_and_restores_snapshots() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    let snapshot = WorkspaceApplySnapshot {
+        id: "default-admin".into(),
+        name: "Admin Restored".into(),
+        description: "restored desc".into(),
+        colour: Some("#abcdef".into()),
+        purpose_key: "ops".into(),
+        status: "active".into(),
+    };
+    // A snapshot whose row vanished meanwhile updates zero rows: the rest
+    // of the compensation must still land (retry after partial unwind).
+    let vanished = WorkspaceApplySnapshot {
+        id: "already-gone".into(),
+        name: "Gone".into(),
+        description: String::new(),
+        colour: None,
+        purpose_key: "general".into(),
+        status: "active".into(),
+    };
+    compensate_workspace_diff(
+        ctx.db_manager,
+        "default",
+        &[topo15_creation("ws-created")],
+        &[snapshot, vanished],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "ws-created", "name"),
+        None
+    );
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "default-admin", "name").as_deref(),
+        Some("Admin Restored")
+    );
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "default-admin", "colour").as_deref(),
+        Some("#abcdef")
+    );
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "default-admin", "purpose_key").as_deref(),
+        Some("ops")
+    );
+}
+
+fn topo15_store_node(id: &str) -> Value {
+    serde_json::json!({"id": id, "type": "store", "name": "S", "x": 0, "y": 0})
+}
+
+#[test]
+fn topo15_save_registries_revision_conflict_refuses_without_write() {
+    let conn = topo15_conn();
+    let revision = save_topology_json_at_key_with_registries(
+        &conn,
+        vec![topo15_store_node("n1")],
+        vec![],
+        TOPOLOGY_SETTING_KEY,
+        &[],
+        Some(0),
+        None,
+        &[&conn],
+        None,
+    )
+    .unwrap();
+    assert_eq!(revision, 1);
+    let before = kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY).unwrap();
+
+    // A writer that planned against revision 0 loses to the committed 1.
+    let err = save_topology_json_at_key_with_registries(
+        &conn,
+        vec![topo15_store_node("n2")],
+        vec![],
+        TOPOLOGY_SETTING_KEY,
+        &[],
+        Some(0),
+        None,
+        &[&conn],
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::TopologyValidation { code, .. } if code == "topology-revision-conflict"),
+        "stale expected_revision must surface the conflict code"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY).unwrap(),
+        before,
+        "a conflicted save writes nothing"
+    );
+}
+
+#[test]
+fn topo15_save_registries_request_ledger_clears_recovery_and_scopes_runtime() {
+    let conn = topo15_conn();
+    kasirmu_core::Settings::set(&conn, TOPOLOGY_APPLY_RECOVERY_KEY, "stale-journal").unwrap();
+    let branch_key = topology_setting_key(Some("west")).unwrap();
+    let revision = save_topology_json_at_key_with_registries(
+        &conn,
+        vec![topo15_store_node("n1")],
+        vec![],
+        &branch_key,
+        &["issue-1".to_string()],
+        None,
+        Some(("oz-pos/topology/apply-request/req-1", "fingerprint-1")),
+        &[&conn],
+        None,
+    )
+    .unwrap();
+    assert_eq!(revision, 1);
+
+    // Ledger + journal clear commit with the envelope.
+    let ledger: Value = serde_json::from_str(
+        &kasirmu_core::Settings::get(&conn, "oz-pos/topology/apply-request/req-1")
+            .unwrap()
+            .expect("request ledger written"),
+    )
+    .unwrap();
+    assert_eq!(ledger["revision"], 1);
+    assert_eq!(ledger["fingerprint"], "fingerprint-1");
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap(),
+        None
+    );
+    // Runtime plan is branch-scoped; the unscoped keys stay untouched.
+    let runtime: Value = serde_json::from_str(
+        &kasirmu_core::Settings::get(&conn, &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/west"))
+            .unwrap()
+            .expect("branch runtime plan written"),
+    )
+    .unwrap();
+    assert_eq!(runtime["branch_id"], "west");
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY).unwrap(),
+        None
+    );
+    let envelope: Value = serde_json::from_str(
+        &kasirmu_core::Settings::get(&conn, &branch_key)
+            .unwrap()
+            .expect("branch envelope written"),
+    )
+    .unwrap();
+    assert_eq!(envelope["revision"], 1);
+    assert_eq!(envelope["resolved_issue_keys"][0], "issue-1");
+}
+
+#[test]
+fn topo15_save_registries_invalid_setting_key_refuses_without_write() {
+    let conn = topo15_conn();
+    let err = save_topology_json_at_key_with_registries(
+        &conn,
+        vec![topo15_store_node("n1")],
+        vec![],
+        "not-a-topology-key",
+        &[],
+        None,
+        None,
+        &[&conn],
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(err, BridgeError::Internal(_)));
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, "not-a-topology-key").unwrap(),
+        None,
+        "an unresolvable runtime key aborts before any write"
+    );
+}
+
+#[test]
+fn topo15_save_adapter_records_revision_row_for_branch() {
+    let conn = topo15_conn();
+    let registry = topo15_conn();
+    let branch_key = topology_setting_key(Some("east")).unwrap();
+    let ctx = TopologyRevisionContext::new("note", "user-1", 1, 2, 3);
+    let revision = save_topology_json_at_key_with_revision(
+        &conn,
+        vec![topo15_store_node("n1")],
+        vec![],
+        &branch_key,
+        &[],
+        None,
+        None,
+        Some(&registry),
+        Some(&ctx),
+    )
+    .unwrap();
+    assert_eq!(revision, 1);
+    let (branch_id, note, creations): (String, String, i64) = conn
+        .query_row(
+            "SELECT branch_id, change_note, workspace_creations FROM topology_revisions \
+             WHERE revision = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(branch_id, "east");
+    assert_eq!(note, "note");
+    assert_eq!(creations, 1);
+}
+
+#[test]
+fn topo15_warehouse_capacity_skips_tiers_and_incomplete_metadata() {
+    use kasirmu_core::subscription::SubscriptionTier;
+    let full = vec![serde_json::json!({
+        "id": "wh-1", "type": "warehouse",
+        "metadata": { "stock": 10, "capacity": 10 }
+    })];
+    let route = vec![serde_json::json!({
+        "id": "w1", "to_node_id": "wh-1",
+        "relationship_type": "stock-routing", "to_port_id": "stock-in"
+    })];
+    // Capacity routing is a Pro+ invariant; lower tiers never gate on it.
+    for tier in [SubscriptionTier::Free, SubscriptionTier::Plus] {
+        assert!(validate_warehouse_capacity(&full, &route, &tier, &[]).is_ok());
+    }
+    // Incomplete/non-numeric metadata cannot prove fullness: skip, never
+    // invent a refusal from absent numbers.
+    for node in [
+        serde_json::json!({"id": "wh-1", "type": "warehouse"}),
+        serde_json::json!({"id": "wh-1", "type": "warehouse", "metadata": {}}),
+        serde_json::json!({"id": "wh-1", "type": "warehouse",
+            "metadata": { "stock": "10", "capacity": 10 }}),
+        serde_json::json!({"id": "wh-1", "type": "warehouse",
+            "metadata": { "stock": 10 }}),
+        serde_json::json!({"id": "ws-1", "type": "workspace",
+            "metadata": { "stock": 10, "capacity": 10 }}),
+    ] {
+        assert!(
+            validate_warehouse_capacity(&[node], &route, &SubscriptionTier::Pro, &[]).is_ok(),
+            "incomplete capacity metadata must not refuse"
+        );
+    }
+}
+
+#[test]
+fn topo15_warehouse_capacity_full_room_needs_operational_route_to_refuse() {
+    use kasirmu_core::subscription::SubscriptionTier;
+    let full = vec![serde_json::json!({
+        "id": "wh-1", "type": "warehouse",
+        "metadata": { "stock": 12, "capacity": 10 }
+    })];
+    // Over capacity alone is not a refusal: only routing MORE stock in is.
+    assert!(validate_warehouse_capacity(&full, &[], &SubscriptionTier::Premium, &[]).is_ok());
+    for wire in [
+        // Location ownership edge into the warehouse.
+        serde_json::json!({"id": "w1", "to_node_id": "wh-1",
+            "relationship_type": "location", "to_port_id": "location-in"}),
+        // Stock routing to a non-operational port.
+        serde_json::json!({"id": "w1", "to_node_id": "wh-1",
+            "relationship_type": "stock-routing", "to_port_id": "location-in"}),
+        // Operational port but a non-stock relationship.
+        serde_json::json!({"id": "w1", "to_node_id": "wh-1",
+            "relationship_type": "generic", "to_port_id": "stock-in"}),
+        // Operational route into a DIFFERENT warehouse.
+        serde_json::json!({"id": "w1", "to_node_id": "wh-2",
+            "relationship_type": "stock-routing", "to_port_id": "stock-in"}),
+    ] {
+        assert!(
+            validate_warehouse_capacity(&full, &[wire], &SubscriptionTier::Enterprise, &[]).is_ok(),
+            "only an operational stock route into THIS warehouse refuses"
+        );
+    }
+}
+
+#[test]
+fn topo15_warehouse_capacity_transfer_route_and_room_with_route() {
+    use kasirmu_core::subscription::SubscriptionTier;
+    let full = vec![serde_json::json!({
+        "id": "wh-1", "type": "warehouse",
+        "metadata": { "stock": 10, "capacity": 10 }
+    })];
+    let transfer = vec![serde_json::json!({
+        "id": "wire-t", "to_node_id": "wh-1",
+        "relationship_type": "inventory-transfer", "to_port_id": "transfer-in"
+    })];
+    match validate_warehouse_capacity(&full, &transfer, &SubscriptionTier::Pro, &[]) {
+        Err(BridgeError::TopologyValidation {
+            code,
+            node_id,
+            wire_id,
+            port_id,
+            ..
+        }) => {
+            assert_eq!(code, "warehouse-at-capacity");
+            assert_eq!(node_id.as_deref(), Some("wh-1"));
+            assert_eq!(wire_id.as_deref(), Some("wire-t"));
+            assert_eq!(port_id.as_deref(), Some("transfer-in"));
+        }
+        other => panic!("expected warehouse-at-capacity, got {other:?}"),
+    }
+
+    // Room + operational route is the healthy shape.
+    let room = vec![serde_json::json!({
+        "id": "wh-1", "type": "warehouse",
+        "metadata": { "stock": 3, "capacity": 10 }
+    })];
+    assert!(validate_warehouse_capacity(&room, &transfer, &SubscriptionTier::Pro, &[]).is_ok());
+    // Room + only a location edge still misses stock routing.
+    let location_only = vec![serde_json::json!({
+        "id": "w1", "to_node_id": "wh-1",
+        "relationship_type": "location", "to_port_id": "location-in"
+    })];
+    assert!(matches!(
+        validate_warehouse_capacity(&room, &location_only, &SubscriptionTier::Pro, &[]),
+        Err(BridgeError::TopologyValidation { code, .. })
+            if code == "warehouse-missing-stock-routing"
+    ));
+}
+
+#[test]
+fn topo15_template_invalid_names_refuse_without_writing() {
+    let conn = topo15_conn();
+    let key = topology_setting_key(Some("main")).unwrap();
+    let payload = serde_json::json!({"nodes": []});
+    for bad in ["", "  ", "a/b", "a\\b"] {
+        assert!(
+            matches!(
+                template_save(&conn, &key, bad, &payload),
+                Err(BridgeError::Invalid(_))
+            ),
+            "template_save must refuse {bad:?} as Invalid"
+        );
+        assert!(matches!(
+            template_load(&conn, &key, bad),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(matches!(
+            template_delete(&conn, &key, bad),
+            Err(BridgeError::Invalid(_))
+        ));
+    }
+    assert_eq!(template_list(&conn, &key).unwrap(), Vec::<String>::new());
+    // Absent-but-valid loads as None and deletes as false.
+    assert_eq!(template_load(&conn, &key, "never-saved").unwrap(), None);
+    assert!(!template_delete(&conn, &key, "never-saved").unwrap());
+}
+
+#[test]
+fn topo15_template_list_like_wildcards_do_not_leak_across_branches() {
+    // `%` and `_` are legal branch-id characters and LIKE wildcards: the
+    // SQL prefilter over-matches, so the prefix recheck is what keeps one
+    // branch's templates out of another branch's panel.
+    let conn = topo15_conn();
+    let underscore = topology_setting_key(Some("a_b")).unwrap();
+    let lookalike = topology_setting_key(Some("aXb")).unwrap();
+    let percent = topology_setting_key(Some("a%b")).unwrap();
+    let payload = serde_json::json!({"nodes": []});
+    template_save(&conn, &underscore, "Mine", &payload).unwrap();
+    template_save(&conn, &lookalike, "Theirs", &payload).unwrap();
+    template_save(&conn, &percent, "Percent", &payload).unwrap();
+
+    assert_eq!(template_list(&conn, &underscore).unwrap(), vec!["Mine"]);
+    assert_eq!(template_list(&conn, &lookalike).unwrap(), vec!["Theirs"]);
+    assert_eq!(template_list(&conn, &percent).unwrap(), vec!["Percent"]);
+}
+
+#[test]
+fn topo15_compile_runtime_plan_defaults_missing_wire_fields() {
+    let nodes = vec![
+        serde_json::json!({"id": "a", "type": "workspace"}),
+        // No id: cannot be a route endpoint, ignored by the index.
+        serde_json::json!({"type": "workspace"}),
+        // No type: target kind defaults to empty, route still compiles.
+        serde_json::json!({"id": "b"}),
+    ];
+    let wires = vec![serde_json::json!({
+        "from_node_id": "a", "to_node_id": "b"
+    })];
+    let plan = compile_topology_runtime_plan(&nodes, &wires, None);
+    assert_eq!(plan["branch_id"], Value::Null);
+    let routes = plan["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0]["wire_id"], "");
+    assert_eq!(routes[0]["source_instance_id"], "a");
+    assert_eq!(routes[0]["target_instance_id"], "b");
+    assert_eq!(routes[0]["from_port_id"], "");
+    assert_eq!(routes[0]["relationship_type"], "");
+    assert_eq!(routes[0]["target_node_kind"], "");
+}
+
+#[test]
+fn topo15_validate_diagram_payloads_rejects_malformed_wires() {
+    let nodes = vec![topo15_store_node("n1")];
+    let err = validate_diagram_payloads(&nodes, &[serde_json::json!({"id": "w1"})]).unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(message) if message.contains("invalid topology wires")),
+        "a wire missing its endpoints must refuse as malformed"
+    );
+    // Ghost endpoints are structural refusals, not payload parse errors.
+    let ghost = vec![serde_json::json!({
+        "id": "w1", "from_node_id": "n1", "to_node_id": "ghost",
+        "direction": "one-way"
+    })];
+    let err = validate_diagram_payloads(&nodes, &ghost).unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(message) if message.contains("unknown to_node_id")),
+        "ghost endpoint must be named"
+    );
+}
