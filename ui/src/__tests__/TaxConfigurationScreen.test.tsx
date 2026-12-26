@@ -930,3 +930,140 @@ describe('TaxConfigurationScreen cart-tax cache invalidation (F2-8)', () => {
     second.unmount();
   });
 });
+
+describe('TaxConfigurationScreen — failure arms (round 65)', () => {
+  it('keeps the delete dialog usable when the dependency counts cannot be read', async () => {
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const salesTaxRow = screen.getAllByText('Sales Tax')[0]!.closest('tr')!;
+    // The counts are best-effort: the dialog opens on the generic copy so a
+    // failed look-up never blocks the operator from deleting.
+    invokeMock.mockRejectedValueOnce(new Error('counts unavailable'));
+    await userEvent.click(within(salesTaxRow).getByRole('button', { name: /delete/i }));
+
+    const confirm = await screen.findByRole('dialog', { name: /delete sales tax/i });
+    await userEvent.click(within(confirm).getByRole('button', { name: /delete/i }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('delete_tax_rate_scoped', expect.objectContaining({ id: 'tax-1' }));
+    });
+  });
+
+  it('reports a failed delete and closes the dialog it can no longer honour', async () => {
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const vatRow = screen.getByText('VAT').closest('tr')!;
+    await userEvent.click(within(vatRow).getByRole('button', { name: /delete/i }));
+    const confirm = await screen.findByRole('dialog', { name: /delete VAT/i });
+
+    // A plain (non-Validation) failure takes the toast arm, not the replacement
+    // arm: there is no remedy to offer for a disk error.
+    invokeMock.mockRejectedValueOnce(new Error('disk I/O error'));
+    await userEvent.click(within(confirm).getByRole('button', { name: /delete/i }));
+
+    expect(await screen.findByText('Failed to delete tax rate')).toBeInTheDocument();
+    // The row must survive a refused delete: the cache still holds it.
+    expect(screen.getByText('VAT')).toBeInTheDocument();
+  });
+
+  it('reports a failed tier-move write instead of closing silently', async () => {
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const salesTaxRow = screen.getAllByText('Sales Tax')[0]!.closest('tr')!;
+    await userEvent.click(within(salesTaxRow).getByRole('button', { name: /edit/i }));
+    const modal = await screen.findByRole('dialog');
+    await userEvent.clear(within(modal).getByLabelText('Location id'));
+    const saveBtn = within(modal).getByTestId('settings-popup-save');
+    await waitFor(() => expect((saveBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(saveBtn);
+
+    let consent: HTMLElement | null = null;
+    await waitFor(() => {
+      consent = document.querySelector('[data-testid="confirm-dialog-confirm"]') as HTMLElement | null;
+      expect(consent, 'no tier-move consent dialog opened').not.toBeNull();
+    });
+    // The operator approved the move; the write then fails.
+    invokeMock.mockRejectedValueOnce(new Error('write refused'));
+    fireEvent.click(consent as unknown as HTMLElement);
+
+    expect(await screen.findByText('Failed to save tax rate')).toBeInTheDocument();
+  });
+
+  it('keeps the category dialog open when the assignment write fails', async () => {
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const foodRow = screen.getByText('Food').closest('tr')!;
+    await userEvent.click(within(foodRow).getByRole('button', { name: /edit/i }));
+    const dialog = await screen.findByRole('dialog');
+    const checks = within(dialog).getAllByRole('checkbox');
+    await userEvent.click(checks[1]!);
+
+    invokeMock.mockRejectedValueOnce(new Error('assignment refused'));
+    await userEvent.click(within(dialog).getByTestId('settings-popup-save'));
+
+    expect(await screen.findByText('Failed to save category tax rates')).toBeInTheDocument();
+    // A failed write must not close the popup: the operator's ticked boxes are
+    // still the intent they expressed.
+    expect(screen.getByTestId('settings-popup-save')).toBeInTheDocument();
+  });
+});
+
+describe('TaxConfigurationScreen — modal controls and dialog cancels (round 65b)', () => {
+  it('drives the create modal controls left dark by the read-only cases', async () => {
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    await userEvent.click(screen.getByRole('button', { name: /add tax rate/i }));
+    const modal = await screen.findByRole('dialog');
+
+    // The tax-type radiogroup: the two buttons are tabbable one at a time and
+    // toggled by a click; the INCLUSIVE arm is the one the create default is not.
+    const inclusive = within(modal).getByRole('radio', { name: /inclusive/i });
+    await userEvent.click(inclusive);
+    expect(inclusive).toHaveAttribute('aria-checked', 'true');
+    const exclusive = within(modal).getByRole('radio', { name: /exclusive/i });
+    await userEvent.click(exclusive);
+    expect(exclusive).toHaveAttribute('aria-checked', 'true');
+
+    // Set-as-default: the checkbox writes straight into the form state.
+    const setDefault = within(modal).getByRole('checkbox', { name: /set as default/i }) as HTMLInputElement;
+    await userEvent.click(setDefault);
+    expect(setDefault.checked).toBe(true);
+
+    // The scope fields are a CAUSE, not decoration: typing a legal entity clears
+    // any location id, because the two tiers are exclusive (TAX-02).
+    const entity = document.getElementById('tax-field-legal-entity') as HTMLInputElement;
+    const location = document.getElementById('tax-field-location') as HTMLInputElement;
+    await userEvent.type(location, 'loc-9');
+    expect(location.value).toBe('loc-9');
+    await userEvent.type(entity, 'le-1');
+    await waitFor(() => expect(location.value).toBe(''));
+    expect(entity.value).toBe('le-1');
+  });
+
+  it('cancels the delete dialog and the refusal dialog without writing', async () => {
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const vatRow = screen.getByText('VAT').closest('tr')!;
+    await userEvent.click(within(vatRow).getByRole('button', { name: /delete/i }));
+    const confirm = await screen.findByRole('dialog', { name: /delete VAT/i });
+    await userEvent.click(within(confirm).getByRole('button', { name: /cancel/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /delete VAT/i })).toBeNull());
+    expect(invokeMock).not.toHaveBeenCalledWith('delete_tax_rate_scoped', expect.anything());
+
+    // The refusal dialog's own cancel must also reset the guard, or the next
+    // delete would reopen the previous refusal instead of asking again.
+    const salesTaxRow = screen.getAllByText('Sales Tax')[0]!.closest('tr')!;
+    await userEvent.click(within(salesTaxRow).getByRole('button', { name: /delete/i }));
+    const confirm2 = await screen.findByRole('dialog', { name: /delete sales tax/i });
+    invokeMock.mockRejectedValueOnce({ kind: 'invalid', message: 'needs a replacement rate' });
+    await userEvent.click(within(confirm2).getByRole('button', { name: /delete/i }));
+    const refusal = await screen.findByRole('dialog', { name: /cannot delete sales tax/i });
+    await userEvent.click(within(refusal).getByRole('button', { name: /cancel/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /cannot delete sales tax/i })).toBeNull());
+  });
+});
