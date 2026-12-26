@@ -6246,3 +6246,42 @@ put, so a background tab is not repainted on every visibility ping).
 ExpoScreen and DataManagementScreen; UI typecheck at the standing 26 production errors (two TS4111
 index-signature deletes moved it to 28 before the bracket form); ESLint exit 0. Commits 49d9b8626,
 08e5274c7, 2b83ed200. Nothing pushed.
+## Round 110 - the KDS device badge and the memo banner's flip-zoom (2026-12-27)
+
+Two files that were dark for the same class of reason: a component whose own suite did not exist, and a component whose suite mocked away the seam under test.
+
+| File | Statements before | Statements after | Functions | Branches |
+| --- | --- | --- | --- | --- |
+| ui/src/features/kds/components/KdsDeviceStatusIndicator.tsx | 32/39 (82.0%) | 39/39 (100%) | 10/10 | 20/20 |
+| ui/src/features/memo/MemoBanner.tsx | 75/90 (83.3%) | 90/90 (100%) | 28/28 | 41/41 |
+
+### KdsDeviceStatusIndicator
+
+No suite existed for it at all (git ls-files showed the .tsx and .css only), so the round-109 board figure was a UNION with ExpoScreen and KdsScreen. New suite: ui/src/__tests__/KdsDeviceStatusIndicator.test.tsx, 12 cases. What it pins:
+
+- overallDeviceStatus in all four shapes - every device connected, one stale, none connected, and an EMPTY board reporting connected through the equality arm rather than a special case.
+- The empty board without an enroll entry point renders nothing; with one it renders the button alone and calls it.
+- The badge count and its state class (2/3 stale, 0/1 disconnected), the aria-expanded flip, one dropdown row per device with its own connected/disconnected class, enroll inside the dropdown closing the list first.
+- The read guards: no token means no IPC, a non-array answer is an empty board, a refused read leaves an empty container and throws nothing.
+- Polling with fake timers at pollIntervalMs 5_000, and that unmounting stops it; the in-flight first read painting 0/0 (loading suppresses the empty-board branch) then 1/1.
+
+### MemoBanner
+
+Two independent reasons the same 15 statements had never run:
+
+1. The suite mocks @/hooks/useExitAnimation wholesale, which is correct for its purposes, so nothing awaited the second animation frame that flips the row's mounted flag (MemoBanner.tsx:172).
+2. jsdom answers getBoundingClientRect with zeros, so zoomToOrigin returned at its first guard (MemoBanner.tsx:297) on every mount - the entire FLIP maths, the forced-reflow commit and the exiting refold were unreachable without a stubbed rect.
+
+Four cases were appended to ui/src/__tests__/MemoBanner.test.tsx:
+
+- Marks the row mounted on its second frame (await waitFor on .memo-stack-item.is-mounted).
+- Zooms the card from the bubble with stubbed geometry and asserts the enter path ends at identity (transform and opacity cleared after the forced reflow).
+- Keeps the from-style in place while exiting: transform contains translate(0px, 80px) scale(0.5, 0.2), opacity 0, overlay carries is-exiting. The numbers are the real formula - bubble centre (200,230) minus card centre (200,150).
+- Two guards that must NOT zoom: a card that has not laid out (0x0 rect - the divisor that would otherwise be Infinity) and reduced motion (matchMedia stub), each asserting the transform is empty.
+
+### Verification
+
+- 23/23 across the three MemoBanner suites; the coverage report /tmp/memo4 shows 90/90 statements, 28/28 functions, 41/41 branches, zero dark entries.
+- UI typecheck at the standing 26 production errors - the round's only slip was a missing afterEach import in the appended describe, caught as the count moving 26 -> 27 and fixed before the commit.
+- ESLint exit 0.
+- Committed as 30649db01 (2 files, +345/-2; the indicator suite in create mode).
