@@ -89,8 +89,7 @@ next: none — all open COR findings from the closed campaign resolved | perf: N
 //  * `unnecessary_wraps` (1) — `location_resolver` keeps `Result` on a path that
 //    is currently infallible so the caller's `?` chain does not change shape
 //    when it grows a fallible branch.
-#![allow(clippy::implicit_hasher)]
-#![allow(clippy::unnecessary_wraps)]
+#![allow(clippy::implicit_hasher, clippy::unnecessary_wraps)]
 // Intent judgements on match arms and file-name checks:
 //  * `match_wildcard_for_single_variants` (2) — the `_` arm is deliberate: it is
 //    the "any future variant" arm in a test asserting today's behaviour.
