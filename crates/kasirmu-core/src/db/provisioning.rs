@@ -559,7 +559,7 @@ fn provision_device_inner(
     // (scripts/db/generate-pg-migration.py RLS_TABLES) and this column was
     // previously left to its DEFAULT, so every provisioned location read
     // 'default' — the cloud quota detector counts locations per tenant
-    // (apps/cloud-server/src/quota_detector.rs:446) and would score a paying
+    // (apps/cloud-server/src/quota_detector.rs:439) and would score a paying
     // tenant 0. The value is the caller's own claim, the SAME one this
     // function already trusts for the peer `provisioning` row at step 6
     // below (which binds `args.tenant_id` verbatim), so the two rows cannot

@@ -596,14 +596,14 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
 // kasirmu-license/src/crl.rs verify_license_signature accepts it under
 // #[cfg(debug_assertions)] ONLY. So every payload-seeded case forks for that
 // reason alone: debug verifies and falls through to the date logic; release
-// rejects at license.rs:732 and returns InvalidSignature before a single date
+// rejects at license.rs:810 and returns InvalidSignature before a single date
 // is read. Consequence, recorded rather than papered over: the release arm of
-// the expired-past-grace branch (license.rs:771-781, is_active: false +
+// the expired-past-grace branch (license.rs:903-913, is_active: false +
 // Expired) is UNREACHABLE from any test in this crate — it needs an RSA
 // signature made with the license server's private key, and
 // license_verification embeds only the public half.
 
-/// Seed the two settings lanes get_license_status reads (license.rs:664-665).
+/// Seed the two settings lanes get_license_status reads (license.rs:806-807).
 fn seed_license_settings(conn: &rusqlite::Connection, payload: &str, signature: &str) {
     Settings::set(conn, "license.payload", payload).expect("seed license.payload");
     Settings::set(conn, "license.signature", signature).expect("seed license.signature");
@@ -646,7 +646,7 @@ fn active_payload_json() -> String {
 
 #[tokio::test]
 async fn get_license_status_without_a_stored_payload_is_free_in_debug_and_missing_in_release() {
-    // HAZARD 2 of 2 — license.rs:687. No license.payload and no
+    // HAZARD 2 of 2 — license.rs:918. No license.payload and no
     // license.signature row: debug answers "Valid, free tier, go ahead",
     // release answers "Missing, please activate". A fresh migrated DB is
     // exactly that state (no migration seeds these two settings rows), so this
@@ -664,7 +664,7 @@ async fn get_license_status_without_a_stored_payload_is_free_in_debug_and_missin
     assert_eq!(
         dto.is_active,
         cfg!(debug_assertions),
-        "debug reports an unlicensed install ACTIVE (the :687 bypass); release reports it INACTIVE"
+        "debug reports an unlicensed install ACTIVE (the :918 bypass); release reports it INACTIVE"
     );
     assert_eq!(
         dto.status,
@@ -673,7 +673,7 @@ async fn get_license_status_without_a_stored_payload_is_free_in_debug_and_missin
         } else {
             LicenseVerificationStatus::Missing
         },
-        "debug takes Valid(:692), release takes Missing(:702)"
+        "debug takes Valid(:923), release takes Missing(:933)"
     );
     assert_eq!(
         dto.tier.as_deref(),
@@ -697,7 +697,7 @@ async fn get_license_status_without_a_stored_payload_is_free_in_debug_and_missin
 
 #[tokio::test]
 async fn get_license_status_past_grace_reports_active_in_debug_only() {
-    // HAZARD 1 of 2 — license.rs:659. A license that expired AND whose grace
+    // HAZARD 1 of 2 — license.rs:873. A license that expired AND whose grace
     // window has closed must be INACTIVE. In debug it is not: that cfg arm
     // returns is_active: true / Valid with the payload attached. Asserted AS
     // SHIPPED, not as correct — this is the pin that fails loudly if anyone
@@ -711,7 +711,7 @@ async fn get_license_status_past_grace_reports_active_in_debug_only() {
     if cfg!(debug_assertions) {
         assert!(
             dto.is_active,
-            "the :659 debug bypass must report an expired, past-grace license as ACTIVE"
+            "the :873 debug bypass must report an expired, past-grace license as ACTIVE"
         );
         assert_eq!(
             dto.status,
@@ -733,8 +733,8 @@ async fn get_license_status_past_grace_reports_active_in_debug_only() {
             "the debug arm reports no problem at all"
         );
     } else {
-        // NOT the Expired arm: BOOTSTRAP_FREE is rejected at :594, so the date
-        // logic at :638-684 never runs in release. See the trap note above.
+        // NOT the Expired arm: BOOTSTRAP_FREE is rejected at :810, so the date
+        // logic at :834-915 never runs in release. See the trap note above.
         assert!(
             !dto.is_active,
             "release never reports an active license here"
@@ -742,7 +742,7 @@ async fn get_license_status_past_grace_reports_active_in_debug_only() {
         assert_eq!(
             dto.status,
             LicenseVerificationStatus::InvalidSignature,
-            "release stops at the sentinel, NOT at the :670 Expired arm — an Expired assertion here would be unreachable, not wrong"
+            "release stops at the sentinel, NOT at the :901 Expired arm — an Expired assertion here would be unreachable, not wrong"
         );
         assert!(
             dto.tier.is_none(),
@@ -777,7 +777,7 @@ async fn get_license_status_active_payload_is_the_control_that_passes_in_debug()
         assert_eq!(
             dto.status,
             LicenseVerificationStatus::InvalidSignature,
-            "release: the sentinel again — this control cannot reach :638 either"
+            "release: the sentinel again — this control cannot reach :834 either"
         );
         assert!(!dto.is_active);
     }
