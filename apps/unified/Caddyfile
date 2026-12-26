@@ -5,16 +5,29 @@
 # one-deployment shape; add a `tls` directive here when running the image
 # self-managed with a reachable domain (see ops/gateway/Caddyfile.example).
 #
-# Routing — first matching `handle` wins, so most-specific paths come
-# first:
+# Routing — the most specific matching `handle` wins; the deny guards below
+# are listed first AND are all more specific than the /api/* default, so
+# neither file order nor caddy's own sort can put the proxy ahead of them:
 #
-#   PocketBase :8080
-#     /_/*                                  admin SPA
-	#     /api/v1/{license,web,admin,paddle,desktop,pairing,midtrans}/*
-#     /api/* (default)                      admin UI API: /api/collections,
-#                                           /api/settings, /api/superusers,
-#                                           /api/logs, /api/backups,
-#                                           /api/files, /api/otp, ...
+#   DENIED on this listener (404, never proxied)
+#     /_ , /_/*                             PocketBase admin SPA
+#     /api/collections*                     generic record API, schema
+#                                           import, superuser auth
+#     /api/backups*                         backup list/create/upload/
+#                                           download/restore
+#     /api/settings*                        instance settings (S3, SMTP)
+#     /api/logs*                            request logs
+#     /api/files*                           record file downloads/tokens
+#     /api/realtime*                        realtime SSE
+#     /api/batch*                           superuser batch API
+#     /api/sql*                             superuser raw-SQL API
+#     /api/crons*                           superuser cron control
+#     /api/admins*                          legacy superuser API (pre-0.23)
+#   PocketBase :8080  — the routes shipped clients call
+#     /api/v1/{license,web,admin,paddle,desktop,pairing,midtrans}/*
+#     /api/* (default)                      PocketBase's remaining /api
+#                                           surface — nothing here is an
+#                                           admin route (see the NOTE)
 #   Rust sync server :3099
 #     /api/v1/*                             REST API (tokens, products,
 #                                           sales, tenants, ...)
@@ -22,13 +35,40 @@
 #     /api/openapi.json, /api/docs*         API docs
 #     /api/health, /metrics, /health        ops endpoints (catch-all)
 #
+# WHICH POCKETBASE ROUTES THE CLIENTS ACTUALLY NEED — enumerated from the
+# callers, not from the server:
+#   /api/v1/license/*   activation, renew, status, attest, crl
+#                       (crates/kasirmu-license/src/attestation.rs:32;
+#                        server_origin.rs:28 = https://license.kasir.mu)
+#   /api/v1/desktop/*   device-link start/consume + email codes
+#                       (crates/kasirmu-core/src/desktop_link.rs:25-31)
+#   /api/v1/pairing/*   pairing start/poll (same file, :33-35)
+#   /api/v1/web/*       account portal: login, register, OTP, devices,
+#                       oauth, sessions (website/worker.ts:256-546,
+#                       website/src/components/AuthForm.tsx)
+#   /api/v1/admin/*     licence-server admin dashboard (admin-key gated)
+#   /api/v1/paddle/*    Paddle subscription webhook
+#   /api/v1/midtrans/*  Midtrans webhook
+# NOTHING calls PocketBase's own administration routes. No shipped client
+# uses /api/collections: the licence server locks every non-system
+# collection to superuser-only rules at boot and calls the generic record
+# API dead for non-superusers (apps/license-server/main.go:592-620,
+# generic_api_lock_test.go), and the admin SPA is not in a shipped build.
+# Those are exactly the paths denied above.
+#
+# OPERATORS still reach the admin UI, just not through :80: exec or
+# port-forward into the container and open http://127.0.0.1:8080/_/
+# (supervisord runs `pocketbase serve --http=0.0.0.0:8080`, while the
+# image publishes only :80 — ops/docker/Dockerfile.unified:260). The same
+# tunnel serves superuser tooling, e.g. the schema import.
+#
 # NOTE: PocketBase's admin API is served under bare /api/<route> paths
 # with NO trailing slash (e.g. /api/collections, /api/settings). The old
 # matchers (`/api/collections/*`) required the trailing slash, so every
 # admin-UI call fell through to the sync server and 404'd — the admin UI
-# showed "something went wrong" on every click. Route the full /api/*
-# surface to PocketBase by default and carve out the sync server's own
-# paths explicitly.
+# showed "something went wrong" on every click. The /api/* default still
+# goes to PocketBase for its non-admin surface; the admin paths are
+# refused by the explicit deny handles that precede it.
 
 (security_headers) {
 	header X-Content-Type-Options nosniff
@@ -39,7 +79,79 @@
 }
 
 :80 {
-	# ── PocketBase (auth function) — most specific first ─────────────
+	# ── PocketBase administration surface — DENIED on this listener ──
+	#
+	# PocketBase's own admin routes: the admin SPA, the generic record /
+	# collection API (which also carries superuser auth), backups, settings,
+	# request logs, record files, realtime, and the superuser-only batch /
+	# SQL / cron APIs. No shipped client calls any of them (see the
+	# enumeration in the header), so they answer 404 here — an explicit
+	# refusal at the edge, not a proxy hop that leans on PocketBase auth.
+	#
+	# 404, not 403: these routes do not exist on this listener, and a 403
+	# would confirm to a scanner that an admin API sits behind it. The block is
+	# listed first, and every denial is the longer matcher, so a later `/api/*`
+	# handle cannot re-expose a path by ordering.
+	handle /_ {
+		import security_headers
+		respond 404
+	}
+	handle /_/* {
+		import security_headers
+		respond 404
+	}
+	# Collections CRUD, schema import and superuser auth (PocketBase 0.39.6
+	# binds all of them under this prefix — apis/collection.go).
+	handle /api/collections* {
+		import security_headers
+		respond 404
+	}
+	# Backup list/create/upload/download/restore — the audit's example.
+	handle /api/backups* {
+		import security_headers
+		respond 404
+	}
+	# Settings, including the stored S3/SMTP credentials.
+	handle /api/settings* {
+		import security_headers
+		respond 404
+	}
+	# Request logs: list, stats, single entry.
+	handle /api/logs* {
+		import security_headers
+		respond 404
+	}
+	# Record file downloads and file tokens.
+	handle /api/files* {
+		import security_headers
+		respond 404
+	}
+	# Realtime SSE subscriptions.
+	handle /api/realtime* {
+		import security_headers
+		respond 404
+	}
+	# Superuser-only operational APIs: batch transactions, raw SQL, crons.
+	handle /api/batch* {
+		import security_headers
+		respond 404
+	}
+	handle /api/sql* {
+		import security_headers
+		respond 404
+	}
+	handle /api/crons* {
+		import security_headers
+		respond 404
+	}
+	# Legacy superuser API (removed in PocketBase 0.23); denied so an older
+	# volume or image cannot reopen it.
+	handle /api/admins* {
+		import security_headers
+		respond 404
+	}
+
+	# ── PocketBase (auth function) — client routes ───────────────────
 	# License-server custom hook prefixes (must precede /api/v1/*).
 	handle /api/v1/license/* {
 		import security_headers
@@ -69,11 +181,6 @@
 	}
 
 	handle /api/v1/midtrans/* {
-		import security_headers
-		reverse_proxy localhost:8080
-	}
-	# Admin SPA.
-	handle /_/* {
 		import security_headers
 		reverse_proxy localhost:8080
 	}
@@ -112,7 +219,9 @@
 		reverse_proxy localhost:3099
 	}
 
-	# ── Everything else under /api → PocketBase (admin UI + auth) ────
+	# ── Everything else under /api → PocketBase (client auth routes) ─
+	# The admin surface is refused above; this default only serves the
+	# non-admin /api paths left over (PocketBase's remaining router).
 	handle /api/* {
 		import security_headers
 		reverse_proxy localhost:8080
