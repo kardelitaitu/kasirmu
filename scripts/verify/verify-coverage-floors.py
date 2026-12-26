@@ -24,7 +24,14 @@ What this does NOT do.  It does not run coverage; `cargo llvm-cov` does, and it
 aborts on ANY failing test, so coverage is coupled to suite greenness by
 construction (measured 2026-09-27: an unrelated in-flight test failure in
 kasirmu-bridge aborted a workspace run).  This script only grades a JSON report
-that a prior run produced, which keeps the gate cheap, offline and testable.
+produced by a prior run, which keeps the gate cheap, offline and testable.
+
+What it DOES enforce beyond the floors.  Every package declared by the Cargo
+workspace must carry either a floor in `floors` or an explicit reasoned entry in
+`_exemptions`; a package with neither fails the gate instead of silently escaping
+it.  The workspace member list is derived from the root Cargo.toml globs and each
+member's [package].name, never hand-listed, so adding a crate cannot slip past
+the gate.
 
 How the report it grades must be produced.  The full protocol lives in
 scripts/coverage-floors.json under _measurement_protocol, beside the floors it
@@ -41,7 +48,8 @@ Run:
     python scripts/verify/verify-coverage-floors.py                    # uses coverage-probe.json
     python scripts/verify/verify-coverage-floors.py --json path.json   # grade a specific report
     python scripts/verify/verify-coverage-floors.py --self-test        # prove both directions
-Exit 0 = every named crate at or above its floor, 1 = a crate below, missing, or
+Exit 0 = every workspace package has a floor or an exemption, and every named crate
+is at or above its floor; 1 = a crate below, missing, a package unaccounted for, or
 the report unreadable.
 """
 from __future__ import annotations
@@ -50,6 +58,7 @@ import argparse
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -183,6 +192,98 @@ def load_floors(path: Path) -> dict[str, float]:
     if not floors:
         raise ValueError(f"{path} declares no floors")
     return {k: float(v) for k, v in floors.items()}
+
+
+def load_exemptions(path: Path) -> dict[str, str]:
+    """Read the explicit no-floor exemptions; each needs a package and a reason."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    ex = doc.get("_exemptions")
+    if not isinstance(ex, dict):
+        raise ValueError(f"{path} declares no _exemptions table")
+    out: dict[str, str] = {}
+    for name, reason in ex.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{path} has an exemption without a package name")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"{path} exemption {name!r} has no reason")
+        out[name] = reason
+    return out
+
+
+def _toml_section(text: str, name: str) -> str | None:
+    """The body of a TOML table header `[name]`, or None when absent."""
+    m = re.search(r"(?ms)^\[" + re.escape(name) + r"\]\s*$(.*?)(?=^\[|\Z)", text)
+    return m.group(1) if m else None
+
+
+def workspace_packages(root: Path) -> dict[str, str]:
+    """Map every Cargo workspace package name to its repo-relative directory.
+
+    Derived from the root Cargo.toml `[workspace].members` globs and each
+    member's `[package].name` -- never hand-listed, so a newly added crate is
+    graded the moment its directory exists. `exclude` globs are honoured.
+    """
+    manifest = root / "Cargo.toml"
+    text = manifest.read_text(encoding="utf-8")
+    ws = _toml_section(text, "workspace")
+    if ws is None:
+        raise ValueError(f"{manifest} declares no [workspace] table")
+    members_match = re.search(r"(?ms)^members\s*=\s*\[(.*?)\]", ws)
+    if members_match is None:
+        raise ValueError(f"{manifest} declares no [workspace].members")
+    members = re.findall(r'"([^"]+)"', members_match.group(1))
+    if not members:
+        raise ValueError(f"{manifest} declares an empty [workspace].members list")
+    excludes: set[Path] = set()
+    exclude_match = re.search(r"(?ms)^exclude\s*=\s*\[(.*?)\]", ws)
+    if exclude_match is not None:
+        for pattern in re.findall(r'"([^"]+)"', exclude_match.group(1)):
+            for p in root.glob(pattern):
+                excludes.add(p.resolve())
+    packages: dict[str, str] = {}
+    for pattern in members:
+        matches = sorted(root.glob(pattern))
+        if not matches:
+            raise ValueError(f"{manifest} member pattern {pattern!r} matches nothing")
+        for path in matches:
+            if not path.is_dir() or path.resolve() in excludes:
+                continue
+            cargo = path / "Cargo.toml"
+            if not cargo.is_file():
+                raise ValueError(f"workspace member {path} has no Cargo.toml")
+            pkg = _toml_section(cargo.read_text(encoding="utf-8"), "package")
+            name_m = re.search(r'(?m)^name\s*=\s*"([^"]+)"', pkg or "")
+            if name_m is None:
+                raise ValueError(f"workspace member {cargo} declares no [package].name")
+            rel = path.resolve().relative_to(root.resolve()).as_posix()
+            packages[name_m.group(1)] = rel
+    if not packages:
+        raise ValueError(f"{manifest} declares no workspace packages")
+    return packages
+
+
+def workspace_coverage_failures(root: Path, floors: dict[str, float],
+                                exemptions: dict[str, str]) -> list[str]:
+    """Failures for workspace packages lacking a floor or an exemption."""
+    packages = workspace_packages(root)
+    messages: list[str] = []
+    for name in sorted(packages):
+        if name in floors and name in exemptions:
+            messages.append(
+                f"FAIL  {name}: both floored and listed in _exemptions -- keep one")
+        elif name not in floors and name not in exemptions:
+            messages.append(
+                f"FAIL  {name}: workspace package has no floor and no _exemptions entry "
+                f"(add a floor to floors, or an explicit reason to _exemptions)")
+    for name in sorted(exemptions):
+        if name not in packages:
+            messages.append(
+                f"FAIL  {name}: _exemptions names a package that is not in the workspace")
+    for name in sorted(floors):
+        if name not in packages:
+            messages.append(
+                f"FAIL  {name}: floors names a package that is not in the workspace")
+    return messages
 
 
 def shell_shim_excludes(root: Path, prefix: str) -> tuple[str, ...]:
@@ -453,6 +554,62 @@ def self_test(*, _ladder_owner=None) -> int:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
 
+    # (7b) every Cargo workspace package must have a floor or an explicit
+    #      _exemptions entry; membership is derived from Cargo.toml members
+    #      globs, so a newly added crate cannot slip past the gate.
+    tmp = tempfile.mkdtemp(dir=fixture_root())
+    try:
+        base = Path(tmp)
+        (base / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
+        for d, n in (("crates/worked", "worked"), ("crates/newbie", "newbie")):
+            (base / d).mkdir(parents=True, exist_ok=True)
+            (base / d / "Cargo.toml").write_text(
+                f'[package]\nname = "{n}"\n', encoding="utf-8")
+        expect(
+            "workspace_packages() derives package names from members globs",
+            workspace_packages(base) == {
+                "worked": "crates/worked", "newbie": "crates/newbie"},
+        )
+        ws_failures = workspace_coverage_failures(base, {"worked": 80.0}, {})
+        expect(
+            "an unfloored, unexempted workspace package is refused by name",
+            any("newbie" in m and "no floor and no _exemptions entry" in m
+                for m in ws_failures),
+        )
+        expect(
+            "  ...and a floored package is not reported",
+            not any("worked" in m for m in ws_failures),
+        )
+        expect(
+            "  ...and an explicit _exemptions entry clears it",
+            workspace_coverage_failures(
+                base, {"worked": 80.0}, {"newbie": "lifecycle stub"}) == [],
+        )
+        overlap = workspace_coverage_failures(
+            base, {"worked": 80.0}, {"worked": "duplicate"})
+        expect(
+            "  ...but a package both floored and exempt is refused",
+            any("worked" in m and "both floored" in m for m in overlap),
+        )
+        stray = workspace_coverage_failures(
+            base, {"worked": 80.0, "ghost": 50.0},
+            {"newbie": "stub", "absurd": "x"},
+        )
+        expect(
+            "  ...and floors/_exemptions naming non-members are refused",
+            any("ghost" in m and "not in the workspace" in m for m in stray)
+            and any("absurd" in m and "not in the workspace" in m for m in stray),
+        )
+        try:
+            load_exemptions(base / "no-manifest.json")
+            expect("a manifest with no _exemptions table is refused", False)
+        except (OSError, ValueError):
+            expect("a manifest with no _exemptions table is refused", True)
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
     # (8) generated shell shims are excluded by DERIVATION from the shim
     #     manifest (never a hand-list), and *.generated.rs always; a shell
     #     whose only files are generated must read as unmeasured, not 0%.
@@ -516,9 +673,22 @@ def self_test(*, _ladder_owner=None) -> int:
         from pathlib import Path as _Path
         import tempfile as _tempfile
         shell = 0
-        FLOORS_DOC = json.dumps({"floors": {"foundation": 97.0, "platform-sync": 66.0}})
+        FLOORS_DOC = json.dumps({
+            "floors": {"foundation": 97.0, "platform-sync": 66.0},
+            "_exemptions": {},
+        })
         HEALTHY = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (700, 1000)})
         REGRESSED = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (600, 1000)})
+        def write_workspace(b, pkgs):
+            b.mkdir(parents=True, exist_ok=True)
+            (b / "Cargo.toml").write_text(
+                '[workspace]\nmembers = [%s]\n'
+                % ", ".join('"%s"' % d for d in pkgs),
+                encoding="utf-8")
+            for d, n in pkgs.items():
+                (b / d).mkdir(parents=True, exist_ok=True)
+                (b / d / "Cargo.toml").write_text(
+                    '[package]\nname = "%s"\n' % n, encoding="utf-8")
         with _tempfile.TemporaryDirectory() as tmp:
             base = _Path(tmp)
             def run(*extra):
@@ -534,6 +704,7 @@ def self_test(*, _ladder_owner=None) -> int:
             (base / "scripts").mkdir(parents=True, exist_ok=True)
             (base / "scripts" / "coverage-floors.json").write_text(FLOORS_DOC, encoding="utf-8")
             (base / "coverage-probe.json").write_text(json.dumps(HEALTHY), encoding="utf-8")
+            write_workspace(base, {"foundation": "foundation", "platform/sync": "platform-sync"})
             rc, text = run()
             if rc != 0 or "coverage floors: OK." not in text:
                 print("  x default report+floors under the root must grade OK (rc=%r text=%r)"
@@ -697,7 +868,10 @@ def _shell_ladder_body() -> int:
     """
 
     shell = 0
-    FLOORS_DOC = json.dumps({"floors": {"foundation": 97.0, "platform-sync": 66.0}})
+    FLOORS_DOC = json.dumps({
+        "floors": {"foundation": 97.0, "platform-sync": 66.0},
+        "_exemptions": {},
+    })
     # Fixture-relative names nothing in this repository has, so a verdict that
     # NAMES one cannot have come from a scan of the real tree.
     DEFAULT_REPORT = "coverage-probe.json"
@@ -729,6 +903,20 @@ def _shell_ladder_body() -> int:
         base = Path(td).resolve()
         floors_doc = {"scripts/coverage-floors.json": FLOORS_DOC}
 
+        def workspace_files(pkgs):
+            """Fixture files for a workspace of directory -> package name."""
+            files = {"Cargo.toml": '[workspace]\nmembers = [%s]\n'
+                     % ", ".join('"%s"' % d for d in pkgs)}
+            for d, n in pkgs.items():
+                files[d + "/Cargo.toml"] = '[package]\nname = "%s"\n' % n
+            return files
+
+        def ws_standard():
+            return workspace_files({
+                "foundation": "foundation",
+                "platform/sync": "platform-sync",
+            })
+
         # rung 1 -- the KILLING rung, and it must die on a VERDICT.
         #
         # The first draft of this rung passed a HEALTHY fixture report and asked
@@ -744,9 +932,12 @@ def _shell_ladder_body() -> int:
         # readings now reach the grading code -- the correct one reads the
         # fixture, a root-blind one reads this checkout -- and only the correct
         # root produces the named verdict. A refusal is explicitly NOT a pass.
-        one = build(base / "one", dict(floors_doc, **{DEFAULT_REPORT: json.dumps(_report({
-            "foundation/src/a.rs": (980, 1000),
-            "platform/sync/src/b.rs": (600, 1000)}))}))
+        one = build(base / "one", {
+            **floors_doc, **ws_standard(),
+            DEFAULT_REPORT: json.dumps(_report({
+                "foundation/src/a.rs": (980, 1000),
+                "platform/sync/src/b.rs": (600, 1000)})),
+        })
         rc, said = grade(one)
         if (rc != 1
                 or "FAIL  platform-sync" not in said
@@ -762,9 +953,12 @@ def _shell_ladder_body() -> int:
         # rung 2 -- the POSITIVE floor: the same default paths holding a HEALTHY
         # report must grade OK. Rung 1 now kills on a regression, so an arm that
         # simply always answers rc 1 passes rung 1 and dies here.
-        two = build(base / "two", dict(floors_doc, **{DEFAULT_REPORT: json.dumps(_report({
-            "foundation/src/a.rs": (980, 1000),
-            "platform/sync/src/b.rs": (700, 1000)}))}))
+        two = build(base / "two", {
+            **floors_doc, **ws_standard(),
+            DEFAULT_REPORT: json.dumps(_report({
+                "foundation/src/a.rs": (980, 1000),
+                "platform/sync/src/b.rs": (700, 1000)})),
+        })
         rc, said = grade(two)
         if (rc != 0
                 or "coverage floors: OK." not in said
@@ -777,9 +971,12 @@ def _shell_ladder_body() -> int:
         shell += 1
 
         # rung 3 -- RELATIVE argv paths follow the root.
-        three = build(base / "three", dict(floors_doc, **{BAD_REPORT: json.dumps(_report({
-            "foundation/src/a.rs": (980, 1000),
-            "platform/sync/src/b.rs": (600, 1000)}))}))
+        three = build(base / "three", {
+            **floors_doc, **ws_standard(),
+            BAD_REPORT: json.dumps(_report({
+                "foundation/src/a.rs": (980, 1000),
+                "platform/sync/src/b.rs": (600, 1000)})),
+        })
         rc, said = grade(three, ("--json", BAD_REPORT,
                                  "--floors", "scripts/coverage-floors.json"))
         if (rc != 1
@@ -792,9 +989,12 @@ def _shell_ladder_body() -> int:
         shell += 1
 
         # rung 4 -- an ABSOLUTE report outside the root still wins.
-        four = build(base / "four", dict(floors_doc, **{ABS_REPORT: json.dumps(_report({
-            "foundation/src/a.rs": (980, 1000),
-            "platform/sync/src/b.rs": (600, 1000)}))}))
+        four = build(base / "four", {
+            **floors_doc, **ws_standard(),
+            ABS_REPORT: json.dumps(_report({
+                "foundation/src/a.rs": (980, 1000),
+                "platform/sync/src/b.rs": (600, 1000)})),
+        })
         rc, said = grade(four, ("--json", str(four / ABS_REPORT)))
         if rc != 1 or "FAIL  platform-sync" not in said:
             print("  x rung 4: an absolute --json must be honoured over the root "
@@ -840,7 +1040,9 @@ def _shell_ladder_body() -> int:
         # excluded through main(): a manifest-derived shim and a
         # *.generated.rs file cannot depress the 90/100 handwritten lines.
         six = build(base / "six", {
-            "scripts/coverage-floors.json": json.dumps({"floors": {"kasirmu-app": 80.0}}),
+            **workspace_files({"apps/desktop-tauri": "kasirmu-app"}),
+            "scripts/coverage-floors.json": json.dumps({
+                "floors": {"kasirmu-app": 80.0}, "_exemptions": {}}),
             "scripts/shell-shims/manifest.json": json.dumps({"domains": [{"module": "alpha"}]}),
             DEFAULT_REPORT: json.dumps(_report({
                 "apps/desktop-tauri/src/commands/alpha.rs": (0, 100),
@@ -859,7 +1061,9 @@ def _shell_ladder_body() -> int:
         # rung 7 -- a floored shell whose shim manifest is missing is a named
         # refusal, never a silent pass or a crash.
         seven = build(base / "seven", {
-            "scripts/coverage-floors.json": json.dumps({"floors": {"kasirmu-mobile": 80.0}}),
+            **workspace_files({"apps/mobile-tauri": "kasirmu-mobile"}),
+            "scripts/coverage-floors.json": json.dumps({
+                "floors": {"kasirmu-mobile": 80.0}, "_exemptions": {}}),
             DEFAULT_REPORT: json.dumps(_report({
                 "apps/mobile-tauri/src/main.rs": (90, 100),
             })),
@@ -872,9 +1076,59 @@ def _shell_ladder_body() -> int:
             return 1
         shell += 1
 
+        # rung 8 -- phase 1: a workspace member with neither a floor nor an
+        # exemption fails through main(), naming the package.
+        eight = build(base / "eight", {
+            **floors_doc,
+            **workspace_files({
+                "foundation": "foundation",
+                "platform/sync": "platform-sync",
+                "crates/newbie": "newbie",
+            }),
+            DEFAULT_REPORT: json.dumps(_report({
+                "foundation/src/a.rs": (980, 1000),
+                "platform/sync/src/b.rs": (700, 1000),
+            })),
+        })
+        rc, said = grade(eight)
+        if (rc != 1
+                or "FAIL  newbie: workspace package has no floor and no "
+                   "_exemptions entry" not in said
+                or "coverage floors: FAIL" not in said):
+            print("  x rung 8: a workspace member with no floor and no exemption "
+                  "must fail naming the package (rc=%r said=%r)"
+                  % (rc, said[-400:]), file=sys.stderr)
+            return 1
+        shell += 1
+
+        # rung 9 -- the same workspace passes once the member carries a
+        # reasoned exemption, so the gate is not simply refusing every workspace.
+        nine = build(base / "nine", {
+            **workspace_files({
+                "foundation": "foundation",
+                "platform/sync": "platform-sync",
+                "crates/newbie": "newbie",
+            }),
+            "scripts/coverage-floors.json": json.dumps({
+                "floors": {"foundation": 97.0, "platform-sync": 66.0},
+                "_exemptions": {"newbie": "lifecycle stub"},
+            }),
+            DEFAULT_REPORT: json.dumps(_report({
+                "foundation/src/a.rs": (980, 1000),
+                "platform/sync/src/b.rs": (700, 1000),
+            })),
+        })
+        rc, said = grade(nine)
+        if rc != 0 or "coverage floors: OK." not in said:
+            print("  x rung 9: the same workspace with a reasoned exemption must "
+                  "grade OK (rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+            return 1
+        shell += 1
+
     print("LADDER OK (%d shell rungs through main(): fixture default paths, "
           "fixture regression, relative argv, absolute argv, missing report, "
-          "generated-shim exclusion, missing shim manifest, nested --self-test)"
+          "generated-shim exclusion, missing shim manifest, nested --self-test, "
+          "unfloored member, exempted member)"
           % shell)
     return 0
 
@@ -916,6 +1170,32 @@ def main(argv=None, root=None) -> int:
         floors = load_floors(ns.floors)
     except (OSError, ValueError, json.JSONDecodeError) as e:
         print(f"FAIL  cannot read the floors manifest {ns.floors}: {e}", file=sys.stderr)
+        return 1
+
+    try:
+        exemptions = load_exemptions(ns.floors)
+    except (OSError, ValueError, json.JSONDecodeError) as e:
+        print(f"FAIL  cannot read _exemptions from the floors manifest {ns.floors}: {e}",
+              file=sys.stderr)
+        return 1
+
+    try:
+        ws_failures = workspace_coverage_failures(base, floors, exemptions)
+    except (OSError, ValueError) as e:
+        print(
+            f"FAIL  cannot read the workspace manifest {base / 'Cargo.toml'} "
+            f"to check floor/exemption coverage: {e}",
+            file=sys.stderr,
+        )
+        return 1
+    if ws_failures:
+        for m in ws_failures:
+            print(m)
+        print()
+        print(
+            "coverage floors: FAIL. Every workspace package needs a floor in "
+            "scripts/coverage-floors.json or a reasoned entry in its _exemptions table."
+        )
         return 1
 
     try:

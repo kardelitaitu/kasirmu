@@ -58,11 +58,14 @@
     "platform_sync_floor_lowered": "66.0 -> 56.6, deliberate recorded act per _moving_a_floor. Not a coverage regression: covered lines ROSE (3863 at baseline -> 4840) while the denominator became honest (5892 -> 8257) after daemon/transport test seams exposed async bodies previously undercounted in test binaries. The old floor sat ABOVE the canonical measurement (66 > 58.62), so it either fired forever or was ignored -- both destroy the gate. New floor = 58.62 - 2, rounded down. Target stays 90.",
     "floors_not_lowered": "foundation (97), kasirmu-core (81) and modules-inventory (76) keep their 2026-09-27 workspace-measured floors. Their per-crate diagnostics (95.56 / 73.92 / 92.12) are not evidence to lower or raise: the canonical workspace run decides."
   },
-  "_not_floored": {
+  "_exemptions": {
     "kasirmu-test-support": "EXEMPT by tier ruling 2026-12-26: test-support code exists to serve other crates tests, so flooring it would grade the harness rather than shipped behaviour and incentivise covering fixtures instead of product paths. Measured 98.95 line pct at ruling time; recorded for visibility, deliberately no floor and no tier target.",
-    "kasirmu-cloud": "No longer unfloored: first floor 76.3 set in _ratchet_kasirmu_cloud_2026_12_26 after a canonical-protocol measurement, then ratcheted to 88.1 in _ratchet_phase4_2026_12_26 (Critical tier, target 90; apps/cloud-server). Kept here as a pointer because this section otherwise lists crates with no floor.",
-    "others": "Remaining Platform/API and Modules/support crates were measured per-crate 2026-12-25 (16/33 at or above target) but are not floored in this change: Critical first, then extend tier by tier from workspace measurements so each floor's method matches the CI grader."
+    "modules-giftcards": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the gift-cards module and documents its promotion path (GiftCard types are still owned by modules/loyalty until the module is built); no shipped surface yet, so a floor is added when the module is promoted.",
+    "modules-kitchen": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the kitchen module and documents its promotion path (KDS ticket state, order.fired subscriptions, SLA timer lifecycle); no shipped surface yet, so a floor is added when the module is promoted.",
+    "modules-promotions": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the promotions module and documents its promotion path (rule engine, campaign evaluation); no shipped surface yet, so a floor is added when the module is promoted.",
+    "modules-purchasing": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the purchasing module and documents its promotion path (suppliers, purchase orders, goods receipt); no shipped surface yet, so a floor is added when the module is promoted."
   },
+  "_not_floored": "Superseded by _exemptions (2026-12-26): verify-coverage-floors.py now enumerates the Cargo workspace and fails any package that has neither a floor nor an explicit _exemptions entry. The five packages without a floor are exactly the keys of _exemptions.",
   "_rebaseline_2026_12_25_checkpoint": {
     "date": "2026-12-25",
     "decision": "Team-leader Option A recorded act per _moving_a_floor: re-baseline floors to canonical checkpoint measured minus 2. Targets unchanged (Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97).",
