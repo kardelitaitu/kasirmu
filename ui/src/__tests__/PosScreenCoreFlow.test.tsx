@@ -4842,3 +4842,192 @@ describe('PosScreen — the profile photo', () => {
   //         answers a hash, so the write cannot be made to reject from here.
 
 });
+
+// ── Splitting a bill, and printing the check ─────────────────────────────
+//
+// handleConfirmSplitBill (PosScreen.tsx:1151-1299) is the handler with the most money
+// at stake on this screen: it creates the remaining tab FIRST and deletes the old one
+// SECOND, and on failure it reports and returns FALSE so the split stays retryable. Its
+// failure arm is already pinned by the case at :727; what was never driven was the path
+// that SUCCEEDS — the commit, the tab replacement, and the print failure the cashier is
+// owed a message about.
+describe('PosScreen — splitting a bill and printing the check', () => {
+  const HELD_TAB = {
+    id: 'bill-1',
+    label: 'Table T1',
+    cart_data: JSON.stringify({ lines: [{ sku: 'ITEM-001', name: 'Test Item', qty: 1, unit_price: { minor_units: 700, currency: 'USD' } }] }),
+    item_count: 1,
+    total_minor: 700,
+    currency: 'USD',
+    bill_type: 'open_bill',
+    customer_name: null,
+    created_at: '2026-01-01T00:00:00Z',
+    deduction_location_id: null,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    localStorage.clear();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    vi.mocked(salesApi.listOpenBillsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.listHeldCartsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.holdCartScoped).mockReset().mockResolvedValue({ id: 'held-2' } as never);
+    vi.mocked(salesApi.deleteHeldCartScoped).mockReset().mockResolvedValue(undefined as never);
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+    vi.mocked(salesApi.getHeldCartScoped).mockReset().mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    vi.mocked(salesApi.listHeldCartsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.holdCartScoped).mockReset().mockResolvedValue({ id: 'held-1' } as never);
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+  });
+
+  /** Resume the seeded tab: the only thing that sets `activeOpenBillId`. */
+  async function resumeTab(): Promise<void> {
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: /view open bills/i }));
+    await waitFor(() => {
+      expect(document.querySelector('.pos-held-list-modal')).not.toBeNull();
+    });
+    await user.click(screen.getByRole('button', { name: /resume/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /update open tab/i })).toBeInTheDocument();
+    });
+  }
+
+  it('commits a split by holding the remainder, then opens payment on the selected part', async () => {
+    // One cart line at qty 2, so the modal's auto-selection (line[0] = 1) leaves a
+    // remainder and the hold-then-pay branch runs.
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation((() => Promise.resolve({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    })) as never);
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+    });
+    await user.click(screen.getByRole('button', { name: /increase quantity/i }));
+
+    const readsBefore = vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length;
+
+    await user.click(screen.getByText(/split bill/i));
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="pos-split-bill-modal"]')).not.toBeNull();
+    });
+    await user.click(screen.getByTestId('pos-split-modal-confirm-btn'));
+
+    // The remainder is parked as a tab: one unit at 700 minor units.
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.holdCartScoped)).toHaveBeenCalledTimes(1);
+    });
+    const held = vi.mocked(salesApi.holdCartScoped).mock.calls[0]![1] as unknown as {
+      item_count: number;
+      total_minor: number;
+      bill_type: string;
+    };
+    expect(held.item_count).toBe(1);
+    expect(held.total_minor).toBe(700);
+    expect(held.bill_type).toBe('open_bill');
+    // Nothing was replaced: this sale never had a tab.
+    expect(vi.mocked(salesApi.deleteHeldCartScoped)).not.toHaveBeenCalled();
+    // The list is re-read so the new tab is visible.
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length).toBeGreaterThan(readsBefore);
+    });
+    // …and the selected part goes to payment with the dialog closed.
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="pos-split-bill-modal"]')).toBeNull();
+    });
+    expect(
+      document.querySelector('.payment-overlay, .payment-modal'),
+      'a committed split did not open payment',
+    ).not.toBeNull();
+  });
+
+  it('replaces a resumed tab: the new remainder is held before the old tab is deleted', async () => {
+    // The badge that opens the list is gated on the OPEN BILLS list, which is read by
+    // `listOpenBillsScoped` (usePosHeldCarts.ts:164) — not the held-carts list the
+    // retail till uses. The resume then loads the tab itself.
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([HELD_TAB] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(HELD_TAB as never);
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await resumeTab();
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+    });
+    // Two units on the tab, so the split leaves one behind — the replacement branch.
+    await user.click(screen.getByRole('button', { name: /increase quantity/i }));
+
+    await user.click(screen.getByText(/split bill/i));
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="pos-split-bill-modal"]')).not.toBeNull();
+    });
+    await user.click(screen.getByTestId('pos-split-modal-confirm-btn'));
+
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.holdCartScoped)).toHaveBeenCalledTimes(1);
+    });
+    // CREATE FIRST, DELETE SECOND — the order is the whole point, so it is asserted
+    // rather than inferred: the hold must be invoked before the delete.
+    const holdOrder = vi.mocked(salesApi.holdCartScoped).mock.invocationCallOrder[0]!;
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.deleteHeldCartScoped)).toHaveBeenCalledTimes(1);
+    });
+    const deleteOrder = vi.mocked(salesApi.deleteHeldCartScoped).mock.invocationCallOrder[0]!;
+    expect(holdOrder, 'the old tab was deleted before the remainder existed').toBeLessThan(deleteOrder);
+    // And it deletes the tab that was actually resumed.
+    expect(vi.mocked(salesApi.deleteHeldCartScoped).mock.calls[0]).toEqual(['mock-session-token', 'bill-1']);
+  });
+
+  it('reports a failed bill print instead of claiming the check printed', async () => {
+    // The badge that opens the list is gated on the OPEN BILLS list, which is read by
+    // `listOpenBillsScoped` (usePosHeldCarts.ts:164) — not the held-carts list the
+    // retail till uses. The resume then loads the tab itself.
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([HELD_TAB] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(HELD_TAB as never);
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await resumeTab();
+
+    // AFTER the render helper, deliberately: `renderPosScreenWithShift` answers the
+    // print itself (`printSalesReceipt.mockResolvedValue({ printed: true })`), so a
+    // refusal queued before it is silently overwritten and the case would assert the
+    // success path. Measured — the first draft toasted 'Bill printed for'.
+    vi.mocked(salesApi.printSalesReceipt).mockRejectedValue(new Error('printer offline'));
+
+    // A resumed tab alone enables Print Bill (CartActionBar.tsx:129): the check names
+    // a table or a tab, and this one is a tab.
+    const printBtn = await waitFor(() => {
+      const btn = screen.getByTestId('pos-cart-print-bill-btn');
+      expect(btn).toBeInTheDocument();
+      return btn;
+    });
+    await user.click(printBtn);
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/failed to print bill/i);
+    });
+    expect(
+      document.body.textContent ?? '',
+      'the success toast painted over a failed print',
+    ).not.toMatch(/bill printed for/i);
+    expect(vi.mocked(salesApi.printSalesReceipt)).toHaveBeenCalledTimes(1);
+  });
+});
