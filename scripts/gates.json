@@ -40,7 +40,16 @@
         "steps": [
           "UI typecheck"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "UI",
+          "order": 4,
+          "label": "ui typecheck"
+        }
+      ]
     },
     {
       "id": "ui-unit-tests",
@@ -58,7 +67,16 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ui-test"
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "UI",
+          "order": 5,
+          "label": "ui vitest"
+        }
+      ]
     },
     {
       "id": "analytics-tz-invariance",
@@ -75,7 +93,16 @@
         "steps": [
           "Analytics timezone invariance"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "UI",
+          "order": 6,
+          "label": "analytics timezone invariance"
+        }
+      ]
     },
     {
       "id": "i18n-lint",
@@ -98,7 +125,16 @@
           "i18n lint (parity + untranslated siblings + duplicate keys)",
           "i18n lint falsification"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "i18n",
+          "order": 10,
+          "label": "lint-i18n"
+        }
+      ]
     },
     {
       "id": "ftl-dedupe",
@@ -115,7 +151,22 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "i18n"
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "FTL dedupe dry-run",
+          "order": 3
+        },
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 1,
+          "label": "dedupe-ftl --dry-run",
+          "skip_label": "dedupe-ftl"
+        }
+      ]
     },
     {
       "id": "ftl-orphans",
@@ -136,7 +187,14 @@
           "FTL orphan range check",
           "FTL orphan census (informational)"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "FTL orphan lint",
+          "order": 10
+        }
+      ]
     },
     {
       "id": "rust-fmt",
@@ -150,7 +208,29 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "rust-fmt"
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Rust format: staged files only",
+          "order": 11
+        },
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "Rust",
+          "order": 2,
+          "label": "rustfmt --check (diff)"
+        },
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "Rust",
+          "order": 3,
+          "label": "cargo fmt --all --check (workspace, advisory)",
+          "advisory": true
+        }
+      ]
     },
     {
       "id": "go",
@@ -167,7 +247,14 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "go-gate"
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Go gate: apps/license-server",
+          "order": 9
+        }
+      ]
     },
     {
       "id": "website-tests",
@@ -182,7 +269,16 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "website"
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "Website",
+          "order": 9,
+          "label": "website vitest"
+        }
+      ]
     },
     {
       "id": "website-assets",
@@ -200,7 +296,16 @@
         "steps": [
           "Website asset hygiene"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "Website",
+          "order": 7,
+          "label": "website asset hygiene"
+        }
+      ]
     },
     {
       "id": "website-links",
@@ -382,7 +487,16 @@
         "steps": [
           "Architecture boundaries"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 4,
+          "label": "verify-architecture-boundaries"
+        }
+      ]
     },
     {
       "id": "db-script-self-tests",
@@ -465,7 +579,16 @@
           "docs budget",
           "docs budget self-test"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "PG schema drift guard",
+          "order": 8,
+          "folded_label": "Journal rotation warning",
+          "mode": "warning"
+        }
+      ]
     },
     {
       "id": "mojibake-scan",
@@ -610,7 +733,16 @@
           "no-raw-params self-test"
         ]
       },
-      "_note": "The falsification runner was added 2026-10-23 (test-no-raw-params.sh): the gate greps two exact literals in one directory, so a rename or a type change empties its corpus silently. The detector was measured ALIVE (a planted unscoped parameter produced VIOLATION + FAIL: 1) but nothing pinned that, which is the state that rots."
+      "_note": "The falsification runner was added 2026-10-23 (test-no-raw-params.sh): the gate greps two exact literals in one directory, so a rename or a type change empties its corpus silently. The detector was measured ALIVE (a planted unscoped parameter produced VIOLATION + FAIL: 1) but nothing pinned that, which is the state that rots.",
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 12,
+          "label": "verify-no-raw-params"
+        }
+      ]
     },
     {
       "id": "scoped-coverage",
@@ -629,7 +761,16 @@
           "scoped coverage (H-1)",
           "scoped coverage self-test"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 13,
+          "label": "verify-scoped-coverage (H-1)"
+        }
+      ]
     },
     {
       "id": "scoped-authorization",
@@ -645,7 +786,16 @@
           "scoped authorization (H-1b)",
           "scoped authorization self-test"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 14,
+          "label": "verify-scoped-authorization (H-1b)"
+        }
+      ]
     },
     {
       "id": "ipc-parity",
@@ -664,7 +814,16 @@
         "check.sh": [
           "ipc parity"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 3,
+          "label": "verify-ipc-parity"
+        }
+      ]
     },
     {
       "id": "shell-registration",
@@ -698,7 +857,16 @@
         "check.sh": [
           "topology contract parity"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 7,
+          "label": "verify-topology-parity"
+        }
+      ]
     },
     {
       "id": "invoke-payload-parity",
@@ -764,7 +932,16 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates"
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 5,
+          "label": "verify-no-hardcoded-money"
+        }
+      ]
     },
     {
       "id": "test-shadow-copies",
@@ -852,7 +1029,16 @@
           "register hygiene self-test"
         ]
       },
-      "self_test": "python3 scripts/checks/check-register-hygiene.py --self-test"
+      "self_test": "python3 scripts/checks/check-register-hygiene.py --self-test",
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 15,
+          "label": "register hygiene"
+        }
+      ]
     },
     {
       "id": "secret-debug",
@@ -874,7 +1060,16 @@
         ]
       },
       "self_test": "python3 scripts/checks/check-secret-debug.py --self-test",
-      "budget_note": "net-new: no existing gate inspects Debug derives; Wave 5 found 41 credential structs printable via derived Debug across two sweeps, so review discipline alone demonstrably does not hold this line"
+      "budget_note": "net-new: no existing gate inspects Debug derives; Wave 5 found 41 credential structs printable via derived Debug across two sweeps, so review discipline alone demonstrably does not hold this line",
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 16,
+          "label": "secret debug"
+        }
+      ]
     },
     {
       "id": "gate-completeness",
@@ -1012,7 +1207,16 @@
         "check.sh": [
           "feature registry parity"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 6,
+          "label": "verify-feature-registry"
+        }
+      ]
     },
     {
       "id": "plugin-guide-parity",
@@ -1030,7 +1234,16 @@
         "check.sh": [
           "plugin-guide parity"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 9,
+          "label": "verify-plugin-guide-parity"
+        }
+      ]
     },
     {
       "id": "ci-docs-drift",
@@ -1086,7 +1299,16 @@
         "steps": [
           "Windows config drift"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 8,
+          "label": "verify-windows-config"
+        }
+      ]
     },
     {
       "id": "unified-healthcheck",
@@ -1528,7 +1750,14 @@
         "check.sh": [
           "eol guard"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Line-ending normalization",
+          "order": 1
+        }
+      ]
     },
     {
       "id": "typecheck-gate",
@@ -1653,7 +1882,21 @@
         "steps": [
           "PG schema drift"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "PG schema drift guard",
+          "order": 5
+        },
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 11,
+          "label": "verify-pg-schema-drift"
+        }
+      ]
     },
     {
       "id": "clippy-allow-budget",
@@ -1702,7 +1945,21 @@
         "steps": [
           "Migration column types"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Migration column-type lint",
+          "order": 4
+        },
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 10,
+          "label": "verify-migration-column-types"
+        }
+      ]
     },
     {
       "id": "bundle-parity",
@@ -1718,7 +1975,21 @@
         "workflow": "dev-ci.yml",
         "job": "static-gates",
         "step": "i18n bundle parity"
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Bundle parity: staged files only",
+          "order": 2
+        },
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 2,
+          "label": "bundle-parity (full census)"
+        }
+      ]
     },
     {
       "id": "ftl-attrs",
@@ -1881,7 +2152,15 @@
           "Records index freshness check"
         ]
       },
-      "_note": "Added 2026-09-23 by the documentation audit. The freshness gate docs/records/README.md and docs/README.md both described as 'unbuilt by decision' is now built, and the decision log reverses with it: --check was RED at wiring time (148 generated vs 158 committed lines, ADR #60 missing) and a run of it surfaced the generator defect behind seven dead snapshots/ rows -- a gate deferred to avoid crying wolf had let the wolf in. Wired blocking in check.sh AND dev-ci.yml#ci-docs-drift because the drift was repaired in the same change, so the step has a green baseline from day one (the inverse of ci-docs-drift's advisory->required arc, for the same stated reason: a known-red baseline gets disabled)."
+      "_note": "Added 2026-09-23 by the documentation audit. The freshness gate docs/records/README.md and docs/README.md both described as 'unbuilt by decision' is now built, and the decision log reverses with it: --check was RED at wiring time (148 generated vs 158 committed lines, ADR #60 missing) and a run of it surfaced the generator defect behind seven dead snapshots/ rows -- a gate deferred to avoid crying wolf had let the wolf in. Wired blocking in check.sh AND dev-ci.yml#ci-docs-drift because the drift was repaired in the same change, so the step has a green baseline from day one (the inverse of ci-docs-drift's advisory->required arc, for the same stated reason: a known-red baseline gets disabled).",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "PG schema drift guard",
+          "order": 6,
+          "folded_label": "Generated records index"
+        }
+      ]
     },
     {
       "id": "docs-index",
@@ -1899,7 +2178,15 @@
           "Docs index freshness"
         ]
       },
-      "_note": "Added 2026-12-25. docs/index.json became a generated artifact with a freshness gate in ci-docs-drift and in .githooks/pre-commit, and nothing declared it: check-gate-runners.py reported the step as 'recorded nowhere', which is the blind spot it exists to find -- a checker CI runs that no row names and check.sh never runs is invisible to every gate-iterating checker. The pre-commit hook is the local gate that matters here (it grades the COMMIT, so a sibling lane's dirty doc cannot stale it the way it stales a working-tree --check); this row adds the check.sh step and the CI step so the roster can see both."
+      "_note": "Added 2026-12-25. docs/index.json became a generated artifact with a freshness gate in ci-docs-drift and in .githooks/pre-commit, and nothing declared it: check-gate-runners.py reported the step as 'recorded nowhere', which is the blind spot it exists to find -- a checker CI runs that no row names and check.sh never runs is invisible to every gate-iterating checker. The pre-commit hook is the local gate that matters here (it grades the COMMIT, so a sibling lane's dirty doc cannot stale it the way it stales a working-tree --check); this row adds the check.sh step and the CI step so the roster can see both.",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "PG schema drift guard",
+          "order": 7,
+          "folded_label": "Generated docs index"
+        }
+      ]
     },
     {
       "id": "adr-status",
@@ -3057,6 +3344,57 @@
         ]
       },
       "self_test": "python3 scripts/verify/verify-shell-shims.py --self-test"
+    },
+    {
+      "id": "rust-compile",
+      "label": "Rust compile (cargo check)",
+      "status": "required",
+      "_note": "Added 2026-12-26 with the hooks metadata: the pre-commit 'Rust compile: affected crates' section (cargo check --all-targets over the crates a commit stages, added 2026-12-14 after a signature change left HEAD uncompilable for 207 commits) and the pre-push Tier 1 'cargo check --workspace' task had no roster row, so the hook gate lists could not be generated from this manifest and drifted by hand. CI enforces the workspace form in dev-ci.yml#cargo-check; no check.sh runner is declared because check.sh compiles through its clippy/test steps rather than a cargo-check step of its own.",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "cargo-check",
+        "steps": [
+          "Cargo check workspace"
+        ]
+      },
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Rust compile: affected crates",
+          "order": 12
+        },
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "Rust",
+          "order": 1,
+          "label": "cargo check --workspace"
+        }
+      ],
+      "budget_note": "net-new: the pre-commit affected-crates compile section and pre-push cargo check --workspace ran with no roster row, so hook gate lists could not be generated or graded from the manifest; no existing gate names compilation (rust-clippy/rust-tests compile as a side effect)"
+    },
+    {
+      "id": "website-astro-check",
+      "label": "Website astro check",
+      "status": "required",
+      "_note": "Added 2026-12-26 with the hooks metadata: the pre-push Tier 1 Website task 'website astro check' (npx astro check) had no roster row. CI runs the same check as dev-ci.yml#website 'Typecheck & Lint' (cd website && npm run check, whose check script is astro check); no check.sh runner is declared because check.sh has no website astro step.",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Typecheck & Lint"
+        ]
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 1,
+          "area": "Website",
+          "order": 8,
+          "label": "website astro check"
+        }
+      ],
+      "budget_note": "net-new: the pre-push Tier 1 website astro check task ran with no roster row; website-admin-types covers public/admin JS outside astro check and no existing gate names the astro type check"
     }
   ],
   "classified_check_sh_steps": {

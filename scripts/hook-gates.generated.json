@@ -1,0 +1,314 @@
+{
+  "schema_version": 1,
+  "generated_by": "scripts/dev/generate-hook-gates.py",
+  "source": "scripts/gates.json (per-gate hooks metadata)",
+  "_note": "GENERATED -- do not hand-edit. Edit the hooks metadata in scripts/gates.json and re-run scripts/dev/generate-hook-gates.py. scripts/verify/verify-hook-gates.py grades .githooks/pre-commit, scripts/run-pre-push.py and the .githooks/pre-push skip notice against this file.",
+  "pre_commit": {
+    "sections": [
+      {
+        "section": "Line-ending normalization",
+        "gates": [
+          {
+            "id": "eol-guard",
+            "order": 1
+          }
+        ]
+      },
+      {
+        "section": "Bundle parity: staged files only",
+        "gates": [
+          {
+            "id": "bundle-parity",
+            "order": 2
+          }
+        ]
+      },
+      {
+        "section": "FTL dedupe dry-run",
+        "gates": [
+          {
+            "id": "ftl-dedupe",
+            "order": 3
+          }
+        ]
+      },
+      {
+        "section": "Migration column-type lint",
+        "gates": [
+          {
+            "id": "migration-column-types",
+            "order": 4
+          }
+        ]
+      },
+      {
+        "section": "PG schema drift guard",
+        "gates": [
+          {
+            "id": "pg-schema-drift",
+            "order": 5
+          },
+          {
+            "id": "records-index",
+            "order": 6,
+            "folded_label": "Generated records index"
+          },
+          {
+            "id": "docs-index",
+            "order": 7,
+            "folded_label": "Generated docs index"
+          },
+          {
+            "id": "docs-budget",
+            "order": 8,
+            "folded_label": "Journal rotation warning",
+            "mode": "warning"
+          }
+        ]
+      },
+      {
+        "section": "Go gate: apps/license-server",
+        "gates": [
+          {
+            "id": "go",
+            "order": 9
+          }
+        ]
+      },
+      {
+        "section": "FTL orphan lint",
+        "gates": [
+          {
+            "id": "ftl-orphans",
+            "order": 10
+          }
+        ]
+      },
+      {
+        "section": "Rust format: staged files only",
+        "gates": [
+          {
+            "id": "rust-fmt",
+            "order": 11
+          }
+        ]
+      },
+      {
+        "section": "Rust compile: affected crates",
+        "gates": [
+          {
+            "id": "rust-compile",
+            "order": 12
+          }
+        ]
+      }
+    ]
+  },
+  "pre_push": {
+    "tier0": [
+      {
+        "id": "ftl-dedupe",
+        "order": 1,
+        "area": "static",
+        "label": "dedupe-ftl --dry-run",
+        "skip_label": "dedupe-ftl"
+      },
+      {
+        "id": "bundle-parity",
+        "order": 2,
+        "area": "static",
+        "label": "bundle-parity (full census)",
+        "skip_label": "bundle-parity (full census)"
+      },
+      {
+        "id": "ipc-parity",
+        "order": 3,
+        "area": "static",
+        "label": "verify-ipc-parity",
+        "skip_label": "verify-ipc-parity"
+      },
+      {
+        "id": "architecture-boundaries",
+        "order": 4,
+        "area": "static",
+        "label": "verify-architecture-boundaries",
+        "skip_label": "verify-architecture-boundaries"
+      },
+      {
+        "id": "no-hardcoded-money-format",
+        "order": 5,
+        "area": "static",
+        "label": "verify-no-hardcoded-money",
+        "skip_label": "verify-no-hardcoded-money"
+      },
+      {
+        "id": "feature-registry",
+        "order": 6,
+        "area": "static",
+        "label": "verify-feature-registry",
+        "skip_label": "verify-feature-registry"
+      },
+      {
+        "id": "topology-parity",
+        "order": 7,
+        "area": "static",
+        "label": "verify-topology-parity",
+        "skip_label": "verify-topology-parity"
+      },
+      {
+        "id": "windows-config",
+        "order": 8,
+        "area": "static",
+        "label": "verify-windows-config",
+        "skip_label": "verify-windows-config"
+      },
+      {
+        "id": "plugin-guide-parity",
+        "order": 9,
+        "area": "static",
+        "label": "verify-plugin-guide-parity",
+        "skip_label": "verify-plugin-guide-parity"
+      },
+      {
+        "id": "migration-column-types",
+        "order": 10,
+        "area": "static",
+        "label": "verify-migration-column-types",
+        "skip_label": "verify-migration-column-types"
+      },
+      {
+        "id": "pg-schema-drift",
+        "order": 11,
+        "area": "static",
+        "label": "verify-pg-schema-drift",
+        "skip_label": "verify-pg-schema-drift"
+      },
+      {
+        "id": "no-raw-params",
+        "order": 12,
+        "area": "static",
+        "label": "verify-no-raw-params",
+        "skip_label": "verify-no-raw-params"
+      },
+      {
+        "id": "scoped-coverage",
+        "order": 13,
+        "area": "static",
+        "label": "verify-scoped-coverage (H-1)",
+        "skip_label": "verify-scoped-coverage (H-1)"
+      },
+      {
+        "id": "scoped-authorization",
+        "order": 14,
+        "area": "static",
+        "label": "verify-scoped-authorization (H-1b)",
+        "skip_label": "verify-scoped-authorization (H-1b)"
+      },
+      {
+        "id": "register-hygiene",
+        "order": 15,
+        "area": "static",
+        "label": "register hygiene",
+        "skip_label": "register hygiene"
+      },
+      {
+        "id": "secret-debug",
+        "order": 16,
+        "area": "static",
+        "label": "secret debug",
+        "skip_label": "secret debug"
+      }
+    ],
+    "tier1": [
+      {
+        "id": "rust-compile",
+        "order": 1,
+        "area": "Rust",
+        "label": "cargo check --workspace",
+        "skip_label": "cargo check --workspace"
+      },
+      {
+        "id": "rust-fmt",
+        "order": 2,
+        "area": "Rust",
+        "label": "rustfmt --check (diff)",
+        "skip_label": "rustfmt --check (diff)"
+      },
+      {
+        "id": "rust-fmt",
+        "order": 3,
+        "area": "Rust",
+        "label": "cargo fmt --all --check (workspace, advisory)",
+        "skip_label": "cargo fmt --all --check (workspace, advisory)",
+        "advisory": true
+      },
+      {
+        "id": "ui-typecheck",
+        "order": 4,
+        "area": "UI",
+        "label": "ui typecheck",
+        "skip_label": "ui typecheck"
+      },
+      {
+        "id": "ui-unit-tests",
+        "order": 5,
+        "area": "UI",
+        "label": "ui vitest",
+        "skip_label": "ui vitest"
+      },
+      {
+        "id": "analytics-tz-invariance",
+        "order": 6,
+        "area": "UI",
+        "label": "analytics timezone invariance",
+        "skip_label": "analytics timezone invariance"
+      },
+      {
+        "id": "website-assets",
+        "order": 7,
+        "area": "Website",
+        "label": "website asset hygiene",
+        "skip_label": "website asset hygiene"
+      },
+      {
+        "id": "website-astro-check",
+        "order": 8,
+        "area": "Website",
+        "label": "website astro check",
+        "skip_label": "website astro check"
+      },
+      {
+        "id": "website-tests",
+        "order": 9,
+        "area": "Website",
+        "label": "website vitest",
+        "skip_label": "website vitest"
+      },
+      {
+        "id": "i18n-lint",
+        "order": 10,
+        "area": "i18n",
+        "label": "lint-i18n",
+        "skip_label": "lint-i18n"
+      }
+    ]
+  },
+  "skip_notice": {
+    "lines": [
+      "pre-push:     - Tier 0: static  -- every static gate: dedupe-ftl, bundle-parity (full census),",
+      "pre-push:                         verify-ipc-parity, verify-architecture-boundaries,",
+      "pre-push:                         verify-no-hardcoded-money, verify-feature-registry,",
+      "pre-push:                         verify-topology-parity, verify-windows-config,",
+      "pre-push:                         verify-plugin-guide-parity, verify-migration-column-types,",
+      "pre-push:                         verify-pg-schema-drift, verify-no-raw-params,",
+      "pre-push:                         verify-scoped-coverage (H-1),",
+      "pre-push:                         verify-scoped-authorization (H-1b), register hygiene,",
+      "pre-push:                         secret debug",
+      "pre-push:     - Tier 1: Rust    -- cargo check --workspace, rustfmt --check (diff),",
+      "pre-push:                         cargo fmt --all --check (workspace, advisory)",
+      "pre-push:     - Tier 1: UI      -- ui typecheck, ui vitest, analytics timezone invariance",
+      "pre-push:     - Tier 1: Website -- website asset hygiene, website astro check, website vitest",
+      "pre-push:     - Tier 1: i18n    -- lint-i18n"
+    ]
+  }
+}
