@@ -3673,12 +3673,16 @@ name = "kasirmu-lan"
 version = "0.0.43"
 dependencies = [
  "anyhow",
+ "argon2",
  "foundation",
+ "hex",
  "kasirmu-core",
+ "rand 0.8.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "snow",
+ "thiserror 1.0.69",
  "tokio",
  "tracing",
 ]

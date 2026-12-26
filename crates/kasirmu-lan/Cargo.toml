@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Headless LAN event forwarder: broadcasts domain events to KDS tablet peers over TCP (noise-psk-v1)."
+description = "Headless LAN event forwarder: broadcasts domain events to KDS tablet peers over TCP (noise-psk-v2; noise-psk-v1 read-only)."
 
 [lints]
 workspace = true
@@ -14,9 +14,15 @@ workspace = true
 foundation = { workspace = true }
 kasirmu-core = { workspace = true }
 anyhow = { workspace = true }
+# noise-psk-v2 (M6): Argon2id key derivation for the LAN PSK. Already in
+# Cargo.lock through kasirmu-core/kasirmu-cli; this crate only adds the edge.
+argon2 = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 snow = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

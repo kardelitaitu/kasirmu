@@ -759,3 +759,305 @@ async fn noise_peer_tx_plain_round_trip_and_eof() {
     drop(client);
     assert_eq!(peer.read_line().await.unwrap(), None);
 }
+
+// ── M6: noise-psk-v2 - Argon2id PSK, per-device keys, v1 read-only ───
+
+/// Passphrase used by the v2 tests; long enough that Argon2id parameters,
+/// not length, decide the cost.
+const V2_PASS: &str = "correct-horse-battery-staple-v2";
+
+/// A deterministic salt for the derivation tests (never generated from RNG).
+fn salt_of(byte: u8) -> [u8; LAN_PSK_SALT_LEN] {
+    [byte; LAN_PSK_SALT_LEN]
+}
+
+/// A fresh random 32-byte static secret, the way a device that has not yet
+/// been given a store salt would hold its own key.
+fn fresh_secret_hex() -> String {
+    let mut secret = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
+    hex::encode(secret)
+}
+
+/// Read the peer's selector byte, assert it negotiates v2, then run the v2
+/// responder - exactly what phase 0 does in production.
+async fn serve_v2<S>(
+    stream: &mut S,
+    cfg: &PskV2Config,
+) -> std::io::Result<(snow::TransportState, Option<[u8; 32]>)>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut sel = [0u8; 1];
+    stream.read_exact(&mut sel).await?;
+    assert_eq!(negotiate_version(sel[0], true), Some(PskVersion::V2));
+    noise_handshake_responder_v2(stream, cfg).await
+}
+
+#[test]
+fn v2_psk_matches_for_the_same_salt_and_differs_across_salts_and_passphrases() {
+    let a = derive_psk_v2(V2_PASS, &salt_of(0x11)).expect("derive");
+    let same = derive_psk_v2(V2_PASS, &salt_of(0x11)).expect("derive");
+    let other_salt = derive_psk_v2(V2_PASS, &salt_of(0x22)).expect("derive");
+    let other_pass = derive_psk_v2("another-passphrase", &salt_of(0x11)).expect("derive");
+    assert_eq!(
+        a, same,
+        "the same passphrase and salt must derive the same PSK on every start"
+    );
+    assert_ne!(
+        a, other_salt,
+        "the per-store salt must change the derived PSK"
+    );
+    assert_ne!(a, other_pass, "the passphrase must change the derived PSK");
+}
+
+#[test]
+fn v2_psk_uses_argon2id_and_not_the_legacy_sha256() {
+    let salt = salt_of(0x33);
+    let key = derive_psk_v2(V2_PASS, &salt).expect("derive");
+    // v1 was a bare SHA-256 of the passphrase: it must not reproduce v2.
+    assert_ne!(key, noise_psk_bytes(V2_PASS));
+    // Independent recomputation with the documented parameters: this fails if
+    // anyone swaps the KDF, the algorithm or a cost constant.
+    let params = argon2::Params::new(ARGON2_M_COST_KIB, ARGON2_T_COST, ARGON2_P_COST, Some(32))
+        .expect("params");
+    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let mut expected = [0u8; 32];
+    argon
+        .hash_password_into(V2_PASS.as_bytes(), &salt, &mut expected)
+        .expect("recompute");
+    assert_eq!(
+        key, expected,
+        "v2 must be Argon2id with the documented parameters"
+    );
+}
+
+#[test]
+fn v2_argon2_parameters_meet_the_documented_owasp_floor() {
+    assert!(
+        ARGON2_M_COST_KIB >= 19 * 1024,
+        "memory cost is below the documented OWASP floor of 19 MiB"
+    );
+    assert!(ARGON2_T_COST >= 2, "iteration count is below 2");
+    assert_eq!(ARGON2_P_COST, 1);
+    assert_eq!(LAN_PSK_SALT_LEN, 16);
+    // The prologue binds version and salt: both peers must hash the same bytes.
+    let salt = salt_of(0x44);
+    let prologue = v2_prologue(&salt);
+    assert!(prologue.starts_with(NOISE_V2_PROLOGUE_TAG));
+    assert!(prologue.ends_with(&salt));
+    assert_eq!(
+        prologue.len(),
+        NOISE_V2_PROLOGUE_TAG.len() + LAN_PSK_SALT_LEN
+    );
+}
+
+#[test]
+fn negotiation_keeps_v1_read_only_and_refuses_to_serve_v2_as_v1() {
+    // v1 is still accepted, with or without v2 material (read-only window).
+    assert_eq!(
+        negotiate_version(NOISE_MAGIC_BYTE, false),
+        Some(PskVersion::V1)
+    );
+    assert_eq!(
+        negotiate_version(NOISE_MAGIC_BYTE, true),
+        Some(PskVersion::V1)
+    );
+    // v2 only when this server holds v2 material.
+    assert_eq!(
+        negotiate_version(NOISE_V2_MAGIC_BYTE, true),
+        Some(PskVersion::V2)
+    );
+    // THE ANTI-DOWNGRADE RULE: a v2 selector is refused, never answered v1.
+    assert_eq!(negotiate_version(NOISE_V2_MAGIC_BYTE, false), None);
+    // Anything else (the legacy cleartext hello included) is refused.
+    assert_eq!(negotiate_version(b'{', true), None);
+    assert_eq!(negotiate_version(0x7f, true), None);
+}
+
+#[tokio::test]
+async fn v1_peer_still_completes_a_handshake_on_a_v2_capable_server() {
+    let (client, mut server) = tokio::io::duplex(8192);
+    let srv = tokio::spawn(async move {
+        let mut sel = [0u8; 1];
+        server.read_exact(&mut sel).await.expect("selector");
+        assert_eq!(negotiate_version(sel[0], true), Some(PskVersion::V1));
+        noise_handshake_responder(&mut server, PSK).await
+    });
+    let mut client = client;
+    let state = noise_handshake_initiator(&mut client, PSK)
+        .await
+        .expect("a v1 peer must still complete");
+    let server_state = srv.await.expect("join").expect("v1 responder");
+    drop(state);
+    drop(server_state);
+}
+
+#[tokio::test]
+async fn v2_handshake_completes_with_per_device_static_keys() {
+    // One store: one salt, two different device identities.
+    let (host, host_public_hex) = PskV2Config::generate(V2_PASS).expect("host");
+    let salt_hex = host.salt_hex();
+    let tablet_secret_hex = fresh_secret_hex();
+    let tablet = PskV2Config::from_stored(V2_PASS, &salt_hex, &tablet_secret_hex).expect("tablet");
+    assert_eq!(tablet.salt_hex(), salt_hex, "one store, one salt");
+    let expected_host_public: [u8; 32] = hex::decode(&host_public_hex)
+        .expect("hex")
+        .try_into()
+        .expect("32 bytes");
+
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let srv = tokio::spawn(async move { serve_v2(&mut server, &host).await });
+    let (client_state, learned_host) = noise_handshake_initiator_v2(&mut client, &tablet)
+        .await
+        .expect("v2 handshake must complete");
+    let (server_state, learned_tablet) = srv.await.expect("join").expect("v2 responder");
+    assert_eq!(
+        learned_host,
+        Some(expected_host_public),
+        "the initiator must learn the responder's own static key"
+    );
+    let first_learned_tablet =
+        learned_tablet.expect("the responder must learn the initiator static");
+
+    // The same device key, a second peer and a second handshake: what the peer
+    // learns is the device identity, not a per-connection value.
+    let second_peer =
+        PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("second peer");
+    let tablet_again =
+        PskV2Config::from_stored(V2_PASS, &salt_hex, &tablet_secret_hex).expect("tablet again");
+    let (mut client2, mut server2) = tokio::io::duplex(8192);
+    let srv2 = tokio::spawn(async move { serve_v2(&mut server2, &second_peer).await });
+    let (client_state2, _) = noise_handshake_initiator_v2(&mut client2, &tablet_again)
+        .await
+        .expect("second handshake");
+    let (_, learned_tablet_again) = srv2.await.expect("join").expect("responder two");
+    assert_eq!(
+        learned_tablet_again,
+        Some(first_learned_tablet),
+        "the same device presents the same static key on every handshake"
+    );
+    drop(client_state);
+    drop(server_state);
+    drop(client_state2);
+}
+
+#[tokio::test]
+async fn downgrade_to_v1_fails_instead_of_silently_downgrading() {
+    // A MITM that tells the client "the server is v1" cannot make both sides
+    // agree: the v2 peer only speaks v2 and refuses the v1 transcript.
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let salt_hex = host.salt_hex();
+    let tablet = PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("tablet");
+    drop(host);
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let srv = tokio::spawn(async move {
+        let mut sel = [0u8; 1];
+        server.read_exact(&mut sel).await.expect("selector");
+        // A v1-only server refuses this selector outright; serving v1 here
+        // models a MITM that answered "speak v1" instead.
+        assert_eq!(negotiate_version(sel[0], false), None);
+        noise_handshake_responder(&mut server, V2_PASS).await
+    });
+    let outcome = noise_handshake_initiator_v2(&mut client, &tablet).await;
+    assert!(
+        outcome.is_err(),
+        "a v2 peer must fail, not complete on the v1 transcript"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn v2_wrong_passphrase_fails_at_the_responder() {
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let salt_hex = host.salt_hex();
+    let wrong = PskV2Config::from_stored("the-wrong-passphrase", &salt_hex, &fresh_secret_hex())
+        .expect("wrong-passphrase config");
+
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let srv = tokio::spawn(async move { serve_v2(&mut server, &host).await });
+    let _ = noise_handshake_initiator_v2(&mut client, &wrong).await;
+    let refused = srv.await.expect("join");
+    assert!(
+        refused.is_err(),
+        "the responder must refuse a peer with the wrong passphrase"
+    );
+}
+
+#[tokio::test]
+async fn v2_salt_mismatch_fails_before_a_session_exists() {
+    // Same passphrase, different store salt: the prologue and the PSK differ,
+    // so the handshake cannot verify.
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let (host_a, _) = PskV2Config::generate(V2_PASS).expect("host a");
+    let (tablet_b, _) = PskV2Config::generate(V2_PASS).expect("tablet b");
+    let srv = tokio::spawn(async move { serve_v2(&mut server, &host_a).await });
+    let outcome = noise_handshake_initiator_v2(&mut client, &tablet_b).await;
+    assert!(outcome.is_err(), "a salt mismatch must fail the handshake");
+    srv.abort();
+}
+
+#[test]
+fn corrupted_static_key_material_is_refused() {
+    assert!(matches!(
+        DeviceStaticKey::from_slice(&[0u8; 32]),
+        Err(PskV2Error::StaticKeyZero)
+    ));
+    assert!(matches!(
+        DeviceStaticKey::from_slice(&[7u8; 31]),
+        Err(PskV2Error::StaticKeyLength)
+    ));
+    assert!(matches!(
+        DeviceStaticKey::from_slice(&[7u8; 33]),
+        Err(PskV2Error::StaticKeyLength)
+    ));
+    let salt_hex = hex::encode(salt_of(0x55));
+    // A stored identity whose secret is a zero buffer must not build a config.
+    assert!(matches!(
+        PskV2Config::from_stored(V2_PASS, &salt_hex, &hex::encode([0u8; 32])),
+        Err(PskV2Error::StaticKeyZero)
+    ));
+    // Non-hex or wrong-length salt/secret are refused, never truncated.
+    assert!(matches!(
+        PskV2Config::from_stored(V2_PASS, "ab", &hex::encode([1u8; 32])),
+        Err(PskV2Error::Salt)
+    ));
+    assert!(matches!(
+        PskV2Config::from_stored(V2_PASS, &salt_hex, "zz"),
+        Err(PskV2Error::StaticKeyLength)
+    ));
+}
+
+#[test]
+fn sealed_v2_material_is_not_plaintext_and_round_trips() {
+    let (cfg, _public) = PskV2Config::generate(V2_PASS).expect("generate");
+    let secret_hex = hex::encode(cfg.static_key.secret);
+    let sealed = cfg.seal().expect("seal");
+    assert!(
+        !sealed.contains(&secret_hex),
+        "the static secret must never appear in the at-rest blob"
+    );
+    assert!(
+        !sealed.contains("static_secret"),
+        "the blob must be sealed, not the JSON that was sealed"
+    );
+    let again = cfg.seal().expect("seal again");
+    assert_ne!(sealed, again, "each seal uses a fresh nonce");
+    let reopened = PskV2Config::unseal(V2_PASS, &sealed).expect("unseal");
+    assert_eq!(
+        reopened.salt_hex(),
+        cfg.salt_hex(),
+        "the salt is generated once and reused"
+    );
+    assert_eq!(
+        hex::encode(reopened.static_key.secret),
+        secret_hex,
+        "the per-device static key survives the seal"
+    );
+    // A tampered blob must not open (AEAD tag).
+    let mut bytes = sealed.into_bytes();
+    let last = bytes.len() - 1;
+    bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
+    let tampered = String::from_utf8(bytes).expect("ascii");
+    assert!(PskV2Config::unseal(V2_PASS, &tampered).is_err());
+}
