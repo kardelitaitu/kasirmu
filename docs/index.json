@@ -4461,7 +4461,7 @@
    "path": "docs/plans/_active/plan-security-remediation-0.0.43.md",
    "class": "in-flight",
    "title": "Plan - Security remediation for the 2026-12-26 audit",
-   "lines": 131,
+   "lines": 163,
    "headings": [
     "Plan - Security remediation for the 2026-12-26 audit",
     "1. Operating rules",
@@ -4470,9 +4470,10 @@
     "4. Acceptance for the plan as a whole",
     "5. Non-goals",
     "6. Residuals to carry past this plan",
-    "7. External red observed during acceptance (not this plan's item)"
+    "7. External red observed during acceptance (not this plan's item) — RESOLVED 2026-12-26",
+    "8. Addendum 2026-12-26 — the red POS suite, closed"
    ],
-   "keywords": "agent api bridge device every kasirmu key kuota landed medium path quota scope src still test token v1 v2 wave",
+   "keywords": "api bridge cashier device discount diskon every kasir kasirmu key kuota landed medium penjualan plugin quota sale scope src still test v1 v2 wave",
    "token": "plan"
   },
   {

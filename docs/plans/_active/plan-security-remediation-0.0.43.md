@@ -113,11 +113,22 @@ Each row is a decision the owner still has to make, not an oversight.
    `init.pg.sql` is regenerated; the PG GC loop has no end-to-end test.
 5. **M10b UI** - `ui/src/api/data.ts` does not carry `header_authenticated` into the import
    preview, so the operator sees the CLI's silence rather than the warning.
-6. **Docs drift left by the fixes** - `docs/decisions/2026-08-11-adr38-...md`,
-   `CHANGELOG.md` and the 2026-09-20 Android shell snapshot still describe the unscoped
-   opener grant; `apps/unified/README.md:25-31` still describes the old Caddy surface.
+6. **Docs drift left by the fixes** - **RESOLVED 2026-12-26 (`3134d4f8f`).**
+   `docs/decisions/2026-08-11-adr38-...md` now carries a dated amendment under D3 naming the
+   bare-grant-evaluates-as-DENY discovery and the four-destination allow list;
+   `docs/operations/runbook.md` expects 404 on `/_/` and says the admin surface is not
+   publicly routable; `apps/unified/README.md` documents the deny handles first and why the
+   `/api/collections*` spelling has no trailing slash. `CHANGELOG.md` and the 2026-09-20
+   Android shell snapshot were deliberately NOT rewritten: one is an append-only release
+   record and the other is a dated measurement, so correcting either would falsify what was
+   true when it was written.
 
-## 7. External red observed during acceptance (not this plan's item)
+## 7. External red observed during acceptance (not this plan's item) — RESOLVED 2026-12-26
+
+Resolved by `e66e980fe` once the root cause turned out to be two intentional plugin commits
+plus one real preview defect; the full settlement is in section 8. The paragraph below is kept
+as it was measured at acceptance.
+
 
 At HEAD during acceptance, `cargo test -p kasirmu-bridge pos::tests` reports 86 passed and
 **10 failed**, all `*plugin_discount*`. Cause is another lane's commit `59d9415e0`
@@ -128,3 +139,24 @@ so the checkout's apply -> fire -> drain sequence resolves no discount at all. M
 i.e. the failure direction is **inert plugins, not an unauthorised discount** - no money is
 taken off the bill that should not be. Still a red suite on the branch and it should be routed
 to the plugin lane; nothing in this plan touches `kasirmu-plugin` or `kasirmu-lua`.
+
+## 8. Addendum 2026-12-26 — the red POS suite, closed
+
+`cargo test -p kasirmu-bridge pos::tests` was 96 passed / 0 failed at `e66e980fe`. Two
+causes, not one:
+
+1. **Fixture rot, intentional on the plugin side.** `59d9415e0` makes `apply_discount` clear
+   the pending queue as it opens a sale scope (`kasirmu-plugin/src/manager.rs:769-780`, with its
+   own test `queued_discount_does_not_leak_across_sales`), and `e14989ae7` gates the legacy
+   hook on `cart:write`. The older bridge fixtures queued from OUTSIDE a sale scope via
+   `oz.on`, so their discounts were cleared before checkout. Repaired in
+   `crates/kasirmu-bridge/src/pos_tests.rs`: queue from inside a
+   `sale.before_complete` handler registered with `oz.register_hook`, and grant
+   `["cart:read","cart:write"]` to the two fixtures whose legacy hook must be consulted.
+2. **A real product bug in the preview door.** It consulted the legacy hook and then
+   snapshotted the queue without firing `sale.before_complete`, so after `59d9415e0` it
+   predicted the undiscounted payable. `crates/kasirmu-bridge/src/pos/preview.rs` now fires
+   the event before reading the snapshot (and still never drains it).
+
+The commit is `e66e980fe` "fix(pos): fire the sale event before the preview peeks at the
+discount queue" (2 files).
