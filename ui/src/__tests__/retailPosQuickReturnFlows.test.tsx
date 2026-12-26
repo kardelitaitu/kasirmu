@@ -22,7 +22,7 @@
 // Nothing in production was edited for this file; no class, id or testid was
 // added. Selectors are the ones the screen already ships.
 
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
@@ -35,6 +35,7 @@ import type { Sale } from '@/api/sales';
 import * as hardwareApi from '@/api/hardware';
 import * as productsApi from '@/api/products';
 import { mockedBarcode } from '@/__tests__/test-utils/mocks/barcodeScanner';
+import { createAuthContextMock } from '@/__tests__/test-utils/mocks/contexts';
 import * as customersApi from '@/api/customers';
 
 const { mockLookup, mockSettings, mockShift, cartTotals } = vi.hoisted(() => ({
@@ -140,7 +141,11 @@ vi.mock('@/api/customers', async () => {
 });
 vi.mock('@/contexts/AuthContext', async () => {
   const { createAuthContextMock } = await import('@/__tests__/test-utils/mocks/contexts');
-  return { useAuth: createAuthContextMock() };
+  // A vi.fn WRAPPER, so a case can install a manager session: the cart line's
+  // override button is gated on isManager, and the factory's default is a
+  // cashier. Installing it after mount would not re-render, so a case sets the
+  // implementation first and then mounts.
+  return { useAuth: vi.fn(createAuthContextMock()) };
 });
 vi.mock('@/contexts/WorkspaceContext', async () => {
   const { createWorkspaceContextMock } = await import('@/__tests__/test-utils/mocks/contexts');
@@ -1095,5 +1100,96 @@ describe('RetailPosScreen — a failed customer read', () => {
     expect(await screen.findByText(/Failed to load customers/)).toBeInTheDocument();
     // The overlay stays open: the cashier can still type a name already cached.
     await waitFor(() => expect(qs('.retail-customer-overlay')).not.toBeNull());
+  });
+});
+
+// ── The manager price override ─────────────────────────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. The cart line's override button is gated on
+// `isManager`, and this suite's auth mock is a cashier, so `handleOverrideConfirm`
+// (RetailPosScreen.tsx:1501-1533) plus the `ensureCart` hop it triggers
+// (:1482-1496) had never run. It is the one path in this screen where a price
+// change is written to the server and then mirrored into the cart, and the
+// screen carries an explicit ordering comment there: the server has ALREADY
+// accepted the override when the local write happens, so a refused local write
+// means the recorded sale and the watched total disagree.
+describe('RetailPosScreen — the manager price override', () => {
+  const overrideButton = (name: string) => {
+    const line = Array.from(document.querySelectorAll<HTMLElement>('.retail-cart-line'))
+      .find((el) => el.textContent?.includes(name));
+    return line?.querySelector<HTMLButtonElement>('.retail-cart-line-override') ?? null;
+  };
+
+  /** Mount as a manager and put one known product in the cart. */
+  async function mountAsManagerWithOneLine(): Promise<void> {
+    const { useAuth } = await import('@/contexts/AuthContext');
+    // The factory's object is a superset of the hook's declared value (it carries
+    // the `login`/`swapSession` mocks with wider signatures), so the cast is on the
+    // SHAPE, not on the behaviour under test.
+    const manager = () => createAuthContextMock({ isManager: true })() as unknown as ReturnType<typeof useAuth>;
+    vi.mocked(useAuth).mockImplementation(manager);
+    await mount();
+    act(() => { mockedBarcode.triggerScan('8991002100110'); });
+    await waitFor(() => expect(overrideButton('Indomie Goreng')).not.toBeNull());
+  }
+
+  async function walkToPinStep(newPrice: string): Promise<void> {
+    await userEvent.click(overrideButton('Indomie Goreng')!);
+    const priceInput = await waitFor(() => {
+      const el = qs<HTMLInputElement>('#price-override-input');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await userEvent.clear(priceInput);
+    await userEvent.type(priceInput, newPrice);
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    const username = await waitFor(() => {
+      const el = qs<HTMLInputElement>('.price-override-username-input');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await userEvent.type(username, 'manager');
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(qs('.price-override-pin-step')).not.toBeNull());
+  }
+
+  afterEach(async () => {
+    const { useAuth } = await import('@/contexts/AuthContext');
+    const cashier = () => createAuthContextMock() as unknown as ReturnType<typeof useAuth>;
+    vi.mocked(useAuth).mockImplementation(cashier);
+  });
+
+  it('writes the verified price to the server for the line it was aimed at', async () => {
+    await mountAsManagerWithOneLine();
+    await walkToPinStep('2500');
+
+    for (const digit of ['1', '2', '3', '4']) {
+      await userEvent.click(screen.getByRole('button', { name: digit }));
+    }
+    await userEvent.click(screen.getByTestId('price-override-confirm'));
+
+    await waitFor(() =>
+      expect(vi.mocked(salesApi.overrideLinePriceScoped)).toHaveBeenCalledWith('mock-session-token', 'cart-1', 'line-1', 2500),
+    );
+    // The dialog closes only after the write settles (finally -> setOverrideTarget(null)).
+    await waitFor(() => expect(qs('#price-override-input')).toBeNull());
+  });
+
+  it('keeps the cart as it was and says so when the server refuses the override', async () => {
+    await mountAsManagerWithOneLine();
+    await walkToPinStep('2500');
+    vi.mocked(salesApi.overrideLinePriceScoped).mockRejectedValueOnce(new Error('price locked by policy'));
+
+    for (const digit of ['1', '2', '3', '4']) {
+      await userEvent.click(screen.getByRole('button', { name: digit }));
+    }
+    await userEvent.click(screen.getByTestId('price-override-confirm'));
+
+    // plainErrorMessage maps a plain Error to the caller's FALLBACK, not to the
+    // thrown message (src/utils/app-error.ts:367-374): the operator reads the
+    // localised sentence, and the raw text never reaches the screen.
+    expect(await screen.findByText(/Could not apply the price override/)).toBeInTheDocument();
+    // The line keeps its catalogue price: the local write never ran.
+    expect(qs('.retail-cart-line')?.textContent).toContain('3.500');
   });
 });

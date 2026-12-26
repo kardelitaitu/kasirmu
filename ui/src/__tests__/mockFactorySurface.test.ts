@@ -288,7 +288,6 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // (no receipt matched), which is what the unarranged case means.
   '@/api/sales    <- createSalesApiMock': [
     'completeSaleWithResolvedShortfalls',
-    'overrideCartDeductionLocation', 'overrideLinePriceScoped',
     'previewPromotedTotalFromLinesScoped',
   ],
   // 9 names. This is the family that broke today: the scoped setters/getter exist in
@@ -456,7 +455,6 @@ describe('mock factory surface conforms to the module it replaces', () => {
       ],
       '@/api/sales    <- createSalesApiMock': [
         'completeSaleWithResolvedShortfalls',
-        'overrideCartDeductionLocation', 'overrideLinePriceScoped',
         'previewPromotedTotalFromLinesScoped',
       ],
       '@/api/settings <- createSettingsApiMock': [

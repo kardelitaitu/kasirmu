@@ -142,6 +142,13 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
     previewPromotedTotalScoped: vi.fn((_token: string, _args: unknown) =>
       Promise.resolve({ baseTotalMinor: 0, totalMinor: 0, discounts: [] }),
     ),
+    // The cart line's price override (RetailPosScreen.tsx:1509, and the same
+    // command through usePosCartActions on the restaurant side). It writes money
+    // and the screen reads the result back into the cart, so the honest
+    // unarranged answer is a resolve: a rejection here would be a failure the
+    // factory invented.
+    overrideLinePriceScoped: vi.fn((_token: string, _cartId: string, _lineId: string, _minor: number) => Promise.resolve()),
+    overrideCartDeductionLocation: vi.fn((_token: string, _cartId: string, _locationId: string | null) => Promise.resolve()),
     ...overrides,
   };
 }
