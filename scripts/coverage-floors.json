@@ -1052,76 +1052,132 @@
     "delta_vs_previous_measurement": "+1.57 lines, +1.72 statements, +1.85 functions, +1.61 branches against the 67f5709eb pair (90.96 / 88.36 / 86.88 / 80.94), from suites added since: KDS handler layer, dashboard chart options, retail cart affordances, shifts, terminals, EDC, tables, warehouse, analytics.",
     "caveat": "The functions/branches counters are v8-remapped and have jittered by a few units between otherwise identical runs; this pair did not, but a floor red inside a few units is still a re-measure signal, not automatically a regression."
   },
-  "_measured_ui": {
-    "date": "2026-12-26",
-    "command": "git archive HEAD (90b1946a3) -> /tmp/kasirmu-head-cov12 + git init/commit so ui/src/build-id.node.ts sees a real sha; ui/node_modules symlinked to the checkout; cd ui && npx vitest run --coverage --coverage.reporter=json-summary --coverage.reporter=json --coverage.reportsDirectory=/tmp/uicov12a (and again into /tmp/uicov12b) — vitest v8 reporter, two runs a minute apart on the same tree",
+  "_ratchet_ui_2026_12_26_round5": {
+    "date": "2026-12-27",
+    "decision": "Recorded act per _policy_ui: floors re-derived from a fresh identical pair of full runs of HEAD 3c8d12070, measured 94.24 lines / 92.00 statements / 90.70 functions / 84.17 branches minus 2 points, rounded down. lines 90.5 -> 92.2, statements 88.0 -> 90.0, functions 86.7 -> 88.7, branches 80.5 -> 82.1. All four are RAISES; no floor was lowered. The 34 per-area floors are unchanged this round: every area clears its floor (the narrowest gap is contexts branches 78.83 against 76.8), and raising 34 areas is its own recorded act.",
+    "method": "git archive HEAD (3c8d12070) extracted to /tmp/kasirmu-head-cov39, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (an export without .git stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. Then npx vitest run --coverage --coverage.reporter=json --coverage.reporter=json-summary --coverage.reportsDirectory=/tmp/uicov39, and the identical command again into /tmp/uicov39b, same tree, no edits between.",
     "measured_pct": {
-      "lines": 92.53,
-      "statements": 90.08,
-      "functions": 88.73,
-      "branches": 82.51
+      "lines": 94.24,
+      "statements": 92.0,
+      "functions": 90.7,
+      "branches": 84.17
     },
     "covered_total": {
       "lines": [
-        33836,
-        36565
+        34897,
+        37029
       ],
       "statements": [
-        37625,
-        41768
+        38911,
+        42294
       ],
       "functions": [
-        9822,
-        11069
+        10196,
+        11241
       ],
       "branches": [
-        24292,
-        29438
+        24754,
+        29408
       ]
     },
-    "files_measured": 718,
     "pair": {
       "run2_measured_pct": {
-        "lines": 92.53,
-        "statements": 90.08,
-        "functions": 88.73,
-        "branches": 82.51
+        "lines": 94.24,
+        "statements": 92.0,
+        "functions": 90.7,
+        "branches": 84.17
       },
       "run2_covered_total": {
         "lines": [
-          33836,
-          36565
+          34897,
+          37029
         ],
         "statements": [
-          37625,
-          41768
+          38911,
+          42294
         ],
         "functions": [
-          9822,
-          11069
+          10196,
+          11241
         ],
         "branches": [
-          24292,
-          29438
+          24753,
+          29408
         ]
       },
-      "denominators_identical": true,
-      "note": "Two consecutive full runs on the same snapshot produced identical denominators AND identical covered units for all four metrics (36565 / 41768 / 11069 / 29438; 33836 / 37625 / 9822 / 24292), tighter than the earlier 67f5709eb pair which varied by 9 lines / 12 statements."
+      "identical_denominators": true,
+      "jitter": "branches covered differs by one unit between runs (24754 vs 24753), the same 1-unit jitter seen in the round-3 and round-4 pairs; lines/statements/functions bit-identical."
     },
-    "test_result": "928 test files passed (928); 14413 passed | 3 skipped | 1 todo (14417); exit 0 in both runs",
-    "verifier": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary /tmp/uicov12a/coverage-summary.json -> exit 0 (4 aggregate + 34 area floors); same on /tmp/uicov12b",
-    "superseded_by": "_ratchet_ui_2026_12_26_round4 records the raise these numbers fund (lines 90.5 / statements 88.0 / functions 86.7 / branches 80.5).",
-    "independent_confirmation": "Earlier pair at HEAD 63ee704dd by the testing lane (see _ratchet_ui_2026_12_26_round3) measured 90.96 / 88.36 / 86.88 / 80.90 on the same denominators; this pair at 67f5709eb (one commit later, adding listSalesScoped normalization tests) reproduces 90.96-90.98 / 88.36-88.39 / 86.88-86.93 / 80.94-80.99 with a green suite.",
-    "stability": "Two consecutive runs on 2026-12-26 produced identical denominators and covered units within 9 lines / 10 statements / 3 functions / 18 branches; the old 2026-10-28 pair produced identical percentages because the suite was smaller.",
-    "supersedes": "docs/records/benchmarks/coverage-report-2026-07-20.md set Lines >= 50%, Branches >= 40%, Functions >= 50%. Nothing enforced them and the code has since reached 85.65 / 75.77 / 79.29, so those numbers could never fire. They are replaced by this ratchet, not merely raised.",
-    "excludes": "dev-mock/** (a fake backend, excluded the same way check-hardcoded-copy.py, check-testid.mjs, census-orphan-modules.py and classify-finding-reachability.py already exclude it). Before the exclusion on the same day the aggregate was 85.65 / 83.19 / 79.29 / 75.77 over 728 files; dev-mock was 1,126 of 36,034 counted lines at 52.84% covered."
+    "runs": {
+      "files": 933,
+      "tests_passed": 14672,
+      "skipped": 3,
+      "todo": 1,
+      "failures": 0
+    },
+    "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary /tmp/uicov39/coverage-summary.json -> exit 0, 4 aggregate + 34 area floors graded ok"
+  },
+  "_measured_ui": {
+    "date": "2026-12-27",
+    "command": "git archive HEAD (3c8d12070) -> /tmp/kasirmu-head-cov39 + git init/commit so ui/src/build-id.node.ts sees a real sha; ui/node_modules symlinked to the checkout; cd ui && npx vitest run --coverage --coverage.reporter=json --coverage.reporter=json-summary --coverage.reportsDirectory=/tmp/uicov39 (then again into /tmp/uicov39b) - vitest v8 reporter, two runs 2 minutes apart on the same tree",
+    "measured_pct": {
+      "lines": 94.24,
+      "statements": 92.0,
+      "functions": 90.7,
+      "branches": 84.17
+    },
+    "covered_total": {
+      "lines": [
+        34897,
+        37029
+      ],
+      "statements": [
+        38911,
+        42294
+      ],
+      "functions": [
+        10196,
+        11241
+      ],
+      "branches": [
+        24754,
+        29408
+      ]
+    },
+    "files_measured": 717,
+    "pair": {
+      "run2_measured_pct": {
+        "lines": 94.24,
+        "statements": 92.0,
+        "functions": 90.7,
+        "branches": 84.17
+      },
+      "run2_covered_total": {
+        "lines": [
+          34897,
+          37029
+        ],
+        "statements": [
+          38911,
+          42294
+        ],
+        "functions": [
+          10196,
+          11241
+        ],
+        "branches": [
+          24753,
+          29408
+        ]
+      }
+    }
   },
   "_policy_ui": "Same ratchet rule as the Rust floors: each floor sits 2 percentage points BELOW the measured value, so it freezes the level reached and fires on a regression without demanding work nobody has funded. Raised only by re-measuring; lowering is a deliberate, recorded act.",
   "ui_floors": {
-    "lines": 90.5,
-    "statements": 88.0,
-    "functions": 86.7,
-    "branches": 80.5
+    "lines": 92.2,
+    "statements": 90.0,
+    "functions": 88.7,
+    "branches": 82.1
   },
   "ui_area_floors": {
     "api": { "prefixes": ["api"], "lines": 89.2, "statements": 87.9, "functions": 85.8, "branches": 67.8 },
