@@ -74,16 +74,73 @@ fn test_token(state: &AppState, tenant_id: &str) -> String {
 }
 
 fn make_webp_body() -> Vec<u8> {
-    // Minimal valid WebP (RIFF + WEBP + 1px black VP8L)
-    // Length: 30 bytes total
-    let mut data = Vec::with_capacity(30);
+    // Minimal header-valid WebP: a 1x1 VP8L chunk. RIFF size is the file
+    // size minus 8; the VP8L chunk declares 5 payload bytes (the 0x2f
+    // signature plus the packed 14-bit width-1 / height-1 fields, both 0
+    // here), followed by the even-alignment pad byte.
+    let mut data = Vec::with_capacity(26);
     data.extend_from_slice(b"RIFF"); // 0-3
-    data.extend_from_slice(&22u32.to_le_bytes()); // 4-7: file size - 8
+    data.extend_from_slice(&18u32.to_le_bytes()); // 4-7: file size - 8
     data.extend_from_slice(b"WEBP"); // 8-11
     data.extend_from_slice(b"VP8L"); // 12-15: lossless chunk tag
-    data.extend_from_slice(&[0x2f, 0x00, 0x00, 0x00, 0x00]); // 16-20: chunk header + initial
-    data.push(0x00); // 21: padding
-    data.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    data.extend_from_slice(&5u32.to_le_bytes()); // 16-19: chunk payload size
+    data.push(0x2f); // 20: VP8L signature
+    data.extend_from_slice(&0u32.to_le_bytes()); // 21-24: (1-1) | (1-1) << 14
+    data.push(0x00); // 25: pad to even chunk size
+    data
+}
+
+/// Wrap `chunks` (FourCC, payload) in a RIFF/WEBP container with correct
+/// RIFF and chunk sizes and even-alignment padding.
+fn webp_container(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"RIFF");
+    data.extend_from_slice(&0u32.to_le_bytes()); // patched below
+    data.extend_from_slice(b"WEBP");
+    for (tag, payload) in chunks {
+        data.extend_from_slice(*tag);
+        data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        data.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            data.push(0);
+        }
+    }
+    let riff_size = (data.len() - 8) as u32;
+    data[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    data
+}
+
+/// A VP8 (lossy) header declaring `width`x`height`: 3-byte frame tag
+/// (keyframe, show_frame), the 9d 01 2a start code, then the two 14-bit
+/// dimension fields (scale bits zero).
+fn webp_vp8(width: u32, height: u32) -> Vec<u8> {
+    let mut payload = vec![0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a];
+    payload.extend_from_slice(&((width & 0x3fff) as u16).to_le_bytes());
+    payload.extend_from_slice(&((height & 0x3fff) as u16).to_le_bytes());
+    webp_container(&[(b"VP8 ", payload)])
+}
+
+/// A VP8L (lossless) header declaring `width`x`height` (stored minus one
+/// in 14-bit fields after the 0x2f signature).
+fn webp_vp8l(width: u32, height: u32) -> Vec<u8> {
+    let packed = (width - 1) | ((height - 1) << 14);
+    let mut payload = vec![0x2f];
+    payload.extend_from_slice(&packed.to_le_bytes());
+    webp_container(&[(b"VP8L", payload)])
+}
+
+/// A VP8X (extended) header declaring a `width`x`height` canvas (stored
+/// minus one in 24-bit fields), followed by `inner` as the image chunk.
+fn webp_vp8x(width: u32, height: u32, inner: Vec<u8>) -> Vec<u8> {
+    let mut payload = vec![0x00, 0x00, 0x00, 0x00]; // flags + reserved
+    payload.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+    payload.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+    // `inner` is a whole container; lift its chunks (everything past the
+    // 12-byte RIFF/WEBP header) in after the VP8X chunk.
+    let mut data = webp_container(&[(b"VP8X", payload)]);
+    data.extend_from_slice(&inner[12..]);
+    let riff_size = (data.len() - 8) as u32;
+    data[4..8].copy_from_slice(&riff_size.to_le_bytes());
     data
 }
 
@@ -572,10 +629,14 @@ fn make_webp_bodies(n: usize, body_len: usize) -> Vec<Vec<u8>> {
     (0..n)
         .map(|i| {
             let mut b = make_webp_body();
-            b.resize(body_len.max(16), 0);
-            // Distinguish the bodies past the 16-byte WebP header, so the
-            // size is preserved and the hashes still differ.
-            b[12..16].copy_from_slice(&(i as u32).to_be_bytes());
+            b.resize(body_len.max(30), 0);
+            // Distinguish the bodies in the trailing bytes, past the WebP
+            // header, so the size is preserved and the hashes still differ
+            // without corrupting the chunk tag or dimension fields.
+            let end = b.len();
+            b[end - 4..].copy_from_slice(&(i as u32).to_be_bytes());
+            let riff_size = (b.len() - 8) as u32;
+            b[4..8].copy_from_slice(&riff_size.to_le_bytes());
             b
         })
         .collect()
@@ -1197,7 +1258,8 @@ async fn within_quota_upload_succeeds_and_is_counted() {
 
     // A different image may use the remaining headroom but not exceed it.
     let mut img2 = img.clone();
-    img2[16] ^= 0x01; // past the WebP header: still a valid body, new hash
+    let last = img2.len() - 1;
+    img2[last] ^= 0x01; // trailing pad byte: still a valid body, new hash
     let quota = img.len() as u64 + img2.len() as u64;
     let resp = put_image_with_quota(
         state.clone(),
@@ -1400,4 +1462,225 @@ async fn pg_backend_upload_fetch_quota_and_gc() {
     drop(pool);
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
     cleanup(&dir);
+}
+
+// ── WebP dimension bounds (decompression-bomb refusal) ───────────────
+//
+// The client transcodes every product/avatar image to a 512 px longest
+// edge before upload, so a stored WebP declaring more than that on either
+// side was never produced by the pipeline: a few dozen bytes can declare
+// a 16383x16383 canvas that a tablet decoder would try to allocate
+// (~1 GiB of RGBA) on display. Every header kind that carries dimensions
+// (VP8 lossy, VP8L lossless, VP8X extended canvas — and the image chunk
+// inside a VP8X container, whose declared size must not exceed the
+// canvas) is refused at BOTH upload doors.
+
+#[tokio::test]
+async fn put_image_rejects_webp_declaring_huge_dimensions() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let app = router(state.clone());
+    let token = test_token(&state, "tenant-a");
+    let bodies = [
+        ("vp8 lossy", webp_vp8(16383, 16383)),
+        ("vp8l lossless", webp_vp8l(16384, 16384)),
+        (
+            "vp8x canvas",
+            webp_vp8x(1_000_000, 1_000_000, webp_vp8l(1, 1)),
+        ),
+        (
+            "vp8x canvas small, inner frame huge",
+            webp_vp8x(512, 512, webp_vp8(16383, 16383)),
+        ),
+        ("one side over the ceiling", webp_vp8l(513, 1)),
+        ("other side over the ceiling", webp_vp8(1, 513)),
+    ];
+    for (name, body) in bodies {
+        let resp = app
+            .clone()
+            .oneshot(image_req("PUT", "/api/v1/images", &token, body))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "{name}: a WebP declaring dimensions past the 512 px pipeline              ceiling must be refused, not stored"
+        );
+    }
+    let stored = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(stored, 0, "no refused body may reach the volume");
+    cleanup(&dir);
+}
+
+#[tokio::test]
+async fn put_image_accepts_webp_at_the_dimension_ceiling() {
+    // 512x512 is exactly what the transcode pipeline emits for a square
+    // source; the boundary itself must pass for every header kind.
+    let (state, dir, _scratch) = temp_image_dir();
+    let app = router(state.clone());
+    let token = test_token(&state, "tenant-a");
+    for body in [
+        webp_vp8(512, 512),
+        webp_vp8l(512, 512),
+        webp_vp8x(512, 512, webp_vp8(512, 512)),
+        webp_vp8x(512, 256, webp_vp8l(512, 256)),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(image_req("PUT", "/api/v1/images", &token, body))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+    }
+    cleanup(&dir);
+}
+
+#[tokio::test]
+async fn batch_rejects_huge_dimension_frame_and_stores_the_rest() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let app = router(state.clone());
+    let token = test_token(&state, "tenant-a");
+    let huge = webp_vp8l(16384, 16384);
+    let valid = make_webp_body();
+    let mut framed = Vec::new();
+    for img in [&huge, &valid] {
+        framed.extend_from_slice(&(img.len() as u32).to_be_bytes());
+        framed.extend_from_slice(img);
+    }
+    let resp = app
+        .oneshot(image_req("POST", "/api/v1/images", &token, framed))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(json["results"][0]["status"], "rejected");
+    assert!(json["results"][0]["hash"].is_null());
+    assert_eq!(json["results"][1]["status"], "stored");
+    cleanup(&dir);
+}
+
+#[test]
+fn webp_dimensions_parses_each_header_kind() {
+    assert_eq!(webp_dimensions(&webp_vp8(512, 256)), Some((512, 256)));
+    assert_eq!(webp_dimensions(&webp_vp8l(1, 1)), Some((1, 1)));
+    assert_eq!(
+        webp_dimensions(&webp_vp8x(512, 256, webp_vp8l(512, 256))),
+        Some((512, 256))
+    );
+    // An ALPH chunk between VP8X and the image chunk is skipped, not
+    // mistaken for the frame.
+    let mut with_alph = webp_container(&[
+        (b"VP8X", {
+            let mut v = vec![0x10, 0, 0, 0]; // alpha flag
+            v.extend_from_slice(&511u32.to_le_bytes()[..3]);
+            v.extend_from_slice(&255u32.to_le_bytes()[..3]);
+            v
+        }),
+        (b"ALPH", vec![0u8; 3]),
+    ]);
+    with_alph.extend_from_slice(&webp_vp8(512, 256)[12..]);
+    let riff_size = (with_alph.len() - 8) as u32;
+    with_alph[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    assert_eq!(webp_dimensions(&with_alph), Some((512, 256)));
+    assert!(is_bounded_webp(&with_alph));
+    assert!(!is_bounded_webp(&webp_vp8l(513, 512)));
+}
+
+#[test]
+fn webp_dimensions_refuses_malformed_headers() {
+    // Truncated RIFF container: size claims more than the body carries.
+    let mut truncated = webp_vp8l(1, 1);
+    truncated[4..8].copy_from_slice(&10_000u32.to_le_bytes());
+    assert_eq!(webp_dimensions(&truncated), None);
+
+    // Chunk payload overrunning the container.
+    let mut overrun = webp_vp8l(1, 1);
+    overrun[16..20].copy_from_slice(&10_000u32.to_le_bytes());
+    assert_eq!(webp_dimensions(&overrun), None);
+
+    // Unknown first chunk.
+    assert_eq!(
+        webp_dimensions(&webp_container(&[(b"XXXX", vec![0u8; 10])])),
+        None
+    );
+
+    // VP8: non-keyframe, bad start code, zero dimension.
+    let mut payload = vec![0x11, 0, 0, 0x9d, 0x01, 0x2a];
+    payload.extend_from_slice(&512u16.to_le_bytes());
+    payload.extend_from_slice(&512u16.to_le_bytes());
+    assert_eq!(
+        webp_dimensions(&webp_container(&[(b"VP8 ", payload.clone())])),
+        None,
+        "non-keyframe carries no dimensions"
+    );
+    payload[0] = 0x10;
+    payload[3] = 0x00;
+    assert_eq!(
+        webp_dimensions(&webp_container(&[(b"VP8 ", payload.clone())])),
+        None,
+        "bad VP8 start code"
+    );
+    assert_eq!(webp_dimensions(&webp_vp8(0, 512)), None, "zero width");
+
+    // VP8L: bad signature, nonzero version.
+    assert_eq!(
+        webp_dimensions(&webp_container(&[(b"VP8L", vec![0x2e, 0, 0, 0, 0])])),
+        None,
+        "bad VP8L signature"
+    );
+    let mut payload = vec![0x2f];
+    payload.extend_from_slice(&(1u32 << 29).to_le_bytes());
+    assert_eq!(
+        webp_dimensions(&webp_container(&[(b"VP8L", payload)])),
+        None,
+        "VP8L version must be zero"
+    );
+
+    // VP8X: animation flag, reserved bits, wrong payload size, canvas /
+    // frame mismatch, and no image chunk at all.
+    let vp8x_payload = |flags: u8| {
+        let mut v = vec![flags, 0, 0, 0];
+        v.extend_from_slice(&511u32.to_le_bytes()[..3]);
+        v.extend_from_slice(&511u32.to_le_bytes()[..3]);
+        v
+    };
+    for flags in [0x02u8, 0x01, 0x40, 0x80] {
+        let mut body = webp_container(&[(b"VP8X", vp8x_payload(flags))]);
+        body.extend_from_slice(&webp_vp8(512, 512)[12..]);
+        let riff_size = (body.len() - 8) as u32;
+        body[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        assert_eq!(webp_dimensions(&body), None, "VP8X flags {flags:#04x}");
+    }
+    assert_eq!(
+        webp_dimensions(&webp_container(&[(b"VP8X", vec![0u8; 9])])),
+        None,
+        "VP8X payload must be exactly 10 bytes"
+    );
+    assert_eq!(
+        webp_dimensions(&webp_vp8x(512, 512, webp_vp8(256, 512))),
+        None,
+        "inner frame must match the canvas"
+    );
+    assert_eq!(
+        webp_dimensions(&webp_container(&[(b"VP8X", vp8x_payload(0))])),
+        None,
+        "VP8X with no image chunk"
+    );
+    // An ANMF chunk after a still-looking canvas is animation, refused.
+    let mut animated = webp_container(&[(b"VP8X", vp8x_payload(0)), (b"ANMF", vec![0u8; 16])]);
+    animated.extend_from_slice(&webp_vp8(512, 512)[12..]);
+    let riff_size = (animated.len() - 8) as u32;
+    animated[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    assert_eq!(webp_dimensions(&animated), None, "ANMF is refused");
+}
+
+#[test]
+fn webp_dimensions_accepts_a_real_encoder_output() {
+    // A real libwebp lossless encode of a 512x256 image (cwebp
+    // -lossless), embedded so the header parser is pinned against an
+    // actual encoder's bytes, not only hand-crafted headers.
+    let body: Vec<u8> = (0..48)
+        .map(|i| u8::from_str_radix(&"5249464628000000574542505650384c1b0000002fffc13f000750992257a6ff010045faff9f22fa9ffadffffef71f00"[i * 2..i * 2 + 2], 16).unwrap())
+        .collect();
+    assert_eq!(webp_dimensions(&body), Some((512, 256)));
+    assert!(is_bounded_webp(&body));
 }
