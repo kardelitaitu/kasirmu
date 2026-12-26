@@ -90,6 +90,63 @@ def _is_order(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def _require_nonempty_str(gate_id: str, what: str, value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ManifestError(f"gate '{gate_id}' {what}")
+    return value
+
+
+def _validate_pre_commit_hook(gate_id: str, hook: dict) -> None:
+    _require_nonempty_str(
+        gate_id, "pre-commit hook lacks a section header string", hook.get("section")
+    )
+    folded = hook.get("folded_label")
+    if folded is not None:
+        _require_nonempty_str(
+            gate_id,
+            "pre-commit folded_label must be a non-empty string",
+            folded,
+        )
+    mode = hook.get("mode", "blocking")
+    if mode not in MODES:
+        raise ManifestError(
+            f"gate '{gate_id}' pre-commit mode {mode!r} is not one of {MODES}"
+        )
+
+
+def _validate_pre_push_hook(gate_id: str, hook: dict) -> None:
+    tier = hook.get("tier")
+    if tier not in (0, 1) or isinstance(tier, bool):
+        raise ManifestError(
+            f"gate '{gate_id}' pre-push tier must be 0 or 1, got {tier!r}"
+        )
+    area = _require_nonempty_str(
+        gate_id, "pre-push hook lacks an area string", hook.get("area")
+    )
+    if tier == 0 and area != "static":
+        raise ManifestError(
+            f"gate '{gate_id}' pre-push tier 0 area must be 'static', "
+            f"got {area!r} (Tier 0 is the always-run static list)"
+        )
+    label = _require_nonempty_str(
+        gate_id, "pre-push hook lacks the exact task label", hook.get("label")
+    )
+    skip = hook.get("skip_label")
+    if skip is not None:
+        _require_nonempty_str(
+            gate_id,
+            "pre-push skip_label must be a non-empty string",
+            skip,
+        )
+        if skip == label:
+            raise ManifestError(
+                f"gate '{gate_id}' pre-push skip_label duplicates label "
+                f"{label!r} -- omit it when the spellings agree"
+            )
+    if not isinstance(hook.get("advisory", False), bool):
+        raise ManifestError(f"gate '{gate_id}' pre-push advisory must be a boolean")
+
+
 def _validate_hook(gate_id: str, hook: object) -> dict:
     if not isinstance(hook, dict):
         raise ManifestError(f"gate '{gate_id}' hooks entry is not an object: {hook!r}")
@@ -112,59 +169,13 @@ def _validate_hook(gate_id: str, hook: object) -> dict:
             f"integer, got {hook.get('order')!r}"
         )
     if surface == "pre-commit":
-        section = hook.get("section")
-        if not isinstance(section, str) or not section.strip():
-            raise ManifestError(
-                f"gate '{gate_id}' pre-commit hook lacks a section header string"
-            )
-        folded = hook.get("folded_label")
-        if folded is not None and (not isinstance(folded, str) or not folded.strip()):
-            raise ManifestError(
-                f"gate '{gate_id}' pre-commit folded_label must be a non-empty string"
-            )
-        mode = hook.get("mode", "blocking")
-        if mode not in MODES:
-            raise ManifestError(
-                f"gate '{gate_id}' pre-commit mode {mode!r} is not one of {MODES}"
-            )
+        _validate_pre_commit_hook(gate_id, hook)
     else:
-        tier = hook.get("tier")
-        if tier not in (0, 1) or isinstance(tier, bool):
-            raise ManifestError(
-                f"gate '{gate_id}' pre-push tier must be 0 or 1, got {tier!r}"
-            )
-        area = hook.get("area")
-        if not isinstance(area, str) or not area.strip():
-            raise ManifestError(f"gate '{gate_id}' pre-push hook lacks an area string")
-        if tier == 0 and area != "static":
-            raise ManifestError(
-                f"gate '{gate_id}' pre-push tier 0 area must be 'static', "
-                f"got {area!r} (Tier 0 is the always-run static list)"
-            )
-        label = hook.get("label")
-        if not isinstance(label, str) or not label.strip():
-            raise ManifestError(
-                f"gate '{gate_id}' pre-push hook lacks the exact task label"
-            )
-        skip = hook.get("skip_label")
-        if skip is not None and (not isinstance(skip, str) or not skip.strip()):
-            raise ManifestError(
-                f"gate '{gate_id}' pre-push skip_label must be a non-empty string"
-            )
-        if skip is not None and skip == label:
-            raise ManifestError(
-                f"gate '{gate_id}' pre-push skip_label duplicates label "
-                f"{label!r} -- omit it when the spellings agree"
-            )
-        advisory = hook.get("advisory", False)
-        if not isinstance(advisory, bool):
-            raise ManifestError(
-                f"gate '{gate_id}' pre-push advisory must be a boolean"
-            )
+        _validate_pre_push_hook(gate_id, hook)
     return hook
 
 
-def load_gates(path: Path) -> list[dict]:
+def _read_manifest(path: Path) -> list:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -176,30 +187,25 @@ def load_gates(path: Path) -> list[dict]:
     gates = data.get("gates")
     if not isinstance(gates, list) or not gates:
         raise ManifestError("gate manifest has no non-empty 'gates' list")
-    seen: set[str] = set()
-    hook_count = 0
-    # (surface, tier-or-None, order) must be unique: order is the only
-    # thing that sequences a list, so a tie would make the render depend
-    # on manifest position instead of declared intent.
-    orders: dict[tuple, str] = {}
-    sections: dict[str, str] = {}
-    labels: dict[tuple, str] = {}
-    for gate in gates:
-        if not isinstance(gate, dict):
-            raise ManifestError(f"gate entry is not an object: {gate!r}")
-        gid, label, status = gate.get("id"), gate.get("label"), gate.get("status")
-        if not isinstance(gid, str) or not gid:
-            raise ManifestError(f"gate with missing/empty id: {gate!r}")
-        if gid in seen:
-            raise ManifestError(f"duplicate gate id '{gid}' in gates.json")
-        seen.add(gid)
-        if not isinstance(label, str) or not label:
-            raise ManifestError(f"gate '{gid}' has missing/empty label")
-        if status not in VALID_STATUS:
-            raise ManifestError(f"gate '{gid}' has unknown status {status!r}")
-        hooks = gate.get("hooks")
-        if hooks is None:
-            continue
+    return gates
+
+
+def _validate_gate_head(gate: object, seen: set[str]) -> tuple[str, str, object]:
+    """Validate id/label/status; return (id, status, hooks-or-None)."""
+    if not isinstance(gate, dict):
+        raise ManifestError(f"gate entry is not an object: {gate!r}")
+    gid, label, status = gate.get("id"), gate.get("label"), gate.get("status")
+    if not isinstance(gid, str) or not gid:
+        raise ManifestError(f"gate with missing/empty id: {gate!r}")
+    if gid in seen:
+        raise ManifestError(f"duplicate gate id '{gid}' in gates.json")
+    seen.add(gid)
+    if not isinstance(label, str) or not label:
+        raise ManifestError(f"gate '{gid}' has missing/empty label")
+    if status not in VALID_STATUS:
+        raise ManifestError(f"gate '{gid}' has unknown status {status!r}")
+    hooks = gate.get("hooks")
+    if hooks is not None:
         if status == "retired":
             raise ManifestError(
                 f"gate '{gid}' is retired but carries hooks metadata -- "
@@ -207,37 +213,75 @@ def load_gates(path: Path) -> list[dict]:
             )
         if not isinstance(hooks, list) or not hooks:
             raise ManifestError(f"gate '{gid}' hooks must be a non-empty list")
-        for hook in hooks:
-            _validate_hook(gid, hook)
-            hook_count += 1
-            tier = hook.get("tier") if hook["surface"] == "pre-push" else None
-            key = (hook["surface"], tier, hook["order"])
-            if key in orders:
-                raise ManifestError(
-                    f"hook order collision: gates '{orders[key]}' and '{gid}' "
-                    f"both claim {hook['surface']}"
-                    + (f" tier {tier}" if tier is not None else "")
-                    + f" order {hook['order']}"
-                )
-            orders[key] = gid
-            if hook["surface"] == "pre-commit" and "folded_label" not in hook:
-                section = hook["section"]
-                if section in sections:
-                    raise ManifestError(
-                        f"pre-commit section {section!r} is claimed by both "
-                        f"'{sections[section]}' and '{gid}' -- a second gate "
-                        "under one header must declare folded_label"
-                    )
-                sections[section] = gid
-            if hook["surface"] == "pre-push":
-                label_key = (hook["tier"], hook["label"])
-                if label_key in labels:
-                    raise ManifestError(
-                        f"pre-push tier {hook['tier']} label {hook['label']!r} "
-                        f"is claimed by both '{labels[label_key]}' and '{gid}'"
-                    )
-                labels[label_key] = gid
-    if hook_count == 0:
+    return gid, status, hooks
+
+
+class _HookRegistry:
+    """Collision state across gates: order, section and label claims.
+
+    (surface, tier-or-None, order) must be unique: order is the only
+    thing that sequences a list, so a tie would make the render depend
+    on manifest position instead of declared intent.
+    """
+
+    def __init__(self) -> None:
+        self.orders: dict[tuple, str] = {}
+        self.sections: dict[str, str] = {}
+        self.labels: dict[tuple, str] = {}
+        self.count = 0
+
+    def register(self, gid: str, hook: dict) -> None:
+        _validate_hook(gid, hook)
+        self.count += 1
+        self._claim_order(gid, hook)
+        if hook["surface"] == "pre-commit":
+            self._claim_section(gid, hook)
+        else:
+            self._claim_label(gid, hook)
+
+    def _claim_order(self, gid: str, hook: dict) -> None:
+        tier = hook.get("tier") if hook["surface"] == "pre-push" else None
+        key = (hook["surface"], tier, hook["order"])
+        if key in self.orders:
+            raise ManifestError(
+                f"hook order collision: gates '{self.orders[key]}' and '{gid}' "
+                f"both claim {hook['surface']}"
+                + (f" tier {tier}" if tier is not None else "")
+                + f" order {hook['order']}"
+            )
+        self.orders[key] = gid
+
+    def _claim_section(self, gid: str, hook: dict) -> None:
+        if "folded_label" in hook:
+            return
+        section = hook["section"]
+        if section in self.sections:
+            raise ManifestError(
+                f"pre-commit section {section!r} is claimed by both "
+                f"'{self.sections[section]}' and '{gid}' -- a second gate "
+                "under one header must declare folded_label"
+            )
+        self.sections[section] = gid
+
+    def _claim_label(self, gid: str, hook: dict) -> None:
+        label_key = (hook["tier"], hook["label"])
+        if label_key in self.labels:
+            raise ManifestError(
+                f"pre-push tier {hook['tier']} label {hook['label']!r} "
+                f"is claimed by both '{self.labels[label_key]}' and '{gid}'"
+            )
+        self.labels[label_key] = gid
+
+
+def load_gates(path: Path) -> list[dict]:
+    gates = _read_manifest(path)
+    seen: set[str] = set()
+    registry = _HookRegistry()
+    for gate in gates:
+        gid, _status, hooks = _validate_gate_head(gate, seen)
+        for hook in hooks or []:
+            registry.register(gid, hook)
+    if registry.count == 0:
         raise ManifestError(
             "gate manifest declares no hooks metadata -- refusing to "
             "generate empty hook lists (an empty render would certify "
@@ -274,9 +318,7 @@ def _wrap_notice(first_prefix: str, names: list[str]) -> list[str]:
     return lines
 
 
-def render(gates: list[dict]) -> dict:
-    entries = hook_entries(gates)
-
+def _render_sections(entries: list[dict]) -> list[dict]:
     pre_commit = sorted(
         (e for e in entries if e["surface"] == "pre-commit"),
         key=lambda e: e["order"],
@@ -291,28 +333,30 @@ def render(gates: list[dict]) -> dict:
         if entry.get("mode", "blocking") != "blocking":
             gate_row["mode"] = entry["mode"]
         sections[-1]["gates"].append(gate_row)
+    return sections
 
-    def tier_rows(tier: int) -> list[dict]:
-        rows = []
-        for entry in sorted(
-            (e for e in entries if e["surface"] == "pre-push" and e["tier"] == tier),
-            key=lambda e: e["order"],
-        ):
-            row = {
-                "id": entry["id"],
-                "order": entry["order"],
-                "area": entry["area"],
-                "label": entry["label"],
-                "skip_label": entry.get("skip_label", entry["label"]),
-            }
-            if entry.get("advisory"):
-                row["advisory"] = True
-            rows.append(row)
-        return rows
 
-    tier0, tier1 = tier_rows(0), tier_rows(1)
+def _tier_rows(entries: list[dict], tier: int) -> list[dict]:
+    rows = []
+    for entry in sorted(
+        (e for e in entries if e["surface"] == "pre-push" and e["tier"] == tier),
+        key=lambda e: e["order"],
+    ):
+        row = {
+            "id": entry["id"],
+            "order": entry["order"],
+            "area": entry["area"],
+            "label": entry["label"],
+            "skip_label": entry.get("skip_label", entry["label"]),
+        }
+        if entry.get("advisory"):
+            row["advisory"] = True
+        rows.append(row)
+    return rows
 
-    notice_lines = _wrap_notice(
+
+def _notice_lines(tier0: list[dict], tier1: list[dict]) -> list[str]:
+    lines = _wrap_notice(
         NOTICE_PREFIX + "Tier 0: static  -- every static gate: ",
         [row["skip_label"] for row in tier0],
     )
@@ -321,11 +365,16 @@ def render(gates: list[dict]) -> dict:
         if row["area"] not in areas:
             areas.append(row["area"])
     for area in areas:
-        notice_lines += _wrap_notice(
+        lines += _wrap_notice(
             NOTICE_PREFIX + f"Tier 1: {area:<8}-- ",
             [row["skip_label"] for row in tier1 if row["area"] == area],
         )
+    return lines
 
+
+def render(gates: list[dict]) -> dict:
+    entries = hook_entries(gates)
+    tier0, tier1 = _tier_rows(entries, 0), _tier_rows(entries, 1)
     return {
         "schema_version": 1,
         "generated_by": "scripts/dev/generate-hook-gates.py",
@@ -338,9 +387,9 @@ def render(gates: list[dict]) -> dict:
             "scripts/run-pre-push.py and the .githooks/pre-push skip notice "
             "against this file."
         ),
-        "pre_commit": {"sections": sections},
+        "pre_commit": {"sections": _render_sections(entries)},
         "pre_push": {"tier0": tier0, "tier1": tier1},
-        "skip_notice": {"lines": notice_lines},
+        "skip_notice": {"lines": _notice_lines(tier0, tier1)},
     }
 
 
@@ -411,7 +460,7 @@ def self_test() -> int:
         if got != want:
             failures.append(f"{label}: got {got!r}, want {want!r}")
 
-    def fixture(gates: list[dict]) -> tuple[Path, Path]:
+    def fixture(gates: object) -> tuple[Path, Path]:
         tmp = Path(tempfile.mkdtemp(prefix="hook-gates-selftest-"))
         gates_path, out_path = tmp / "gates.json", tmp / "hook-gates.generated.json"
         gates_path.write_text(
@@ -419,7 +468,7 @@ def self_test() -> int:
         )
         return gates_path, out_path
 
-    sample = [
+    sample: list[dict] = [
         {"id": "alpha", "label": "Alpha gate", "status": "required",
          "hooks": [
              {"surface": "pre-commit", "section": "Alpha section", "order": 1},

@@ -62,6 +62,44 @@ STRUCT_RE = re.compile(
     r"(?:\s*<[^>{]*>)?\s*(\{|\(|;)")
 
 
+def _blank_span(out: list[str], start: int, end: int) -> None:
+    for k in range(start, min(end, len(out))):
+        if out[k] != "\n":
+            out[k] = " "
+
+
+def _line_comment_end(src: str, i: int) -> int:
+    j = src.find("\n", i)
+    return len(src) if j < 0 else j
+
+
+def _block_comment_end(src: str, i: int) -> int:
+    depth, j, n = 1, i + 2, len(src)
+    while j < n and depth:
+        two = src[j:j + 2]
+        if two == "/*":
+            depth += 1
+            j += 2
+        elif two == "*/":
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j
+
+
+def _string_end(src: str, i: int) -> int:
+    j, n = i + 1, len(src)
+    while j < n:
+        if src[j] == "\\":
+            j += 2
+            continue
+        if src[j] == '"':
+            return j + 1
+        j += 1
+    return j
+
+
 def strip_comments_and_strings(src: str) -> str:
     """Blank out // and /* */ comments and string/char literals,
     preserving offsets and newlines so line numbers stay true."""
@@ -70,42 +108,16 @@ def strip_comments_and_strings(src: str) -> str:
     while i < n:
         two = src[i:i + 2]
         if two == "//":
-            j = src.find("\n", i)
-            j = n if j < 0 else j
-            for k in range(i, j):
-                out[k] = " "
-            i = j
+            j = _line_comment_end(src, i)
         elif two == "/*":
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if src[j:j + 2] == "/*":
-                    depth += 1
-                    j += 2
-                elif src[j:j + 2] == "*/":
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            for k in range(i, min(j, n)):
-                if out[k] != "\n":
-                    out[k] = " "
-            i = j
+            j = _block_comment_end(src, i)
         elif src[i] == '"':
-            j = i + 1
-            while j < n:
-                if src[j] == "\\":
-                    j += 2
-                    continue
-                if src[j] == '"':
-                    j += 1
-                    break
-                j += 1
-            for k in range(i, min(j, n)):
-                if out[k] != "\n":
-                    out[k] = " "
-            i = j
+            j = _string_end(src, i)
         else:
             i += 1
+            continue
+        _blank_span(out, i, j)
+        i = j
     return "".join(out)
 
 
