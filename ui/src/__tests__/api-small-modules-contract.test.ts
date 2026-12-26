@@ -41,7 +41,7 @@ import {
   setBrandPrimaryColour,
   setBrandLogoPath,
   setBrandStoreName,
-  pickLogoFile,
+  pickLogoFileScoped,
 } from '@/api/branding';
 
 describe('branding.ts API contract', () => {
@@ -88,10 +88,10 @@ describe('branding.ts API contract', () => {
     });
   });
 
-  it('pickLogoFile calls correct command (no args)', async () => {
+  it('pickLogoFileScoped calls correct command with sessionToken', async () => {
     mockInvoke.mockResolvedValue('/selected/logo.png');
-    const result = await pickLogoFile();
-    expect(mockInvoke).toHaveBeenCalledWith('pick_logo_file');
+    const result = await pickLogoFileScoped('tok_brand');
+    expect(mockInvoke).toHaveBeenCalledWith('pick_logo_file_scoped', { sessionToken: 'tok_brand' });
     expect(result).toBe('/selected/logo.png');
   });
 });

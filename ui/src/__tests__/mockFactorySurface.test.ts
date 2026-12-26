@@ -303,7 +303,7 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // so the plain name is now an unreachable gap -- coverage debt, not a live call.
   '@/api/settings <- createSettingsApiMock': [
     'getDeploymentInfo', 'getHardwareSettingsScoped',
-    'getSetting', 'onSettingsUpdated', 'seedDefaultRolesScoped',
+    'onSettingsUpdated', 'seedDefaultRolesScoped',
     'setSettingsScoped',
   ],
   // 8 names. `getProductTrackSerialScoped` LEFT this list 2026-12-25: Specta H2
@@ -447,7 +447,7 @@ describe('mock factory surface conforms to the module it replaces', () => {
         'previewPromotedTotalFromLinesScoped',
       ],
       '@/api/settings <- createSettingsApiMock': [
-        'getDeploymentInfo', 'getHardwareSettingsScoped', 'getSetting',
+        'getDeploymentInfo', 'getHardwareSettingsScoped',
         'onSettingsUpdated', 'setSettingsScoped',
       ],
       '@/api/products <- createProductsApiMock': [

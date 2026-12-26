@@ -19,9 +19,10 @@ export type KeyRotationStatus = KeyRotationStatus_Serialize;
 /** Result of a successful key rotation (generated, snake_case wire). */
 export type RotationInfo = GeneratedRotationInfo;
 
-/** Get the current key rotation status (key age, creation timestamp). */
-export const getKeyRotationInfo = (): Promise<KeyRotationStatus> =>
-  commands.getKeyRotationInfo();
+/** Get the key rotation status (security:manage). The unscoped twin was
+ * deleted in the Wave 5 census. */
+export const getKeyRotationInfoScoped = (sessionToken: string): Promise<KeyRotationStatus> =>
+  commands.getKeyRotationInfoScoped(sessionToken);
 
 /**
  * Result of a rotation. There is deliberately NO wrapper for the old

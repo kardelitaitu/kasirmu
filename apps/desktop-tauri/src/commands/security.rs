@@ -69,18 +69,7 @@ fn key_rotation_status(keyring: &dyn Keyring) -> Result<KeyRotationStatus, AppEr
 
 // ── Commands ───────────────────────────────────────────────────────────
 
-/// Get the current key rotation status (key age, creation timestamp).
-///
-/// Returns the status without exposing the key material itself.
-#[tauri::command]
-#[specta::specta]
-pub async fn get_key_rotation_info() -> Result<KeyRotationStatus, AppError> {
-    kasirmu_bridge::security::get_key_rotation_info()
-        .await
-        .map_err(Into::into)
-}
-
-/// Session-scoped variant of [`get_key_rotation_info`].
+/// Get the key rotation status (security:manage).
 #[tauri::command]
 #[specta::specta]
 pub async fn get_key_rotation_info_scoped(

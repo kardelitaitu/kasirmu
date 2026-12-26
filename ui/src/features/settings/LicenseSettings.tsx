@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useContext } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
-import { getLicenseStatus, checkLicenseStatus, pauseSubscription, pauseSubscriptionScoped, resumeSubscription, resumeSubscriptionScoped, type ServerLicenseStatus } from '@/api/license';
+import { getLicenseStatus, checkLicenseStatus, pauseSubscriptionScoped, resumeSubscriptionScoped, type ServerLicenseStatus } from '@/api/license';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import ExitSurveyModal from '@/components/ExitSurveyModal';
@@ -252,9 +252,8 @@ export default function LicenseSettings() {
       // ADR #7 conditional scoping. pause_subscription_scoped enforces SETTINGS_EDIT; the
       // unscoped command reads the stored API key and calls the billing server unchecked.
       if (actionsAvailable) {
-        await (sessionToken
-          ? pauseSubscriptionScoped(sessionToken, 1)
-          : pauseSubscription(1));
+        if (!sessionToken) throw new Error('No session token');
+        await pauseSubscriptionScoped(sessionToken, 1);
       }
       addToast({ type: 'info', message: l10n.getString('settings-license-pause-success') });
       const status = await checkLicenseStatus();
@@ -285,7 +284,8 @@ export default function LicenseSettings() {
       // Same differential as handlePauseConfirm: resume_subscription_scoped enforces
       // SETTINGS_EDIT, the unscoped variant checks nothing.
       if (actionsAvailable) {
-        await (sessionToken ? resumeSubscriptionScoped(sessionToken) : resumeSubscription());
+        if (!sessionToken) throw new Error('No session token');
+        await resumeSubscriptionScoped(sessionToken);
       }
       addToast({ type: 'info', message: l10n.getString('settings-license-resume-success') });
       // Reload status to reflect active state

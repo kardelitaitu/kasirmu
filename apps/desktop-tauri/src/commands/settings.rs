@@ -222,21 +222,6 @@ pub async fn set_user_preferences_scoped(
 
 // ── Generic key-value settings ────────────────────────────────
 
-/// Read a single setting value by key.
-///
-/// Returns `None` when the key does not exist.
-#[tauri::command]
-#[specta::specta]
-pub async fn get_setting(
-    key: String,
-    state: State<'_, AppState>,
-) -> Result<Option<String>, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::settings::get_setting(&ctx, &key)
-        .await
-        .map_err(Into::into)
-}
-
 /// Report which payment gateways have credentials configured.
 ///
 /// UI-1: computes the configured/online booleans server-side so the raw
@@ -306,7 +291,7 @@ pub async fn get_credit_settings_scoped(
         .map_err(Into::into)
 }
 
-/// Scoped variant of `get_setting` (ADR #7).
+/// Read a single setting value by key (settings:read).
 #[tauri::command]
 #[specta::specta]
 pub async fn get_setting_scoped(

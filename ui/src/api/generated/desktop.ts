@@ -486,9 +486,7 @@ export const commands = {
 	 *  requires the stronger `reports:export` permission.
 	 */
 	buildCustomReportScoped: (sessionToken: string, request: CustomReportRequest_Deserialize) => __TAURI_INVOKE<CustomReportResponse>("build_custom_report_scoped", { sessionToken, request }),
-	/**  Query the EDC terminal's current status. */
-	edcTerminalStatus: (terminalId: string | null) => __TAURI_INVOKE<EdcStatusDto>("edc_terminal_status", { terminalId }),
-	/**  Session-scoped variant of [`edc_terminal_status`]. */
+	/**  Query the EDC terminal status (session). */
 	edcTerminalStatusScoped: (sessionToken: string, terminalId: string | null) => __TAURI_INVOKE<EdcStatusDto>("edc_terminal_status_scoped", { sessionToken, terminalId }),
 	/**
 	 *  Process a card-present sale (authorize + capture in one call).
@@ -620,12 +618,6 @@ export const commands = {
 	 */
 	setUserPreferencesScoped: (sessionToken: string, prefs: UserPrefEntry[]) => __TAURI_INVOKE<null>("set_user_preferences_scoped", { sessionToken, prefs }),
 	/**
-	 *  Read a single setting value by key.
-	 * 
-	 *  Returns `None` when the key does not exist.
-	 */
-	getSetting: (key: string) => __TAURI_INVOKE<string | null>("get_setting", { key }),
-	/**
 	 *  Report which payment gateways have credentials configured.
 	 * 
 	 *  UI-1: computes the configured/online booleans server-side so the raw
@@ -650,7 +642,7 @@ export const commands = {
 	setSettingsScoped: (sessionToken: string, entries: { [key in string]: string }) => __TAURI_INVOKE<null>("set_settings_scoped", { sessionToken, entries }),
 	/**  Get credit settings resolved from a session token. ADR #7. */
 	getCreditSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<CreditSettingsDto>("get_credit_settings_scoped", { sessionToken }),
-	/**  Scoped variant of `get_setting` (ADR #7). */
+	/**  Read a single setting value by key (settings:read). */
 	getSettingScoped: (key: string, sessionToken: string) => __TAURI_INVOKE<string | null>("get_setting_scoped", { key, sessionToken }),
 	/**  Get hardware settings (scoped — multi-phase with session validation). */
 	getHardwareSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<HardwareSettingsDto_Serialize>("get_hardware_settings_scoped", { sessionToken }),
@@ -1471,20 +1463,13 @@ export const commands = {
 	 *  source when no session scope exists yet.
 	 */
 	getBrandSettings: () => __TAURI_INVOKE<BrandSettingsDto_Serialize>("get_brand_settings"),
-	/**
-	 *  **Deprecated — use `pick_logo_file_scoped` (ADR #7).**
-	 * 
-	 *  Open a native file picker filtered to image files and return the
-	 *  chosen path, or `None` if the user cancelled.
-	 */
-	pickLogoFile: () => __TAURI_INVOKE<string | null>("pick_logo_file"),
 	/**  Set the primary brand colour resolved from a session token. ADR #7. */
 	setBrandPrimaryColourScoped: (colour: string, sessionToken: string) => __TAURI_INVOKE<null>("set_brand_primary_colour_scoped", { colour, sessionToken }),
 	/**  Set the brand store display name resolved from a session token. ADR #7. */
 	setBrandStoreNameScoped: (name: string, sessionToken: string) => __TAURI_INVOKE<null>("set_brand_store_name_scoped", { name, sessionToken }),
 	/**  Set the brand logo path (scoped — two-phase db access). */
 	setBrandLogoPathScoped: (path: string, sessionToken: string) => __TAURI_INVOKE<null>("set_brand_logo_path_scoped", { path, sessionToken }),
-	/**  Session-scoped variant of [`pick_logo_file`]. */
+	/**  Pick a logo file (SETTINGS_EDIT). */
 	pickLogoFileScoped: (sessionToken: string) => __TAURI_INVOKE<string | null>("pick_logo_file_scoped", { sessionToken }),
 	/**
 	 *  Process a refund within the store resolved from a session token.
@@ -1896,24 +1881,11 @@ export const commands = {
 	 *  failure (invalid config, SMTP connection refused, etc.).
 	 */
 	sendTestReport: (sessionToken: string) => __TAURI_INVOKE<string>("send_test_report", { sessionToken }),
-	/**
-	 *  Get the current report schedule configuration.
-	 * 
-	 *  Returns the saved [`ReportScheduleConfig`](kasirmu_core::export::ReportScheduleConfig) or a default if none
-	 *  has been persisted yet.
-	 */
-	getReportSchedule: () => __TAURI_INVOKE<ReportScheduleConfig>("get_report_schedule"),
 	/**  Save the report schedule configuration. */
 	saveReportSchedule: (sessionToken: string, config: ReportScheduleConfig) => __TAURI_INVOKE<null>("save_report_schedule", { sessionToken, config }),
-	/**  Session-scoped variant of [`get_report_schedule`]. */
+	/**  Get the report schedule (REPORTS_SCHEDULE). */
 	getReportScheduleScoped: (sessionToken: string) => __TAURI_INVOKE<ReportScheduleConfig>("get_report_schedule_scoped", { sessionToken }),
-	/**
-	 *  Get the current key rotation status (key age, creation timestamp).
-	 * 
-	 *  Returns the status without exposing the key material itself.
-	 */
-	getKeyRotationInfo: () => __TAURI_INVOKE<KeyRotationStatus_Serialize>("get_key_rotation_info"),
-	/**  Session-scoped variant of [`get_key_rotation_info`]. */
+	/**  Get the key rotation status (security:manage). */
 	getKeyRotationInfoScoped: (sessionToken: string) => __TAURI_INVOKE<KeyRotationStatus_Serialize>("get_key_rotation_info_scoped", { sessionToken }),
 	/**
 	 *  Rotate (re-generate) the encryption key — the ONLY rotation path this shell
@@ -2024,15 +1996,6 @@ export const commands = {
 	 */
 	getHardwareFingerprint: () => __TAURI_INVOKE<string>("get_hardware_fingerprint"),
 	/**
-	 *  Renews an existing license subscription with a new license key.
-	 * 
-	 *  Calls the server's `/api/v1/license/renew` endpoint with the
-	 *  stored tenant_id, api_key, and the new key. On success, updates
-	 *  both the Settings table and the tenant_subscription table with
-	 *  the fresh signed_payload from the server.
-	 */
-	renewLicense: (newKey: string) => __TAURI_INVOKE<boolean>("renew_license", { newKey }),
-	/**
 	 *  Checks the license status against the PocketBase license server.
 	 * 
 	 *  Unlike [`get_license_status`] which reads locally-stored data, this
@@ -2058,24 +2021,11 @@ export const commands = {
 	testAuthConnection: () => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection"),
 	/**  Analyzes the local license state and returns a comprehensive status response. */
 	getLicenseStatus: () => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status"),
-	/**
-	 *  Pause the current subscription for 1–3 months.
-	 * 
-	 *  Reads the stored API key, calls the license server's pause endpoint,
-	 *  and returns the new paused status.
-	 */
-	pauseSubscription: (pauseMonths: number) => __TAURI_INVOKE<PauseResumeDto_Serialize>("pause_subscription", { pauseMonths }),
-	/**
-	 *  Resume a paused subscription.
-	 * 
-	 *  Reads the stored API key and calls the license server's resume endpoint.
-	 */
-	resumeSubscription: () => __TAURI_INVOKE<PauseResumeDto_Serialize>("resume_subscription"),
 	/**  Session-scoped variant of [`get_machine_id`]. */
 	getMachineIdScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_machine_id_scoped", { sessionToken }),
 	/**  Session-scoped variant of [`get_hardware_fingerprint`]. */
 	getHardwareFingerprintScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_hardware_fingerprint_scoped", { sessionToken }),
-	/**  Session-scoped variant of [`renew_license`]. */
+	/**  Renew the license (SETTINGS_EDIT). */
 	renewLicenseScoped: (sessionToken: string, newKey: string) => __TAURI_INVOKE<boolean>("renew_license_scoped", { sessionToken, newKey }),
 	/**  Session-scoped variant of [`check_license_status`]. */
 	checkLicenseStatusScoped: (sessionToken: string) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status_scoped", { sessionToken }),
@@ -2083,9 +2033,9 @@ export const commands = {
 	testAuthConnectionScoped: (sessionToken: string) => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection_scoped", { sessionToken }),
 	/**  Session-scoped variant of [`get_license_status`]. */
 	getLicenseStatusScoped: (sessionToken: string) => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status_scoped", { sessionToken }),
-	/**  Session-scoped variant of [`pause_subscription`]. */
+	/**  Pause the subscription (SETTINGS_EDIT). */
 	pauseSubscriptionScoped: (sessionToken: string, pauseMonths: number) => __TAURI_INVOKE<PauseResumeDto_Serialize>("pause_subscription_scoped", { sessionToken, pauseMonths }),
-	/**  Session-scoped variant of [`resume_subscription`]. */
+	/**  Resume the subscription (SETTINGS_EDIT). */
 	resumeSubscriptionScoped: (sessionToken: string) => __TAURI_INVOKE<PauseResumeDto_Serialize>("resume_subscription_scoped", { sessionToken }),
 	/**
 	 *  List workspace instances for the pre-session workspace picker.
@@ -8457,7 +8407,12 @@ export type OpenShiftScopedArgs = OpenShiftScopedArgs_Serialize | OpenShiftScope
 
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs_Deserialize = {
-	/**  ID of the associated terminal. */
+	/**
+	 *  Legacy wire field, IGNORED: the shift is attributed to the
+	 *  session's terminal, never a caller-claimed one (the same rule
+	 *  sales and inventory shifts already apply). Kept so existing
+	 *  clients keep deserializing.
+	 */
 	terminalId?: string | null,
 	/**  Opening Balance Minor. */
 	openingBalanceMinor: number,
@@ -8465,7 +8420,12 @@ export type OpenShiftScopedArgs_Deserialize = {
 
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs_Serialize = {
-	/**  ID of the associated terminal. */
+	/**
+	 *  Legacy wire field, IGNORED: the shift is attributed to the
+	 *  session's terminal, never a caller-claimed one (the same rule
+	 *  sales and inventory shifts already apply). Kept so existing
+	 *  clients keep deserializing.
+	 */
 	terminalId: string | null,
 	/**  Opening Balance Minor. */
 	openingBalanceMinor: number,

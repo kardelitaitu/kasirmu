@@ -27,7 +27,6 @@ vi.mock('@/utils/logged-invoke', () => ({
 
 import {
   sendTestReport,
-  getReportSchedule,
   getReportScheduleScoped,
   saveReportSchedule,
   type ReportScheduleConfig,
@@ -51,13 +50,6 @@ describe('email.ts IPC contract', () => {
     const result = await sendTestReport('tok_email');
     expect(mockInvoke).toHaveBeenCalledWith('send_test_report', { sessionToken: 'tok_email' });
     expect(result).toBe('test report queued');
-  });
-
-  it('getReportSchedule → get_report_schedule (no args) and passes the config through', async () => {
-    mockInvoke.mockResolvedValue(SCHEDULE);
-    const result = await getReportSchedule();
-    expect(mockInvoke).toHaveBeenCalledWith('get_report_schedule', undefined);
-    expect(result).toEqual(SCHEDULE);
   });
 
   it('getReportScheduleScoped → get_report_schedule_scoped with sessionToken', async () => {

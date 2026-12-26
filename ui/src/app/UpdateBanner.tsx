@@ -3,7 +3,6 @@ import { LocaleContext } from '@/i18n/locale-context';
 import { Localized, useLocalization } from '@fluent/react';
 import { useVersionStatus } from '@/hooks/useVersionStatus';
 import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
-import { getSetting } from '@/api/settings';
 import { isTabletShell } from '@/utils/shellKind';
 import {
   LAST_BACKUP_KEY,
@@ -134,14 +133,12 @@ export default function UpdateBanner() {
 
     (async () => {
       try {
-        // Check localStorage first (persisted pre-login without session token),
-        // falling back to getSetting for legacy persisted values.
+        // localStorage only (persisted pre-login without session token).
+        // The legacy getSetting fallback was deleted with the unscoped
+        // command in the Wave 5 census.
         let prev: string | null = null;
         if (typeof window !== 'undefined' && window.localStorage) {
           prev = window.localStorage.getItem(PREVIOUS_VERSION_KEY);
-        }
-        if (!prev) {
-          prev = await getSetting(PREVIOUS_VERSION_KEY).catch(() => null);
         }
         if (cancelled || !prev) return;
 

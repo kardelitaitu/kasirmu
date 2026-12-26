@@ -261,14 +261,6 @@ export const setUserPreferencesScoped = async (sessionToken: string, prefs: User
 // ── Generic key/value settings ───────────────────────────────────
 
 /**
- * Read a single raw setting value by key. Returns `null` when the key
- * has never been written. Callers are responsible for parsing (e.g.
- * JSON.parse) the returned string.
- */
-export const getSetting = (key: string): Promise<string | null> =>
-  commands.getSetting(key);
-
-/**
  * Write (or overwrite) a single raw setting value using the scoped variant (ADR #7).
  *
  * Requires a valid `sessionToken` from `useWorkspace()`. When the token is null

@@ -206,18 +206,14 @@ export async function activateLicense(
   );
 }
 
-/** Renew an existing license with a new license key. Returns true if renewal succeeded. */
-export async function renewLicense(newKey: string): Promise<boolean> {
-  return desktopCommands.renewLicense(newKey);
+/** Renew a license with a new key (SETTINGS_EDIT). The unscoped twin was
+ * deleted in the Wave 5 census. */
+export async function renewLicenseScoped(sessionToken: string, newKey: string): Promise<boolean> {
+  return desktopCommands.renewLicenseScoped(sessionToken, newKey);
 }
 
 /** Pause/resume subscription response from the license server (generated). */
 export type PauseResumeResponse = PauseResumeDto_Serialize;
-
-/** Pause the current subscription for 1–3 months. */
-export async function pauseSubscription(pauseMonths: number): Promise<PauseResumeResponse> {
-  return desktopCommands.pauseSubscription(pauseMonths);
-}
 
 /**
  * Pause a subscription resolved from a session token. ADR #7.
@@ -232,11 +228,6 @@ export async function pauseSubscriptionScoped(
   pauseMonths: number,
 ): Promise<PauseResumeResponse> {
   return desktopCommands.pauseSubscriptionScoped(sessionToken, pauseMonths);
-}
-
-/** Resume a paused subscription. */
-export async function resumeSubscription(): Promise<PauseResumeResponse> {
-  return desktopCommands.resumeSubscription();
 }
 
 /**

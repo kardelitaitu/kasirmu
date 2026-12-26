@@ -939,13 +939,13 @@ export const systemHandlers: Record<string, MockHandler> = {
   // Pause/resume report the SELECTED tier: a paused subscription keeps its
   // tier rather than dropping to a literal, so pausing while on Enterprise
   // does not silently reprice the preview to Plus.
-  'pause_subscription': () => ({
+  'pause_subscription_scoped': () => ({
     status: 'paused',
     tierKey: getMockTier(),
     pausedAt: new Date().toISOString(),
     pausedUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
   }),
-  'resume_subscription': () => ({
+  'resume_subscription_scoped': () => ({
     status: 'active',
     tierKey: getMockTier(),
     pausedAt: null,
@@ -1068,11 +1068,6 @@ export const systemHandlers: Record<string, MockHandler> = {
   // SECURITY / ENCRYPTION
   // ═══════════════════════════════════════════════════════════════
 
-  'get_key_rotation_info': () => ({
-    has_key: true,
-    created_at: new Date().toISOString(),
-    age_days: 0,
-  }),
   'get_key_rotation_info_scoped': () => ({
     has_key: true,
     created_at: new Date().toISOString(),
@@ -1100,7 +1095,7 @@ export const systemHandlers: Record<string, MockHandler> = {
   'set_brand_primary_colour': () => null,
   'set_brand_logo_path': () => null,
   'set_brand_store_name': () => null,
-  'pick_logo_file': () => null,
+  'pick_logo_file_scoped': () => null,
   // Tax rates → `handlers/catalog.ts` (phase 2.1).
   'get_document_number_sequence_scoped': getMockDocumentNumberSequence,
   'upsert_document_number_sequence_scoped': upsertMockDocumentNumberSequence,

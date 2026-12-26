@@ -22,15 +22,6 @@
     },
     {
       "shell": "tablet",
-      "command": "get_key_rotation_info",
-      "file": "ui/src/hooks/useKeyAge.ts",
-      "owner": "desktop-shell-isolation",
-      "reason": "Key rotation reminder is mounted exclusively in desktop AppShell; tablet uses isolated TabletAppShell.",
-      "introduced": "2026-10-26",
-      "expires": "2027-01-26"
-    },
-    {
-      "shell": "tablet",
       "command": "get_terminal_profile_scoped",
       "file": "ui/src/hooks/useTerminalProfile.ts",
       "owner": "desktop-shell-isolation",

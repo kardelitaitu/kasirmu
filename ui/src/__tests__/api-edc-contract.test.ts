@@ -26,17 +26,11 @@ vi.mock('@/utils/logged-invoke', () => ({
   loggedInvoke: (...args: unknown[]) => mockInvoke(...args),
 }));
 
-import { edcTerminalStatus, edcTerminalStatusScoped, edcSale, edcVoid } from '@/api/edc';
+import { edcTerminalStatusScoped, edcSale, edcVoid } from '@/api/edc';
 
 describe('edc.ts wrapper behaviour', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-  });
-
-  it('omitted terminal id crosses as explicit null', async () => {
-    mockInvoke.mockResolvedValue({ status: 'ready' });
-    await edcTerminalStatus();
-    expect(mockInvoke).toHaveBeenCalledWith('edc_terminal_status', { terminalId: null });
   });
 
   it('scoped status forwards session token and explicit terminal id', async () => {

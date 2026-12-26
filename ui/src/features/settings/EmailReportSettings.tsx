@@ -13,7 +13,7 @@ import { Button } from '@/components/Button';
 import { useToast } from '@/components/Toast';
 import { requiredLocalized } from '@/components';
 import Tooltip from '@/app/Tooltip';
-import { getReportSchedule, getReportScheduleScoped, saveReportSchedule, type ReportScheduleConfig } from '@/api/email';
+import { getReportScheduleScoped, saveReportSchedule, type ReportScheduleConfig } from '@/api/email';
 import { getSettingScoped, setSettingScoped } from '@/api/settings';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { isTabletShell } from '@/utils/shellKind';
@@ -152,10 +152,9 @@ export default function EmailReportSettings() {
       if (isTabletShell()) {
         return;
       } else {
-      const sched = sessionToken
-        ? await getReportScheduleScoped(sessionToken)
-        : await getReportSchedule();
-      // getReportSchedule returns null when no schedule exists yet
+      if (!sessionToken) return;
+      const sched = await getReportScheduleScoped(sessionToken);
+      // The scoped read returns null when no schedule exists yet
       // (Tauri IPC resolves with null for unset data). Guard against
       // overwriting the initial default values with null.
       if (sched && !stale()) setSchedule(sched);
