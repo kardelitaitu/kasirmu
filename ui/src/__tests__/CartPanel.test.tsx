@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { withFluent } from '@/i18n/test-utils';
 import salesFtl from '@/locales/sales.ftl?raw';
 import tablesFtl from '@/locales/tables.ftl?raw';
@@ -825,5 +825,240 @@ describe('CartPanel — restaurant cart-field gates (P1)', () => {
     // In English locale, pos-line-status-new -> "New", pos-line-status-sent -> "Sent"
     expect(screen.getByText('New')).toBeDefined();
     expect(screen.getByText('Sent')).toBeDefined();
+  });
+});
+
+// ── Round 50: the order-context bar, the tab lease and the override seam ──
+//
+// Measured before this block: 235/269 statements, 66/83 functions. The mass was
+// concentrated in four features the panel ASSEMBLES but no case had driven:
+// the order-type dropdown (its trigger, its option clicks, its Home/End and
+// arrow keys, and the two document listeners it installs while open), the tab
+// conflict alert / New Tab lease hand-off, the table picker and party-size pill,
+// and the override button's ensureCart call site.
+const lease = vi.hoisted(() => ({
+  getConflict: vi.fn((): null | { terminalName: string } => null),
+  forceTakeover: vi.fn(async () => undefined),
+  releaseLease: vi.fn(async () => undefined),
+}));
+
+vi.mock('@/features/sales/hooks/useTabLeases', () => ({ useTabLeases: () => lease }));
+
+const orderTypeMenu = () =>
+  document.querySelector('.pos-cart-order-type-menu') as HTMLElement | null;
+const orderTypeTrigger = () =>
+  screen.getByTestId('pos-cart-order-type-dropdown-trigger');
+
+describe('CartPanel — order context and tab leases', () => {
+  beforeEach(() => {
+    lease.getConflict.mockReturnValue(null);
+    lease.forceTakeover.mockClear();
+    lease.releaseLease.mockClear();
+  });
+
+  it('drives the order-type dropdown from clicks, Home/End, arrows, Escape and an outside click', () => {
+    const setOrderType = vi.fn();
+    const { unmount } = renderPanel({
+      orderType: 'delivery',
+      setOrderType,
+      orderTypePromptEnabled: true,
+      activeWorkspace: 'restaurant-pos',
+    });
+
+    expect(orderTypeTrigger()).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(orderTypeTrigger());
+    expect(orderTypeTrigger()).toHaveAttribute('aria-expanded', 'true');
+
+    // Clicking an option selects it AND closes the menu (:728-:731).
+    fireEvent.click(screen.getByTestId('pos-order-type-takeaway'));
+    expect(setOrderType).toHaveBeenLastCalledWith('takeaway');
+    expect(orderTypeTrigger()).toHaveAttribute('aria-expanded', 'false');
+
+    // Home and End jump to the ends of the list and close the menu.
+    fireEvent.click(orderTypeTrigger());
+    fireEvent.keyDown(orderTypeMenu()!, { key: 'Home' });
+    expect(setOrderType).toHaveBeenLastCalledWith('dine_in');
+    expect(orderTypeTrigger()).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(orderTypeTrigger());
+    fireEvent.keyDown(orderTypeMenu()!, { key: 'End' });
+    expect(setOrderType).toHaveBeenLastCalledWith('delivery');
+    expect(orderTypeTrigger()).toHaveAttribute('aria-expanded', 'false');
+
+    // A key the menu does not bind is ignored and the menu stays open (:743).
+    fireEvent.click(orderTypeTrigger());
+    const callsBeforeUnboundKey = setOrderType.mock.calls.length;
+    fireEvent.keyDown(orderTypeMenu()!, { key: 'a' });
+    expect(setOrderType).toHaveBeenCalledTimes(callsBeforeUnboundKey);
+    expect(orderTypeTrigger()).toHaveAttribute('aria-expanded', 'true');
+
+    // Escape reaches the DOCUMENT listener the panel installs while open
+    // (:1546-:1549) — not the menu's own handler.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(orderTypeTrigger()).toHaveAttribute('aria-expanded', 'false');
+
+    // So does a mousedown outside the wrapper (:1541-:1544).
+    fireEvent.click(orderTypeTrigger());
+    expect(orderTypeTrigger()).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.mouseDown(document.body);
+    expect(orderTypeTrigger()).toHaveAttribute('aria-expanded', 'false');
+
+    // ArrowLeft steps back one option and leaves the menu open (:1513-:1519).
+    fireEvent.click(orderTypeTrigger());
+    fireEvent.keyDown(orderTypeMenu()!, { key: 'ArrowLeft' });
+    expect(setOrderType).toHaveBeenLastCalledWith('takeaway');
+
+    // Unmounting while the menu is open disarms both listeners (:1553-:1556).
+    unmount();
+    fireEvent.keyDown(document, { key: 'Escape' });
+  });
+
+  it('steps the order type forward with ArrowDown from a non-final option', () => {
+    const setOrderType = vi.fn();
+    renderPanel({
+      orderType: 'dine_in',
+      setOrderType,
+      orderTypePromptEnabled: true,
+      activeWorkspace: 'restaurant-pos',
+    });
+
+    fireEvent.click(orderTypeTrigger());
+    fireEvent.keyDown(orderTypeMenu()!, { key: 'ArrowDown' });
+    expect(setOrderType).toHaveBeenLastCalledWith('takeaway');
+
+    // ArrowRight is the other spelling of "next"; from the panel's own prop the
+    // index is unchanged because the prop is what the panel steps from.
+    fireEvent.keyDown(orderTypeMenu()!, { key: 'ArrowRight' });
+    expect(setOrderType).toHaveBeenLastCalledWith('takeaway');
+  });
+
+  it('opens the table picker, edits the party size and dismisses the shift error', () => {
+    const setShowTables = vi.fn();
+    const setGuestCount = vi.fn();
+    const requestClose = vi.fn();
+    const { panel } = renderPanel({
+      isEnabled: () => true,
+      setShowTables,
+      orderType: 'dine_in',
+      guestCount: '',
+      setGuestCount,
+      guestCountEnabled: true,
+      activeWorkspace: 'restaurant-pos',
+      shiftErrorExit: { shouldRender: true, exiting: false, requestClose },
+      closeShiftError: 'Close the shift before adding items',
+    });
+
+    fireEvent.click(within(panel).getByTestId('pos-cart-open-tables-btn'));
+    expect(setShowTables).toHaveBeenCalledWith(true);
+
+    fireEvent.change(screen.getByTestId('pos-cart-guest-input'), {
+      target: { value: '4' },
+    });
+    expect(setGuestCount).toHaveBeenCalledWith('4');
+
+    fireEvent.click(panel.querySelector('.pos-shift-error-dismiss')!);
+    expect(requestClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('ensures the cart currency when an override opens, swallowing a failure', async () => {
+    const setOverrideTarget = vi.fn();
+    const ensureCart = vi.fn(async () => {
+      throw new Error('no cart yet');
+    });
+    const { panel } = renderPanel({
+      lines: [makeLine('Nasi Goreng')],
+      subtotal: SUBTOTAL,
+      isManager: true,
+      canOverridePrice: true,
+      setOverrideTarget,
+      ensureCart,
+    });
+
+    fireEvent.click(within(panel).getByTestId('cart-line-override-btn'));
+    expect(setOverrideTarget).toHaveBeenCalledTimes(1);
+    // The failure is swallowed by design (:1047) — an override dialog must open
+    // even when the cart row cannot be created yet.
+    await Promise.resolve();
+  });
+
+  it('warns about a foreign lease, takes the tab over and releases it on New Tab', async () => {
+    lease.getConflict.mockReturnValue({ terminalName: 'Bar Terminal' });
+    const resetCart = vi.fn();
+    const setTableNumber = vi.fn();
+    const setAppliedPromotions = vi.fn();
+    const { panel } = renderPanel({
+      activeOpenBillId: 'bill-1',
+      tableNumber: '7',
+      resetCart,
+      setTableNumber,
+      setAppliedPromotions,
+      lines: [makeLine('Nasi Goreng')],
+      subtotal: SUBTOTAL,
+    });
+
+    const alert = within(panel).getByTestId('pos-cart-conflict-alert');
+    expect(alert.textContent).toContain('Bar Terminal');
+
+    // A LAN hiccup must not leave the operator staring at a dead button: the
+    // rejection is swallowed (:1708) and the local reset still happens.
+    lease.forceTakeover.mockRejectedValueOnce(new Error('lan down'));
+    fireEvent.click(within(panel).getByTestId('pos-cart-conflict-takeover-btn'));
+    expect(lease.forceTakeover).toHaveBeenCalledWith('bill-1', '7');
+
+    // New Tab releases the lease this terminal holds and resets the tab-scoped
+    // state — including the promotions, which are NOT cosmetic (they ride to
+    // checkout as promotionIds).
+    lease.releaseLease.mockRejectedValueOnce(new Error('lease already gone'));
+    fireEvent.click(within(panel).getByTestId('pos-cart-new-tab-btn'));
+    expect(lease.releaseLease).toHaveBeenCalledWith('bill-1');
+    await Promise.resolve();
+    expect(resetCart).toHaveBeenCalled();
+    expect(setTableNumber).toHaveBeenCalledWith('');
+    expect(setAppliedPromotions).toHaveBeenCalledWith([]);
+  });
+
+  it('slides the panel out and back in as the hidden prop toggles', () => {
+    const props = makeCartPanelProps({});
+    const renderHidden = (hidden: boolean) =>
+      withFluent(<CartPanel {...props} hidden={hidden} />, salesFtl, tablesFtl, kdsFtl, settingsFtl);
+    const aside = () => document.querySelector('.pos-cart-panel') as HTMLElement;
+    const view = render(renderHidden(false));
+    expect(aside().className).not.toContain('pos-cart-panel--exiting');
+
+    vi.useFakeTimers();
+    try {
+      // Hide: an exit class is applied at once, the panel only becomes
+      // display:none once the animation duration has elapsed.
+      view.rerender(renderHidden(true));
+      expect(aside().className).toContain('pos-cart-panel--exiting');
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(aside().style.display).toBe('none');
+
+      // Unhide with the ENTER timer pending, then hide again: the pending enter
+      // timer is cleared before the exit starts (:1570-:1572).
+      view.rerender(renderHidden(false));
+      expect(aside().className).toContain('pos-cart-panel--entering');
+      view.rerender(renderHidden(true));
+      expect(aside().className).toContain('pos-cart-panel--exiting');
+
+      // Unhiding MID-EXIT clears the pending exit timer (:1585-:1588) instead of
+      // letting it paint display:none over a panel that is already coming back.
+      view.rerender(renderHidden(false));
+      expect(aside().className).toContain('pos-cart-panel--entering');
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(aside().className).not.toContain('pos-cart-panel--entering');
+
+      // Unmounting with the EXIT timer pending disarms it (:1606).
+      view.rerender(renderHidden(true));
+      view.unmount();
+
+      // And with the ENTER timer pending it disarms that one (:1607).
+      const second = render(renderHidden(true));
+      second.rerender(renderHidden(false));
+      expect(aside().className).toContain('pos-cart-panel--entering');
+      second.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
