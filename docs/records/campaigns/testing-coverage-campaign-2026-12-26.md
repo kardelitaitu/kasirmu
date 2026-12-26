@@ -1953,3 +1953,73 @@ dialog's PIN flow, and its success arm awaits `overrideLinePriceScoped`, which
 `:1042-1045` is the localStorage tender-preset parse — reachable but only observable through the
 payment rail. `:2109-2112` is the payment modal's `onComplete`. `:2397-2493` is the RetailModals
 prop bag, where five `onClose` props have **zero** readers (recorded in round 33).
+
+## Round 35 — the manager price override, through the PIN gate
+
+Baseline at the start of this round: **1023/1203 = 85.04% lines**, functions 209/268,
+branches 488/658, six mounting suites.
+
+### Why it had never run
+
+Two locks, both on the harness side:
+
+1. The cart line's override button is rendered only when `isManager` is true
+   (`RetailCartPanel.tsx:255`), and this suite's auth mock was built with the factory
+   default — a cashier. No case could reach `handleOverrideConfirm`.
+2. Even for a manager, the handler's success arm awaits `overrideLinePriceScoped`, and
+   `createSalesApiMock` did not define it: the call would have thrown `undefined is not a
+   function` and landed in the catch. The name sat on the factory's `KNOWN_GAPS` ledger on
+   **both** lists, alongside `overrideCartDeductionLocation`.
+
+Both are closed. The factory now defines both names (a resolve is the honest unarranged
+answer — they write money), and `mockFactorySurface` again enforced the other half of the
+edit: adding a name to the factory makes the measured gap smaller, so the ledger entry had
+to be deleted in the same commit or the guard fails.
+
+### The harness change that made it reachable
+
+The suite's auth mock is now `vi.fn(createAuthContextMock())` instead of the bare factory
+call, so a case can install a manager session — **before mount**, because the screen reads
+`useAuth()` during render and swapping the implementation afterwards would not repaint the
+cart's override buttons. `afterEach` restores the cashier so the other 37 cases keep their
+arranged world.
+
+### The two cases
+
+1. **the write** — mount as manager, scan SKU-001 into the cart, click `.retail-cart-line-override`,
+   type `2500` into `#price-override-input`, `Next`, username `manager`, `Next`, four PIN digits,
+   `#price-override-confirm`. Asserts `overrideLinePriceScoped('mock-session-token', 'cart-1',
+   'line-1', 2500)` — the line id and the cart id, not just the price — and that the dialog only
+   closes after the write settles (`finally` → `setOverrideTarget(null)`).
+2. **the refusal** — the same walk with the write rejected: the operator reads the localised
+   failure and the line keeps its catalogue price, because the local `updateLinePrice` never ran.
+
+One measured surprise on the way: the failure copy is **not** the thrown message.
+`plainErrorMessage` (`src/utils/app-error.ts:367-374`) returns the caller's fallback for anything
+that is not a typed `AppError`, so the toast reads `Could not apply the price override` and the raw
+`price locked by policy` never reaches the screen. The case asserts the fallback, and says why.
+
+### Measured
+
+| Metric | Before | After |
+|---|---|---|
+| Statements | 1023/1203 (85.04%) | **1041/1203 (86.53%)** |
+| Functions | 209/268 | **212/268** |
+| Branches | 488/658 | **492/658** |
+
+39/39 cases in the quick-return suite, UI typecheck clean for the touched files, eslint exit 0,
+`mockFactorySurface` 28/28.
+
+### Commit
+
+- `1a9922bfc` — `test(retail): drive the manager price override through the PIN gate`
+  (suite + two sales-factory names + both closed ledger entries).
+
+### What is left on this screen
+
+The 162 remaining statements are mostly single guards: `:983-988` (the +1 stock cap on an
+increment), `:147-150`/`:254-258` (module doc blocks are not statements — these are the two
+`useRef` mirrors), the RetailFnBar callbacks at `:2361-2378`, the RetailReminderPopup rows at
+`:2396-2398`, `:2109-2112` (payment `onComplete`), and the RetailModals prop bag at `:2463-2493`,
+where five `onClose` props still have zero readers (round 33). `:1042-1045` is the localStorage
+tender-preset parse, observable only through the payment rail.
