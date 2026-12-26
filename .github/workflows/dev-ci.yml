@@ -832,6 +832,17 @@ jobs:
         run: |
           cargo llvm-cov nextest --workspace --all-features \
             --json --output-path coverage-probe.json
+      # Phase 0 of the coverage-completeness plan: the canonical report must
+      # outlive the runner, so a fresh baseline can be audited from the CI run
+      # instead of only from a local /tmp artifact. Uploaded before the grade
+      # so a red floor still leaves the report to inspect.
+      - name: Upload coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-probe
+          path: coverage-probe.json
+          retention-days: 14
+          if-no-files-found: error
       - name: Grade against the floors
         run: python3 scripts/verify/verify-coverage-floors.py
 
@@ -1162,6 +1173,18 @@ jobs:
       # Gate: scripts/gates.json -> "ui-coverage-floors".
       - name: UI coverage report
         run: cd ui && npm run test:coverage
+      # Phase 0 of the coverage-completeness plan: keep the fresh UI summary
+      # for audit beside the Rust report (uploaded before the floor grade so
+      # a red floor still leaves the numbers to inspect).
+      - name: Upload UI coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-coverage-report
+          path: |
+            coverage/ui/coverage-summary.json
+            coverage/ui/lcov.info
+          retention-days: 14
+          if-no-files-found: error
       - name: UI coverage floors
         run: python3 scripts/verify/verify-ui-coverage-floors.py
       - name: UI coverage floors self-test
