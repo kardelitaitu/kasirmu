@@ -733,3 +733,69 @@ describe('ExpoScreen — store scoping and the push arm (round 66)', () => {
     }
   });
 });
+
+describe('ExpoScreen — the item ladder and its refusals (round 67)', () => {
+  beforeEach(() => {
+    wsBox.token = 'tok-expo';
+    wsBox.scope = null;
+    mockList.mockReset();
+    mockUpdateStatus.mockReset();
+    mockUpdateLineItem.mockReset();
+    mockSpeak.mockReset();
+    localStorage.removeItem('oz-kds-expo-station-user-1');
+  });
+
+  const item = (over: Record<string, unknown>) => ({
+    id: 'item-1', kds_order_id: 'o-1', sku: 'SKU-1', display_name: 'Nasi Goreng', qty: 1,
+    course: 'main', modifiers: [], line_position: 1, item_status: 'pending',
+    ...over,
+  }) as never;
+
+  it('advances a single dish through the item ladder and reverts when the write fails', async () => {
+    mockList.mockResolvedValue([makeOrder({ id: 'o-1', display_number: 7, status: 'pending', kitchen_zone: 'Grill' })]);
+    mockLines.mockResolvedValue([item({})]);
+    mockUpdateLineItem.mockResolvedValue(undefined);
+    renderExpo();
+
+    const dish = await screen.findByTestId('kds-order-card-7-item-item-1');
+    await act(async () => { fireEvent.click(dish); });
+    await waitFor(() => {
+      expect(mockUpdateLineItem).toHaveBeenCalledWith('item-1', 'preparing');
+    });
+
+    // The same tap on a REFUSED write must put the dish back where it was and say
+    // why: a poll replaces the display, not the write (see ExpoScreen.tsx:319-327).
+    mockUpdateLineItem.mockRejectedValueOnce(new Error('kitchen link down'));
+    await act(async () => { fireEvent.click(dish); });
+    expect(await screen.findByText('Failed to update the order — try again')).toBeInTheDocument();
+  });
+
+  it('speaks the ticket number when a whole ticket reaches the pass', async () => {
+    mockList.mockResolvedValue([makeOrder({ id: 'o-2', display_number: 9, status: 'preparing', kitchen_zone: 'Grill' })]);
+    mockLines.mockResolvedValue([]);
+    mockUpdateStatus.mockResolvedValue(undefined);
+    renderExpo();
+
+    const advance = await screen.findByTestId('kds-order-card-9-status-advance');
+    await act(async () => { fireEvent.click(advance); });
+    await waitFor(() => { expect(mockUpdateStatus).toHaveBeenCalledWith('o-2', 'ready'); });
+    await waitFor(() => {
+      expect(mockSpeak).toHaveBeenCalledWith(expect.stringContaining('9'));
+    });
+
+  });
+
+  it('reports a refused ticket advance through the banner, not a silent no-op', async () => {
+    mockList.mockResolvedValue([makeOrder({ id: 'o-3', display_number: 10, status: 'preparing', kitchen_zone: 'Grill' })]);
+    mockLines.mockResolvedValue([]);
+    mockUpdateStatus.mockRejectedValue(new Error('link down'));
+    renderExpo();
+
+    const advance = await screen.findByTestId('kds-order-card-10-status-advance');
+    await act(async () => { fireEvent.click(advance); });
+    await waitFor(() => { expect(mockUpdateStatus).toHaveBeenCalledWith('o-3', 'ready'); });
+    expect(await screen.findByText('Failed to update the order — try again')).toBeInTheDocument();
+    // The ticket must still be on the board: a refused write is not a served ticket.
+    expect(screen.getByTestId('kds-order-card-10')).toBeInTheDocument();
+  });
+});
