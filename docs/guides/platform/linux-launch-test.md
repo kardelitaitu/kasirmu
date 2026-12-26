@@ -346,7 +346,7 @@ cargo tauri dev
 **The app writes a log FILE; it does not rely on stderr.** Since 2026-09-29 the desktop shell
 initialises `try_init_with_file_or_stdout` from its `setup` closure
 (`apps/desktop-tauri/src/app_setup.rs:32`) and writes a rolling file sink at the path that
-`app_log_dir` resolves (`apps/desktop-tauri/src/app_setup.rs:25`).
+`app_log_dir` resolves (`apps/desktop-tauri/src/app_setup.rs:48`).
 
 On Linux that is **`~/.local/share/mu.kasir.app/logs/`** — the XDG local data dir plus the
 bundle identifier `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`). The same directory
