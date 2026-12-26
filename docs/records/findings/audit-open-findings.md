@@ -8,13 +8,133 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=22 h2-closed=549 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 23 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=23 h2-closed=556 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
 - **Moved to [audit-closed-findings.md](./audit-closed-findings.md):** CRM-01–CRM-11 (`01-crm-module.md` — PARTIALLY REMEDIATED) — all closed 2026-08-31 (`7967cc2d`, `23b78594`, `841448ca`); the residual it names was found and fixed the same day.
 
 ---
+
+## `PLUGIN-SQL-DDL-BYPASS-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`867ad4b8a`): the plugin SQL validator checked
+  multi-word blocked keywords against raw uppercased SQL with
+  single-space matching, so `CREATE/**/TRIGGER`, double-space and
+  newline variants bypassed it — a trigger on a core table could
+  exfiltrate new rows into a prefixed plugin table without naming the
+  core table where the prefix extraction looks, and `DROP
+  INDEX/VIEW/TRIGGER` were not blocked at all. Comments are now
+  stripped and whitespace collapsed before keyword checks, and DDL is
+  allowlisted to prefixed `TABLE` only. kasirmu-plugin 273/273 green.
+
+## `PLUGIN-SQL-AUTHORIZER-01` — OPEN (2026-12-26, deferred by ruling)
+
+- **OPEN, deferred by owner ruling 2026-12-26:** plugin SQL validation
+  remains token/regex-based by design; `867ad4b8a` closed the DDL
+  class, but a token validator is a denylist-shaped defence.
+  Structural endgame is a SQLite authorizer
+  (`sqlite3_set_authorizer`) deciding per table/column/action.
+  **Trigger: before plugins become third-party-distributed** (today
+  they are first-party, so the residual is a plugin author attacking
+  their own install). Revisit at that trigger, not before.
+
+## `KNOWN-DEFAULT-OWNER-PIN-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`041728ad2`): `kasir init-db` seeded the
+  admin/Owner account with the documented PIN `1234`; any install
+  whose operator skipped the change-it note had a known Owner login.
+  Seeding now generates a one-time random 6-digit PIN (OsRng,
+  rejection-sampled), printed once and stored only as an Argon2id
+  hash.
+
+## `GIFT-CARD-RNG-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`041728ad2`): gift-card numbers — bearer
+  instruments — were generated with `Math.random`, whose state is
+  recoverable from observed outputs. Now `crypto.getRandomValues`
+  with rejection sampling (no modulo bias). Already-issued cards keep
+  their numbers; reissue only matters if an attacker observed the
+  issuance sequence.
+
+## `MIDTRANS-ORDER-ID-ENTROPY-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`041728ad2`): Midtrans order IDs carried 3
+  random bytes plus the unix second, with the `crypto/rand` error
+  ignored (zero-suffix fallback) — guessable keys for webhook
+  provisioning. Now 8 random bytes (64-bit) and rand failure is
+  fatal, like the other licence generators.
+
+## `SECRET-DEBUG-DERIVE-01` — CLOSED (2026-12-26, gate wired)
+
+- **CLOSED 2026-12-26** (`068d9674f`, gate `83fe92a7a`): 19 credential
+  structs carried derived `Debug`, so any future `{:?}` log or panic
+  would print PINs, API keys and passwords; all now hand-written
+  redacted. The regression gate
+  (`scripts/checks/check-secret-debug.py`, required in
+  `static-gates`) forbids derived Debug on secret-named fields, and
+  its first scan found 22 more the manual sweep missed — including
+  `session_token`, `owner_pin`, `terminal_secret` and the cloud
+  config secrets. 17 were fixed in the wiring commit; the remaining
+  five (`CrlResponse`, `RenewLicenseResponse`,
+  `LicenseStatusResponse`, mobile `Register/UpdateTerminalArgs`)
+  were redacted in the working tree the same hour but their files
+  were mid-edit in sibling lanes (CRL hash-only, Noise v1 removal),
+  so they land with those lanes' commits — the gate is red at HEAD
+  until they do, which is the gate working as intended.
+  Session-token entropy
+  also rose in `068d9674f` (UUIDv7, ~62 random bits, to two v4 UUIDs,
+  244 bits).
+
+## `PIN-LOCKOUT-BACKOFF-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`8f63b8541`): PIN lockout backoff was
+  illusory — attempts were pruned after the 60 s window, so the
+  strike count reset every minute and the claimed exponential
+  backoff never materialised: 120 verified guesses/hour sustained
+  against a 4-digit PIN (expected crack ~42 hours unattended), with a
+  separate `verify_pin` bucket adding more. Failures are now
+  remembered 24 h, gaps grow `60·2^(strikes−1)` capped at 3600 s,
+  blocked retries are not recorded (polling cannot extend the lock),
+  and success or PIN rotation clears. Steady state 2 guesses/hour;
+  expected 4-digit crack ~104 days. Named tradeoff: an attacker can
+  keep a victim locked in 1 h cycles; owner PIN reset clears it.
+
+## `WEB-LOGIN-TIMING-ORACLE-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`05a8fd6b9`): web login arms for
+  unknown email, non-active account and missing password hash
+  returned without a bcrypt compare, ~250 ms faster than the
+  wrong-password arm — an account-enumeration oracle. All arms now
+  burn a dummy bcrypt compare, mirroring the staff-login dummy
+  Argon2. (`/web/register` 409 enumeration remains a documented
+  accepted leak until the uniform-response ruling lands.)
+
+## `NETWORK-DOORS-01` — PARTIAL (2026-12-26, High)
+
+- **PARTIAL 2026-12-26** (`340c00e47`, `04997cc5c`, `e307cec8a`,
+  `0d7ddec09`, `b6968c0c9`, `babef1550`, `8872e5294`, `acb340381`,
+  `cb6493e5a`): every listening socket audited and bounded. Worst
+  doors closed: kasirmu-api `serve()` was 0.0.0.0 plain HTTP with
+  the secret gated on a production flag (now loopback default,
+  past-loopback requires secret + admin key); licence PocketBase
+  bound 0.0.0.0 in the unified container, bypassing the Caddy admin
+  deny (now loopback); Redis compose published 6379 all-interfaces
+  unauthenticated (now loopback); the website dev server had a
+  proven path traversal serving source (now loopback + containment);
+  a KDS prototype served a directory listing on 0.0.0.0 with a tunnel
+  (now loopback). Auth-before-body-parse on local-api/cloud admin
+  doors, LAN uplink rate limit (was none), CRL signed cache (was
+  unauthenticated RSA per hit), pairing-limiter sweep (map grew
+  forever), desktop-link slow-connection starvation.
+- **Residue, ranked:** standalone/prod compose publishing licence
+  and cloud ports all-interfaces; LAN loopback plain mode is
+  full-trust for any local process; Noise v1 SHA-256 PSK allows fast
+  offline dictionary attack from a captured handshake; desktop-link
+  callback has no `state` echo/verify; CRL publishes revoked licence
+  keys cleartext; no Caddy edge timeouts/body cap/rate limit.
+  Owner rulings on the first five were accepted 2026-12-26 and are
+  landing in sibling lanes; this entry closes when they verify.
 
 ## `RESTORE-CANDIDATE-SCHEMA-AUDIT-01` — CLOSED (2026-12-26)
 

@@ -16581,9 +16581,18 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 17891,
+   "lines": 18011,
    "headings": [
     "Audit Open Findings — Consolidated",
+    "PLUGIN-SQL-DDL-BYPASS-01 — CLOSED (2026-12-26, High)",
+    "PLUGIN-SQL-AUTHORIZER-01 — OPEN (2026-12-26, deferred by ruling)",
+    "KNOWN-DEFAULT-OWNER-PIN-01 — CLOSED (2026-12-26, High)",
+    "GIFT-CARD-RNG-01 — CLOSED (2026-12-26)",
+    "MIDTRANS-ORDER-ID-ENTROPY-01 — CLOSED (2026-12-26)",
+    "SECRET-DEBUG-DERIVE-01 — CLOSED (2026-12-26, gate wired)",
+    "PIN-LOCKOUT-BACKOFF-01 — CLOSED (2026-12-26, High)",
+    "WEB-LOGIN-TIMING-ORACLE-01 — CLOSED (2026-12-26)",
+    "NETWORK-DOORS-01 — PARTIAL (2026-12-26, High)",
     "RESTORE-CANDIDATE-SCHEMA-AUDIT-01 — CLOSED (2026-12-26)",
     "RESTORE-CANDIDATE-SHA-PIN-01 — CLOSED (2026-12-26, mobile twin landed same day)",
     "LUA-INVOCATION-BUDGET-01 — CLOSED (2026-12-26)",
@@ -17206,7 +17215,7 @@
     "INVENTORY-STAMPS-DEVICE-ZONE-01 — six inventory stamps read the till's clock instead of the store's day (FIXED 2026-12-25 round 124, UI lane)",
     "RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the retail till asked for counted cash without showing what it would be compared against (FIXED 2026-12-25 round 125, UI lane)"
    ],
-   "keywords": "amplop cabang cadangan call cancel cargo dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur scripts sinkronisasi src stok struk tauri toko tsx v1 v2 v7 verify",
+   "keywords": "amplop cabang cadangan call cancel cargo dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur scripts sinkronisasi src stok struk tauri toko tsx v1 v2 v4 v7 verify",
    "audited": "2026-09-29"
   },
   {
