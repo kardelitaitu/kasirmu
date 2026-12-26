@@ -910,7 +910,7 @@
     // height of 150px with a 150-unit viewBox, so viewBox y maps 1:1 to
     // pixels and the HTML label column can align with top:18/43/68/93/118.
     var grid = '', yLabels = '';
-    const fmt = /** @type {(value: number) => string} */ (function (v) { v = Math.round(v); return v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v); });
+    const fmt = /** @type {(value: number) => string} */ (function (v) { v = Math.round(v); return v >= 1000 ? `${(v/1000).toFixed(1)}k` : String(v); });
     for (var gi = 0; gi <= 4; gi++) {
       var gy = top + (plotH / 4) * gi;
       grid += '<line x1="' + pad + '" y1="' + gy + '" x2="' + (w - pad) + '" y2="' + gy + '" stroke="var(--border)" stroke-width="1"' + (gi === 4 ? '' : ' stroke-dasharray="4 4"') + ' vector-effect="non-scaling-stroke"/>';
@@ -1411,7 +1411,7 @@
   function normalizeStats(raw) {
     var m = /** @type {Record<string, any>} */ ((raw && typeof raw === 'object') ? raw : {});
     const arr = /** @type {(value: unknown) => Array<Record<string, any>>} */ (function (v) { return Array.isArray(v) ? v : []; });
-    const num = /** @type {(value: unknown) => number} */ (function (v) { const n = Number(v); return Number.isFinite(n) ? n : 0; });
+    const num = /** @type {(v: unknown) => number} */ (function (v) { const n = Number(v); return Number.isFinite(n) ? n : 0; });
     var k = /** @type {Record<string, any>} */ ((m.kpis && typeof m.kpis === 'object') ? m.kpis : {});
     var kpis = /** @type {AdminKpis} */ ({});
     var kpisRec = /** @type {Record<string, any>} */ (kpis);
