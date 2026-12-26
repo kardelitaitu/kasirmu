@@ -12,8 +12,10 @@
 //! Gate order and store construction (`Store::new`, cache-free — as the shell
 //! used) are verbatim ports of the command bodies: resolve the session,
 //! authorize `settings:read` / `settings:edit` against the GLOBAL identity DB
-//! (ADR #4/#7), then open the store connection and act. Entity-scope
-//! resources, so no location-resource gate applies anywhere here.
+//! (ADR #4/#7), then open the store connection and act. The upsert
+//! additionally runs the ADR #47 legal-entity resource gate: a
+//! location-scoped `settings:edit` holder must not reconfigure a
+//! statutory series belonging to an entity outside their assignment.
 //!
 //! Time: the bridge owns the clock — [`run_upsert`](crate::fiscal::run_upsert) computes the core
 //! upsert's RFC-3339 millisecond stamp internally (`chrono::Utc::now()`
@@ -23,6 +25,7 @@
 use serde::Deserialize;
 
 use kasirmu_core::db::Store;
+use kasirmu_core::db::assignments::ScopeType;
 use kasirmu_core::db::fiscal::{DocumentNumberSequence, FiscalScheme, ResetPeriod};
 use kasirmu_core::permissions;
 use rusqlite::Connection;
@@ -126,6 +129,13 @@ pub async fn upsert_document_number_sequence_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SETTINGS_EDIT)
         .await?;
+    ctx.require_permission_for_session_resource(
+        &session,
+        permissions::SETTINGS_EDIT,
+        ScopeType::LegalEntity,
+        &args.legal_entity_id,
+    )
+    .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()

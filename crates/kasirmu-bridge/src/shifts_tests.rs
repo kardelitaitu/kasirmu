@@ -177,7 +177,7 @@ async fn open_shift_scoped_succeeds_end_to_end() {
         .unwrap();
     assert_eq!(shift.opening_balance_minor, 10000);
     assert_eq!(shift.status, "open");
-    assert_eq!(shift.terminal_id.as_deref(), Some("term-1"));
+    assert_eq!(shift.terminal_id.as_deref(), Some("terminal-pin"));
 
     // And verify get_active_shift_scoped retrieves it
     let active = get_active_shift_scoped(&bridge.ctx(), &token)

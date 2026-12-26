@@ -477,6 +477,15 @@ pub async fn create_workspace_instance_scoped(
     // the store connection.
     ctx.require_session_permission(&session, permissions::STAFF_UPDATE)
         .await?;
+    // The row is written into the SESSION store's database, so a
+    // caller-supplied store_id naming any other store would mislabel
+    // the instance (and charge another store's quota). The session
+    // store is the only store this door may create in.
+    if req.store_id != session.store_id {
+        return Err(BridgeError::PermissionDenied(
+            "workspace instance store_id must match the session store".into(),
+        ));
+    }
 
     // ADR #5: Load subscription from the GLOBAL database first.
     // Also validates the system clock has not been rolled back.
@@ -624,6 +633,31 @@ pub fn remediation_target(
     Ok(id.to_string())
 }
 
+/// Authorize a remediation target store against the caller's assignment.
+///
+/// `require_session_permission` evaluates the SESSION store; an explicit
+/// cross-store target must ALSO sit inside the caller's branch scope, or
+/// a branch-scoped `workspaces:switch` holder could suspend/recover
+/// another branch's registers. Global assignments and legacy users
+/// without an assignment row stay unrestricted (the scoped checker's
+/// documented carve-outs), which keeps the owner-facing cross-store
+/// remediation card working.
+async fn authorize_remediation_target(
+    ctx: &BridgeCtx<'_>,
+    session: &kasirmu_core::session::SessionContext,
+    target: &str,
+) -> Result<(), BridgeError> {
+    let global_db = ctx.lock_global().await;
+    let global_store = Store::new(&global_db);
+    ctx.require_user_permission_scoped(
+        &global_store,
+        &session.user_id,
+        permissions::WORKSPACES_SWITCH,
+        Some(target),
+        Some(&session.type_key),
+    )
+}
+
 /// Recover `QuotaSuspended` workspace instances after a tier upgrade. ADR #5 Phase 3b.
 ///
 /// Iterates the target store's database, restores suspended instances up to
@@ -647,6 +681,7 @@ pub async fn recover_workspace_instances_scoped(
         let global_db = ctx.lock_global().await;
         remediation_target(&global_db, &session.store_id, store_id)?
     };
+    authorize_remediation_target(ctx, &session, &target).await?;
 
     // Load subscription from the GLOBAL database.
     let sub = {
@@ -699,6 +734,7 @@ pub async fn suspend_surplus_workspace_instances_scoped(
         let global_db = ctx.lock_global().await;
         remediation_target(&global_db, &session.store_id, store_id)?
     };
+    authorize_remediation_target(ctx, &session, &target).await?;
 
     // Load subscription from the GLOBAL database.
     let sub = {

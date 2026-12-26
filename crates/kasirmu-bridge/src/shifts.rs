@@ -116,7 +116,11 @@ pub struct OpenShiftArgs {
 #[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenShiftScopedArgs {
-    /// ID of the associated terminal.
+    /// Legacy wire field, IGNORED: the shift is attributed to the
+    /// session's terminal, never a caller-claimed one (the same rule
+    /// sales and inventory shifts already apply). Kept so existing
+    /// clients keep deserializing.
+    #[serde(default)]
     pub terminal_id: Option<String>,
     /// Opening Balance Minor.
     pub opening_balance_minor: i64,
@@ -173,7 +177,7 @@ pub async fn open_shift_scoped(
 
     let shift = store.open_shift(
         &session.user_id,
-        args.terminal_id.as_deref(),
+        Some(session.terminal_id.as_str()),
         args.opening_balance_minor,
     )?;
     drop(db);

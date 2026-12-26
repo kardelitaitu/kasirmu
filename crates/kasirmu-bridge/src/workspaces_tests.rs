@@ -1248,3 +1248,54 @@ async fn slice5_recover_and_suspend_refuse_unknown_or_blank_store() {
         Err(BridgeError::InvalidSession)
     ));
 }
+
+#[tokio::test]
+async fn create_workspace_instance_refuses_caller_store_other_than_session() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    let mut req = slice5_create_req("ws-foreign-store", "store-pos");
+    req.store_id = "store-other".into();
+    let result = create_workspace_instance_scoped(&tb.ctx(), &update, req).await;
+    assert!(
+        matches!(result, Err(BridgeError::PermissionDenied(_))),
+        "caller-supplied store_id must not label an instance outside the session store: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn recover_and_suspend_refuse_store_outside_assignment_branches() {
+    let tb = picker_state(|conn| {
+        let store = Store::new(conn);
+        store
+            .create_location_profile(&make_profile("store-b", "store-b"))
+            .unwrap();
+        store
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-a".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    });
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+    for result in [
+        recover_workspace_instances_scoped(&ctx, "owner-token", Some("store-b".into())).await,
+        suspend_surplus_workspace_instances_scoped(&ctx, "owner-token", Some("store-b".into()))
+            .await,
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "branch-scoped caller must not remediate another store: {result:?}"
+        );
+    }
+}
