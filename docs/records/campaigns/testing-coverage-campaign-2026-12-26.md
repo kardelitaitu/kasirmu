@@ -5417,3 +5417,37 @@ Chrome: the top bar is hidden on admin routes only, the stock-alert bell routes 
 ### Verification
 
 19/19 cases green; union with the three pre-existing suites green. UI typecheck at the standing 26 production errors, none from the new file; ESLint exit 0. Commit 8a7562f48. Nothing pushed.
+## Round 90 — Tooltip: the portal branch and the viewport clamp
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 38/67 = 56.72% | 67/67 = 100% |
+| functions | 10/12 = 83.33% | 12/12 = 100% |
+| branches | 34/64 = 53.13% | 62/64 = 96.88% |
+| cases | 16 own | 24 |
+
+The standing ranking put Tooltip at 82%, but that was a UNION with every screen that renders one. On its own suite the number was 56.72%: everything portal-related was dark, because no test had ever passed `portal`.
+
+### What was dark, and why it was worth paying
+
+Three mechanisms only exist in portal mode:
+
+1. **The captured trigger rect** (`Tooltip.tsx:87-89`). On show, the wrapper's bounding rect is copied into state to build the fixed-position custom properties. Nothing ran this, so a typo in a property name would have shipped as an invisible but silently misplaced bubble.
+2. **The viewport clamp** (`Tooltip.tsx:126-171`). A `useLayoutEffect` reads the mounted bubble's rect and clamps it 8px inside the viewport, with four position branches and three horizontal alignments. Zero statements of it had executed — the bubble could have been placed off-screen in portrait and no test would have noticed.
+3. **The clamp reset on hide**. When the bubble hides, `clamped` is cleared so the bubble falls back to the trigger-relative custom properties and waits there, rather than staying pinned at its last clamped coordinate.
+
+### Cases
+
+Placement at a wide viewport asserts the RAW offsets per branch: right (trigger right + 10, vertically centred on the trigger), left (trigger left − width − 10), bottom (bottom + 10 with left / centre / right anchoring), top (top − height − 10 with the same three anchorings). The clamp case narrows the viewport to 300×120 and pins both clamps (horizontal 92px, vertical 8px). One case re-renders with a different `align` while visible and asserts the new offset — the effect's own comment records that `align` was once missing from its dependency array. The last case hides and asserts the clamped coordinates are gone while the trigger properties remain.
+
+The bubble's fixed-position custom properties themselves are not asserted after a show: the clamp runs in the same commit, so the clamped style wins and they are only observable while hidden. They are covered structurally, not pinned — an honest ceiling rather than a fake.
+
+### Harness lessons
+
+- jsdom lays nothing out, so BOTH rects are stubbed on `HTMLElement.prototype.getBoundingClientRect` and keyed by class (`tooltip-content` → the bubble, anything else → the trigger box).
+- Do **not** reset `document.body.innerHTML` in `afterEach` when the component portals. Wiping body before React's cleanup unmounts the portal makes the unmount throw `NotFoundError: The node to be removed is not a child of this node` — six cases failed with that until the reset was removed and React's own cleanup was trusted.
+- The clamped style genuinely differs from the trigger-relative one, so expectations must apply the clamp formula rather than the raw offset: at the default 1024×768 viewport a right-hand bubble at x = 910 is clamped to 816. The placement cases therefore pin a 4000×3000 viewport and the clamp case narrows it on purpose.
+
+### Verification
+
+Union of Tooltip.test.tsx, tooltipPortalClamp.test.tsx and TooltipCompliance.test.tsx: 3 files green. UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
