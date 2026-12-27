@@ -1203,3 +1203,46 @@ fn extract_scripts_and_migrations_refuses_symlinked_output_dir() {
         "no bytes may land outside the destination"
     );
 }
+
+#[test]
+fn archive_entry_with_lying_size_header_is_rejected_on_actual_stream() {
+    // PLG-06 defense in depth: the header caps are checked before
+    // buffering, but a crafted archive can declare a small
+    // uncompressed size in both headers while the deflate stream
+    // actually expands past the per-entry cap. The bounded read
+    // (`take(MAX + 1)`) plus the post-read length check must refuse
+    // it naming the cap — trusting the header would buffer the full
+    // expansion the caps exist to prevent.
+    let manifest = br#"{"id": "liar", "name": "Liar", "version": "1.0.0"}"#;
+    let actual = (MAX_ENTRY_UNCOMPRESSED_SIZE + 1) as usize;
+    let files = vec![
+        ("manifest.json".to_string(), manifest.to_vec()),
+        ("huge.lua".to_string(), vec![0u8; actual]),
+    ];
+    let mut bytes = build_kasirpkg_owned(&files);
+
+    // Patch every header copy of the true uncompressed size (local
+    // header + central directory) down to a plausible small value.
+    let true_size = (actual as u32).to_le_bytes();
+    let lied_size = 1024u32.to_le_bytes();
+    let mut patched = 0;
+    for window in bytes.windows(4) {
+        if window == true_size {
+            patched += 1;
+        }
+    }
+    assert_eq!(patched, 2, "expected local + central size fields only");
+    for i in 0..bytes.len() - 3 {
+        if bytes[i..i + 4] == true_size {
+            bytes[i..i + 4].copy_from_slice(&lied_size);
+        }
+    }
+
+    let err = KasirpkArchive::from_bytes(&bytes, "liar.kasirpkg")
+        .expect_err("entry expanding past the cap must refuse despite its header")
+        .to_string();
+    assert!(
+        err.contains("huge.lua") && err.contains("maximum uncompressed size"),
+        "refusal must name the entry and the uncompressed cap, got: {err}"
+    );
+}
