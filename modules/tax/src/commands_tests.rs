@@ -464,6 +464,50 @@ fn run_list_tax_rate_rounding_modes_ignores_archived_rows() {
     );
 }
 
+/// A blank, padded, or control-bearing rate id in the batch faults
+/// as a typed `Validation` naming `rate_ids`, refusing the whole
+/// batch: without the boundary check a garbled spelling of a rate
+/// that DOES carry a statutory directive reads as `None` ("the
+/// preference applies"), silently dropping the directive that
+/// outranks the preference. A well-formed unknown id keeps the
+/// documented batch contract (`None`), so the refusal is only for
+/// spellings that could never name a row.
+#[test]
+fn run_list_tax_rate_rounding_modes_refuses_garbled_ids() {
+    let conn = temp_conn();
+    seed_rounding_rows(&conn);
+    let garbled = [
+        String::new(),
+        "   ".into(),
+        " r-trunc ".into(),
+        "r-trunc\u{7}".into(),
+        "r-trunc\n".into(),
+    ];
+    for id in &garbled {
+        for batch in [vec![id.as_str()], vec!["r-half", id.as_str()]] {
+            match run_list_tax_rate_rounding_modes(&conn, &batch) {
+                Err(CoreError::Validation { field, .. }) => {
+                    assert_eq!(
+                        field, "rate_ids",
+                        "rounding refusal must name the garbled field"
+                    );
+                }
+                other => {
+                    panic!("expected Validation on rate_ids for batch {batch:?}, got {other:?}")
+                }
+            }
+        }
+    }
+    // The well-formed unknown contract is unchanged, and the real
+    // directive still reads through after every refusal.
+    let modes = run_list_tax_rate_rounding_modes(&conn, &["r-trunc", "r-ghost"]).unwrap();
+    assert_eq!(
+        modes.get("r-trunc"),
+        Some(&Some(kasirmu_core::tax_rate::RoundingMode::Truncate)),
+    );
+    assert_eq!(modes.get("r-ghost"), Some(&None));
+}
+
 #[test]
 fn rounding_mode_wire_is_the_core_serde_snake_case() {
     // The IPC value IS the core enum's serde snake_case name, passed

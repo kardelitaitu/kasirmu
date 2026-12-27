@@ -449,12 +449,22 @@ pub fn run_list_category_tax_rates(db: &Connection) -> Result<Vec<CategoryTaxRat
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] when the batch read fails — including the
-/// core's loud refusal on an out-of-alphabet stored value.
+/// Returns [`CoreError`] for a blank, padded, or control-bearing
+/// rate id in the batch (a typed `Validation` naming `rate_ids`,
+/// refusing the whole batch before any read): a garbled spelling
+/// of a rate carrying a statutory directive would otherwise read
+/// as `None` ("the preference applies") and silently drop the
+/// directive. A well-formed unknown id keeps the core batch
+/// contract and reads as `None`. Also returns [`CoreError`] when
+/// the batch read fails — including the core's loud refusal on an
+/// out-of-alphabet stored value.
 pub fn run_list_tax_rate_rounding_modes(
     conn: &Connection,
     rate_ids: &[&str],
 ) -> Result<HashMap<String, Option<RoundingMode>>, CoreError> {
+    for id in rate_ids {
+        refuse_garbled_id("rate_ids", id)?;
+    }
     let store = Store::new(conn);
     store.list_tax_rate_rounding_modes(rate_ids)
 }
