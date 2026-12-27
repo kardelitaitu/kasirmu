@@ -292,6 +292,39 @@ pub(crate) fn run_user_update(
         .context("looking up user")?
         .ok_or_else(|| CliError::not_found("user", id))?;
 
+    // CLI-USER-UPDATE-BLANK-USERNAME-01: the core update path trims the
+    // username but never refuses a blank/overlong one (create refuses
+    // both), so `--username "   "` stored an empty login name no lookup
+    // can name. Hold named fields to the create bounds before any write.
+    if let Some(named) = username {
+        let trimmed = named.trim();
+        if trimmed.is_empty() {
+            return Err(CliError::Validation {
+                field: "username",
+                message: "username must not be empty".into(),
+            }
+            .into());
+        }
+        let chars = trimmed.chars().count();
+        if chars > 100 {
+            return Err(CliError::Validation {
+                field: "username",
+                message: format!("username must not exceed 100 characters, got {chars}"),
+            }
+            .into());
+        }
+    }
+    if let Some(named) = display_name {
+        let chars = named.chars().count();
+        if chars > 255 {
+            return Err(CliError::Validation {
+                field: "display_name",
+                message: format!("display name must not exceed 255 characters, got {chars}"),
+            }
+            .into());
+        }
+    }
+
     let username = username.unwrap_or(&current.username);
     let display_name = display_name.unwrap_or(&current.display_name);
     let role_id = role_id.unwrap_or(&current.role_id);

@@ -519,6 +519,37 @@ fn user_update_unknown_user_is_not_found() {
     assert_eq!(cli.exit_code(), 3);
 }
 
+/// CLI-USER-UPDATE-BLANK-USERNAME-01: `user update --username "   "` stored
+/// an empty username (the core update path trims but never refuses blank,
+/// unlike create), leaving an account no login lookup can name; overlong
+/// username/display values likewise bypassed the create bounds. The CLI
+/// boundary refuses all three before any write, naming the field.
+#[test]
+fn user_update_refuses_blank_or_overlong_username_and_display_name() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+    let long_username = "u".repeat(101);
+    let long_display = "d".repeat(256);
+
+    for (username, display_name, field) in [
+        (Some("   "), None, "username"),
+        (Some(long_username.as_str()), None, "username"),
+        (None, Some(long_display.as_str()), "display_name"),
+    ] {
+        let error = run_user_update(&store, &created.id, username, display_name, None, None)
+            .expect_err("a blank/overlong update must be refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        match cli {
+            CliError::Validation { field: got, .. } => assert_eq!(got, field),
+            other => panic!("expected Validation, got {other:?}"),
+        }
+        let user = store.get_user(&created.id).unwrap().expect("user exists");
+        assert_eq!(user.username, "jdoe", "a refused update writes nothing");
+        assert_eq!(user.display_name, "John Doe");
+    }
+}
+
 #[test]
 fn user_set_pin_stores_a_verifiable_hash_and_never_the_plaintext() {
     let conn = setup_in_memory_db();
