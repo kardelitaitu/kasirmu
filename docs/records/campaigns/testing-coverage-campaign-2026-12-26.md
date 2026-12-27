@@ -10211,3 +10211,37 @@ retries). Reaching either needs a race, not a door.
 Commit this round: c578f8afa (2 cases, 31 insertions) and this record. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+## Round 187 — the menu's quiet re-poll arms, the controlled sidebar, and the grid retry (2026-12-27, UI)
+
+`RestaurantMenu.tsx` measured with its four mounting suites (`RestaurantMenu`,
+`RestaurantMenuItemGrid`, `RestaurantMenuModifiersAndLocation`,
+`menuItemContextMenuInteractions`): **323 -> 329 of 344 statements**, **21 -> 15 dark
+lines**, 92 tests green (85 before), zero regressions.
+
+Six cases:
+- **Corrupt stored sort** falls back to Manual (`RestaurantMenu.tsx:398`): the guard is
+  read-side, so a stored `'bogus-mode'` must land on `aria-pressed=true` Manual.
+- **The re-poll's two quiet arms.** A `visibilitychange` re-poll that returns the SAME 86
+  set must not write it back (`:374`), and a SUCCESSFUL read that returns nothing is a
+  real answer that opens the write gate without touching the list (`:352-354`). The
+  save-call count is compared to the baseline the initial load legitimately produces.
+- **The controlled sidebar seam** (`:202`): with `sidebarOpen` passed, the header toggle
+  must call `onSidebarOpenChange(true)` instead of flipping internal state.
+- **The grid Retry** (`:652`): with `sessionError` set, Retry must call
+  `retrySessionToken()` before `reload()` — the mock's workspace hook now carries
+  `sessionError`/`retrySessionToken`, which it previously lacked.
+- **A second add inside the highlight window** clears the first timer (`:262`).
+
+**Recorded, NOT testable:** the two stepper guards (`:466`, `:473`) are DEAD from the
+menu — `MenuPreferencesMenu.tsx:204`/`:221` disable the buttons at the 0 and 4 bounds, so
+the no-op branch cannot run; the previous "six presses" case passes precisely because the
+sixth click lands on a disabled button. `:619` (`if (a === 'All') return -1`) is a
+comparator arm V8 never takes for a list that starts with 'All'. The storage-throw catch
+arms (`:400`, `:404`, `:408`) stay dark: this test environment's `localStorage` is not a
+`Storage` instance, so `Storage.prototype` patching cannot make the read throw — a case
+that attempted it was removed rather than left claiming coverage it never got.
+
+Commit this round: a3b3d1c7a (6 cases, 1 file, 122 insertions) and this record. Nothing
+pushed.
+
+Open objectives: keep improving test coverage.
