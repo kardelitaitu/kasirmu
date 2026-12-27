@@ -14,6 +14,20 @@ import { useSubscription } from '@/contexts/SubscriptionContext';
 import { ImpersonationProvider, useImpersonation } from '@/contexts/ImpersonationContext';
 import { makeSubscriptionCaps } from '@/__tests__/test-utils/mocks/subscriptionCaps';
 
+// The reduced-motion branch of handleBack cannot be reached by stubbing matchMedia: the
+// real helper captures its MediaQueryList at MODULE LOAD (utils/animation.ts:9-11), long
+// before a test runs. Hoisting a flag the helper can read for THIS case is the only shape
+// that reaches `animDuration(150) === 0` without re-importing React itself.
+const animBox = vi.hoisted(() => ({ zero: false }));
+vi.mock('@/utils/animation', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    prefersReducedMotion: () => animBox.zero,
+    animDuration: (ms: number) => (animBox.zero ? 0 : ms),
+  };
+});
+
 // FAST_WAIT: 5ms polling for async assertions (10x faster than default 50ms).
 const FAST_WAIT = { interval: 5, timeout: 500 } as const;
 
@@ -2249,3 +2263,162 @@ describe('StaffManagementScreen — replay guards and lapsed sessions (round 141
 });
 });
 
+
+// ── The exit ladder, the mid-write Escapes and the refusal tails (round 118) ──
+//
+// Dark because the suite's shapes never produced them: the back control was clicked
+// ONCE and only at the default motion setting; no case pressed Escape while a write was
+// in flight (the Cancel button is disabled then, but the Modal's own onClose is not); and
+// no delete was ever REFUSED.
+describe('StaffManagementScreen exit, mid-write Escape and refusal (round 118)', () => {
+  it('navigates once when Back is pressed twice during the exit', async () => {
+    window.location.hash = '#/staff';
+    const { container } = renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+    await waitForTable();
+    setActiveWorkspaceMock.mockClear();
+
+    const backBtn = screen.getByTestId('staff-back-btn');
+    fireEvent.click(backBtn);
+    expect(container.querySelector('.staff-mgmt')).toHaveClass('staff-mgmt--exiting');
+    // The second press lands inside the exit window: the guard returns BEFORE any
+    // second navigation is scheduled, so the picker is entered exactly once.
+    fireEvent.click(backBtn);
+
+    await waitFor(() => expect(window.location.hash).toBe(''), FAST_WAIT);
+    await waitFor(() => expect(setActiveWorkspaceMock).toHaveBeenCalledTimes(1), FAST_WAIT);
+  });
+
+  it('leaves immediately when reduced motion asks for no exit animation', async () => {
+    window.location.hash = '#/staff';
+    animBox.zero = true;
+    try {
+      renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+      await waitForTable();
+      setActiveWorkspaceMock.mockClear();
+
+      fireEvent.click(screen.getByTestId('staff-back-btn'));
+
+      // delay === 0: no timer at all, the picker is entered in the same tick.
+      expect(setActiveWorkspaceMock).toHaveBeenCalledTimes(1);
+      expect(window.location.hash).toBe('');
+    } finally {
+      animBox.zero = false;
+    }
+  });
+
+  it('keeps the deactivate dialog when Escape arrives mid-write, then closes on settle', async () => {
+    let releaseUpdate: (() => void) | undefined;
+    invokeMock.mockImplementation(((cmd: string) => {
+      if (cmd === 'update_staff_scoped') {
+        return new Promise((resolve) => { releaseUpdate = () => resolve(SAMPLE_STAFF[0]); });
+      }
+      return defaultInvokeTable(cmd);
+    }) as never);
+
+    renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+    await waitForTable();
+    fireEvent.click(screen.getByTestId('staff-edit-staff-1'));
+    await screen.findByRole('dialog');
+    fireEvent.click(await screen.findByTestId('staff-toggle-active-staff-1'));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByTestId('confirm-dialog-confirm'));
+
+    // The write is in flight and the dialog's Cancel is disabled; the Modal's own
+    // Escape path still calls onCancel, which must refuse.
+    // Modal closes through its exit fade, so the cancel callback lands ~300ms later --
+    // AFTER the assertion window. Waiting past the fade is what puts cancelDeactivate
+    // in front of a still-pending write, and the guard is what keeps the dialog up.
+    // The click starts the fade; the cancel callback lands after the mirror animation, so
+    // the wait must be its OWN act. Measured: firing and waiting inside one act leaves the
+    // timer's setState uncommitted and the guard never runs.
+    await act(async () => {
+      const overlays = document.querySelectorAll('.modal-overlay');
+      fireEvent.click(overlays[overlays.length - 1]!);
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+    expect(screen.queryByTestId('confirm-dialog-confirm')).not.toBeNull();
+
+    releaseUpdate?.();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), FAST_WAIT);
+  });
+
+  it('keeps the delete dialog when Escape arrives mid-write, then closes on settle', async () => {
+    sessionPermissions.push('staff:delete');
+    let releaseDelete: (() => void) | undefined;
+    invokeMock.mockImplementation(((cmd: string) => {
+      if (cmd === 'delete_staff_scoped') {
+        return new Promise((resolve) => { releaseDelete = () => resolve(null); });
+      }
+      return defaultInvokeTable(cmd);
+    }) as never);
+    try {
+      renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+      await waitForTable();
+      fireEvent.click(screen.getByTestId('staff-edit-staff-2'));
+      await screen.findByRole('dialog');
+      fireEvent.click(await screen.findByTestId('staff-delete-staff-2'));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByTestId('confirm-dialog-confirm'));
+
+      await act(async () => {
+        const overlays = document.querySelectorAll('.modal-overlay');
+        fireEvent.click(overlays[overlays.length - 1]!);
+      });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+      expect(screen.queryByTestId('confirm-dialog-confirm')).not.toBeNull();
+
+      releaseDelete?.();
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), FAST_WAIT);
+    } finally {
+      sessionPermissions.pop();
+    }
+  });
+
+  it('reports a refused delete and leaves the member on the roster', async () => {
+    sessionPermissions.push('staff:delete');
+    invokeMock.mockImplementation(((cmd: string) => {
+      if (cmd === 'delete_staff_scoped') return Promise.reject(new Error('db is locked'));
+      return defaultInvokeTable(cmd);
+    }) as never);
+    try {
+      renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+      await waitForTable();
+      fireEvent.click(screen.getByTestId('staff-edit-staff-2'));
+      await screen.findByRole('dialog');
+      fireEvent.click(await screen.findByTestId('staff-delete-staff-2'));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByTestId('confirm-dialog-confirm'));
+
+      await waitFor(() => expect(screen.getByText('Could not delete staff member')).toBeInTheDocument(), FAST_WAIT);
+      expect(screen.queryByText(/db is locked/)).toBeNull();
+      // The row is still listed: a refused trash write is not a trashed member.
+      await waitFor(() => expect(screen.getByTestId('staff-edit-staff-2')).toBeInTheDocument(), FAST_WAIT);
+    } finally {
+      sessionPermissions.pop();
+    }
+  });
+
+  it('suppresses the browser context menu on the screen root', async () => {
+    const { container } = renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+    await waitForTable();
+
+    const root = container.querySelector('.staff-mgmt')!;
+    // fireEvent returns false when a listener called preventDefault.
+    expect(fireEvent.contextMenu(root)).toBe(false);
+  });
+
+  it('reports a refused impersonation and stays on the roster', async () => {
+    invokeMock.mockImplementation(((cmd: string) => {
+      if (cmd === 'impersonate_user_scoped') return Promise.reject(new Error('operator seat unavailable'));
+      return defaultInvokeTable(cmd);
+    }) as never);
+
+    renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+    await waitForTable();
+    fireEvent.click(screen.getByTestId('staff-edit-staff-1'));
+    await screen.findByRole('dialog');
+    fireEvent.click(await screen.findByTestId('staff-impersonate-staff-1'));
+
+    // The refusal is reported by localized copy (ERR-05 keeps the backend text out) and
+    // the operator is not impersonated: the roster stays, no session swap happened.
+    await waitFor(() => expect(screen.getByText('Could not start impersonation')).toBeInTheDocument(), FAST_WAIT);
+    expect(screen.queryByText(/operator seat unavailable/)).toBeNull();
+  });
+});
