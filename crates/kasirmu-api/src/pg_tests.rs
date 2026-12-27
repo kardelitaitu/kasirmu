@@ -160,6 +160,78 @@ async fn raw_pool(url: &str) -> Option<deadpool_postgres::Pool> {
     }
 }
 
+/// Whether `datname` is a stale throwaway database created for exactly
+/// `prefix` — i.e. `{prefix}_{pid}_{uuid-simple-hex}`, the only shape
+/// [`throwaway_test_pool`] creates.
+///
+/// The stale sweep used to trust `LIKE '{prefix}_%'` alone. That pattern
+/// also matches LIVE sibling databases whose prefix merely extends this
+/// one (`oz_categories` matched `oz_categories_notable_…`,
+/// `oz_rest` matched `oz_rest_rls_…`, `oz_pgsales_refund` matched
+/// `oz_pgsales_refund_fk_…`), so a parallel test's sweep force-dropped
+/// a database another test was mid-schema-apply on — surfacing as
+/// `E57P01 terminating connection due to administrator command` and a
+/// red suite. The `_` LIKE wildcard widened it further. Filtering on
+/// the exact created shape keeps the sweep to databases this prefix
+/// actually owns.
+fn is_stale_throwaway_db(prefix: &str, datname: &str) -> bool {
+    let Some(rest) = datname
+        .strip_prefix(prefix)
+        .and_then(|r| r.strip_prefix('_'))
+    else {
+        return false;
+    };
+    let Some((pid, suffix)) = rest.split_once('_') else {
+        return false;
+    };
+    !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && suffix.len() == 32
+        && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[test]
+fn stale_sweep_matches_only_its_own_prefix_shape() {
+    let hex = "01a2b86ce82a727c9f32e6922d105d92";
+    // Own stale databases are swept.
+    assert!(is_stale_throwaway_db(
+        "oz_categories",
+        &format!("oz_categories_60616_{hex}")
+    ));
+    // Live siblings whose prefix extends this one are NOT swept — the
+    // exact collisions that force-dropped running tests.
+    assert!(!is_stale_throwaway_db(
+        "oz_categories",
+        &format!("oz_categories_notable_60616_{hex}")
+    ));
+    assert!(!is_stale_throwaway_db(
+        "oz_categories",
+        &format!("oz_categories_null_60616_{hex}")
+    ));
+    assert!(!is_stale_throwaway_db(
+        "oz_rest",
+        &format!("oz_rest_rls_60616_{hex}")
+    ));
+    assert!(!is_stale_throwaway_db(
+        "oz_pgsales_refund",
+        &format!("oz_pgsales_refund_fk_60616_{hex}")
+    ));
+    // LIKE-wildcard and malformed shapes are not ours either.
+    assert!(!is_stale_throwaway_db(
+        "oz_categories",
+        &format!("ozXcategories_60616_{hex}")
+    ));
+    assert!(!is_stale_throwaway_db("oz_categories", "oz_categories"));
+    assert!(!is_stale_throwaway_db(
+        "oz_categories",
+        &format!("oz_categories_abc_{hex}")
+    ));
+    assert!(!is_stale_throwaway_db(
+        "oz_categories",
+        "oz_categories_60616_nothex"
+    ));
+}
+
 fn unique_id(prefix: &str) -> String {
     format!("{prefix}-{}", uuid::Uuid::now_v7())
 }
@@ -242,7 +314,15 @@ pub(crate) async fn throwaway_test_pool(
             panic!("PG test enabled but the resource is unreachable - see the skip message above");
         }
     };
-    let stale: Vec<String> = stale_rows.iter().map(|r| r.get::<_, String>(0)).collect();
+    // Exact-shape filter: the LIKE above also returns live sibling
+    // databases whose prefix extends this one (see
+    // `is_stale_throwaway_db`); only this prefix's own stale databases
+    // may be dropped.
+    let stale: Vec<String> = stale_rows
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .filter(|d| is_stale_throwaway_db(prefix, d))
+        .collect();
     for d in &stale {
         if let Err(e) = admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {d} WITH (FORCE);"))
