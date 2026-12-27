@@ -13783,7 +13783,7 @@ so a later reader does not mistake the number for work outstanding.
 | `contexts/SettingsContext.tsx` | 14 | 20 | mixed: six `if (stale()) return` race guards need two overlapping loads; the `version` scope is dead (rounds 201, 225) |
 | `utils/action-log.ts` | 13 | 6 | dead: the module has no importer (round 199) |
 | `features/restaurant/RestaurantMenu.tsx` | 12 | 22 | screened this round: the sort/size fallbacks are ALREADY covered by other suites (a targeted run seeding restaurant-user-1-sort=zzz, -cardsize=abc and -fontsize=9 flipped NOTHING); the stepper guards next===cardSize / next===fontSize are dead behind disabled={cardSize <= 0} / disabled={cardSize >= 4}; the rest are unmount races and the error-boundary resets |
-| `features/locations/NodeTopologyEditor.tsx` | 11 | 44 | **open** -- no verdict recorded yet |
+| `features/locations/NodeTopologyEditor.tsx` | 11 | 44 | screened in round 229 (section below): two statements genuinely owed (:615 getCanvas body, :1253 auto-layout on an empty diagram), three dead by construction, two race-only, two harness gaps, and the preview-cursor arm pair unreachable through the two-click wire path |
 | `features/terminals/TerminalManagementScreen.tsx` | 11 | 29 | dead: four `if (!editingId)` guards on dialogs that only open with an id, validators behind `saveDisabled`, and two ref re-entry guards that React's own `disabled` reaches first (round 225) |
 | `features/sales/SalesHistoryScreen.tsx` | 9 | 50 | dead: the stamp re-check the input makes impossible, the `voidTarget` guard, the closed-union default and five `if (!detail)` drawer guards (round 242) |
 | `features/restaurant/screens/RestaurantPaymentsScreen.tsx` | 9 | 35 | dead: rail-list `idx < 0` arms (every rail is in drafts), the `defaultEdcTerminalId || null` fallback behind its own truthy render guard, and draft-absent fallbacks (round 246) |
@@ -13794,7 +13794,7 @@ Two honest caveats, stated rather than buried:
    harness cannot stage today -- so summing them into a single "dead" number would be inventing
    precision the evidence does not support.
 2. **Two files are open.** `RestaurantMenu.tsx` (12 statements, 22 arms) and
-   `NodeTopologyEditor.tsx` (11 / 44) have had no screening round; they are the next two targets,
+   `NodeTopologyEditor.tsx` (11 / 44) was screened in round 229; the two statements still owed there are `:615` and `:1253`, and they are the next targets,
    ahead of any file whose remainder is already classified.
 
 ### What this changes about future rounds
@@ -13807,3 +13807,22 @@ Two honest caveats, stated rather than buried:
   `if (step !== 'pin')`, `if (!detail)`, `if (!editingId)` all announce it in the condition.
 * **A sanitising input makes its handler's validation dead.** The transform belongs in the input;
   the proof is a value the input rewrites, recorded rather than forced with a cast.
+
+### `NodeTopologyEditor` — the last unclassified file (round 229)
+
+Eleven dark statements, read one by one against the control that could reach them:
+
+| line | what it is | verdict |
+|---|---|---|
+| `:615` | `getCanvas` callback body (`() => canvasRef.current`) | **open gap**: the picker's own suite stubs `getCanvas`, and the editor suites that mount the picker never let its position effect run with the real ref -- a targeted case is still owed |
+| `:684` | `isDirty`'s `if (!snap) return true` | harness gap: `isDirty` is only read after the first load commits, so a pre-load read cannot be staged through the UI |
+| `:974` | `!isFinite(maxX) || !isFinite(maxY)` in the SVG bounds memo | dead: `nodes.length > 0` guarantees a finite reduce over `x + NODE_WIDTH` |
+| `:1253` | auto-layout on an empty diagram | reachable but unowned: the Auto-layout card is never disabled, yet every editor suite seeds a diagram |
+| `:1400` | `applyAlign` with fewer than two selected | dead behind the toolbar: the align buttons render only for a multi-selection |
+| `:1405` | `sel.length < 2` inside the align updater | race-only: needs a selection id whose node was deleted in the same tick |
+| `:1433` | `switch (mode)` default | dead: `AlignMode` is a closed union and every member is handled |
+| `:1507` | `cancelConnection()` when the picker's target vanished | race-only: a preset load or batch delete while the picker is open |
+| `:2007` | `if (!fromNode) return null` in the wire preview | dead: the armed source id is only set from a node already in `nodeMap` |
+| `:2022`/`:2023` | `previewCursor?.x ?? mousePosRef.current.x` | arm 0 is the pre-mousemove render; the two-click `connectRows` path completes a wire before the preview is read |
+
+Two of the eleven are genuinely owed (`:615`, `:1253`); the rest are dead or race-only, with the reason stated. The file's 44 dark arms are the same population and were left alone rather than chased arm by arm.
