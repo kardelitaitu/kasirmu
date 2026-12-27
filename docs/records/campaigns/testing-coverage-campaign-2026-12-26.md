@@ -10245,3 +10245,32 @@ Commit this round: a3b3d1c7a (6 cases, 1 file, 122 insertions) and this record. 
 pushed.
 
 Open objectives: keep improving test coverage.
+## Round 188 — the attribute-only getString scan and the parser's malformed-input arms (2026-12-27, UI)
+
+`ui/src/i18n/barePlaceholderScan.ts` measured with its one suite:
+**235 -> 255 of 270 statements** (87.0% -> 94.4%), **17 -> 13 dark lines**, 53 tests green
+(50 before).
+
+- **`scanAttributeOnlyGetString` had no test at all.** It is the round-169 guard for the
+  reverse of the `<Localized attrs>` checks: a message declared with only attributes has
+  a null VALUE, so `getString(id)` / `requiredLocalized` render the raw Fluent key
+  instead of any attribute text. A repo-integrity case (`toEqual([])`) now runs the whole
+  walk — locale sources → attribute-only ids → every production `.tsx` — and covers the
+  helper plus the hit loop (:588-:622).
+- **Two malformed-input cases on the parsers the scans share.** An unterminated select in
+  an FTL source is Junk to the real `@fluent/bundle` parser and must not appear in the
+  contract map; a truncated `<Localized` tag must make the site walk stop
+  (`scanOpeningTagEnd` -> -1 at :246, the `break` at :354) instead of slicing an
+  unterminated tag.
+
+**The 13 remaining dark lines are structurally unreachable from a test.** They are the
+`hits.push` bodies of the repo-integrity scans (:130, :412, :480-481, :561, :617-618) and
+their skip arms — those scans take no source argument; they read the real tree through
+`loadLocaleSources`/`loadTsxSources`, so a hit only ever occurs when the repository
+actually contains the defect the gate exists to prevent. The rest are defensive returns
+(`:308` unreachable because the caller's regex is a superset, `:332` because an
+unbalanced brace keeps `scanOpeningTagEnd` from ever finding the tag's `>`).
+
+Commit this round: tests + this record. Nothing pushed.
+
+Open objectives: keep improving test coverage.
