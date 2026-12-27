@@ -1751,3 +1751,34 @@ fn a_retire_failure_after_the_verified_sweep_surfaces_and_stays_resumable() {
         "no credential was stranded by the failed retire"
     );
 }
+
+/// An interrupted rotation resumes by re-sweeping: rows the first attempt
+/// already converted sit under the current key, and the licence arm must
+/// SKIP such a row rather than rewrite it (or, worse, refuse it as
+/// unmigratable). That skip is what makes resume idempotent for the one
+/// all-or-nothing family.
+#[test]
+fn an_already_current_licence_row_is_skipped_not_rewritten_or_refused() {
+    let sealed = encrypt_license_api_key("current-licence-key").expect("encrypt current shape");
+    let target = SweepTarget::SettingsValue {
+        key: keys::LICENSE_API_KEY.to_string(),
+        family: AtRestFamily::LicenseApiKey,
+    };
+    assert_eq!(
+        rewrap_visitor(&target, &sealed, None).expect("a current licence row rewraps cleanly"),
+        VisitOutcome::Skip,
+        "already under the current key: nothing to write"
+    );
+
+    let conn = fresh_db();
+    set_setting(&conn, keys::LICENSE_API_KEY, &sealed);
+    let outcome = rotate_at_rest_rows(&conn).expect("resume over a current row completes");
+    assert_eq!(outcome.swept.license_rows, 1);
+    assert_eq!(
+        outcome.swept.rewritten, 0,
+        "the resumed sweep does not rewrite the converted row"
+    );
+    assert_eq!(outcome.swept.unreadable, 0);
+    assert_eq!(outcome.verified.not_under_current, 0);
+    assert_eq!(read_setting(&conn, keys::LICENSE_API_KEY), sealed);
+}
