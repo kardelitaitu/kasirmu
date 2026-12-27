@@ -104,6 +104,18 @@ pub(crate) fn parse_nested(value: &str) -> Result<Vec<Tlv>, QrisError> {
 /// The length is the value's BYTE count, which is what the QRIS/EMVCo wire
 /// format specifies and what `parse_tlvs` now reads back (QRIS-A).
 pub(crate) fn encode_field(tag: u8, value: &str) -> Result<String, QrisError> {
+    // The tag field is exactly two decimal digits, like the length field.
+    // A constructed payload can carry an out-of-range tag in a public
+    // `extra` vec; formatting it anyway emitted a three-digit tag and
+    // shifted every following field, so the scanned payload differed
+    // from the one serialised. Refuse instead of emitting garbage.
+    if tag > 99 {
+        return Err(QrisError::InvalidTagValue {
+            tag,
+            value: value.to_owned(),
+            reason: "tag must fit the two-digit wire format (00-99)",
+        });
+    }
     let len = value.len();
     if len > 99 {
         return Err(QrisError::FieldTooLong { tag, len });
