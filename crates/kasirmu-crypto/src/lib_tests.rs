@@ -2092,3 +2092,41 @@ fn payment_gateway_tampered_or_foreign_ciphertext_refuses() {
         "another family's ciphertext must refuse, not pass through"
     );
 }
+
+/// Two refusal arms no public writer can produce, pinned at the internal
+/// door: a payload that authenticates but is not UTF-8 (a foreign or
+/// corrupted writer's row) must error rather than lossy-convert into a
+/// credential that was never stored, and a payload no base64 dialect
+/// decodes must error naming the decode, not fall through as empty bytes.
+#[test]
+fn decrypt_refuses_non_utf8_plaintext_and_undecodable_payload() {
+    let key = derive_static_key(SMTP_AT_REST_DOMAIN);
+
+    // Craft a v1-shaped payload by hand: valid AES-GCM tag over bytes that
+    // are not UTF-8, under the exact key `decrypt` will use.
+    let cipher = Aes256Gcm::new(&Array::from(key));
+    let nonce_bytes = [7u8; 12];
+    let ciphertext = cipher
+        .encrypt(
+            &Array::from(nonce_bytes),
+            Payload {
+                msg: &[0xff, 0xfe, 0xfd],
+                aad: b"",
+            },
+        )
+        .expect("craft non-UTF8 payload");
+    let mut combined = nonce_bytes.to_vec();
+    combined.extend_from_slice(&ciphertext);
+    let err = decrypt(&base64_encode(&combined), &key)
+        .expect_err("authenticated non-UTF8 plaintext must refuse");
+    assert!(
+        err.to_string().contains("UTF-8"),
+        "error must name the UTF-8 refusal: {err}"
+    );
+
+    let err = decrypt("!!!not-base64!!!", &key).expect_err("undecodable payload must refuse");
+    assert!(
+        err.to_string().contains("base64"),
+        "error must name the base64 decode failure: {err}"
+    );
+}
