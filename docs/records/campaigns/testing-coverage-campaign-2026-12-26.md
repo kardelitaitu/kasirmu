@@ -11522,3 +11522,23 @@ only look at `$? `. Pass the flag.
 Commit: ratchet + this record. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+**Instrument: `--suggest`, so the next pair cannot be arithmetic someone skips.**
+
+Every pair since round 191 has ended with the same manual step: subtract two from each
+measurement, compare with the floors, write the raises into the manifest. That step is where
+the UI floors went stale on 2026-12-26 (1.3 points of unpaid ratchet), and it is worse for
+AREAS, because the aggregate is a weighted merge — an area can drift down without moving the
+number anyone looks at. `verify-ui-coverage-floors.py` now carries `--suggest`: it prints the
+raises the report has earned (measured − 2.0, floored to 0.1, the manifest's own rounding),
+raises ONLY — a metric below its floor proposes nothing, because a floor is never lowered to
+meet a measurement — and exits 0 without grading. Run on this round's pair it printed
+*nothing to raise*, which is the post-ratchet contract: a correct manifest is silent, so any
+future output is real work and not rounding noise.
+
+The mode is graded like everything else in the file: four `suggestions()` self-test cases (a
+pair exactly two points above every floor earns nothing; a risen aggregate metric is proposed
+alone; an area two points clear of its own floor is proposed even though the total barely
+moves; a below-floor measurement earns nothing) and two new ladder rungs — 11 in total — that
+drive `--suggest` through `main()` against fixture trees (eight earned raises, then silence at
+exactly measured − 2).

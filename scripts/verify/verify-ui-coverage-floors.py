@@ -52,6 +52,21 @@ Exit codes follow the house law: 0 = graded and every metric at or above its
 floor, 1 = a metric below its floor, 2 = an input would not open or parse (a
 refusal is not a verdict, and a missing report is not a 0% report).
 
+--suggest AND WHY IT IS A MODE OF THIS SCRIPT
+---------------------------------------------
+The floors are a ratchet two points below the measurement (coverage-floors.json
+"_moving_a_floor"), so every confirming pair carries work: N measurements minus
+their current floors is N possible raises. Doing that arithmetic by hand is how
+the UI floors sat 1.3 points under their own contract until 2026-12-26
+(ui_floors 85.7/83.1/80.7/76.0 against a measured 88.99/86.27/83.41/79.39), and
+it is how an AREA floor silently falls behind while the aggregate looks healthy:
+the aggregate is a weighted merge, so an area can drift down without moving it.
+--suggest turns a pair into that list mechanically, with the same rounding the
+manifest uses (measured - 2.0, floored to 0.1). It prints RAISES ONLY: a
+measurement below its floor is a grading failure, never a reason to lower a
+floor, so it proposes nothing there and the caller must not read silence as
+permission. It grades nothing and always exits 0 once both inputs parse.
+
 WHAT IT DOES NOT CLAIM
 ----------------------
 It grades the AGGREGATE plus the declared directory areas, not every file. A
@@ -67,6 +82,7 @@ import argparse
 import contextlib
 import io
 import json
+import math
 import shutil
 import sys
 import tempfile
@@ -247,6 +263,43 @@ def grade(summary: dict, floors: dict[str, float],
     return (1 if findings else 0), findings
 
 
+def floor_for(measured_pct: float) -> float:
+    """The ratchet floor a measurement earns: two points below it, floored to 0.1.
+
+    The truncation is the manifest's own convention (the value is written as a
+    one-decimal number, never rounded up), so a suggestion written back into
+    coverage-floors.json is the same number the next --suggest reads out. See
+    "_moving_a_floor" in that file.
+    """
+    return math.floor((measured_pct - 2.0) * 10) / 10.0
+
+
+def suggestions(summary: dict, floors: dict[str, float],
+                area_floors: dict[str, dict] | None = None) -> list[tuple]:
+    """Raises the measurement has earned: (kind, area, metric, current, proposed).
+
+    Raises ONLY. A metric measured BELOW its floor yields no candidate -- the
+    floor is not lowered, and silence must not be read as permission to lower it.
+    A metric the manifest does not floor is a ValueError, the same refusal
+    grade() gives: an unfloored metric cannot be suggested up either.
+    """
+    out: list[tuple] = []
+    got = measured(summary)
+    for m in METRICS:
+        if m not in floors:
+            raise ValueError(f"metric {m} has no floor in the manifest ui_floors")
+        proposed = floor_for(got[m])
+        if proposed > floors[m] + 1e-9:
+            out.append(("aggregate", "ui", m, floors[m], proposed))
+    for name, got_area in area_measured(summary, area_floors or {}).items():
+        a_floors = area_floors[name]["floors"]
+        for m in METRICS:
+            proposed = floor_for(got_area[m])
+            if proposed > a_floors[m] + 1e-9:
+                out.append(("area", name, m, a_floors[m], proposed))
+    return out
+
+
 def _summary(pct: dict[str, float]) -> dict:
     """A minimal coverage-summary.json for the self-test."""
     return {"total": {m: {"pct": pct[m]} for m in METRICS}}
@@ -343,6 +396,37 @@ def self_test() -> int:
         failures += 1
     except ValueError:
         pass
+    # ── --suggest: the ratchet arithmetic ─────────────────────────────────
+    # The historical pair (87.71/85.10/82.70/78.02 measured against floors at
+    # exactly measured-2) earns NOTHING: this is the "pair was a no-op" case, and
+    # an off-by-one in the comparison (>= instead of >) would invent four raises.
+    if suggestions(_summary(above), floors) != []:
+        print(f"FAIL self-test: a pair exactly two points above every floor proposed a raise:"
+              f" {suggestions(_summary(above), floors)}", file=sys.stderr)
+        failures += 1
+    # A metric that genuinely rose proposes its own raise and only that one.
+    risen = dict(above); risen["lines"] = 90.0
+    got_s = suggestions(_summary(risen), floors)
+    if got_s != [("aggregate", "ui", "lines", 85.7, 88.0)]:
+        print(f"FAIL self-test: a risen aggregate metric was not proposed alone: {got_s}",
+              file=sys.stderr)
+        failures += 1
+    # An AREA two points clear of its floor proposes too -- the arm that the
+    # aggregate cannot see, because a small area moves the total by nothing.
+    area_s = {"features/demo": {"prefixes": ["features/demo"],
+                                "floors": {m: 40.0 for m in METRICS}}}
+    got_s = suggestions(_with_area(_summary(exact), "features/demo/a.ts", 60, 100), floors, area_s)
+    if got_s != [("area", "features/demo", m, 40.0, 58.0) for m in METRICS]:
+        print(f"FAIL self-test: an area two points clear of its floor was not proposed:"
+              f" {got_s}", file=sys.stderr)
+        failures += 1
+    # BELOW its floor: no candidate, ever. A lowering suggestion would invert the
+    # ratchet, so silence here is the contract.
+    got_s = suggestions(_summary({m: 20.0 for m in METRICS}), floors)
+    if got_s != []:
+        print(f"FAIL self-test: a measurement below its floor proposed a change: {got_s}",
+              file=sys.stderr)
+        failures += 1
     # load_floors() -- the only function that touches disk, and it had no case: every
     # grade() case above builds its floors inline, so the sabotage sweep found it SURVIVED
     # on 2026-11-06. A body of `return {}` would have passed every metric vacuously.
@@ -405,10 +489,12 @@ def self_test() -> int:
     if failures:
         print(f"self-test: {failures} FAILURE(S)", file=sys.stderr)
         return 1
-    print("self-test: OK (15 cases -- real measurement passes, one shortfall fires, an exact"
+    print("self-test: OK (19 cases -- real measurement passes, one shortfall fires, an exact"
           " floor passes, an absent metric refuses, a zeroed area fails while the aggregate"
-          " holds, a grouped area is weighted by lines, and load_floors()/load_area_floors()"
-          " read real manifests while refusing malformed ones)")
+          " holds, a grouped area is weighted by lines, --suggest proposes only raises (a"
+          " pair at measured-2 earns nothing, a below-floor metric earns nothing), and"
+          " load_floors()/load_area_floors() read real manifests while refusing malformed"
+          " ones)")
 
     # r184: main()'s shell -- argv and root graded against a tempdir fixture
     # carrying BOTH inputs, the r166..r183 pattern. The missing-summary case
@@ -656,6 +742,34 @@ def _shell_ladder_body() -> int:
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
+        # rung 10 -- --suggest reports the raise the fixture has earned: floors at
+        # 50 against a 60% measurement is 58.0, and the AREA (also 60%) proposes
+        # too, so the mode is graded on both arms, not just the aggregate.
+        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
+                           "coverage/ui/coverage-summary.json": SUM_OK})
+        rc, said = run(root, "--suggest")
+        if rc != 0 or "ratchet candidates" not in said or "58.0" not in said \
+                or said.count("  raise  ") != 8:
+            print("  x rung 10: --suggest must list the 8 earned raises (4 aggregate +"
+                  " 4 area) rc 0 "
+                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+            return 1
+        shell += 1
+        # rung 11 -- a floor exactly at measured-2 earns nothing. This is the rung
+        # that makes --suggest safe to run after every pair: a correct manifest is
+        # silent, so any output is real work rather than rounding noise.
+        PAIR = json.dumps({"ui_floors": {m: 58.0 for m in METRICS},
+                           "ui_area_floors": {"features/demo": {
+                               "lines": 58.0, "statements": 58.0,
+                               "functions": 58.0, "branches": 58.0}}})
+        root = build(tmp, {"scripts/coverage-floors.json": PAIR,
+                           "coverage/ui/coverage-summary.json": SUM_OK})
+        rc, said = run(root, "--suggest")
+        if rc != 0 or "nothing to raise" not in said or "raise  " in said:
+            print("  x rung 11: a manifest at measured-2 must earn no raise "
+                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+            return 1
+        shell += 1
 
     print("UI-COVERAGE-FLOORS SHELL LADDER OK (%d cases through argv and root, "
           "no repository file touched)" % shell)
@@ -669,6 +783,9 @@ def main(argv=None, root=None) -> int:
     ap.add_argument("--summary", type=Path, default=None)
     ap.add_argument("--floors", type=Path, default=None)
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--suggest", action="store_true",
+                    help="list the floor RAISES the summary has earned and exit 0;"
+                         " grades nothing, never proposes a lowering")
     ns = ap.parse_args(argv)
     if ns.self_test:
         return self_test()
@@ -689,6 +806,18 @@ def main(argv=None, root=None) -> int:
         return 2
     try:
         got_areas = area_measured(summary, area_floors)
+        if ns.suggest:
+            raised = suggestions(summary, floors, area_floors)
+            if not raised:
+                print(f"ui-coverage-floors --suggest: nothing to raise "
+                      f"({len(area_floors)} area(s) graded; every floor is within"
+                      f" 2.0 of its measurement)")
+                return 0
+            print(f"  ratchet candidates ({len(raised)}; measured - 2.0, floored to 0.1;"
+                  f" RAISES only):")
+            for kind, name, m, cur, proposed in raised:
+                print(f"  raise  {kind:9s} {name:28s} {m:11s} {cur:.1f} -> {proposed:.1f}")
+            return 0
         code, findings = grade(summary, floors, area_floors)
     except ValueError as e:
         print(f"FAIL  {summary_path} is not a usable coverage summary: {e}", file=sys.stderr)
