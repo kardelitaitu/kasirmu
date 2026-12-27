@@ -277,3 +277,7 @@ pub struct ImportDataResult {
     /// Settings Imported.
     pub settings_imported: usize,
 }
+
+#[cfg(test)]
+#[path = "data_dto_tests.rs"]
+mod tests;
