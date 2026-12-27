@@ -87,6 +87,17 @@ impl From<foundation::data_paths::DataPathError> for BridgeError {
     }
 }
 
+impl From<foundation::sync_dto::SyncSettingsError> for BridgeError {
+    fn from(e: foundation::sync_dto::SyncSettingsError) -> Self {
+        // The one Invalid arm maps onto the same-named variant with
+        // the message byte-for-byte — the wire shape the sync
+        // settings helpers produced before they moved to foundation.
+        match e {
+            foundation::sync_dto::SyncSettingsError::Invalid(message) => Self::Invalid(message),
+        }
+    }
+}
+
 impl From<foundation::topology_envelope::TopologyEnvelopeError> for BridgeError {
     fn from(e: foundation::topology_envelope::TopologyEnvelopeError) -> Self {
         // Arm-for-arm: caller-named refusals stay Invalid, corrupt stored
