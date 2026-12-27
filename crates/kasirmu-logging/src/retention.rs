@@ -498,12 +498,22 @@ fn is_log_file_name(name: &str, file_prefix: &str) -> bool {
         return false;
     }
     let field = |range: std::ops::Range<usize>| -> Option<u32> { stamp.get(range)?.parse().ok() };
-    let (Some(_year), Some(month), Some(day), Some(hour)) =
+    let (Some(year), Some(month), Some(day), Some(hour)) =
         (field(0..4), field(5..7), field(8..10), field(11..13))
     else {
         return false;
     };
-    (1..=12).contains(&month) && (1..=31).contains(&day) && hour <= 23
+    // A real calendar date, not just plausible ranges: the appender
+    // can never write 2026-02-31, so that name is a foreign file.
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days_in_month).contains(&day) && hour <= 23
 }
 
 /// A writer that runs the retention sweep whenever the deadline is due.
@@ -555,9 +565,13 @@ impl<W: std::io::Write> std::io::Write for RetainerWriter<W> {
             self.sweep_if_due();
             return Ok(buf.len());
         }
-        let written = self.inner.write(buf)?;
+        // Sweep even when the write failed, as `flush` does: the
+        // realistic failure is a full disk, and the sweep is what
+        // frees space -- skipping it until a write succeeds again
+        // would keep the directory full exactly when pruning matters.
+        let written = self.inner.write(buf);
         self.sweep_if_due();
-        Ok(written)
+        written
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
