@@ -3025,4 +3025,76 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     await waitFor(() => expect(warningCount()).toBe(2));
     expect(mockUpdateTableStatus).not.toHaveBeenCalled();
   });
+
+  // ── Round 168: the reservation guards and the section-load arms ───────
+  it('refuses the reservation confirm once the token is gone', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1', status: 'available' })]);
+    const { loseToken } = renderLive();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-open-reserve-btn'));
+    await waitFor(() => expect(document.querySelector('#reserve-modal-name')).not.toBeNull());
+    await userEvent.type(document.querySelector('#reserve-modal-name') as HTMLInputElement, 'Budi');
+
+    act(() => loseToken());
+
+    await userEvent.click(screen.getByTestId('tables-reserve-confirm-btn'));
+    await waitFor(() => expect(warningCount()).toBe(1));
+    expect(mockHoldCart).not.toHaveBeenCalled();
+  });
+
+  it('refuses seating a reservation once the token is gone', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' })]);
+    mockListOpenBills.mockResolvedValue([
+      {
+        id: 'bill-9',
+        label: 'Table 1 Res: Budi (12:30) [4p]',
+        table_name: 'Table 1',
+        item_count: 0,
+        total_minor: 0,
+        currency: 'IDR',
+        held_at: '2026-10-12T00:00:00Z',
+      },
+    ]);
+    const { loseToken } = renderLive();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-reservation-card')).toBeDefined());
+
+    act(() => loseToken());
+
+    await userEvent.click(screen.getByTestId('tables-seat-guests-btn'));
+    await waitFor(() => expect(warningCount()).toBe(1));
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+  });
+
+  it('keeps only Main when the section reads fail and the stored list is junk', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1' })]);
+    mockListSections.mockRejectedValueOnce(new Error('sections down'));
+    mockGetSetting.mockImplementation((_token: string, key: string) =>
+      Promise.resolve(key === 'restaurant.table_sections' ? '{"bad"' : null),
+    );
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await waitFor(() => expect(manageDialog()).not.toBeNull());
+    expect(document.querySelector('[data-testid="tables-manage-section-Main"]')).not.toBeNull();
+    expect(document.querySelectorAll('.tables-manage-section-item').length).toBe(1);
+  });
+
+  it('drops blank and non-string section entries from the stored list', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1' })]);
+    mockGetSetting.mockImplementation((_token: string, key: string) =>
+      Promise.resolve(key === 'restaurant.table_sections' ? '["Terrace", "", 5, "Patio"]' : null),
+    );
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await waitFor(() => expect(manageDialog()).not.toBeNull());
+    expect(document.querySelector('[data-testid="tables-manage-section-Terrace"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="tables-manage-section-Patio"]')).not.toBeNull();
+    expect(document.querySelectorAll('.tables-manage-section-item').length).toBe(3);
+  });
 });
