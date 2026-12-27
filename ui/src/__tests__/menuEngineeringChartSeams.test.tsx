@@ -18,6 +18,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { LocalizationProvider } from '@fluent/react';
 import { createEnUsLocalization } from '@/i18n/createEnUsLocalization';
 import MenuEngineeringScreen from '@/features/reports/MenuEngineeringScreen';
+import { isoDaysAgo } from '@/features/analytics/analytics-data';
 import { HARNESS_SESSION_TOKEN } from '@/__tests__/test-utils/harnessDefaults';
 import * as reportsApi from '@/api/reports';
 import * as csvApi from '@/features/reports/csv';
@@ -125,6 +126,27 @@ function renderScreen() {
 
 async function waitForTable() {
   await waitFor(() => expect(screen.getByText('Ribeye Steak')).toBeTruthy());
+}
+
+// The generation-guard cases below depend on ONE premise: the window re-seeds to
+// a DIFFERENT calendar day when the store's offset lands, so a second read is
+// issued. A hardcoded store offset only satisfies that for part of the day - with
+// the host at +07:00 and the fixture at '+07:00' the two windows are the SAME, no
+// second read is ever issued, and the case hangs on a spinner that is doing the
+// right thing. Measured 2026-12-27 07:57 WIB: getMenuEngineering called once.
+// So the offset is chosen at test time and PROVEN to move the window.
+function storeTzWithADifferentWindow(): string {
+  const deviceOffsetMin = -new Date().getTimezoneOffset();
+  const fmt = (minutes: number): string => {
+    const sign = minutes < 0 ? '-' : '+';
+    const abs = Math.abs(minutes);
+    return sign + String(Math.floor(abs / 60)).padStart(2, '0') + ':' + String(abs % 60).padStart(2, '0');
+  };
+  for (const deltaHours of [12, -12, 11, -11, 13, -13, 10, -10, 14, -14]) {
+    const tz = fmt(deviceOffsetMin + deltaHours * 60);
+    if (isoDaysAgo(30, tz) !== isoDaysAgo(30)) return tz;
+  }
+  throw new Error('no store offset moves the 30-day window off the device day');
 }
 
 describe('MenuEngineeringScreen — the recharts props it hands out', () => {
@@ -272,8 +294,11 @@ describe('MenuEngineeringScreen — the fetch generation guard', () => {
     renderScreen();
     await waitFor(() => expect(mockGetPrimaryLocationScoped).toHaveBeenCalled());
     await act(async () => {
-      store.release?.({ id: 'store-a', name: 'Store A', timezone: '+07:00' });
+      store.release?.({ id: 'store-a', name: 'Store A', timezone: storeTzWithADifferentWindow() });
     });
+    // The premise, asserted rather than assumed: the re-seed must have produced a
+    // SECOND read. Without it the guard under test is never exercised.
+    await waitFor(() => expect(vi.mocked(reportsApi.getMenuEngineering)).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByText('Fresh Item')).toBeTruthy());
 
     // The first read now answers with the window nobody is looking at.
@@ -309,8 +334,11 @@ describe('MenuEngineeringScreen — the fetch generation guard', () => {
     renderScreen();
     await waitFor(() => expect(mockGetPrimaryLocationScoped).toHaveBeenCalled());
     await act(async () => {
-      store.release?.({ id: 'store-a', name: 'Store A', timezone: '+07:00' });
+      store.release?.({ id: 'store-a', name: 'Store A', timezone: storeTzWithADifferentWindow() });
     });
+    // The premise, asserted rather than assumed: the re-seed must have produced a
+    // SECOND read. Without it the guard under test is never exercised.
+    await waitFor(() => expect(vi.mocked(reportsApi.getMenuEngineering)).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByText('Fresh Item')).toBeTruthy());
 
     await act(async () => {
