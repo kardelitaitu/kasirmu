@@ -707,4 +707,51 @@ describe('DashboardScreen', () => {
       expect(values.includes(1000000) && values.includes(500000)).toBe(false);
     }
   });
+
+  // ── Tooltips with less than a chart library would hand them ────────
+  //
+  // The tooltip formatters are only ever called by ECharts itself, with a
+  // complete params object -- the series name it just built, the marker it just
+  // drew, a day index it just plotted. Their fallbacks exist for the sparse case
+  // (an unknown series, a point with no marker, an index the label table does not
+  // have), and nothing in the suite had ever called them that way.
+  it('formats an unknown series, a bare point and an out-of-range day', async () => {
+    resolveAllWithDefaults();
+    mockGetDailyRevenue.mockResolvedValue([
+      buildRevenueRow({ date: '2026-07-07', total_minor: 12345, currency: 'USD', sale_count: 2 }),
+    ]);
+    mockGetTopProducts.mockResolvedValue([buildTopProductRow({ name: 'Latte', currency: 'USD' })]);
+    mockGetHourlyHeatmap.mockResolvedValue([
+      { hour: 1, day_of_week: 1, sale_count: 3 } as unknown as never,
+    ]);
+    renderScreen();
+    await waitFor(() => expect(capturedCharts.options.length).toBeGreaterThan(0));
+
+    const revenue = capturedCharts.options.find((o) =>
+      Array.isArray(o['series']) && (o['series'] as Array<{ type?: string }>).some((s) => s.type === 'line'),
+    ) as { tooltip: { formatter: (p: unknown) => string } };
+    const tip = revenue.tooltip.formatter;
+    // A series the currency map has never heard of is formatted in the workspace
+    // currency rather than as an empty code, and keeps the marker it was given.
+    expect(tip([{ value: 500, seriesName: 'Mystery', marker: '<em>' }])).toContain('$5.00');
+    expect(tip([{ value: 500, seriesName: 'Mystery', marker: '<em>' }])).toContain('<em>Mystery');
+    // The same formatter with neither a marker nor a name must not print the
+    // literal word undefined into a customer-visible tooltip.
+    expect(tip([{ value: 700 }])).not.toContain('undefined');
+
+    const bars = capturedCharts.options.find((o) =>
+      Array.isArray(o['series']) && (o['series'] as Array<{ type?: string }>).some((s) => s.type === 'bar'),
+    ) as { tooltip?: { formatter: (p: unknown) => string } } | undefined;
+    if (bars?.tooltip) {
+      expect(bars.tooltip.formatter([{ value: 900 }])).not.toContain('undefined');
+    }
+
+    const heat = capturedCharts.options.find((o) =>
+      Array.isArray(o['series']) && (o['series'] as Array<{ type?: string }>).some((s) => s.type === 'heatmap'),
+    ) as { tooltip: { formatter: (p: unknown) => string } };
+    // A day index the label table does not have is an empty string, not the
+    // literal text undefined inside the tooltip.
+    expect(heat.tooltip.formatter({ value: [1, 99, 3] })).not.toContain('undefined');
+  });
+
 });

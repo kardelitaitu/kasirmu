@@ -13390,3 +13390,60 @@ Both runs proposed the same two raises, applied: aggregate ui branches 89.5 -> 8
 3. **A button gated on `dirty` (or on a configured device) makes the handler's failure unreachable
    until the gate is satisfied.** Make the edit first -- otherwise the case asserts a toast that
    nothing had a reason to show.
+
+## Round 248 — tooltips called with less than a chart library gives them (2026-12-28, UI)
+
+`DashboardScreen.tsx` carries 26 dark arms over four dark statements, and the first screen sorted
+them into three kinds:
+
+* **Dead by construction.** `palette[(i * 2) % palette.length] ?? '#5470c6'` and its sibling
+  `?? '#91cc75'` mod a constant array, so the index is always in range. `group.sums[0]?.total_minor
+  ?? 0` and `sums.length > 0 ? ... : undefined` guard a group that only exists when it has rows.
+  `rangeKPIs.currency ?? currency` (`:703`, `:719`) cannot be reached either: `currency` is
+  `undefined` only when `multiCurrency` is true, and the render then takes the per-currency branch.
+* **Reachable only from outside the module.** The three chart tooltip formatters, which ECharts
+  calls with a complete params object: the series name it just built, the marker it just drew, a
+  day index it just plotted. Their `?? ''` and `?? currency` fallbacks exist for the sparse case.
+* **Found while trying to reach a fourth.** The grouping fallback `row.currency || currency`
+  (`:335`, `:351`) looks reachable with a row carrying an empty code -- and is not: the KPI render
+  reaches `Intl.NumberFormat` with that empty code and throws before anything paints, which is
+  exactly what the first version of this case produced (zero charts captured). The fallback is
+  defensive; recorded as such rather than forced with a cast.
+
+### The case
+
+One case renders a normal range -- one revenue row, one top product, one heatmap row -- and then
+calls the captured `option.tooltip.formatter` the way a sparse chart would:
+
+* with a `seriesName` the currency map has never heard of, asserting the workspace currency is used
+  and the marker is kept;
+* with a point that has neither marker nor name, asserting the tooltip never prints the word
+  `undefined`;
+* the bar chart's formatter the same way;
+* the heatmap's formatter with a day index the label table does not have, again asserting no
+  `undefined`.
+
+### Evidence
+
+`features/reports/DashboardScreen.tsx`: dark arms **26 -> 17**; dark statements unchanged at 1
+(`if (cancelled) return` in the series effect, which needs the response to land after unmount).
+Five lines flipped: `:465` and `:585` (`currencyOfSeries.get(...) ?? currency`), `:466` and `:587`
+(`p.marker ?? ''` / `p.seriesName ?? ''`), and one arm of `:539` (the heatmap's day label).
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,780 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,966/29,424 = 91.64% |
+| B | 16,780 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,967/29,424 = 91.64% |
+
+Both runs proposed the same raise, applied: `features/reports branches 89.3 -> 90.6`. The area's
+small branch denominator makes nine arms worth 1.3 points; the arms are the gain.
+
+### Lessons
+
+1. **A chart formatter is testable without the chart library.** The captured `option` holds the
+   function; call it with the params the library would have built, including the incomplete ones.
+2. **A `??` whose value comes from a closed set inside the module is dead.** The live fallbacks are
+   the ones fed from outside -- a params object, a row, a network payload.
+3. **A fallback can be unreachable because its input crashes downstream first.** Prove it by
+   watching the screen fail to render (zero captured charts), then record it instead of casting
+   around the type.
