@@ -10309,3 +10309,51 @@ now the edit-table form, the reservation flow, and those token-less guards.
 Commits this round: a4dd20bdf (6 cases, 106 insertions) and this record. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 190 — the floor plan's event mirror, the edit form and the section store (2026-12-27, UI)
+
+`TableManagementScreen.tsx`, same one-suite measurement as rounds 185/161/189:
+**856 -> 887 of 989 statements** (86.6% -> 89.7%), **120 -> 102 dark lines**, 102 tests
+green (97 before), zero regressions. Every one of the five cases covers a group that was
+dark not because it is hard to reach but because nothing had ever driven it.
+
+**The event mirror (:407-:438).** The screen subscribes to `tables:status-changed`,
+`tables:deleted` and `tabs:changed` through `listen` from `@/api/tauri`, which re-exports
+`@tauri-apps/api/event` — a module `src/test-setup.ts` mocks globally, so the production
+handlers are already sitting in `vi.mocked(listen).mock.calls`. `handlerFor(event)` picks
+the last registered handler for a name and calls it inside `act()` with `{ payload }`.
+Two cases fall out of that harness for the price of one: a remote status change patches
+the card's class to `tables-table--reserved` without a reload, a remote delete removes it,
+and `tabs:changed` reloads the list (asserted as `listTables` call count growth, not a
+call with particular arguments).
+
+**The edit form (:2612-:2660).** Opened from the detail panel's `tables-edit-table-btn`,
+the modal carries a free-text section input (`#table-modal-section`), a chip row
+(`.tables-modal-chip`) that overrides it, and a capacity field (`#table-modal-capacity`).
+The case types a section, then clicks the `Terrace` chip, then sets capacity 6 and saves,
+and asserts the persisted payload carries `section: 'Terrace'` — i.e. the chip wins over
+the text, which is the intended precedence and was previously unasserted.
+
+**The section store (:1549-:1701).** Two cases: (a) a whitespace-only section name is
+ignored and a duplicate selects the existing section and clears the field — neither
+persists anything, asserted as an untouched `setSetting`; (b) deleting a section that
+still holds tables re-homes every table to `Main` *before* writing the section list, so
+the assertion checks the `updateTable` call and then parses the `setSetting` value to
+`['Main']`. The re-home ordering matters: a write-first implementation would leave
+tables pointing at a section that no longer exists.
+
+**The parse trap that cost one iteration.** Two case names contained an apostrophe
+(`'saves the edit form's ...'`, `'moves a section's tables ...'`) inside single quotes.
+Vitest reported only `Tests no tests` with a repeated file path; `npx tsc --noEmit`
+named the line (`TS1005`, `TS1002: Unterminated string literal` at :2838). A file-level
+"no tests" is a syntax error, not a mock or setup failure — go to `tsc`, not to the
+suite's config.
+
+**Still dark (102):** the token-less guards across the screen (`:537-:540`, `:614-:617`,
+`:798-:805`, `:912-:920`, `:1055-:1058`, `:1136-:1137`, `:1474-:1475`, `:1500-:1501`),
+the reservation flow's own arms (:2774, :2878, :2986 `<select>` handlers and the merge
+footer Cancel at :2910), and the remaining load/error arms around :314-:438.
+
+Commit this round: 1520873ec (5 cases, 107 insertions) and this record. Nothing pushed.
+
+Open objectives: keep improving test coverage.
