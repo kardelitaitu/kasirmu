@@ -183,10 +183,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
-        "sync::get_sync_settings_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "tables::get_table_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -359,7 +355,10 @@ pub const REGISTERED_TOTAL: usize = 428;
 /// paid — the no-session UI fallback arm retired, the tablet door and the
 /// dead desktop twin deleted, only the session-scoped read remains. No
 /// unjustified row is left in the census.
-pub const DEBT_CEILING: usize = 72;
+/// 72 -> 71 on 2026-12-27 (gate-debt batch 2): `sync::get_sync_settings_scoped`
+/// gated on SYNC_MANAGE in the bridge, closing the divergence where the
+/// desktop shell gated it in Wave 5 and the tablet stayed session-only.
+pub const DEBT_CEILING: usize = 71;
 
 /// Lowered from 89 by T11: `settings::set_hardware_settings` shed its row by deletion,
 /// not by gating. Its only argument beyond the DTO was a renderer-supplied `user_id` --
@@ -434,7 +433,9 @@ pub const NO_SESSION_RESOLUTION: usize = 38;
 /// 48 -> 34 with Wave5: thirteen session-only doors gated (branding x4,
 /// categories x1, products x6, offline x2) and the refund false positive
 /// reclassified as gated. Partition: 39 + 34 = 73 = DEBT_CEILING.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 34;
+/// 34 -> 33 on 2026-12-27 (gate-debt batch 2): sync settings read gated
+/// on SYNC_MANAGE in the bridge. Partition: 38 + 33 = 71 = DEBT_CEILING.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 33;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

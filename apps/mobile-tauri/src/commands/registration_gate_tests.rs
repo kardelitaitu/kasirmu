@@ -1618,7 +1618,7 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
     ),
     (
         "session_only_read",
-        "deliberate session-only read/write-signal: register hardware, floor plan, promotion rules the POS must apply, queue status counts, currency/feature/version reference, sync settings with the key reduced to presence, EDC status; writes in this class are device-local signals, and the bridge twins carry the ungated-ok ruling where one exists",
+        "deliberate session-only read/write-signal: register hardware, floor plan, promotion rules the POS must apply, queue status counts, currency/feature/version reference, EDC status; writes in this class are device-local signals, and the bridge twins carry the ungated-ok ruling where one exists",
         &[
             "currencies::list_currencies_scoped",
             "features::list_all_features_scoped",
@@ -1637,7 +1637,6 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
             "promotions::list_promotions_scoped",
             "scale::list_scale_devices_scoped",
             "scale::read_scale_weight_scoped",
-            "sync::get_sync_settings_scoped",
             "tables::get_table_scoped",
             "tables::list_sections_scoped",
             "tables::list_tables_scoped",

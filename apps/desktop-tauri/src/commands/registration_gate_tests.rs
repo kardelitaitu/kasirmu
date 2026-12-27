@@ -1776,19 +1776,9 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "machine id shown on activation screen",
     ),
     (
-        "license::get_machine_id_scoped",
-        "session-justified",
-        "machine id, session form",
-    ),
-    (
         "license::get_hardware_fingerprint",
         "unauthenticated-justified",
         "fingerprint shown on activation screen",
-    ),
-    (
-        "license::get_hardware_fingerprint_scoped",
-        "session-justified",
-        "fingerprint, session form",
     ),
     (
         "license::get_license_status",
@@ -1796,19 +1786,9 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "boot license gate reads local status before login",
     ),
     (
-        "license::get_license_status_scoped",
-        "session-justified",
-        "license status, session form",
-    ),
-    (
         "license::check_license_status",
         "unauthenticated-justified",
         "boot gate server status check with stored device credential",
-    ),
-    (
-        "license::check_license_status_scoped",
-        "session-justified",
-        "license status check, session form",
     ),
     (
         "license::test_auth_connection",

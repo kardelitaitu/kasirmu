@@ -46,13 +46,8 @@ pub async fn get_sync_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<SyncSettingsDto, AppError> {
-    // Wave 5 census: sync infra config is SYNC_MANAGE like its update
-    // twin, not a session read. Gated in the shell while the bridge sync
-    // module is another lane's in-flight file; the bridge door should take
-    // the same gate when that lane lands.
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;
-
+    // SYNC_MANAGE is enforced in the bridge door (gate-debt batch 2
+    // moved it there from this shell, so the tablet twin gates too).
     let ctx = state.bridge_ctx();
     kasirmu_bridge::sync::get_sync_settings_scoped(&ctx, &session_token)
         .await
@@ -106,13 +101,8 @@ pub async fn get_pg_sync_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<PgSyncSettingsDto, AppError> {
-    // Wave 5 census: sync infra config is SYNC_MANAGE like its update
-    // twin, not a session read. Gated in the shell while the bridge sync
-    // module is another lane's in-flight file; the bridge door should take
-    // the same gate when that lane lands.
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;
-
+    // SYNC_MANAGE is enforced in the bridge door (gate-debt batch 2
+    // moved it there from this shell, so the tablet twin gates too).
     let ctx = state.bridge_ctx();
     kasirmu_bridge::sync::get_pg_sync_settings_scoped(&ctx, &session_token)
         .await

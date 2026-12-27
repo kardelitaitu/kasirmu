@@ -1330,10 +1330,19 @@ async fn slice17_settings_failure_propagates_from_the_local_doors() {
 }
 
 #[tokio::test]
-async fn slice17_scoped_read_doors_require_a_session_but_no_permission() {
+async fn slice17_scoped_read_doors_require_settings_read() {
+    // Gate-debt batch 2: the scoped license reads were session-only, so
+    // any authenticated role could read the stable machine id / hardware
+    // fingerprint (minting+persisting them on first read) and the signed
+    // license payload. They now ride SETTINGS_READ, the settings-screen
+    // gate; the unscoped twins stay for the pre-session activation/boot
+    // screens that cannot present a session.
     let app = crate::testing::TestBridge::new();
     let viewer = app
         .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let reader = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     let editor = app
         .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
@@ -1358,24 +1367,38 @@ async fn slice17_scoped_read_doors_require_a_session_but_no_permission() {
         );
     }
 
-    // Read doors need a session only: a viewer passes all three local
-    // ones (the auth probe's success arm rides the stub test below).
-    assert_eq!(
-        get_machine_id_scoped(&ctx, &viewer)
+    // A session without settings:read is refused on all three local
+    // reads (the auth probe stays session-only: reachability metadata,
+    // no stored key, and its success arm rides the stub test below).
+    for denied in [
+        get_machine_id_scoped(&ctx, &viewer).await.map(|_| ()),
+        get_hardware_fingerprint_scoped(&ctx, &viewer)
             .await
-            .expect("viewer machine")
+            .map(|_| ()),
+        get_license_status_scoped(&ctx, &viewer).await.map(|_| ()),
+        check_license_status_scoped(&ctx, &viewer).await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "{denied:?}"
+        );
+    }
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &reader)
+            .await
+            .expect("reader machine")
             .len(),
         15
     );
     assert!(
-        get_hardware_fingerprint_scoped(&ctx, &viewer)
+        get_hardware_fingerprint_scoped(&ctx, &reader)
             .await
-            .expect("viewer fingerprint")
+            .expect("reader fingerprint")
             .starts_with("hw_")
     );
-    let dto = get_license_status_scoped(&ctx, &viewer)
+    let dto = get_license_status_scoped(&ctx, &reader)
         .await
-        .expect("viewer status");
+        .expect("reader status");
     assert_eq!(dto.is_active, cfg!(debug_assertions), "{dto:?}");
 
     // Gate order on the mutating door: permission is judged before the
@@ -1821,8 +1844,13 @@ async fn slice17_child_sequence() {
     } else {
         slice17_internal(renewed);
     }
-    // Pre-rename wire: only max_stores, no device verdict fields.
-    let status = check_license_status_scoped(&ctx, &editor)
+    // Pre-rename wire: only max_stores, no device verdict fields. The
+    // scoped check rides SETTINGS_READ since gate-debt batch 2, so it
+    // takes a reader token rather than the editor's.
+    let reader = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let status = check_license_status_scoped(&ctx, &reader)
         .await
         .expect("scoped status");
     assert!(status.active);
@@ -2511,8 +2539,10 @@ async fn s23d_child_sequence() {
     let ctx = app.ctx();
 
     // 1: control — an active, hardware-verified verdict drops nobody.
+    // The liveness probe below is get_machine_id_scoped, which rides
+    // SETTINGS_READ since gate-debt batch 2.
     let survivor = app
-        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     let status = check_license_status(&ctx).await.expect("control status");
     assert!(status.active && !status.device_revoked, "{status:?}");
@@ -3179,7 +3209,7 @@ async fn s24d_verified_crl_application_drops_sessions_only_when_revoked() {
     let ctx = app.ctx();
 
     let survivor = app
-        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     let revoked = apply_verified_crl(
         &ctx,
@@ -3646,7 +3676,7 @@ async fn s33b_crl_refresh_finish_matches_server_tenant_and_propagates_faults() {
     // A list naming somebody else — including the row key a naive
     // identity would match — revokes nobody here.
     let survivor = app
-        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     let revoked = finish_crl_refresh(&ctx, &s24d_crl(&["default", "tenant-else"], &[]))
         .await
@@ -3678,7 +3708,7 @@ async fn s33b_crl_refresh_finish_matches_server_tenant_and_propagates_faults() {
     // An unreadable tenant row propagates instead of matching as
     // nobody, and the previously cached list is left in place.
     let survivor = app
-        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     {
         let conn = ctx.lock_global().await;
@@ -3746,7 +3776,7 @@ async fn s33b_crl_opportunistic_apply_swallows_faults_and_skips_unverified() {
 
     // No verified list: nothing cached, nobody dropped.
     let survivor = app
-        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     apply_crl_opportunistically(&ctx, None, "tenant-s33b", "machine-s33b").await;
     {
@@ -3807,7 +3837,7 @@ async fn s33b_crl_opportunistic_apply_swallows_faults_and_skips_unverified() {
     // A cache fault is swallowed: the call returns, and because the
     // list was never cached the session sweep does not run either.
     let survivor = app
-        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     {
         let conn = ctx.lock_global().await;

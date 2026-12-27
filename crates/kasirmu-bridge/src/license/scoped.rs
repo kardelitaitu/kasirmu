@@ -1,8 +1,10 @@
 //! Session-scoped license & subscription command variants.
 //!
 //! Each is the gate-then-delegate twin of an unscoped command in [`super`]: it
-//! resolves the session, applies the per-domain permission (F-017) where the
-//! operation mutates a credential or a subscription, and calls straight through.
+//! resolves the session, applies the per-domain permission (F-017) —
+//! SETTINGS_EDIT for credential/subscription mutations, SETTINGS_READ for
+//! the license reads (gate-debt batch 2; `test_auth_connection_scoped`
+//! alone stays session-only reachability metadata) — and calls through.
 //!
 //! Split out of `license.rs` on 2026-09-27. NOTE: this band deliberately
 //! contains ZERO settings-key string literals, because
@@ -27,7 +29,9 @@ pub async fn get_machine_id_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<String, BridgeError> {
-    let _session = ctx.resolve_session(session_token)?;
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_READ)
+        .await?;
     get_machine_id(ctx).await
 }
 
@@ -36,7 +40,9 @@ pub async fn get_hardware_fingerprint_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<String, BridgeError> {
-    let _session = ctx.resolve_session(session_token)?;
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_READ)
+        .await?;
     get_hardware_fingerprint(ctx).await
 }
 
@@ -58,7 +64,12 @@ pub async fn check_license_status_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<ServerLicenseStatusDto, BridgeError> {
-    let _session = ctx.resolve_session(session_token)?;
+    // SETTINGS_READ: this door sends the stored api_key to the license
+    // server, writes the verdict cache, and drops every live session on
+    // a revoked verdict — not a session-only read.
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_READ)
+        .await?;
     check_license_status(ctx).await
 }
 
@@ -76,7 +87,9 @@ pub async fn get_license_status_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<LicenseStatusDto, BridgeError> {
-    let _session = ctx.resolve_session(session_token)?;
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_READ)
+        .await?;
     get_license_status(ctx).await
 }
 

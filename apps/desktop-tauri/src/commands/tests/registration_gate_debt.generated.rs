@@ -186,25 +186,9 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ),
     ("desktop_link::poll_device_pairing", "no_session_resolution"),
     ("license::get_machine_id", "no_session_resolution"),
-    (
-        "license::get_machine_id_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("license::get_hardware_fingerprint", "no_session_resolution"),
-    (
-        "license::get_hardware_fingerprint_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("license::get_license_status", "no_session_resolution"),
-    (
-        "license::get_license_status_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("license::check_license_status", "no_session_resolution"),
-    (
-        "license::check_license_status_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("license::test_auth_connection", "no_session_resolution"),
     (
         "license::test_auth_connection_scoped",
@@ -298,7 +282,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 22-09-26: regenerated to 468 with the floor's raise for the staff/role trash's
 /// five gated commands. 74 debt rows before and after, which is the measurement saying they
 /// arrived already gated.)
-pub const REGISTERED_TOTAL: usize = 501;
+pub const REGISTERED_TOTAL: usize = 504;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
 ///
@@ -347,7 +331,11 @@ pub const REGISTERED_TOTAL: usize = 501;
 /// 106 -> 93 on 2026-12-26 (Wave 5 census): eight unscoped twins deleted
 /// and four doors gated on SYNC_MANAGE; see CENSUS_CLASSIFICATION in
 /// registration_gate_tests.rs for the classification of the remaining 93.
-pub const DEBT_CEILING: usize = 93;
+/// 93 -> 89 on 2026-12-27 (gate-debt batch 2): the four scoped license
+/// reads (machine id, hardware fingerprint, license status, server
+/// status check) gated on SETTINGS_READ in the bridge; the unscoped
+/// twins stay for the pre-session activation/boot screens.
+pub const DEBT_CEILING: usize = 89;
 
 /// Names that never resolve a session at all.
 /// 42: `topology::load_topology` now resolves session (moved to class 2, mirroring
@@ -413,7 +401,9 @@ pub const NO_SESSION_RESOLUTION: usize = 40;
 /// unchanged at 49 measured under its 53 pin. See DEBT_CEILING above.
 /// 57 -> 53 on 2026-12-26 (Wave 5 census): four session doors gated on
 /// SYNC_MANAGE (offline enqueue/list-pending, sync settings reads).
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 53;
+/// 53 -> 49 on 2026-12-27 (gate-debt batch 2): four scoped license reads
+/// gated on SETTINGS_READ. Partition: 40 + 49 = 89 = DEBT_CEILING.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 49;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

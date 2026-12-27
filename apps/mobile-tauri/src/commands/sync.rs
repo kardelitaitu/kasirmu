@@ -4,10 +4,9 @@
 //! shared implementation, same as the desktop shell) — including
 //! `get_sync_settings_scoped`, which stayed tablet-native until the
 //! registration-gate sweep learned to judge the delegated bridge
-//! FUNCTION rather than its module. That twin gates nothing beyond
-//! the session (read-only, key reduced to a presence bool), so it
-//! remains on the debt ledger after delegation; no permission was
-//! added and none is claimed.
+//! FUNCTION rather than its module. That twin now gates on
+//! SYNC_MANAGE in the bridge (gate-debt batch 2), matching the
+//! desktop shell's Wave 5 ruling, so its debt-ledger row is paid.
 //!
 //! Divergences the deletion adopted from the bridge: bounded-batch
 //! push with the auth-refresh retry and typed plan gate on
@@ -82,8 +81,7 @@ mod test_seams {
 use test_seams::*;
 
 /// Get sync settings resolved from a session token. ADR #7.
-/// Session-gated only, in the bridge twin as here — the door stays
-/// on the registration-gate debt ledger (see module doc).
+/// SYNC_MANAGE in the bridge twin (see module doc).
 #[command]
 pub async fn get_sync_settings_scoped(
     session_token: String,

@@ -6,9 +6,10 @@
 //! lives in `platform-sync` — a crate this one does not depend on.
 //!
 //! Gate order is a verbatim port of the shell: resolve the session, enforce
-//! `sync:manage` where the shell enforced it (`get_sync_settings_scoped`,
-//! `get_pg_sync_settings_scoped` and `test_sync_connection` carry no gate and
-//! none is invented), then open the caller's store and take its connection
+//! `sync:manage` where the shell enforced it (the settings reads joined
+//! that set in gate-debt batch 2, closing the tablet divergence the Wave 5
+//! census left; `test_sync_connection` stays pre-session for the
+//! lock-screen pill), then open the caller's store and take its connection
 //! lock. The push/pull cycles keep their three- and four-phase structure: a
 //! short lock to read, HTTP with no lock held, a short lock to write, and the
 //! one token-refresh retry on `AuthExpired`. The pull writes one pre-pull
@@ -545,8 +546,12 @@ pub async fn get_sync_settings_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<SyncSettingsDto, BridgeError> {
-    // ungated-ok: read-only, and the api key is reduced to a presence bool below
+    // SYNC_MANAGE like the update twin: the DTO names the sync infra
+    // config (server URL, credential presence) even though the key
+    // itself is reduced to a presence bool.
     let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
+        .await?;
     let conn = open_store_conn(ctx, &session.store_id)?;
     let db = lock_store_db(&conn)?;
     let server_url = Settings::get_sync_server_url(&db)?.filter(|s| !s.is_empty());
@@ -596,8 +601,11 @@ pub async fn get_pg_sync_settings_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<PgSyncSettingsDto, BridgeError> {
-    // ungated-ok: read-only pg connection settings; the password is not in the DTO
+    // SYNC_MANAGE like the update twin: PG host/database/user are infra
+    // config even though the password is not in the DTO.
     let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
+        .await?;
     let conn = open_store_conn(ctx, &session.store_id)?;
     let db = lock_store_db(&conn)?;
     run_get_pg_sync_settings(&db)
