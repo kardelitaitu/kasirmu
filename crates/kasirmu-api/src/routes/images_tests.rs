@@ -1882,3 +1882,71 @@ async fn refcount_failure_keeps_a_pre_existing_duplicate_file() {
     );
     cleanup(&dir);
 }
+
+// ── Foreign volume entries ───────────────────────────────────────────
+
+/// A directory squatting on `{hash}.webp` (a botched restore, a stray
+/// `mkdir`): the spine row exists, but there are no servable bytes.
+/// The single fetch is a uniform 404 and the pack skips the frame —
+/// never a 500, never a panic on the read error.
+#[tokio::test]
+async fn directory_squatting_on_an_image_name_is_not_served() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+    std::fs::create_dir_all(dir.join(format!("{hash}.webp"))).unwrap();
+    {
+        let db = state.db.lock().await;
+        Store::new(&db)
+            .ref_image("tenant-a", &hash, img.len() as i64)
+            .unwrap();
+    }
+    let token = test_token(&state, "tenant-a");
+    let resp = router(state.clone())
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images/{hash}"),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let resp = get_pack(&state, "tenant-a", &[&hash]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.is_empty(), "a directory contributes no pack frame");
+    cleanup(&dir);
+}
+
+/// The volume audit walks whatever the directory holds, including a
+/// filename that is not valid UTF-8: such an entry is foreign (it
+/// cannot be a `{hash16}.webp` the store wrote) and is ignored, not
+/// counted as a refused image and never quarantined.
+#[cfg(unix)]
+#[test]
+fn audit_image_volume_ignores_non_utf8_filenames() {
+    use std::os::unix::ffi::OsStringExt;
+    let (dir, _scratch) = scratch_image_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let foreign = std::ffi::OsString::from_vec(vec![0xff, 0xfe, b'.', b'w', b'e', b'b', b'p']);
+    // APFS refuses to create a non-UTF-8 name at all (EILSEQ); the
+    // arm exists for the Linux cloud volume, where ext4 allows it.
+    if std::fs::write(dir.join(&foreign), make_webp_body()).is_err() {
+        return;
+    }
+    let good = make_webp_body();
+    let good_hash = sha256_hex16(&good);
+    std::fs::write(dir.join(format!("{good_hash}.webp")), &good).unwrap();
+
+    let report = audit_image_volume(&dir, true);
+    assert_eq!(report.scanned, 1, "only the real image is scanned");
+    assert_eq!(report.ok, 1);
+    assert!(report.refused.is_empty());
+    assert_eq!(report.quarantined, 0);
+    assert!(
+        dir.join(&foreign).exists(),
+        "quarantine mode must not move a foreign file"
+    );
+}
