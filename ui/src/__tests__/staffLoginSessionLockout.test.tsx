@@ -87,6 +87,7 @@ function renderScreen() {
 }
 
 const dotCount = () => document.querySelectorAll('.staff-login-pin-dot').length;
+const filledDots = () => document.querySelectorAll('.staff-login-pin-dot--filled').length;
 const digit = (d: string) => screen.getByRole('button', { name: d });
 const pad = () => screen.getByRole('group', { name: 'Numeric keypad' });
 
@@ -244,4 +245,70 @@ describe('StaffLoginScreen — session, lockout and quick login', () => {
     fireEvent.keyDown(card, { key: ' ', target: card });
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Username')));
   });
+
+  it('accepts a zero from the pad like any other digit', async () => {
+    const user = userEvent.setup();
+    renderScreen();
+    await toPinStep(user);
+    await user.click(digit('0'));
+    expect(filledDots()).toBe(1);
+  });
+
+  it('swallows hardware digits and backspaces while the pad is locked', async () => {
+    vi.useFakeTimers();
+    renderScreen();
+    await toPinStepSync();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (const d of ['1', '2', '3', '4']) fireEvent.click(digit(d));
+      fireEvent.keyDown(pad(), { key: 'Enter' });
+      await act(async () => {
+        mocks.set({ error: 'Invalid PIN ' + attempt });
+      });
+      await act(async () => {
+        mocks.set({ error: null });
+      });
+    }
+    expect((digit('5') as HTMLButtonElement).disabled).toBe(true);
+    // The pad buttons are disabled, but the hardware handler is still bound: both
+    // mutators must refuse on `isLocked` rather than let the key through.
+    // Re-query between the two events: the pad re-renders as the lock state settles,
+    // and a captured node would be detached from React's tree for the second one.
+    fireEvent.keyDown(document.getElementById('staff-login-pin-pad') as HTMLElement, { key: '5' });
+    fireEvent.keyDown(document.getElementById('staff-login-pin-pad') as HTMLElement, { key: 'Backspace' });
+    expect(filledDots()).toBe(0);
+    // Escape is the third mutator: clear-then-back must also refuse, and the back
+    // step still runs, so the operator lands on the username field.
+    fireEvent.keyDown(document.getElementById('staff-login-pin-pad') as HTMLElement, { key: 'Escape' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByLabelText('Username')).toBeInTheDocument();
+    expect(document.getElementById('staff-login-pin-pad')).toBeNull();
+  });
+
+  it('clears the lockout at once when the server window has already elapsed', async () => {
+    const user = userEvent.setup();
+    renderScreen();
+    await toPinStep(user);
+    await act(async () => {
+      mocks.set({ error: 'Too many attempts. Try again in 0s' });
+    });
+    // `remaining <= 0` is the no-timer arm: the effect must reset the attempt
+    // counter and unlock without waiting for a timeout that would never fire.
+    await waitFor(() => expect(pad().getAttribute('aria-disabled')).toBeNull());
+    expect((digit('7') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('forwards a hardware digit typed onto the card itself', async () => {
+    const user = userEvent.setup();
+    renderScreen();
+    await toPinStep(user);
+    const card = document.querySelector('.staff-login-card') as HTMLElement;
+    // The card carries its own keydown handler for the case where focus sits on the
+    // card rather than the pad; it must hand the key to the PIN handler.
+    fireEvent.keyDown(card, { key: '3' });
+    expect(filledDots()).toBe(1);
+  });
+
+
 });
