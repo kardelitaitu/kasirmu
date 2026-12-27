@@ -249,6 +249,62 @@ pub struct CloudExportResult {
     pub message: String,
 }
 
+/// One JSON POST to a warehouse endpoint, as the export orchestration
+/// needs it: HTTP status code plus the parsed JSON body (`Null` when the
+/// body is not JSON, matching the shells' previous `unwrap_or_default`).
+///
+/// The seam exists so the login/batch/classify orchestration — batch
+/// boundaries, stopping at the first failed batch, never inserting
+/// without a session token — is testable with a scripted transport
+/// instead of a live warehouse. Production uses
+/// [`ReqwestWarehouseHttp`], the only implementation that opens a socket.
+type WarehousePostFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(u16, serde_json::Value), String>> + Send + 'a>,
+>;
+
+trait WarehouseHttp {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: &'a serde_json::Value,
+    ) -> WarehousePostFuture<'a>;
+}
+
+struct ReqwestWarehouseHttp(reqwest::Client);
+
+impl WarehouseHttp for ReqwestWarehouseHttp {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: &'a serde_json::Value,
+    ) -> WarehousePostFuture<'a> {
+        Box::pin(async move {
+            let mut request = self
+                .0
+                .post(url)
+                .header("Accept", "application/json")
+                .json(body);
+            if let Some(token) = bearer {
+                request = request.bearer_auth(token);
+            }
+            let resp = request.send().await.map_err(|e| e.to_string())?;
+            let status = resp.status().as_u16();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            Ok((status, body))
+        })
+    }
+}
+
+/// `200 OK`-style label for a status code, as `StatusCode::to_string`
+/// rendered it when the shells held the response directly.
+fn status_label(code: u16) -> String {
+    reqwest::StatusCode::from_u16(code)
+        .map(|status| status.to_string())
+        .unwrap_or_else(|_| code.to_string())
+}
+
 /// Trait for exporting analytics data to cloud warehouse destinations.
 pub struct CloudExporter;
 
@@ -299,7 +355,6 @@ impl CloudExporter {
         config: &BigQueryConfig,
     ) -> Result<CloudExportResult, ExportError> {
         let key_json = decode_service_account_key(&config.service_account_key_b64)?;
-        let row_count = ndjson.len();
 
         // Call BigQuery's tabledata.insertAll REST API.
         // This is a streaming insert — suitable for real-time analytics.
@@ -313,25 +368,34 @@ impl CloudExporter {
             .await
             .map_err(|e| ExportError::Internal(format!("failed to get GCP token: {e}")))?;
 
-        let payload = bigquery_insert_payload(ndjson);
+        Self::export_to_bigquery_with(
+            &ReqwestWarehouseHttp(client),
+            &url,
+            &access_token,
+            ndjson,
+            config,
+        )
+        .await
+    }
 
-        let resp = client
-            .post(&url)
-            .bearer_auth(&access_token)
-            .json(&payload)
-            .send()
+    async fn export_to_bigquery_with(
+        http: &dyn WarehouseHttp,
+        url: &str,
+        access_token: &str,
+        ndjson: &[serde_json::Value],
+        config: &BigQueryConfig,
+    ) -> Result<CloudExportResult, ExportError> {
+        let payload = bigquery_insert_payload(ndjson);
+        let (status, body) = http
+            .post_json(url, Some(access_token), &payload)
             .await
             .map_err(|e| ExportError::Internal(format!("BigQuery request failed: {e}")))?;
-
-        let status = resp.status();
-        let body: serde_json::Value = resp.json().await.unwrap_or_default();
-
         Ok(bigquery_export_result(
-            status.is_success(),
-            &status.to_string(),
+            (200..300).contains(&status),
+            &status_label(status),
             &body,
             config,
-            row_count,
+            ndjson.len(),
         ))
     }
 
@@ -344,56 +408,52 @@ impl CloudExporter {
         ndjson: &[serde_json::Value],
         config: &SnowflakeConfig,
     ) -> Result<CloudExportResult, ExportError> {
-        let row_count = ndjson.len();
-
         let client = http_client()
             .map_err(|e| ExportError::Internal(format!("failed to build HTTP client: {e}")))?;
+        Self::export_to_snowflake_with(&ReqwestWarehouseHttp(client), ndjson, config).await
+    }
 
-        // Step 1: Authenticate and get a session token.
+    async fn export_to_snowflake_with(
+        http: &dyn WarehouseHttp,
+        ndjson: &[serde_json::Value],
+        config: &SnowflakeConfig,
+    ) -> Result<CloudExportResult, ExportError> {
+        let row_count = ndjson.len();
         let (login_url, stmt_url) = snowflake_urls(&config.account_url);
 
-        // Obtain a session token via basic-auth login.
-        let auth_resp = client
-            .post(&login_url)
-            .json(&snowflake_login_body(config))
-            .send()
+        // Step 1: Authenticate and get a session token. No INSERT is
+        // attempted without one: a login body with no token refuses
+        // here, before any statement carries the configured identifiers.
+        let (_auth_status, auth_body) = http
+            .post_json(&login_url, None, &snowflake_login_body(config))
             .await
             .map_err(|e| ExportError::Internal(format!("Snowflake auth request failed: {e}")))?;
-
-        let auth_body: serde_json::Value = auth_resp.json().await.unwrap_or_default();
         let token = snowflake_session_token(&auth_body)?;
 
-        // Step 2: Build INSERT statements in batches (50 rows per batch).
-        let batch_size = 50;
-
-        for chunk in ndjson.chunks(batch_size) {
+        // Step 2: Build INSERT statements in batches (50 rows per batch),
+        // stopping at the first failed batch so later rows are never
+        // written past a failure the operator has not seen.
+        for chunk in ndjson.chunks(50) {
             let sql = snowflake_insert_statement(
                 &config.database,
                 &config.schema,
                 &config.table,
                 chunk.len(),
             )?;
-
             let bindings = snowflake_bindings(chunk);
-
-            let stmt_resp = client
-                .post(&stmt_url)
-                .header("Authorization", format!("Bearer {token}"))
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .json(&snowflake_statement_body(&sql, bindings, config))
-                .send()
+            let (stmt_status, stmt_body) = http
+                .post_json(
+                    &stmt_url,
+                    Some(token),
+                    &snowflake_statement_body(&sql, bindings, config),
+                )
                 .await
                 .map_err(|e| {
                     ExportError::Internal(format!("Snowflake INSERT request failed: {e}"))
                 })?;
-
-            let stmt_status = stmt_resp.status();
-            let stmt_body: serde_json::Value = stmt_resp.json().await.unwrap_or_default();
-
-            if !stmt_status.is_success() {
+            if !(200..300).contains(&stmt_status) {
                 return Ok(snowflake_insert_failure(
-                    &stmt_status.to_string(),
+                    &status_label(stmt_status),
                     &stmt_body,
                 ));
             }

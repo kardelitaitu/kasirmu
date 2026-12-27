@@ -1,8 +1,7 @@
-//! Coverage pins for the pre-network halves of `cloud_destination`:
-//! NDJSON shaping, identifier boundaries, seal/unseal refusal paths and
-//! corrupt stored configs. The warehouse HTTP shells themselves need a
-//! live endpoint and stay uncovered; everything that can refuse or
-//! transform before a socket opens is pinned here.
+//! Coverage pins for cloud_destination: NDJSON shaping, identifier
+//! boundaries, seal/unseal refusal paths, corrupt stored configs, and
+//! the warehouse login/batch/classify orchestration over a scripted
+//! transport. Only the reqwest socket shell itself stays uncovered.
 
 use super::*;
 use crate::test_support::FakeSettings;
@@ -786,4 +785,275 @@ fn bigquery_key_refusals_happen_before_the_token_request() {
     inner.dataset = "ds;DROP".into();
     let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
     assert_eq!(validation_field(&err), "dataset");
+}
+
+// ── Warehouse orchestration over a scripted transport ────────────────────
+
+/// Scripted [`WarehouseHttp`]: replays queued responses in order and
+/// records every request, so login/batch/classify behaviour is pinned
+/// without a live warehouse or a runtime.
+struct ScriptedHttp {
+    responses:
+        std::sync::Mutex<std::collections::VecDeque<Result<(u16, serde_json::Value), String>>>,
+    requests: std::sync::Mutex<Vec<(String, Option<String>, serde_json::Value)>>,
+}
+
+impl ScriptedHttp {
+    fn new(responses: Vec<Result<(u16, serde_json::Value), String>>) -> Self {
+        Self {
+            responses: std::sync::Mutex::new(responses.into()),
+            requests: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn requests(&self) -> Vec<(String, Option<String>, serde_json::Value)> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl WarehouseHttp for ScriptedHttp {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: &'a serde_json::Value,
+    ) -> WarehousePostFuture<'a> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push((
+                url.to_string(),
+                bearer.map(str::to_string),
+                body.clone(),
+            ));
+            self.responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("scripted transport ran out of responses")
+        })
+    }
+}
+
+fn ndjson_rows(count: usize) -> Vec<serde_json::Value> {
+    (0..count)
+        .map(|i| {
+            serde_json::json!({
+                "exported_at": "2026-12-27T00:00:00.000Z",
+                "tenant_id": "tenant-1",
+                "store_name": "Toko Uji",
+                "report_type": "daily_revenue",
+                "data": { "seq": i },
+            })
+        })
+        .collect()
+}
+
+fn snowflake_inner(cfg: &CloudExportConfig) -> SnowflakeConfig {
+    match &cfg.destination {
+        ExportDestination::Snowflake(inner) => inner.clone(),
+        _ => panic!("expected Snowflake"),
+    }
+}
+
+fn login_ok() -> Result<(u16, serde_json::Value), String> {
+    Ok((200, serde_json::json!({ "data": { "token": "sess-123" } })))
+}
+
+#[test]
+fn snowflake_export_logs_in_then_inserts_in_batches_of_fifty() {
+    let http = ScriptedHttp::new(vec![
+        login_ok(),
+        Ok((200, serde_json::json!({}))),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let config = snowflake_inner(&sf_config("hunter2"));
+    let result = block_on(CloudExporter::export_to_snowflake_with(
+        &http,
+        &ndjson_rows(51),
+        &config,
+    ))
+    .unwrap();
+    assert!(result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 51);
+    assert!(
+        result.message.contains("DB.SCHEMA.TABLE"),
+        "got: {}",
+        result.message
+    );
+
+    let requests = http.requests();
+    assert_eq!(requests.len(), 3, "login plus two batches");
+    // Login carries the credentials and no bearer; statements carry the
+    // session token, never the password.
+    assert!(requests[0].0.ends_with("/session/v1/login-request"));
+    assert_eq!(requests[0].1, None);
+    assert_eq!(requests[0].2["data"]["LOGIN_NAME"], "svc_user");
+    assert_eq!(requests[0].2["data"]["PASSWORD"], "hunter2");
+    for (url, bearer, body) in &requests[1..] {
+        assert!(url.ends_with("/api/v2/statements"));
+        assert_eq!(bearer.as_deref(), Some("sess-123"));
+        assert!(
+            !body.to_string().contains("hunter2"),
+            "password leaked into statement body"
+        );
+    }
+    // 50 rows x 5 bindings, then the 1-row remainder.
+    assert_eq!(requests[1].2["bindings"].as_object().unwrap().len(), 250);
+    assert_eq!(requests[2].2["bindings"].as_object().unwrap().len(), 5);
+}
+
+#[test]
+fn snowflake_export_without_a_session_token_inserts_nothing() {
+    // A login response with no token (wrong password, locked account)
+    // must refuse before any INSERT is attempted.
+    let http = ScriptedHttp::new(vec![Ok((
+        401,
+        serde_json::json!({ "message": "Incorrect username or password" }),
+    ))]);
+    let config = snowflake_inner(&sf_config("hunter2"));
+    let err = block_on(CloudExporter::export_to_snowflake_with(
+        &http,
+        &ndjson_rows(3),
+        &config,
+    ))
+    .unwrap_err();
+    assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+    assert!(err.to_string().contains("no token"), "got: {err}");
+    assert_eq!(http.requests().len(), 1, "login only, no statement");
+}
+
+#[test]
+fn snowflake_export_stops_at_the_first_failed_batch() {
+    let http = ScriptedHttp::new(vec![
+        login_ok(),
+        Ok((500, serde_json::json!({ "message": "warehouse suspended" }))),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let config = snowflake_inner(&sf_config("hunter2"));
+    let result = block_on(CloudExporter::export_to_snowflake_with(
+        &http,
+        &ndjson_rows(51),
+        &config,
+    ))
+    .unwrap();
+    assert!(!result.success);
+    assert_eq!(result.rows_exported, 0);
+    assert!(result.message.contains("500"), "got: {}", result.message);
+    assert!(
+        result.message.contains("warehouse suspended"),
+        "got: {}",
+        result.message
+    );
+    assert_eq!(
+        http.requests().len(),
+        2,
+        "second batch must not be sent past the failure"
+    );
+}
+
+#[test]
+fn snowflake_transport_errors_name_the_phase_that_failed() {
+    let config = snowflake_inner(&sf_config("hunter2"));
+
+    let http = ScriptedHttp::new(vec![Err("connection refused".to_string())]);
+    let err = block_on(CloudExporter::export_to_snowflake_with(
+        &http,
+        &ndjson_rows(1),
+        &config,
+    ))
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("Snowflake auth request failed"),
+        "got: {err}"
+    );
+
+    let http = ScriptedHttp::new(vec![login_ok(), Err("connection reset".to_string())]);
+    let err = block_on(CloudExporter::export_to_snowflake_with(
+        &http,
+        &ndjson_rows(1),
+        &config,
+    ))
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("Snowflake INSERT request failed"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn bigquery_insert_sends_bearer_and_classifies_the_response() {
+    let config = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
+    let url = "https://bigquery.googleapis.com/bigquery/v2/projects/proj/datasets/ds/tables/tbl/insertAll";
+
+    let http = ScriptedHttp::new(vec![Ok((200, serde_json::json!({})))]);
+    let result = block_on(CloudExporter::export_to_bigquery_with(
+        &http,
+        url,
+        "ya29.token",
+        &ndjson_rows(2),
+        &config,
+    ))
+    .unwrap();
+    assert!(result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 2);
+    let requests = http.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, url);
+    assert_eq!(requests[0].1.as_deref(), Some("ya29.token"));
+    assert_eq!(requests[0].2["rows"].as_array().unwrap().len(), 2);
+
+    // A warehouse refusal is a failed result the operator reads, with
+    // the warehouse's own message, not a swallowed success.
+    let http = ScriptedHttp::new(vec![Ok((
+        403,
+        serde_json::json!({ "error": { "message": "permission denied" } }),
+    ))]);
+    let result = block_on(CloudExporter::export_to_bigquery_with(
+        &http,
+        url,
+        "ya29.token",
+        &ndjson_rows(2),
+        &config,
+    ))
+    .unwrap();
+    assert!(!result.success);
+    assert_eq!(result.rows_exported, 0);
+    assert!(result.message.contains("403"), "got: {}", result.message);
+    assert!(
+        result.message.contains("permission denied"),
+        "got: {}",
+        result.message
+    );
+
+    let http = ScriptedHttp::new(vec![Err("dns failure".to_string())]);
+    let err = block_on(CloudExporter::export_to_bigquery_with(
+        &http,
+        url,
+        "ya29.token",
+        &ndjson_rows(2),
+        &config,
+    ))
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("BigQuery request failed"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn snowflake_debug_output_redacts_the_password() {
+    // Configs get logged and pasted into bug reports; the manual Debug
+    // impl exists so the password never rides along.
+    let config = snowflake_inner(&sf_config("hunter2"));
+    let rendered = format!("{config:?}");
+    assert!(!rendered.contains("hunter2"), "got: {rendered}");
+    assert!(rendered.contains("<redacted>"), "got: {rendered}");
+    assert!(rendered.contains("svc_user"), "got: {rendered}");
+    assert!(
+        rendered.contains("acct.snowflakecomputing.com"),
+        "got: {rendered}"
+    );
+
+    // The redaction holds through the derived Debug of the wrappers.
+    let rendered = format!("{:?}", sf_config("hunter2"));
+    assert!(!rendered.contains("hunter2"), "got: {rendered}");
 }
