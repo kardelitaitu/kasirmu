@@ -9151,3 +9151,55 @@ Verification: 75 tests green across the six files; UI typecheck at exactly the
 26 production errors (three TS2359/TS2352 slips on the generated arg types were
 fixed before commit — ReceiptLayoutArgs is mm-suffixed, QrisAutoChargeArgs keys
 on saleId, CreateInstanceRequest needs id/type_key/store_id); ESLint exit 0.
+
+## Round 167 — the last six API doors, and four small components nobody clicked
+
+**Date:** 2026-12-27. **Scope:** close the API layer's remaining reachable statements and drive the small components whose only dark code was a handler no suite had ever pressed. No production change.
+
+### Part A — the API layer's last doors
+
+The round-142 sweep left ten dark statements in `ui/src/api/`. Six were reachable and are now closed; four are ceilings with proof (see the round-142 section). Each of the six is a distinct backend door, and each carries an argument-order or shape risk that a green screen suite cannot see:
+
+| File | Door | The risk it pins |
+|---|---|---|
+| `api/customers.ts` | `getCustomerScoped` (:69) | The generated signature is `(id, sessionToken)` — the REVERSE of the wrapper's `(sessionToken, id)`, and both are strings, so a swap still compiles. |
+| `api/memos.ts` | `listAuthoredMemosScoped` (:126) | Desktop-only management read, separate from the store-wide banner list; a missing binding throws only on this path. |
+| `api/shifts.ts` | `createCashPayoutScoped` (:71) | The wire carries ONE `args` object (`shiftId`/`amountMinor`/`reason`), not four positional fields. |
+| `api/offline.ts` | `testSyncConnectionScoped` (:228) | The scoped twin of the sync probe; the unscoped one is what suites used. |
+| `api/image-pick.ts` | `if (!source) return null` (:106) | `multiple: false` does not stop a shell answering `[]`; without this guard the empty string travels on as a path. |
+| `api/local-payment.ts` | `writeStaticQrPayload` non-object guard (:118) | A scalar or array `parameters` bag is handed back UNTOUCHED so the backend refuses it, instead of the UI silently replacing whatever the operator stored. |
+
+Cases went into the existing contract suites (`api-customers-contract`, `api-memos-contract`, `api-shifts-contract`, `api-offline-contract`, `api-local-payment-contract`, `imagePick`), never a parallel file.
+
+### Part B — four components, five seams
+
+Measured against their own suites before writing anything (the union-versus-own-suite rule from rounds 111/112/129/130 held again: `ContextMenu` showed 76% on the board and 13/17 in its own suite, `SplitBillModal` 63/69):
+
+| File | Before | After | What had never run |
+|---|---|---|---|
+| `ui/src/components/ContextMenu.tsx` | 13/17 | **16/17** | The whole viewport-clamp effect (`:20-:29`): a menu pinned past the right/bottom edge was never clamped, and the once-only guard was never exercised. |
+| `ui/src/features/kds/KdsScreenFooter.tsx` | 28/33 | **33/33 = 100%** | The 30s clock tick (`:45`), the minutes/hours rungs of the last-sync readout (`:72-:74`), and `formatClock`'s Intl catch (`:19`). |
+| `ui/src/features/sales/components/SplitBillModal.tsx` | 63/69 | **68/69** | The row's Enter/Space keyboard twin (`:231-:233`), the `committed === false` keep-open arm (`:168`), and the closed render (`:176`). |
+| `ui/src/features/settings/components/SettingsFooter.tsx` | 16/21 | **21/21 = 100%** | `useClock`'s aligned first tick, its 60s interval, and the teardown (`:44-:56`) — the clock could have stopped after the first render and every suite would stay green. |
+| `ui/src/features/locations/topologyToolRack.tsx` | 16/21 | own suite 11/21, `:163` closed | The Share panel's template-save POPOVER: typing, Enter saving the current draft, Escape clearing it, and the Save button (`:163`'s four arrows). No editor suite had ever typed into it. |
+
+Two new files: `ui/src/__tests__/settingsFooterClock.test.tsx` (2 cases, fake timers, boundary at 10:15:30) and `ui/src/__tests__/topologyToolRackFlows.test.tsx` (4 cases; the rack takes its localizer as a PROP, so the suite hands it a stub that answers message IDs while the component's own copy still resolves through `<Localized>` against the real `multi-location.ftl`).
+
+### Findings worth keeping
+
+1. **`SplitBillModal` auto-selects the first line at 1** (seeding effect at `SplitBillModal.tsx:67-70`), so a keyboard toggle starts from `[1, 3]`, not `[0, 3]`; my first assertion was wrong and the suite corrected it.
+2. **`ContextMenu` positions itself ONCE.** A later menu position is not re-clamped — the second assertion pins the coordinates it was given (`950px`), not the clamp.
+3. **`formatClock` has a real fallback.** `Intl.DateTimeFormat('en_US')` throws (underscore is not BCP-47) and the footer must still print a clock rather than throw inside render.
+4. **A generic import splice is a footgun.** My helper inserted new names by replacing the first `} from` in the file, which is the `vitest` import: five files came out as `import { describe, it, expect, vi, beforeEach   getCustomerScoped,
+} from 'vitest';`. Repaired with a module-targeted regex before any test ran. The helper now names the module.
+
+### Ceilings (measured, not assumed)
+
+- `ui/src/components/ContextMenu.tsx:22` — `if (!el) return;`. React attaches child refs before a parent's layout effects run, and the element is this component's own child, so the ref is always set by the time the effect executes.
+- `ui/src/features/sales/components/SplitBillModal.tsx:153` — `if (selectedLines.length === 0) return;` sits behind `disabled={selectedLines.length === 0}` on the confirm button, and a disabled React button never dispatches a click.
+
+### Verification
+
+- 447 tests across the 11 touched suites plus the four guard suites (`errorPolicyCompliance`, `featureCommentPaths`, `screenExtraction`, `mockFactorySurface`), all green.
+- UI typecheck at the standing baseline of exactly 26 production errors; ESLint exit 0.
+- Commit `3008fbd97` — 11 files, 361 insertions, 2 new test files.
