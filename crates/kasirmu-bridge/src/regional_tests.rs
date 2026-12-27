@@ -519,3 +519,287 @@ async fn get_active_market_profile_denies_without_settings_read() {
     let result = get_active_market_profile(&bridge.ctx(), "lite2-tok", "default").await;
     assert!(matches!(result, Err(BridgeError::PermissionDenied(_))));
 }
+
+// ── Slice 33e: regional doors the ranking left ──────────────────────
+//
+// The three doors each carry a poisoned-store-lock mapping no test
+// tripped, the write door's ADR #47 location-resource gate had no
+// sibling-assignment denial (the header above promised one), and the
+// unknown-location / invalid-session refusals of the write and
+// profile doors were unpinned. A poisoned lock must fault Internal
+// naming the lock — never answer with invented defaults, and never
+// write through a handle another thread panicked inside.
+
+#[test]
+fn s33e_set_regional_config_missing_axes_default_to_inherit() {
+    // Every axis is optional on the wire: a missing field is the blank
+    // "clear, inherit" spelling, not an IPC deserialisation failure,
+    // and an axis a newer front end sends must not brick an older
+    // shell that does not know it yet.
+    let empty: SetRegionalConfig = serde_json::from_str("{}").unwrap();
+    assert!(empty.locale.is_empty());
+    assert!(empty.timezone.is_empty());
+    assert!(empty.currency.is_empty());
+    assert!(empty.country_code.is_empty());
+
+    let partial: SetRegionalConfig =
+        serde_json::from_str(r#"{"timezone":"Asia/Jakarta","future_axis":true}"#).unwrap();
+    assert_eq!(partial.timezone, "Asia/Jakarta");
+    assert!(partial.locale.is_empty());
+    assert!(partial.currency.is_empty());
+    assert!(partial.country_code.is_empty());
+}
+
+#[tokio::test]
+async fn s33e_poisoned_store_lock_refuses_every_regional_door() {
+    let conn = temp_conn();
+    seed_owner(&conn);
+    let (manager, scratch) = store_manager();
+    let bridge = flow_bridge(conn, manager, scratch);
+    owner_session(&bridge, "owner-tok");
+
+    // Control: the same fixture answers before the poison.
+    let config = get_scoped(&bridge.ctx(), "owner-tok", "default")
+        .await
+        .unwrap();
+    assert_eq!(config.timezone.value, "UTC");
+
+    let store_conn = bridge.db_manager().open_store("default").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("s33e deliberate poison");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    let read = get_scoped(&bridge.ctx(), "owner-tok", "default").await;
+    assert!(
+        matches!(&read, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+        "read door under a poisoned lock must fault Internal: {read:?}"
+    );
+    let write = set_scoped(
+        &bridge.ctx(),
+        "owner-tok",
+        "default",
+        &SetRegionalConfig {
+            locale: "id-ID".into(),
+            timezone: "Asia/Makassar".into(),
+            currency: "IDR".into(),
+            country_code: "ID".into(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(&write, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+        "write door under a poisoned lock must fault Internal: {write:?}"
+    );
+    let profile = get_active_market_profile(&bridge.ctx(), "owner-tok", "default").await;
+    assert!(
+        matches!(&profile, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+        "profile door under a poisoned lock must fault Internal: {profile:?}"
+    );
+}
+
+/// ADR #47: `settings:edit` alone does not authorise a location the
+/// caller's assignment does not cover. The covering assignment writes;
+/// the same user re-scoped to a sibling location is denied and the
+/// row keeps the covering write's values.
+#[tokio::test]
+async fn s33e_set_regional_config_sibling_assignment_denies_and_preserves_row() {
+    let conn = temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner', 'role-owner', 'global', 'all', 'all', 'location', 'default')",
+        [],
+    )
+    .unwrap();
+    let (manager, scratch) = store_manager();
+    let bridge = flow_bridge(conn, manager, scratch);
+    owner_session(&bridge, "owner-tok");
+
+    // Control: an assignment covering this location writes normally.
+    let config = set_scoped(
+        &bridge.ctx(),
+        "owner-tok",
+        "default",
+        &SetRegionalConfig {
+            locale: "id-ID".into(),
+            timezone: "Asia/Makassar".into(),
+            currency: "IDR".into(),
+            country_code: "ID".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(config.locale.value, "id-ID");
+    assert_eq!(config.timezone.value, "Asia/Makassar");
+
+    // Re-scope the same user to a sibling location. The role still
+    // grants settings:edit, so only the resource gate can deny this.
+    {
+        let ctx = bridge.ctx();
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE assignments SET scope_id = 'sibling-location' WHERE user_id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let result = set_scoped(
+        &bridge.ctx(),
+        "owner-tok",
+        "default",
+        &SetRegionalConfig {
+            locale: "en-US".into(),
+            timezone: "UTC".into(),
+            currency: "USD".into(),
+            country_code: "".into(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::PermissionDenied(_))),
+        "a sibling-scoped assignment must deny the write: {result:?}"
+    );
+
+    // The denied write moved nothing.
+    let config = get_scoped(&bridge.ctx(), "owner-tok", "default")
+        .await
+        .unwrap();
+    assert_eq!(config.locale.value, "id-ID");
+    assert_eq!(config.timezone.value, "Asia/Makassar");
+    assert_eq!(config.currency.value, "IDR");
+    assert_eq!(config.country_code.as_deref(), Some("ID"));
+}
+
+#[tokio::test]
+async fn s33e_unknown_location_and_invalid_session_refuse_typed() {
+    let conn = temp_conn();
+    seed_owner(&conn);
+    let (manager, scratch) = store_manager();
+    let bridge = flow_bridge(conn, manager, scratch);
+    owner_session(&bridge, "owner-tok");
+    let blank = SetRegionalConfig {
+        locale: "".into(),
+        timezone: "UTC".into(),
+        currency: "".into(),
+        country_code: "".into(),
+    };
+
+    // A typo'd location id is a typed NotFound on the write and
+    // profile doors too — never an invented row or default profile.
+    let write = set_scoped(&bridge.ctx(), "owner-tok", "no-such-location", &blank).await;
+    assert!(
+        matches!(
+            write,
+            Err(BridgeError::Core {
+                sub_kind: CoreErrorKind::NotFound,
+                ..
+            })
+        ),
+        "write to an unknown location must refuse NotFound: {write:?}"
+    );
+    let profile = get_active_market_profile(&bridge.ctx(), "owner-tok", "no-such-location").await;
+    assert!(
+        matches!(
+            profile,
+            Err(BridgeError::Core {
+                sub_kind: CoreErrorKind::NotFound,
+                ..
+            })
+        ),
+        "profile of an unknown location must refuse NotFound: {profile:?}"
+    );
+
+    // And the seeded location is untouched by the refused write.
+    let config = get_scoped(&bridge.ctx(), "owner-tok", "default")
+        .await
+        .unwrap();
+    assert_eq!(config.timezone.value, "UTC");
+    assert_eq!(config.currency.value, "USD");
+
+    // An unknown token refuses InvalidSession at every door, before
+    // any permission or store work.
+    let read = get_scoped(&bridge.ctx(), "no-such-token", "default").await;
+    assert!(matches!(read, Err(BridgeError::InvalidSession)), "{read:?}");
+    let write = set_scoped(&bridge.ctx(), "no-such-token", "default", &blank).await;
+    assert!(
+        matches!(write, Err(BridgeError::InvalidSession)),
+        "{write:?}"
+    );
+    let profile = get_active_market_profile(&bridge.ctx(), "no-such-token", "default").await;
+    assert!(
+        matches!(profile, Err(BridgeError::InvalidSession)),
+        "{profile:?}"
+    );
+}
+
+/// The resource gate's own contract, standalone: everything
+/// `require_session_permission` enforces PLUS coverage. Through
+/// `set_scoped` the scoped leg is masked by the caller's identical
+/// check running first, so pin it at the helper: an editor whose
+/// assignment covers the location and whose role grants
+/// `settings:edit`, but whose branch scope admits no branch, must
+/// still deny — the resource gate alone would wave this through.
+#[tokio::test]
+async fn s33e_resource_gate_standalone_enforces_branch_scope() {
+    let conn = temp_conn();
+    seed_owner(&conn);
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-editor', 'Editor', 'Settings editor', '[\"settings:read\",\"settings:edit\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-editor', 'editor', 'hash', 'Editor User', 'role-editor', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-editor', 'role-editor', 'scoped', 'list', 'all', 'location', 'default');",
+    )
+    .unwrap();
+    let (manager, scratch) = store_manager();
+    let bridge = flow_bridge(conn, manager, scratch);
+    let editor = SessionContext::new(
+        "user-editor".into(),
+        "role-editor".into(),
+        "terminal-1".into(),
+        "default".into(),
+        "instance-1".into(),
+        "pos".into(),
+        None,
+        0,
+    );
+
+    let result = require_session_resource_permission(
+        &bridge.ctx(),
+        &editor,
+        permissions::SETTINGS_EDIT,
+        ScopeType::Location,
+        "default",
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::PermissionDenied(_))),
+        "branch scope admitting no branch must deny at the resource gate: {result:?}"
+    );
+
+    // Control: the legacy owner (no assignment row) is not
+    // scope-restricted and the same gate admits them.
+    let owner = SessionContext::new(
+        "user-owner".into(),
+        "role-owner".into(),
+        "terminal-1".into(),
+        "default".into(),
+        "instance-1".into(),
+        "pos".into(),
+        None,
+        0,
+    );
+    require_session_resource_permission(
+        &bridge.ctx(),
+        &owner,
+        permissions::SETTINGS_EDIT,
+        ScopeType::Location,
+        "default",
+    )
+    .await
+    .unwrap();
+}
