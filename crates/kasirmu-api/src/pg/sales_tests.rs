@@ -243,6 +243,51 @@ async fn sale_validation_refuses_negative_totals_before_the_pool() {
     }
 }
 
+/// Unlike money must never be relabelled: the PG writer stores ONE
+/// currency code on the header and one on each line, taken from
+/// `sale.currency` / `line.unit_price.currency`, while the minor units
+/// come from six different `Money` values. A payload whose total,
+/// subtotal, tax total, or any line amount is denominated in another
+/// currency would be stored as if those units were sale-currency units
+/// (the refund materializer already refuses the same shape). Every
+/// mismatched field must refuse before the pool is touched; a fully
+/// matching sale must get past validation.
+#[tokio::test]
+async fn sale_validation_refuses_currency_mismatch_before_the_pool() {
+    let pool = unreachable_pool().await;
+    let mutations: [(&str, fn(&mut Sale)); 6] = [
+        ("total", |s: &mut Sale| s.total = usd_money(10_000)),
+        ("subtotal", |s: &mut Sale| s.subtotal = usd_money(10_000)),
+        ("tax_total", |s: &mut Sale| s.tax_total = usd_money(0)),
+        ("unit_price", |s: &mut Sale| {
+            s.lines[0].unit_price = usd_money(10_000)
+        }),
+        ("line_total", |s: &mut Sale| {
+            s.lines[0].line_total = usd_money(10_000)
+        }),
+        ("tax_amount", |s: &mut Sale| {
+            s.lines[0].tax_amount = usd_money(0)
+        }),
+    ];
+    for (field, mutate) in mutations {
+        let mut sale = valid_sale();
+        mutate(&mut sale);
+        match create_sale(&pool, "tenant-test", &sale).await {
+            Err(PgError::Validation(message)) => assert!(
+                message.contains("currency"),
+                "{field} mismatch must name the currency, got: {message}"
+            ),
+            other => panic!("{field} currency mismatch must be refused, got: {other:?}"),
+        }
+    }
+    // The matching-currency sale passes validation and fails only on
+    // the unreachable pool.
+    assert!(matches!(
+        create_sale(&pool, "tenant-test", &valid_sale()).await,
+        Err(PgError::Db(_))
+    ));
+}
+
 #[tokio::test]
 async fn sale_validation_refuses_negative_tendered_before_the_pool() {
     let pool = unreachable_pool().await;
