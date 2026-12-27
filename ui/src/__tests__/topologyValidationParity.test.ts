@@ -42,13 +42,6 @@ const ENFORCED_ELSEWHERE: Readonly<Record<string, { file: string; why: string }>
     file: 'apps/desktop-tauri/src/commands/topology/persistence.rs',
     why: 'an apply-path limit, same reason',
   },
-  'unknown-wire-endpoint': {
-    file: 'foundation/src/topology.rs',
-    why: 'the CONDITION is enforced, under a different code: a wire pointing at a '
-      + 'nonexistent node is refused as invalid-location-connection (probed, not '
-      + 'inferred). A naming mismatch, not a gap — but the two surfaces do name '
-      + 'the same defect differently, which the checklist work should reconcile',
-  },
   'warehouse-tier-limit': {
     file: 'apps/desktop-tauri/src/commands/topology/commands.rs',
     why: 'the CONDITION is enforced by validate_warehouse_quota against the '
