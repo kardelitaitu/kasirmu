@@ -3053,3 +3053,78 @@ async fn midtrans_notification_debug_redacts_signature_and_scheme_case_is_free()
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(queue_depth(&state).await, 1);
 }
+
+/// A blank event id is not an identity: recording dedup under "" (or
+/// whitespace) makes every later blank-id delivery a false
+/// already-processed, so a paid sale silently never finalises.
+/// Blank ids must refuse 400 before any side effect or dedup row,
+/// and a genuine event afterwards must still finalise.
+#[tokio::test]
+async fn stripe_blank_event_id_is_refused_and_burns_nothing() {
+    let secret = "whsec_blank_event_id";
+    let state = test_state_with_stripe(secret);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_blank_event", "sale-blank-event");
+    }
+    for blank in ["", "   "] {
+        let (status, body) = post_stripe_event(&state, blank, "pi_blank_event").await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "blank event id {blank:?} must refuse, got {body}"
+        );
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+    {
+        let conn = state.db.lock().await;
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM processed_webhooks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "a refused blank id must leave no dedup row");
+    }
+    let (status, body) = post_stripe_event(&state, "evt_blank_then_real", "pi_blank_event").await;
+    assert_eq!(status, StatusCode::OK, "genuine event after blanks: {body}");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
+
+/// Square twin: a blank event_id must not finalise or burn the shared
+/// blank dedup key, and a blank payment id (data.id) is a malformed
+/// delivery (400), not a missing sale (404) the provider retries.
+#[tokio::test]
+async fn square_blank_event_or_payment_id_is_refused_and_burns_nothing() {
+    let secret = "sq0csp-blank-id-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_square_blank", "sale-square-blank");
+    }
+    for payload in [
+        square_completed_payload("", "pmt_square_blank"),
+        square_completed_payload("   ", "pmt_square_blank"),
+        square_completed_payload("evt_sq_blank_payment", ""),
+        square_completed_payload("evt_sq_blank_payment_ws", "  "),
+    ] {
+        let signature = square_signature(payload.as_bytes(), url, secret);
+        let (status, json) = post_square_event(&state, &payload, &signature).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "blank identity must refuse 400, got {json}"
+        );
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+    {
+        let conn = state.db.lock().await;
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM processed_webhooks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "refused blank ids must leave no dedup row");
+    }
+    let payload = square_completed_payload("evt_sq_blank_then_real", "pmt_square_blank");
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK, "genuine event after blanks: {json}");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}

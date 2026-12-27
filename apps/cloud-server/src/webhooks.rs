@@ -731,6 +731,14 @@ async fn stripe_webhook_handler(
     let event: StripeEvent = serde_json::from_slice(&body_bytes)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid event body: {e}")))?;
 
+    // 4a. A blank event id is not an identity: dedup recorded under ""
+    // would make every later blank-id delivery a false
+    // already-processed, silently swallowing a paid sale or a plan
+    // change. Refuse before any side effect or dedup row.
+    if event.id.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "missing event id".into()));
+    }
+
     // 4b. Idempotency: skip already-processed events.
     //     Stripe guarantees at-least-once delivery; redelivered events
     //     must not double-count a subscription upgrade or payment capture.
@@ -898,6 +906,17 @@ async fn square_webhook_handler(
     // 6. Parse event
     let event: SquareEvent = serde_json::from_slice(&body_bytes)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid event body: {e}")))?;
+
+    // 6a. Blank identities refuse before dedup or side effects (the
+    // Stripe twin above): a blank event id would burn the shared ""
+    // dedup key, and a blank payment id is a malformed delivery, not
+    // a missing sale the provider should keep retrying.
+    if event.event_id.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "missing event id".into()));
+    }
+    if event.data.id.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "missing payment id".into()));
+    }
 
     // 6b. Idempotency: skip already-processed events
     if square_event_already_processed(&state, &event.event_id).await? {
