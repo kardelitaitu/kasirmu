@@ -12969,3 +12969,59 @@ the aggregate stayed put (91.4 − 2.0 rounds to the standing 89.4).
    must be refused) and an emptied field (a real default, not `NaN`). One case can cover both.
 4. **Area raises need both runs to agree, and the aggregate needs the arithmetic to agree.** Branches
    moved 26,908 vs 26,910 here — harmless for an area floor, decisive for a jitter-rejected aggregate.
+
+## Round 241 — the overage nobody closed, and an open shift on view (2026-12-28, UI)
+
+The shift screen looked like a 37-arm hole and was not one. `src/__tests__/shiftManagementFlows.test.tsx`
+is a companion suite of 21 cases that already completes an open, completes a close, refuses both
+writes, double-taps both, and dismisses every dialog three ways. That is why the full run showed the
+screen with **8 dark statements**, while running `ShiftManagementScreen.test.tsx` alone showed 62: a
+targeted run is a lens, not a score.
+
+What the flows suite never produced is a **configuration**, not a flow:
+
+1. **An overage.** Every close it completes leaves the drawer short, so the summary's positive
+   modifier, the `> 0` operand of the difference class and the `Over` tag (`:1110`, `:1112`,
+   `:1119`, `:1120`) had never been drawn. Its negative twin had.
+2. **A row whose drawer was never reconciled.** Every table row carried an expectation, so the
+   `:  '—'` fallback for `expectedCashMinor` (`:695`) never printed, and a `closed` row with no
+   close time, no counted and no difference had never been listed.
+3. **An OPEN shift in the detail modal.** The modal was only ever opened on a closed shift, so the
+   status badge's `open` side (`:1178`, `:1179`) and the three dashes an open shift carries
+   (`:1193`, `:1206`, `:1228`) were dark.
+
+Three cases, each a fixture shape and an assertion on WHAT IS DRAWN -- the modifier class and the tagname,
+not only the flow's IPC call.
+
+### Evidence
+
+`features/shifts/ShiftManagementScreen.tsx`: **37 → 24 dark arms** (251 total); statements unchanged at
+8 dark, all of them proven dead:
+
+* `:274`, `:278`, `:279` — the close handler's `!activeShift` and invalid-balance guards sit under a
+  confirm button whose `disabled` is the same two conditions.
+* `:337`, `:341`, `:342` — the payout handler's `!activeShift`, `null` and `<= 0` guards, under a
+  `disabled={... parsedPayout === null || parsedPayout <= 0}` confirm.
+* `:247`, `:282` — the open/close re-entry refs, exercised by the flows suite's double-tap cases.
+* `:1066`, `:1153` — the `if (!x) return null` lines inside two IIFEs already gated by the same value
+  in their render condition.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,750 passed, 3 skipped, 1 todo | 36,701/37,054 = 99.04% | 41,486/42,324 = 98.02% | 11,059/11,245 = 98.34% | 26,924/29,424 = 91.50% |
+| B | 16,750 passed, 3 skipped, 1 todo | 36,701/37,054 = 99.04% | 41,486/42,324 = 98.02% | 11,059/11,245 = 98.34% | 26,923/29,424 = 91.50% |
+
+`--suggest` agreed on both runs, on both rows: aggregate ui branches 89.4 → 89.5 and
+`features/shifts branches 83.2 → 88.4` (measured 90.3/90.4). The area raise is large because that
+area's branch denominator is small; the 13 arms are the actual gain.
+
+### Lessons
+
+1. **Grep for a `<screen>Flows` companion before writing cases for a screen.** The lifecycle may
+   already be owned; the delta is then the configuration no fixture produces (an overage, a blank
+   row, the other status).
+2. **A targeted suite's dark count is relative to that suite.** 62 dark statements in the file alone,
+   8 in the full run: the pair is the only honest denominator, and the targeted run only tells you
+   where to look.
+3. **The arms left over after a lifecycle is covered are the classification arms** -- which modifier,
+   which tag, which fallback glyph. They are reached by a different FIXTURE, never by another flow.

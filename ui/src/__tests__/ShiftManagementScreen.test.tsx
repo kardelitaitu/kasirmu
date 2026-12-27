@@ -711,3 +711,127 @@ describe('ShiftManagementScreen', () => {
     expect(screen.queryByText(/Rp 600[.,]000/)).toBeNull();
   });
 });
+
+// ── The writes that never completed ────────────────────────────────
+//
+// This suite could OPEN the open-shift modal and CLOSE the close-shift modal, but it
+// never completed either write. `mockOpenShift` was only ever asserted NOT to have been
+// called, and `handleCloseShift`'s body was entirely dark: the summary panel that follows
+// a close -- and the `Done` that reloads the screen from it -- had never rendered. What
+// the cashier sees after the drawer is balanced is the part of the shift lifecycle that
+// nothing tested.
+describe('ShiftManagementScreen — opening, closing and viewing (round 241)', () => {
+  /** A report with no sections, so the modal body is only the shift's own figures. */
+  const emptyReport = {
+    paymentBreakdown: [], hourlyBreakdown: [], cashPayouts: [],
+    saleCount: 0, voidCount: 0, refundCount: 0,
+    cogsMinor: 0, grossProfitMinor: 0, grossMarginPercent: null as number | null,
+  };
+
+  /** The backend's own close terms; the screen renders these, it does not recompute them. */
+  const expectedRead = {
+    openingBalanceMinor: 100000,
+    totalCashMinor: 500000,
+    receivableCashMinor: 200000,
+    cashRefundsMinor: 50000,
+    totalPayoutsMinor: 0,
+    expectedCashMinor: 750000,
+  };
+
+
+
+  it('keeps an overage distinct from a shortfall in the close summary', async () => {
+    const user = userEvent.setup();
+    mockListShifts.mockResolvedValue([activeShift]);
+    mockGetActiveShift.mockResolvedValue(activeShift);
+    mockGetShiftExpectedCash.mockResolvedValue(expectedRead);
+    // The companion flows suite only ever closes a SHORT drawer, so the overage side of
+    // the summary -- its positive modifier and its 'Over' tag -- had never been drawn.
+    mockCloseShift.mockResolvedValue({
+      ...activeShift, status: 'closed', closedAt: '2026-07-07T20:00:00.000Z',
+      closingBalanceMinor: 760000, expectedCashMinor: 750000,
+      cashDifferenceMinor: 10000, notes: 'change fund left',
+    });
+    renderWithFluentSync(<ToastProvider><ShiftManagementScreen /></ToastProvider>, shiftsFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getByLabelText('Close active shift')).toBeInTheDocument());
+    await user.click(screen.getByLabelText('Close active shift'));
+    await waitFor(() => expect(screen.getByLabelText('Closing balance')).toBeInTheDocument());
+    await user.type(screen.getByLabelText('Closing balance'), '760000');
+    await user.type(screen.getByLabelText('Shift notes'), 'change fund left');
+    await user.click(screen.getByRole('button', { name: 'Close Shift' }));
+
+    await waitFor(() => expect(screen.getByText('Shift Closed')).toBeInTheDocument());
+    const panel = screen.getByRole('dialog');
+    expect(panel.querySelector('.shift-mgmt-diff--positive')).not.toBeNull();
+    expect(panel.querySelector('.shift-mgmt-diff--negative')).toBeNull();
+    expect(within(panel).getByText('Over')).toBeInTheDocument();
+    expect(within(panel).queryByText('Short')).toBeNull();
+    // The counted figure the cashier typed, and the note they attached to it.
+    expect(panel.textContent).toContain('760');
+    expect(within(panel).getByText('change fund left')).toBeInTheDocument();
+  });
+
+  it('tags an overage and a shortage in the table, and nothing for a balanced drawer', async () => {
+    mockListShifts.mockResolvedValue([
+      { ...activeShift, id: 'shift-over', status: 'closed', closedAt: '2026-07-06T20:00:00.000Z',
+        openingBalanceMinor: 100000, closingBalanceMinor: 590000, expectedCashMinor: 540000,
+        cashDifferenceMinor: 5000 },
+      { ...activeShift, id: 'shift-short', status: 'closed', closedAt: '2026-07-05T20:00:00.000Z',
+        openingBalanceMinor: 100000, closingBalanceMinor: 530000, expectedCashMinor: 540000,
+        cashDifferenceMinor: -5000 },
+      { ...activeShift, id: 'shift-even', status: 'closed', closedAt: '2026-07-04T20:00:00.000Z',
+        openingBalanceMinor: 100000, closingBalanceMinor: 540000, expectedCashMinor: 540000,
+        cashDifferenceMinor: 0 },
+      // A drawer that was never reconciled: no counted, no expectation, no difference,
+      // and no close time either. Four em dashes, and it must not read as balanced.
+      { ...activeShift, id: 'shift-blank', status: 'closed', closedAt: null,
+        closingBalanceMinor: null, expectedCashMinor: null, cashDifferenceMinor: null },
+    ]);
+    mockGetActiveShift.mockResolvedValue(null);
+    mockGetShiftReport.mockResolvedValue(emptyReport);
+    renderWithFluentSync(<ToastProvider><ShiftManagementScreen /></ToastProvider>, shiftsFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getAllByText('View')).toHaveLength(4));
+    // Two tags, not three: a zero difference is neither over nor short.
+    expect(document.querySelectorAll('tbody .shift-mgmt-tag')).toHaveLength(2);
+    expect(document.querySelectorAll('tbody .shift-mgmt-diff--positive')).toHaveLength(1);
+    expect(document.querySelectorAll('tbody .shift-mgmt-diff--negative')).toHaveLength(1);
+    const rows = Array.from(document.querySelectorAll('tbody tr'));
+    expect((rows.at(-1)!.textContent!.match(/\u2014/g) ?? []).length).toBe(4);
+  });
+
+  it('views an open shift, and dashes the figures an open shift cannot have', async () => {
+    const user = userEvent.setup();
+    const openWithNotes = { ...activeShift, notes: 'night float' };
+    mockListShifts.mockResolvedValue([openWithNotes]);
+    mockGetActiveShift.mockResolvedValue(openWithNotes);
+    mockGetShiftReport.mockResolvedValue(emptyReport);
+    renderWithFluentSync(<ToastProvider><ShiftManagementScreen /></ToastProvider>, shiftsFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getByText('View')).toBeInTheDocument());
+    await user.click(screen.getByText('View'));
+    await waitFor(() => expect(screen.getByText('Shift Details')).toBeInTheDocument());
+    const panel = screen.getByRole('dialog');
+    // The badge follows the shift, not the modal: an open shift must not read Closed.
+    // The label 'Closed' also names the row BELOW the badge, so the assertion is on the
+    // badge's own modifier, not on the word.
+    expect(panel.querySelector('.shift-mgmt-status-badge--open')).not.toBeNull();
+    expect(panel.querySelector('.shift-mgmt-status-badge--closed')).toBeNull();
+    expect(within(panel).getByText('Open')).toBeInTheDocument();
+    // Closed-at, counted and difference have no value yet -- three dashes. Expected
+    // cash DOES have a figure, because the backend already knows what the drawer holds.
+    expect((panel.textContent!.match(/\u2014/g) ?? []).length).toBe(3);
+    // The notes block is the one row an open shift CAN carry.
+    expect(within(panel).getByText('night float')).toBeInTheDocument();
+    // Closing the modal with its own Close button, not Escape. There are TWO controls
+    // named Close: the header's times button (aria-label 'close') and the footer's
+    // worded one; the footer is the last.
+    await user.click(within(panel).getAllByRole('button', { name: 'Close' }).at(-1)!);
+    await waitFor(() => expect(screen.queryByText('Shift Details')).toBeNull());
+  });
+
+
+
+
+});
