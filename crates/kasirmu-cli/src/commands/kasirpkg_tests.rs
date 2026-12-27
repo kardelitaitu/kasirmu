@@ -3049,3 +3049,62 @@ fn kasirpkg_export_arm_refuses_a_non_array_serialization_by_kind() {
     assert_eq!(items.len(), 1);
     assert_eq!(json_kind(&serde_json::json!([])), "an array");
 }
+
+#[test]
+fn kasirpkg_import_refuses_a_user_row_without_role_id_atomically() {
+    // A hand-edited users arm whose row carries no role_id cannot be
+    // judged by the role-resolvability or owner-mint preflights (both
+    // skip rows they cannot read); it must still refuse at decode,
+    // naming the arm and row, and the category written earlier in the
+    // same transaction must roll back with it.
+    let payload = KasirpkgPayload {
+        categories: vec![
+            serde_json::to_value(kasirmu_core::Category::new(
+                "cat-orphan",
+                "Drinks",
+                "#ff0000",
+                "",
+            ))
+            .unwrap(),
+        ],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![serde_json::json!({
+            "id": "user-broken",
+            "username": "broken",
+            "pin_hash": "",
+            "display_name": "Broken",
+            "is_active": true,
+            "created_at": "2020-01-01T00:00:00.000Z",
+            "updated_at": "2020-01-01T00:00:00.000Z"
+        })]),
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("a user row without role_id must not import");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("decoding users row 1"),
+        "the refusal must name the arm and row, got: {rendered}"
+    );
+    let categories: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM categories WHERE id = 'cat-orphan'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(categories, 0, "the whole import rolls back");
+    let users: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE id = 'user-broken'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(users, 0);
+}
