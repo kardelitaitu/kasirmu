@@ -1051,16 +1051,24 @@ fn snowflake_insert_failure(status: &str, body: &serde_json::Value) -> CloudExpo
 fn build_gcp_jwt_assertion(key: &serde_json::Value, now: u64) -> Result<String, String> {
     let client_email = key["client_email"]
         .as_str()
+        .filter(|email| !email.trim().is_empty())
         .ok_or("missing client_email in service-account key")?;
     let private_key = key["private_key"]
         .as_str()
         .ok_or("missing private_key in service-account key")?;
 
-    let header = serde_json::json!({
+    // kid is optional; "kid": null is not a kid. Only a usable
+    // private_key_id is carried, anything else is omitted.
+    let mut header = serde_json::json!({
         "alg": "RS256",
         "typ": "JWT",
-        "kid": key["private_key_id"],
     });
+    if let Some(kid) = key["private_key_id"]
+        .as_str()
+        .filter(|kid| !kid.trim().is_empty())
+    {
+        header["kid"] = serde_json::Value::String(kid.to_string());
+    }
 
     let claims = serde_json::json!({
         "iss": client_email,

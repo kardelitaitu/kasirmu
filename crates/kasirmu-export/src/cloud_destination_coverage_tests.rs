@@ -590,6 +590,47 @@ fn gcp_jwt_assertion_refuses_incomplete_or_bad_keys() {
 }
 
 #[test]
+fn gcp_jwt_assertion_refuses_blank_email_and_omits_unusable_kid() {
+    // A blank issuer signs happily and is refused by Google; refuse
+    // locally, where the operator can see which field is wrong.
+    for email in ["", "   "] {
+        let key = serde_json::json!({
+            "client_email": email,
+            "private_key": TEST_RSA_PEM,
+        });
+        let err = build_gcp_jwt_assertion(&key, 0).unwrap_err();
+        assert!(err.contains("client_email"), "got: {err}");
+    }
+
+    // kid is optional in a JWT header; "kid": null is not a kid. A
+    // key without a usable private_key_id must omit the field rather
+    // than send a null or a non-string the endpoint may reject.
+    use base64::Engine;
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    for kid in [
+        serde_json::Value::Null,
+        serde_json::json!(""),
+        serde_json::json!("  "),
+        serde_json::json!(7),
+    ] {
+        let key = serde_json::json!({
+            "client_email": "svc@proj.iam.gserviceaccount.com",
+            "private_key": TEST_RSA_PEM,
+            "private_key_id": kid,
+        });
+        let assertion = build_gcp_jwt_assertion(&key, 1_700_000_000).unwrap();
+        let header: serde_json::Value =
+            serde_json::from_slice(&engine.decode(assertion.split('.').next().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(header["alg"], "RS256");
+        assert!(
+            header.get("kid").is_none(),
+            "kid {kid} must be omitted, header: {header}"
+        );
+    }
+}
+
+#[test]
 fn sign_rsa256_signs_and_refuses_garbage() {
     let sig = sign_rsa256("header.claims", TEST_RSA_PEM).unwrap();
     assert_eq!(sig.len(), 256);
