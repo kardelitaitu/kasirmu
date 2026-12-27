@@ -467,10 +467,46 @@ impl StoreAuditSink {
         // Publish what an earlier runtime-less caller left behind
         // first, so the queue stays in observation order.
         let parked: Vec<AuditMsg> = unpoisoned_lock(&PENDING_AUDIT).drain(..).collect();
+        let mut pending: std::collections::VecDeque<AuditMsg> = parked.into();
+        pending.push_back(msg);
 
-        let write_failures = failures.clone();
-        let write_reports = reports.clone();
-        for next in parked.into_iter().chain(std::iter::once(msg)) {
+        loop {
+            if !Self::send_pending(&tx, &failures, &reports, pending).await {
+                // The writer is gone, so nothing parked meanwhile can ever
+                // be delivered by this sink either: run those events through
+                // the same counted refusal rather than stranding them
+                // uncounted (or letting a later sink publish them into the
+                // wrong trail).
+                let stranded: Vec<AuditMsg> = unpoisoned_lock(&PENDING_AUDIT).drain(..).collect();
+                if stranded.is_empty() {
+                    return;
+                }
+                pending = stranded.into();
+                continue;
+            }
+            // Anything parked while this task was running. Same hazard as
+            // the drain above: `.lock().ok()` turns a poison into "nothing
+            // parked", which strands every parked event for the life of the
+            // process. Recover the guard instead, so a panic cannot turn
+            // into a permanent outage of the trail.
+            let next = unpoisoned_lock(&PENDING_AUDIT).pop_front();
+            let Some(next) = next else { return };
+            pending = std::collections::VecDeque::from([next]);
+        }
+    }
+
+    /// Send every queued event in turn, waiting for a slot when the channel
+    /// is full. Returns `false` when the writer is gone — in which case
+    /// EVERY event that could not be delivered is counted, not just the
+    /// first: a counted hole is the contract, a silent one is the defect
+    /// this sink exists to prevent.
+    async fn send_pending(
+        tx: &mpsc::Sender<AuditMsg>,
+        failures: &Arc<AtomicU64>,
+        reports: &Arc<AtomicU64>,
+        mut pending: std::collections::VecDeque<AuditMsg>,
+    ) -> bool {
+        while let Some(next) = pending.pop_front() {
             // O-M46: `is_closed()` BEFORE `send().await`, and the order is the
             // whole fix. Sending to a CLOSED tokio channel never resolves the
             // future: once the queue is empty and the receiver is gone, the
@@ -484,32 +520,15 @@ impl StoreAuditSink {
             // contract says a dead writer is. `is_closed()` can still race a close
             // that happens between the check and the send, so the send arm keeps
             // its error handling too.
-            if tx.is_closed() {
-                count_audit_failure(&write_failures, &write_reports, "audit writer is gone");
-                return;
-            }
-            if tx.send(next).await.is_err() {
-                count_audit_failure(&write_failures, &write_reports, "audit writer is gone");
-                return;
-            }
-        }
-        // Anything parked while this task was running.
-        loop {
-            // Same hazard as the drain above: `.lock().ok()` turns a poison into
-            // "nothing parked", which strands every parked event for the life
-            // of the process. Recover the guard instead, so a panic cannot
-            // turn into a permanent outage of the trail.
-            let next = unpoisoned_lock(&PENDING_AUDIT).pop_front();
-            let Some(next) = next else { return };
-            if tx.is_closed() {
-                count_audit_failure(&write_failures, &write_reports, "audit writer is gone");
-                return;
-            }
-            if tx.send(next).await.is_err() {
-                count_audit_failure(&write_failures, &write_reports, "audit writer is gone");
-                return;
+            if tx.is_closed() || tx.send(next).await.is_err() {
+                // The event in hand plus everything still queued behind it.
+                for _ in 0..=pending.len() {
+                    count_audit_failure(failures, reports, "audit writer is gone");
+                }
+                return false;
             }
         }
+        true
     }
 }
 

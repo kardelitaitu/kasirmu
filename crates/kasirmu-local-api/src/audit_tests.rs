@@ -371,3 +371,34 @@ async fn flush_reports_a_dropped_reply() {
         "a dropped flush reply must report, got {result:?}"
     );
 }
+
+/// THE PIN: sending queued events to a writer that is already gone must
+/// count EVERY event it cannot deliver, not just the first.
+///
+/// The defect counted one failure and returned, silently discarding the
+/// remaining queued events — exactly the uncounted hole in the trail the
+/// failure counter exists to make visible. Driven at the `send_pending`
+/// seam with its own queue, so the count is exact: the process-global
+/// parked queue would let a concurrent pin add (or steal) events.
+#[tokio::test]
+async fn sending_to_a_dead_writer_counts_every_lost_event() {
+    let (sink, rx) = sink_with_held_receiver("dead-send");
+    drop(rx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+
+    let failures = Arc::new(AtomicU64::new(0));
+    let pending = std::collections::VecDeque::from([
+        AuditMsg::Row(AuditRow(entry_tagged("DEAD-SEND-1"))),
+        AuditMsg::Row(AuditRow(entry_tagged("DEAD-SEND-2"))),
+        AuditMsg::Row(AuditRow(entry_tagged("DEAD-SEND-LIVE"))),
+    ]);
+    let delivered =
+        StoreAuditSink::send_pending(&sink.tx, &failures, &Arc::new(AtomicU64::new(0)), pending)
+            .await;
+
+    assert!(!delivered, "a dead writer cannot have taken the events");
+    assert_eq!(
+        failures.load(Ordering::Relaxed),
+        3,
+        "all three events were lost to the dead writer, so all three must be counted"
+    );
+}
