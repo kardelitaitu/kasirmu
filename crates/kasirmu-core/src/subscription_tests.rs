@@ -1363,6 +1363,104 @@ fn addons_multiple_addons() {
     assert!(sub.has_addon("custom_hal"));
 }
 
+// ── signed-payload silence matrix: features / addons / workspace types ──
+
+/// The payload's per-feature instructions: an explicit grant and an
+/// explicit denial both surface, an absent key stays silent (`None`, so
+/// the tier's answer stands), and an unknown key is returned as-is but
+/// inert — callers look up by canonical wire name, so a shortened alias
+/// grants nothing.
+#[test]
+fn payload_features_grant_denial_and_unknown_key() {
+    let sub = sub_with_payload(
+        r#"{"features":{"supports_analytics":true,"supports_qris":false,"analytics":true}}"#,
+    );
+    assert_eq!(sub.payload_feature_grant("supports_analytics"), Some(true));
+    assert_eq!(sub.payload_feature_grant("supports_qris"), Some(false));
+    assert_eq!(sub.payload_feature_grant("supports_loyalty"), None);
+    assert_eq!(sub.payload_features().get("analytics"), Some(&true));
+}
+
+/// Silence, never a guess: every unreadable shape of the features block
+/// yields no override at all. A whole-block type error drops even the
+/// well-typed entries beside it — partially trusting a block the signer
+/// did not produce in this shape could hand out a feature nobody signed.
+#[test]
+fn payload_features_unreadable_block_is_silent() {
+    for payload in [
+        "",
+        "not json at all",
+        r#"{"tier_key":"plus"}"#,
+        r#"{"features":{}}"#,
+        r#"{"features":null}"#,
+        r#"{"features":"supports_analytics"}"#,
+        r#"{"features":{"supports_analytics":"yes","supports_qris":true}}"#,
+        r#"{"features":{"supports_analytics":1}}"#,
+    ] {
+        let sub = sub_with_payload(payload);
+        assert!(sub.payload_features().is_empty(), "{payload}");
+        assert_eq!(
+            sub.payload_feature_grant("supports_analytics"),
+            None,
+            "{payload}"
+        );
+        assert_eq!(
+            sub.payload_feature_grant("supports_qris"),
+            None,
+            "{payload}"
+        );
+    }
+}
+
+/// One wrongly-typed add-on entry poisons the whole list, matching the
+/// features block: the readable prefix is not partially trusted, so a
+/// garbled payload cannot keep an add-on the signer did not cleanly list.
+#[test]
+fn addons_wrongly_typed_entry_drops_whole_list() {
+    for payload in [
+        r#"{"addons":["advanced_analytics",123]}"#,
+        r#"{"addons":[null]}"#,
+        r#"{"addons":"advanced_analytics"}"#,
+    ] {
+        let sub = sub_with_payload(payload);
+        assert!(sub.addons().is_empty(), "{payload}");
+        assert!(!sub.has_addon("advanced_analytics"), "{payload}");
+    }
+}
+
+/// A stored workspace-type list that cannot be read as a list of strings
+/// falls back to the tier defaults (bootstrap/legacy behaviour), rather
+/// than denying everything or granting everything. Plus defaults are the
+/// witness: store-pos allowed, kds not.
+#[test]
+fn allows_workspace_type_unreadable_list_falls_back_to_tier() {
+    for stored in [
+        "",
+        "   ",
+        " [ ] ",
+        "not json",
+        r#"{"kds":true}"#,
+        "[123]",
+        "[null]",
+    ] {
+        let mut sub = sub_with_payload("");
+        sub.allowed_types_json = stored.into();
+        assert!(sub.allows_workspace_type("store-pos"), "{stored:?}");
+        assert!(!sub.allows_workspace_type("kds"), "{stored:?}");
+    }
+}
+
+/// A readable non-empty list is authoritative even when its entries name
+/// no real workspace type: `[""]` grants nothing, it does not fall back
+/// to the tier defaults the way an empty list does.
+#[test]
+fn allows_workspace_type_nameless_entry_grants_nothing() {
+    let mut sub = sub_with_payload("");
+    sub.allowed_types_json = r#"[""]"#.into();
+    assert!(!sub.allows_workspace_type("store-pos"));
+    assert!(!sub.allows_workspace_type("kds"));
+}
+
 // ── SubscriptionTier::tier_key() — explicit coverage ───────────────────
 
 #[test]
