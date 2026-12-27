@@ -684,6 +684,18 @@ pub async fn create_product(
     if price.minor_units < 0 {
         return Err(PgError::Validation("price must be ≥ 0".into()));
     }
+    // MONEY-BOUNDS, cloud half: the same ceiling the SQLite branch of this
+    // route enforces via `Store::create_product`. Both branches serve
+    // `POST /api/v1/products`, so without this the cloud accepted a crafted
+    // catalogue price at i64::MAX that poisons every later qty
+    // multiplication and report, while the embedded/local branch refused it.
+    if !price.within_ceiling() {
+        return Err(PgError::Validation(format!(
+            "price {} exceeds the maximum of {} minor units",
+            price.minor_units,
+            foundation::money::MAX_MINOR_UNITS
+        )));
+    }
     if initial_stock < 0 {
         return Err(PgError::Validation("initial_stock must be ≥ 0".into()));
     }

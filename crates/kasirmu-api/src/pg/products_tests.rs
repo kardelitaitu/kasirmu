@@ -178,6 +178,48 @@ async fn create_product_refuses_invalid_input_before_touching_the_pool() {
             name.len()
         );
     }
+    // MONEY-BOUNDS parity: the SQLite branch refuses a price above
+    // MAX_MINOR_UNITS before it reaches the store, because a crafted
+    // catalogue price at i64::MAX poisons every later qty multiplication
+    // and report. The cloud branch serves the same POST route, so it must
+    // refuse the same prices BEFORE the pool: against this dead pool a
+    // missing ceiling answers Db, not Validation.
+    for price in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX] {
+        let err = create_product(
+            &pool,
+            "tenant-a",
+            "SKU-1",
+            "Widget",
+            usd(price),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect_err("a price above the ceiling must be refused");
+        assert!(
+            matches!(&err, PgError::Validation(detail) if detail.contains("exceeds the maximum")),
+            "price={price}: expected ceiling Validation, got {err:?}"
+        );
+    }
+    // The ceiling itself is legitimate: exactly MAX_MINOR_UNITS passes
+    // validation and only then fails on the dead pool.
+    let err = create_product(
+        &pool,
+        "tenant-a",
+        "SKU-1",
+        "Widget",
+        usd(foundation::money::MAX_MINOR_UNITS),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect_err("the dead pool must still fail the create");
+    assert!(
+        matches!(err, PgError::Db(_)),
+        "price at the ceiling must pass validation and reach the pool, got {err:?}"
+    );
 }
 
 /// `list_missing_hashes` is a TENANT-scoped set difference over ACTIVE
