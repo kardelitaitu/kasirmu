@@ -1913,10 +1913,10 @@ fn validate_order_lookup_error_fails_closed_not_as_no_hook() {
         .unwrap();
     mt.set("__index", index).unwrap();
     let globals = lua.lua.globals();
-    globals.set_metatable(Some(mt));
+    globals.set_metatable(Some(mt)).unwrap();
 
     let result = lua.validate_order(&[], 0, "USD");
-    globals.set_metatable(None);
+    globals.set_metatable(None).unwrap();
 
     let err = result.expect_err("lookup error must refuse, not read as no hook");
     assert!(
