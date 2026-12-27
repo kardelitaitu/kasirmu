@@ -791,7 +791,7 @@ describe('RoleAuthoringPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save role' }));
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
-    expect(calls.create_role_scoped ?? []).toHaveLength(0);
+    expect(calls['create_role_scoped'] ?? []).toHaveLength(0);
   });
 
   it('carries the description into the payload and cancels a delete without a write', async () => {
@@ -803,7 +803,7 @@ describe('RoleAuthoringPanel', () => {
     const cancel = screen.getByRole('button', { name: /Cancel/i });
     fireEvent.click(cancel);
     await waitFor(() => expect(screen.queryByText('Delete this role?')).toBeNull());
-    expect(calls.delete_role_scoped ?? []).toHaveLength(0);
+    expect(calls['delete_role_scoped'] ?? []).toHaveLength(0);
 
     act(() => {
       handle.current!.openCreate();
@@ -815,8 +815,8 @@ describe('RoleAuthoringPanel', () => {
     expect(screen.getByLabelText('Role description')).toHaveValue('Runs the night shift');
 
     fireEvent.click(screen.getByRole('button', { name: 'Save role' }));
-    await waitFor(() => expect(calls.create_role_scoped ?? []).toHaveLength(1));
-    expect(calls.create_role_scoped![0][0]).toMatchObject({
+    await waitFor(() => expect(calls['create_role_scoped'] ?? []).toHaveLength(1));
+    expect(calls['create_role_scoped']![0]![0]).toMatchObject({
       args: expect.objectContaining({ description: 'Runs the night shift' }),
     });
   });
@@ -869,7 +869,7 @@ describe('RoleAuthoringPanel', () => {
     fireEvent.click(screen.getByLabelText('Delete the Night Manager role'));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
 
-    await waitFor(() => expect(calls.delete_role_scoped ?? []).toHaveLength(1));
+    await waitFor(() => expect(calls['delete_role_scoped'] ?? []).toHaveLength(1));
     await waitFor(() => expect(screen.queryByLabelText('Role name')).toBeNull());
   });
 
@@ -889,7 +889,7 @@ describe('RoleAuthoringPanel', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
 
-    await waitFor(() => expect(calls.delete_role_scoped ?? []).toHaveLength(0));
+    await waitFor(() => expect(calls['delete_role_scoped'] ?? []).toHaveLength(0));
   });
   it('renders zero workspaces for a workspace-only holder with no count', async () => {
     scripted({
