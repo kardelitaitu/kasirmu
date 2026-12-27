@@ -83,4 +83,32 @@ describe('ContextMenu', () => {
     const items = screen.getAllByRole('menuitem');
     expect(items).toHaveLength(2);
   });
+
+  it('clamps an overflowing menu into the viewport exactly once', () => {
+    const menuRef = createRef<HTMLDivElement>();
+    const rect = {
+      left: 900, top: 700, width: 200, height: 100,
+      right: 1100, bottom: 800, x: 900, y: 700,
+      toJSON: () => ({}),
+    } as DOMRect;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect);
+    try {
+      const menu = (x: number, y: number) => (
+        <ContextMenu menu={createMenu({ x, y })} menuRef={menuRef} onCopy={vi.fn()} onPaste={vi.fn()} onClose={vi.fn()} />
+      );
+      const view = rtlRender(withFluent(menu(900, 700)));
+      const el = view.container.querySelector('.ctx-menu') as HTMLElement;
+      // 1024x768 screen, 200x100 menu, 8px gutter -> 816 / 660.
+      expect(el.style.left).toBe('816px');
+      expect(el.style.top).toBe('660px');
+      // A later position is NOT re-clamped: the menu positions itself once, so
+      // a second call near the same edge keeps the coordinates it was given
+      // instead of drifting inward on every re-render.
+      view.rerender(withFluent(menu(950, 750)));
+      expect(el.style.left).toBe('950px');
+      expect(el.style.top).toBe('750px');
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
 });

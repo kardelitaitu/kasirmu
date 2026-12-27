@@ -152,4 +152,11 @@ describe('pickImageFile', () => {
     expect(() => picked?.release()).not.toThrow();
     await Promise.resolve();
   });
+
+  it('returns null when the shell answers an empty multi-select list', async () => {
+    // `multiple: false` does not stop a shell answering []; without the second
+    // guard the empty string would travel on as a path.
+    mocks.open.mockResolvedValueOnce([]);
+    await expect(pickImageFile()).resolves.toBeNull();
+  });
 });

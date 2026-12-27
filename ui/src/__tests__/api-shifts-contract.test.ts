@@ -28,6 +28,7 @@ import {
   listShiftsScoped,
   getShiftScoped,
   getShiftReportScoped,
+  createCashPayoutScoped,
 } from '@/api/shifts';
 
 describe('shifts.ts IPC contract', () => {
@@ -84,5 +85,15 @@ describe('shifts.ts IPC contract', () => {
   it('propagates backend errors', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('shift already closed'));
     await expect(closeShiftScoped('tok', 'shift-1', 0)).rejects.toThrow('shift already closed');
+  });
+
+  it('createCashPayoutScoped wraps the payout in an args object', async () => {
+    mockInvoke.mockResolvedValue({ id: 'payout-1' });
+    await createCashPayoutScoped('tok', 'shift-1', 250000, 'safe drop');
+    // The wire carries ONE args object, not four positional fields.
+    expect(mockInvoke).toHaveBeenCalledWith('create_cash_payout_scoped', {
+      args: { shiftId: 'shift-1', amountMinor: 250000, reason: 'safe drop' },
+      sessionToken: 'tok',
+    });
   });
 });
