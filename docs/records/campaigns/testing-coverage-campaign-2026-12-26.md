@@ -8374,3 +8374,39 @@ Remaining: one function and three branches, all documented rather than faked.
 
 Verification: 30 tests green across the three suites; UI typecheck at the standing 26
 production errors; ESLint exit 0.
+
+## Round 124 (qr display) - QrisQrDisplay 121/129 -> 123/129, push-confirmation ladder
+
+Target ui/src/components/QrisQrDisplay.tsx (129 statements, own suite QrisQrDisplay.test.tsx
+27 cases): statements 121/129, functions 25/27, branches 100/114 (87.7%). The characterization
+suite pins the manual display and an auto-mode suite pins the poll schedule, but NO test had
+ever DELIVERED a bank push notification, so the guard ladder above setStatus('confirmed') was
+dark.
+
+RESULT: statements 123/129, functions 25/27, branches 104/114 (91.2%). NEW
+ui/src/__tests__/qrisPushConfirmGuards.test.tsx (6 cases, commit 91caeab4b).
+
+Cases: a throwing native listener getter is treated as UNKNOWN rather than off (the dialog
+still opens and claims nothing); an amount belonging to another sale is ignored; a
+notification stamped before the dialog opened is ignored; a fresh matching push confirms the
+dialog (success status, provider shown) and the 1200 ms handoff calls onPaymentConfirmed
+exactly once even if the same push is re-delivered; a replayed fingerprint on a NEW mount is
+dropped by the module-level set (the local 'confirmed' flag is fresh, so only the set can stop
+it); and a settlement poll that rejects once is retried on the 3 s rung before the sale is
+confirmed.
+
+HARNESS: '@/api/tauri'.listen is mocked to return a no-op unsubscribe and every notification
+is delivered as a window CustomEvent('kasirmu:qrisPaymentNotification'); fake timers with
+shouldAdvanceTime are needed for both the poll backoff and the 1200 ms handoff. Each payload
+carries its OWN timestamp because the dedupe set is module-level - a shared stamp would make a
+second case pass for the wrong reason. Note the file's confirmation is a two-step state
+machine (status -> timer -> callback), so a case must advance 1200 ms after the status flips.
+
+Remaining (6 statements): :194-195 the fingerprint CAP trim (needs 51 accepted pushes across
+mounts), :253 and :315 read zero while the behaviour they gate is asserted (V8 attribution
+caveat), :170 the amount-mismatch return reports zero although the mismatch case passes -
+recorded as a lead, not a claim.
+
+Verification: 33 tests green across the two suites; UI typecheck at the standing 26 production
+errors (the first draft moved it to 29: two TS4111 index-signature reads of
+window.__kasirmuNative and one unused fireEvent import); ESLint exit 0.
