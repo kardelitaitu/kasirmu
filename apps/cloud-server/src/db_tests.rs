@@ -1874,21 +1874,29 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     }
 
     // ── 3a. Negative control (in-process): the verdict must CHANGE. ──
+    // Built from the SAME set the verdict reads. These were five hardcoded 31s
+    // until webhook_endpoints joined the RLS surface and EXPECTED_RLS_TABLES
+    // became 32: the owner/enforced probes then carried
+    // expected_tables_present = 31 against expected = 32, so from_facts answered
+    // IncompletePolicySet and the whole workspace suite (CI's coverage-floors
+    // job included) went red against a FRESH Postgres service. A count derived
+    // from the list cannot drift again.
+    let n = EXPECTED_RLS_TABLES.len() as u32;
     let probe = |is_superuser: bool, can_bypass_rls: bool, forced: u32| RlsFacts {
         role: "probe".into(),
         is_superuser,
         can_bypass_rls,
         forced_tables: forced,
-        protected_tables: 31,
-        expected_tables_present: 31,
-        tenant_scoped_policy_tables: 31,
-        rls_enabled_tables: 31,
-        granted_tables: 31,
+        protected_tables: n,
+        expected_tables_present: n,
+        tenant_scoped_policy_tables: n,
+        rls_enabled_tables: n,
+        granted_tables: n,
     };
-    let superuser_verdict = RlsPosture::from_facts(&probe(true, false, 31));
-    let bypassrls_verdict = RlsPosture::from_facts(&probe(false, true, 31));
+    let superuser_verdict = RlsPosture::from_facts(&probe(true, false, n));
+    let bypassrls_verdict = RlsPosture::from_facts(&probe(false, true, n));
     let owner_verdict = RlsPosture::from_facts(&probe(false, false, 0));
-    let enforced_verdict = RlsPosture::from_facts(&probe(false, false, 31));
+    let enforced_verdict = RlsPosture::from_facts(&probe(false, false, n));
     let empty_verdict = RlsPosture::from_facts(&RlsFacts {
         role: "probe".into(),
         is_superuser: false,
@@ -1902,14 +1910,14 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     });
     assert_eq!(
         superuser_verdict,
-        RlsPosture::BypassedBySuperuser { tables: 31 }
+        RlsPosture::BypassedBySuperuser { tables: n }
     );
     assert_eq!(
         bypassrls_verdict,
-        RlsPosture::BypassedByRoleAttribute { tables: 31 }
+        RlsPosture::BypassedByRoleAttribute { tables: n }
     );
-    assert_eq!(owner_verdict, RlsPosture::BypassedByOwnerRole { total: 31 });
-    assert_eq!(enforced_verdict, RlsPosture::Enforced { tables: 31 });
+    assert_eq!(owner_verdict, RlsPosture::BypassedByOwnerRole { total: n });
+    assert_eq!(enforced_verdict, RlsPosture::Enforced { tables: n });
     assert_eq!(empty_verdict, RlsPosture::NoProtectedTables);
     assert_ne!(
         superuser_verdict, owner_verdict,
