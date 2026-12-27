@@ -1087,3 +1087,20 @@ fn archive_total_uncompressed_over_cap_is_rejected() {
         "refusal must name the aggregate cap, got: {err}"
     );
 }
+
+#[test]
+fn from_bytes_over_archive_cap_is_refused_before_parsing() {
+    // The in-memory door (network source) must enforce the same
+    // whole-archive cap as `open`, and before any zip parsing: the
+    // payload here is not a zip at all, so a parse-first
+    // implementation would report a zip error instead of the cap.
+    // One byte over MAX_ARCHIVE_BYTES is the smallest refusal.
+    let bytes = vec![0u8; (MAX_ARCHIVE_BYTES + 1) as usize];
+    let err = KasirpkArchive::from_bytes(&bytes, "huge.kasirpkg")
+        .expect_err("archive over the whole-archive cap must refuse")
+        .to_string();
+    assert!(
+        err.contains("maximum archive size") && err.contains("rejected before parsing"),
+        "refusal must name the archive cap, got: {err}"
+    );
+}
