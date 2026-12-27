@@ -252,7 +252,9 @@ pub(crate) struct DerivedTotals {
 pub(crate) enum RederiveError {
     /// Currency is not a 3-letter ISO-4217 code.
     InvalidCurrency(String),
-    /// Sale id is empty/blank; it is the idempotency key, so it must exist.
+    /// Sale id is empty or bears whitespace; it is the idempotency
+    /// key verbatim, so a padded id would materialize beside (or
+    /// miss) the real sale instead of naming it.
     BlankSaleId,
     /// A line has qty ≤ 0 (producer emits ≥ 1; zero hides a lost key).
     NonPositiveQty {
@@ -312,7 +314,7 @@ impl std::fmt::Display for RederiveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidCurrency(code) => write!(f, "invalid currency code {code:?}"),
-            Self::BlankSaleId => f.write_str("blank sale_id"),
+            Self::BlankSaleId => f.write_str("sale_id must be non-blank without whitespace"),
             Self::NonPositiveQty { line, qty } => {
                 write!(f, "line {line} has non-positive qty {qty}")
             }
@@ -350,11 +352,43 @@ impl std::fmt::Display for RederiveError {
 
 impl std::error::Error for RederiveError {}
 
+/// The sale identity rule, shared by the complete/refund/void arms:
+/// non-blank and whitespace-free, never trimmed into a sale the
+/// payload did not name (same rule as QRIS sale and location
+/// identities). The id reaches the materializer verbatim as the
+/// idempotency / netting / status-flip key, so `" sale-1 "` would
+/// materialize a second sale beside `sale-1`, net a refund against a
+/// phantom, or void nothing while reporting success.
+fn check_sale_id(sale_id: &str) -> Result<(), RederiveError> {
+    if sale_id.is_empty() || sale_id.chars().any(char::is_whitespace) {
+        return Err(RederiveError::BlankSaleId);
+    }
+    Ok(())
+}
+
+/// Validate a parsed [`RefundSalePayload`] before materialize. Today
+/// this is the sale-identity rule ([`check_sale_id`]); money/line
+/// re-derivation lands with the slice-3 dispatch wiring and belongs
+/// here, so no caller can materialize a refund this seat refused.
+pub(crate) fn validate_refund_sale_payload(
+    payload: &RefundSalePayload,
+) -> Result<(), RederiveError> {
+    check_sale_id(&payload.sale_id)
+}
+
+/// Validate a parsed [`VoidSalePayload`] before materialize: the
+/// sale id is the whole effect, so the identity rule is the whole
+/// validation.
+pub(crate) fn validate_void_sale_payload(payload: &VoidSalePayload) -> Result<(), RederiveError> {
+    check_sale_id(&payload.sale_id)
+}
+
 /// Re-derive a `complete_sale` payload's totals from its lines and refuse
 /// anything unprovable (G1#10).
 ///
 /// Rules: currency must parse as ISO-4217 (canonicalized uppercase);
-/// `sale_id` non-blank; every qty > 0; no negative money anywhere;
+/// `sale_id` non-blank and whitespace-free ([`check_sale_id`]); every
+/// qty > 0; no negative money anywhere;
 /// checked arithmetic throughout. Then, by shape:
 ///
 /// - Enriched (money block present, ARCH-01 D-A): EXACT re-derivation —
@@ -380,9 +414,7 @@ pub(crate) fn rederive_sale_totals(
         .currency
         .parse()
         .map_err(|_| RederiveError::InvalidCurrency(payload.currency.clone()))?;
-    if payload.sale_id.trim().is_empty() {
-        return Err(RederiveError::BlankSaleId);
-    }
+    check_sale_id(&payload.sale_id)?;
     if payload.total_minor < 0 {
         return Err(RederiveError::NegativeAmount {
             field: "total_minor",

@@ -367,6 +367,68 @@ fn rederive_refuses_malformed_money_and_qty() {
     }
 }
 
+/// A whitespace-bearing sale_id names no terminal sale: it is the
+/// materializer idempotency key verbatim, so `" sale-1 "` would
+/// materialize a SECOND sale beside `sale-1` (double-counted revenue),
+/// a padded refund would net against a phantom sale, and a padded
+/// void would miss the real row. Refuse, never trim into a sale the
+/// payload did not name (same rule as QRIS and location identities).
+#[test]
+fn sale_payloads_refuse_whitespace_bearing_sale_id() {
+    for sale_id in [" sale-1", "sale-1 ", "sale 1", "sale\t1", ""] {
+        let mut fixture = complete_sale_fixture();
+        fixture["sale_id"] = json!(sale_id);
+        assert_eq!(
+            rederive_sale_totals(&payload_from(fixture)),
+            Err(RederiveError::BlankSaleId),
+            "complete_sale sale_id {sale_id:?} must be refused"
+        );
+        let refund = RefundSalePayload {
+            id: "refund-1".to_string(),
+            sale_id: sale_id.to_string(),
+            total_minor: 50_000,
+            currency: "IDR".to_string(),
+            reason: "wrong item".to_string(),
+            note: String::new(),
+            processed_by: "user-1".to_string(),
+            created_at: "2026-12-25T04:00:00.000Z".to_string(),
+            lines: Vec::new(),
+        };
+        assert_eq!(
+            validate_refund_sale_payload(&refund),
+            Err(RederiveError::BlankSaleId),
+            "refund_sale sale_id {sale_id:?} must be refused"
+        );
+        let void = VoidSalePayload {
+            sale_id: sale_id.to_string(),
+        };
+        assert_eq!(
+            validate_void_sale_payload(&void),
+            Err(RederiveError::BlankSaleId),
+            "void_sale sale_id {sale_id:?} must be refused"
+        );
+    }
+    // The unpadded identity every producer emits still validates.
+    let refund = RefundSalePayload {
+        id: "refund-1".to_string(),
+        sale_id: "sale-1".to_string(),
+        total_minor: 50_000,
+        currency: "IDR".to_string(),
+        reason: "wrong item".to_string(),
+        note: String::new(),
+        processed_by: "user-1".to_string(),
+        created_at: "2026-12-25T04:00:00.000Z".to_string(),
+        lines: Vec::new(),
+    };
+    assert!(validate_refund_sale_payload(&refund).is_ok());
+    assert!(
+        validate_void_sale_payload(&VoidSalePayload {
+            sale_id: "sale-1".to_string()
+        })
+        .is_ok()
+    );
+}
+
 #[test]
 fn rederive_canonicalizes_currency_and_handles_zero_line_sale() {
     let fixture = json!({
