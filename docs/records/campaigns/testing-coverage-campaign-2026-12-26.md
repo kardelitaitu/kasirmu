@@ -7821,3 +7821,34 @@ arm is not worth a synthetic statusless row.
 
 Verification: 30/30 across the two suites; UI typecheck at the standing 26 production errors
 with none from the suite; ESLint exit 0 on the file.
+## Round 144 — KDS workspace card: the three writers and the retry affordance
+
+Date: 2026-12-27. Commit 97fe0ec10 (suite).
+
+| file | statements | functions | branches | cases |
+|---|---|---|---|---|
+| ui/src/features/settings/workspace-cards/WorkspaceKdsSettings.tsx | 51/57 (89.47%) -> 57/57 (100%) | 13/18 -> 18/18 | 37/44 (84.09%) -> 43/44 (97.73%) | 19 -> 23 |
+
+Basis: the module's own suite ui/src/__tests__/WorkspaceKdsSettings.test.tsx, before
+/tmp/c144b and after /tmp/c144f. Four cases appended.
+
+Dark and now covered: the sound switch's onChange, both range sliders' onChange (the
+Number conversion and the update call), the save catch's settings-save-error toast, and
+the Retry button the load-failure banner renders (its onClick and the reloadNonce bump
+that bypasses the once-per-session latch). Plus the null-token arm of all six
+sessionToken ?? null sites, from a mount with no session.
+
+The lesson of the round is mock hygiene inside one file: an earlier case in this suite
+sets a PERSISTENT mockRejectedValue on getSettingScoped (the F4 case), so every render
+appended after it fails its load and pins Save disabled. Three cases failed on
+expect(button).not.toBeDisabled() for that reason alone, and the fix is a beforeEach at
+the top of the new describe that mockReset()s both settings mocks back to the module
+factory's defaults. A suite is one shared mock space; the last case's implementation is
+the next case's environment unless something resets it.
+
+Residual: branch WorkspaceKdsSettings.tsx:341, the || DEFAULT_KDS.density alternative in
+the density select's onChange. The control renders only the five valid column counts, so
+the fallback arms only for a programmatic change.
+
+Verification: 23/23 in the suite; UI typecheck at the standing 26 production errors with
+none from the file; ESLint exit 0.
