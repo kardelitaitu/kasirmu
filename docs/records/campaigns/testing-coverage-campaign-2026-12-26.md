@@ -11329,3 +11329,28 @@ cases, 9 shell-ladder cases; 10 rungs on the crate-side script).
 Commits: 21258a07d (floors). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 216 — the gateway discount write and the one-tab gift card (2026-12-27, UI)
+
+Two payload seams in `ui/src/features/sales/PaymentModal.tsx` that only exist on their own tender
+paths, four statements, and one shape that had never been exercised.
+
+- **:986–:988 — `buildGatewaySale` writes the cart discount before it rings the lines.** The direct
+  checkout path had a discount case; the gateway twin (QRIS/card) did not, so nothing asserted that
+  the discounted figure the cashier showed is the one the gateway charges. The case mounts with
+  `discountPercent={10}` / `discountLabel="Member"`, drives the QRIS tender, and grades every
+  `set_cart_discount_scoped` call. **It fires TWICE for one scan** — the display's poll confirms
+  twice, which is exactly why the attempt id exists — so the assertion is per-call rather than
+  a count of one; a replay that wrote a different discount would be the bug.
+- **:1579 — the single-tab gift-card split in `buildTenderSplits`.** The function has three
+  shapes (split rows, one staged card, undefined) and only the split-row shape was graded, by the
+  ADR-82 case that turns split mode on. The ordinary way to tender a gift card — one card covering
+  the whole cart — settled through the unexecuted arm. The case stages `GC-1000-0000-0000` on the
+  Gift Card tab, applies it, and settles: `complete_sale_scoped` must carry exactly
+  `[{ method: 'gift_card', amountMinor: 700, gatewayReference: 'GC-1000-0000-0000' }]`.
+
+Verified by statement hits, not by the suite's percentage: 986 → 2, 987 → 2, 988 → 2, 1579 → 1.
+
+Commit: 8f60213dc (2 cases, 89 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
