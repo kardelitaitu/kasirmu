@@ -395,7 +395,7 @@
     "modules-currency": 95.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 93.4,
-    "kasirmu-bridge": 97.8,
+    "kasirmu-bridge": 97.9,
     "kasirmu-lua": 94.2,
     "kasirmu-api": 91.3,
     "kasirmu-security": 92.7,
@@ -817,6 +817,17 @@
     "repeatability": "Both runs byte-identical: denominators 24506 lines, 36251 regions, 88 files; 24461 covered lines, 35453 covered regions, identical JSON sha256 7b14fb5f3d54814069919fa37b0ffb785a2dcfec14e128f98ee3062ae30314bf. Both suites green without --ignore-run-fail: 3150 passed, 0 failed, 1 ignored in each run. Slice34 added 31 s34 tests; covered lines fell 24511 -> 24461 while the denominator fell 24584 -> 24506 (dead/unreachable arms removed and shared seams consolidated), so uncovered lines fell 73 -> 45. Branding, data, data/restore, gift_cards, inventory, kds, memo, pos, stock_transfers, subscription and testing reached zero uncovered lines.",
     "floor": "97.7 -> 97.8 = measured 99.82 minus 2, rounded down. Margin above Platform/API target 85 is now 14.82 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice34 (diagnostics/health/refunds/tax, terminals/topology, branding/data/restore/gift, inventory/kds/memo/pos and settings/stock/subscription/testing doors) reached.",
     "next_uncovered": "security.rs 13 (keyring wrappers, by design), updater_guard.rs 8 (new at lane base e808ef168), diagnostics.rs 3, topology/commands.rs 2, topology/revisions.rs 2, qris_auto.rs 2, then a 1-line cluster (auth, bundles, ctx, email, inventory_counts, license, locations, pos/preview, product_variants, purchasing, qris_listener, settings/core, setup, tax, void).",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice35_2026_12_27": {
+    "date": "2026-12-27",
+    "method": "Canonical protocol in clean detached worktree at slice35 union tip 5990684e3 (five lane commits 74ed2b5aa updater_guard/diagnostics, 7826813e6 topology/qris, 74b9c33b8 auth/bundles/ctx/email/inventory/license, 97098a1fd locations/preview/variants/purchasing and 332b92afc settings/setup/tax/void, based on 087d35787, cherry-picked onto 0.0.44 tip b8be22d2b with no conflicts and patch-ids identical to the lane originals, plus integration fix 5990684e3), isolated CARGO_TARGET_DIR=/tmp/kasirmu-s35-union-target: full cargo llvm-cov clean --workspace first (phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only -- --test-threads=4, dev profile, no --ignore-run-fail; second run after clean --profraw-only. Not a quiet window (other lanes running; suite times 2832s and 2341s, measurement crossing midnight into 2026-12-28), isolated target/worktree prevents contamination. A first attempt at f3ae183ab failed 3195 passed / 1 failed / 1 ignored (s35a panic-hook test: the once-only hook had been taken by the earlier off15 test in the same libtest process, and the hook read-lock could deadlock against a panic holding the write lock); 5990684e3 fixes both (try_read in the hook, hook left installed with no directory, hook tests serialized) and both canonical runs below are on that fixed tree. The branch moved during measurement including a bridge sync_tests.rs fixture change; the union rebased onto the moved tip before landing and the 30 s35 tests re-verified green there, so the measured production bridge tree differs from the landed tree only by that upstream test fixture.",
+    "covered_total": "24610/24629",
+    "line_pct": 99.92,
+    "regions_pct": 98.04,
+    "repeatability": "Both runs byte-identical: denominators 24629 lines, 36415 regions, 89 files; 24610 covered lines, 35701 covered regions, identical JSON sha256 9aa13c88deb5b08c90bcfdcd94131134a03ae8c02229328baa525ca9a8a3297c. Both suites green without --ignore-run-fail: 3196 passed, 0 failed, 1 ignored in each run. Slice35 added 30 s35 tests; uncovered lines fell 45 -> 19 against the slice34 measurement despite the denominator growing 24506 -> 24629 (desktop_link_guard landed upstream between the slices). Updater_guard, topology/commands, topology/revisions, qris_auto, qris_listener, bundles, ctx, email, inventory_counts, locations, pos/preview, product_variants, purchasing, settings/core, setup, tax and void reached zero uncovered lines.",
+    "floor": "97.8 -> 97.9 = measured 99.92 minus 2, rounded down. Margin above Platform/API target 85 is now 14.92 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice35 (updater_guard/diagnostics, topology/qris, auth/bundles/ctx/email/inventory/license, locations/preview/variants/purchasing and settings/setup/tax/void doors) reached.",
+    "next_uncovered": "security.rs 13 (keyring wrappers, by design), diagnostics.rs 2, desktop_link_guard.rs 2, auth.rs 1, license.rs 1. Total uncovered 19 lines; every other bridge file is at zero.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
