@@ -282,15 +282,12 @@ fn mark_push_failure_bumps_attempts() {
         .unwrap();
     assert_eq!(attempts, 1);
 
-    // The backoff is AWS full-jitter: `uniform(0, min(30min, 60s * 2^attempts))`.
-    // At attempts == 0 that is `uniform(0, 60)` seconds, so a draw of ZERO
-    // seconds schedules the row for NOW — and `peek_push_batch` selects
-    // `datetime(next_attempt_at) <= datetime('now')`, which is then TRUE.
-    //
-    // This assertion used to require an empty batch unconditionally, which made
-    // the test fail on roughly one run in sixty (measured: 1/60). The claim the
-    // code actually makes is weaker and still worth pinning: the row is never
-    // returned EARLY, and it is always scheduled at or after now.
+    // The backoff is AWS full-jitter lower-bounded at 1 second:
+    // `uniform(1, min(30min, 60s * 2^attempts))`. A failed attempt therefore
+    // always schedules the row strictly after it was enqueued and out of
+    // the immediate due window `peek_push_batch` selects from. (The draw
+    // used to include zero, which made an unconditional empty-batch
+    // assertion fail on roughly one run in sixty, measured 1/60.)
     let scheduled = {
         let (next,): (String,) = conn
             .query_row(
@@ -309,23 +306,15 @@ fn mark_push_failure_bumps_attempts() {
         )
         .unwrap();
     assert!(
-        scheduled.as_str() >= enqueued.as_str(),
-        "a failed attempt must never schedule the row BEFORE it was enqueued \
-         (got next={scheduled} enqueued={enqueued})"
+        scheduled.as_str() > enqueued.as_str(),
+        "a failed attempt must schedule the row strictly AFTER it was \
+         enqueued (got next={scheduled} enqueued={enqueued})"
     );
-
-    // And whenever the draw was non-zero, peek must exclude it. With a zero
-    // draw the row is legitimately due, so both answers are correct and the
-    // test asserts the disjunction the implementation actually guarantees.
     let batch = store.peek_push_batch(10).unwrap();
-    if scheduled.as_str() > enqueued.as_str() {
-        assert!(
-            batch.is_empty(),
-            "a future next_attempt_at must keep the row out of the due batch"
-        );
-    } else {
-        assert_eq!(batch.len(), 1, "a zero-second backoff leaves the row due");
-    }
+    assert!(
+        batch.is_empty(),
+        "a future next_attempt_at must keep the row out of the due batch"
+    );
 }
 
 #[test]
@@ -339,6 +328,47 @@ fn push_queue_dead_letters_after_8_attempts() {
     }
     let batch = store.peek_push_batch(10).unwrap();
     assert!(batch.is_empty(), "dead-lettered entry should be removed");
+}
+
+#[test]
+fn mark_push_failure_on_absent_hash_is_a_noop() {
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    // No row was ever enqueued: the bump matches nothing and must not
+    // error or invent a queue entry.
+    store.mark_push_attempt("7777777777777777", false).unwrap();
+    let batch = store.peek_push_batch(10).unwrap();
+    assert_eq!(batch, []);
+}
+
+#[test]
+fn mark_push_failure_dead_letters_on_the_ninth_attempt() {
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store.enqueue_image_push("7777777777777777", 500).unwrap();
+    // Eight failures take the counter to 8; the row is still queued
+    // (backed off, so not due), not yet dead-lettered.
+    for _ in 0..8 {
+        store.mark_push_attempt("7777777777777777", false).unwrap();
+    }
+    let attempts: i64 = conn
+        .query_row(
+            "SELECT attempts FROM image_push_queue WHERE hash = '7777777777777777'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 8);
+    // The ninth failure would take it past 8: dead-letter (delete).
+    store.mark_push_attempt("7777777777777777", false).unwrap();
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM image_push_queue WHERE hash = '7777777777777777'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0, "the ninth failure must dead-letter the entry");
 }
 
 #[test]
@@ -474,11 +504,22 @@ fn image_hash_still_referenced_sees_another_tenants_row() {
     );
 }
 
-/// IMG-WORKER-RACE-01: the push-attempt bump is a read-modify-write, and the
-/// image sync runs one worker per device/terminal, so two workers racing the
-/// same hash can both read attempts=N and both write N+1 - a silent lost
-/// update that under-counts the backoff schedule. The counter must therefore
-/// be read and written under ONE write lock.
+/// IMG-WORKER-RACE-01: two workers racing the same hash must not both
+/// read attempts=N and both write N+1 - a silent lost update that
+/// under-counts the backoff schedule. The bump is one atomic UPDATE, so
+/// every worker that reports Ok has incremented the counter exactly once:
+/// attempts must equal the number of landed workers, and all 8 must land.
+///
+/// The Coverage Floors job once failed this 2/200 rounds at 118 s for the
+/// test (next-slowest test in the job: 28 s). That was not a lost update:
+/// the workers opened raw connections without the production
+/// `synchronous=NORMAL` (see below), so 1,600 FULL-synchronous commits
+/// queued eight deep on a saturated runner pushed waiters past their 5 s
+/// `busy_timeout`, and the old assertion counted a visible
+/// `database is locked` error exactly like a silent lost update. Holding
+/// the write lock 5.6 s in round 0 reproduces the shape deterministically:
+/// landed=1, attempts=1, seven `database is locked` errors - attempts
+/// still equals landed. The failure message now separates the two modes.
 ///
 /// A shared FILE database (not in-memory) is required: a lost update needs
 /// two connections, and SQLite in-memory databases cannot be opened twice.
@@ -506,6 +547,11 @@ fn mark_push_failure_serializes_across_workers() {
     const ROUNDS: usize = 200;
     let (path, setup) = race_db();
     let mut lost = 0usize;
+    // First failing round, verbatim: a worker ERROR (e.g. SQLITE_BUSY after
+    // the busy_timeout) and a silent lost update (all workers Ok, counter
+    // short) are different defects with different fixes, and counting both
+    // as "lost" is what made the CI failure undiagnosable.
+    let mut first_failure: Option<String> = None;
     for round in 0..ROUNDS {
         let hash = format!("{round:016x}");
         {
@@ -518,16 +564,26 @@ fn mark_push_failure_serializes_across_workers() {
             let h = hash.clone();
             handles.push(std::thread::spawn(move || {
                 let conn = rusqlite::Connection::open(&p).unwrap();
+                // The production per-connection PRAGMA set `migrations::run`
+                // applies (WAL is a property of the file, set by race_db).
+                // Omitting `synchronous=NORMAL` here was the CI failure:
+                // every commit fsynced at FULL, unlike any real worker.
                 conn.pragma_update(None, "busy_timeout", "5000").unwrap();
+                conn.pragma_update(None, "synchronous", "NORMAL").unwrap();
+                conn.pragma_update(None, "foreign_keys", "ON").unwrap();
                 let store = Store::new(&conn);
-                store.mark_push_attempt(&h, false).is_ok()
+                store
+                    .mark_push_attempt(&h, false)
+                    .map_err(|e| e.to_string())
             }));
         }
-        let landed: usize = handles
-            .into_iter()
-            .map(|h| h.join().unwrap())
-            .filter(|ok| *ok)
-            .count();
+        let results: Vec<Result<(), String>> =
+            handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let landed: usize = results.iter().filter(|r| r.is_ok()).count();
+        let errors: Vec<&str> = results
+            .iter()
+            .filter_map(|r| r.as_ref().err().map(String::as_str))
+            .collect();
         let attempts = setup
             .query_row(
                 "SELECT attempts FROM image_push_queue WHERE hash = ?1",
@@ -539,12 +595,20 @@ fn mark_push_failure_serializes_across_workers() {
             .unwrap_or(-1);
         if landed != WORKERS || attempts != WORKERS as i64 {
             lost += 1;
+            if first_failure.is_none() {
+                first_failure = Some(format!(
+                    "round {round}: landed={landed}/{WORKERS} attempts={attempts} errors={errors:?}"
+                ));
+            }
         }
     }
     std::fs::remove_file(&path).ok();
     assert_eq!(
-        lost, 0,
-        "{lost} of {ROUNDS} rounds lost an update across {WORKERS} workers"
+        lost,
+        0,
+        "{lost} of {ROUNDS} rounds lost an update across {WORKERS} workers; \
+         first failure: {}",
+        first_failure.as_deref().unwrap_or("<none>")
     );
 }
 
