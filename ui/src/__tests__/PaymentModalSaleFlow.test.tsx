@@ -5640,3 +5640,149 @@ describe('PaymentModal — gateway serials and the manual-QR close', () => {
     expect(screen.getByTestId('settle-button')).toBeInTheDocument();
   });
 });
+
+// ── A tender the terminal it moved to no longer offers (round 194) ────
+//
+// WHY THIS DESCRIBE EXISTS. Three of PaymentModal's state guards exist for the
+// cashier who CHANGES the situation under a chosen tender, and every existing
+// case mounts into the final situation instead:
+//
+//  · :409 `(!isRestaurantPos || !openBillOffered) && method === 'open_bill'` —
+//    an open bill chosen on a restaurant terminal must not survive a move to a
+//    store terminal, whose `hold_cart_scoped` refuses that bill type.
+//  · :414 `(isRestaurantPos || !payLaterOffered) && method === 'pay_later'` —
+//    the mirror: Kasbon is store-only.
+//  · :448 the credit-settings `.then`'s `cancelled` guard — a read that lands
+//    after the modal unmounted must not set state on a dead tree.
+//
+// The scope is read with `useWorkspaceScope()` during RENDER, so flipping the
+// mock is not enough on its own: the modal has to render again, which is what
+// the deferred reads below are for (a resolved promise is a state update, and a
+// state update is a render).
+describe('PaymentModal — a tender stopped by the terminal it moved to', () => {
+  type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
+  const defer = <T,>(): Deferred<T> => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  };
+
+  const setScope = (typeKey: string) =>
+    vi.mocked(useWorkspaceScope).mockReturnValue({
+      storeId: 'store-1',
+      instanceId: 'instance-1',
+      typeKey,
+    });
+
+  const TREE = (props: { selectedCustomer?: unknown } = {}) => (
+    <PaymentModal
+      open
+      sessionToken="mock-token"
+      lineItems={[lineItem()]}
+      total={usd(700)}
+      userId="test-user-id"
+      selectedCustomer={(props.selectedCustomer ?? null) as never}
+      onComplete={vi.fn()}
+      onClose={vi.fn()}
+    />
+  );
+
+  /** Mount with extra command answers layered over the file's own implementation. */
+  const mountWith = async (props: { selectedCustomer?: unknown } = {}, extra: Record<string, (cmd: string, args?: unknown) => Promise<unknown>> = {}) => {
+    const original = (invokeMock.getMockImplementation() ?? (() => Promise.resolve({}))) as (
+      cmd: string,
+      args?: unknown,
+    ) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string, args?: unknown) =>
+      cmd in extra ? extra[cmd](cmd, args) : original(cmd, args),
+    );
+    const view = await renderWithFluent(TREE(props));
+    return { view, restore: () => invokeMock.mockImplementation(original) };
+  };
+
+  it('returns an open bill to Cash when the terminal stops being a restaurant', async () => {
+    setScope('restaurant-pos');
+    // The credit-settings read is the render trigger: hold it open, flip the
+    // terminal, then let it land.
+    const creditSettings = defer<unknown>();
+    const { view, restore } = await mountWith({}, {
+      get_credit_settings_scoped: () => creditSettings.promise,
+    });
+    try {
+      const openBill = await screen.findByRole('radio', { name: /open bill/i });
+      await userEvent.click(openBill);
+      await waitFor(() => expect(openBill).toBeChecked());
+
+      setScope('store-pos');
+      await act(async () => {
+        creditSettings.resolve({});
+      });
+
+      // Complete must not be armed on a tender the store terminal cannot hold.
+      await waitFor(() => expect(screen.getByRole('radio', { name: /^cash$/i })).toBeChecked());
+      expect(screen.queryByRole('radio', { name: /open bill/i })).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('returns the Kasbon tender to Cash when the modal is moved onto a restaurant terminal', async () => {
+    setScope('store-pos');
+    const summary = defer<unknown>();
+    const customer = { id: 'cust-1', name: 'Ada', phone: null, email: null, notes: '', created_at: '', updated_at: '' };
+    const { view, restore } = await mountWith({ selectedCustomer: customer }, {
+      get_local_payment_methods_scoped: () =>
+        Promise.resolve([
+          { railCode: 'pay_later', label: 'Kasbon', isEnabled: true, scope: 'location', parameters: '{}' },
+        ]),
+      get_customer_receivables_summary_scoped: () => summary.promise,
+    });
+    try {
+      await waitFor(() =>
+        expect(document.getElementById('payment-method-pay-later')).not.toBeNull(),
+      );
+      fireEvent.click(document.getElementById('payment-method-pay-later')!);
+      await waitFor(() => expect(screen.getByTestId('settle-button')).toBeEnabled());
+
+      setScope('restaurant-pos');
+      await act(async () => {
+        summary.resolve({
+          customerId: 'cust-1',
+          outstandingTotal: { minor_units: 0, currency: 'USD' },
+          openCount: 0,
+          hasOverdue: false,
+        });
+      });
+
+      await waitFor(() => expect(screen.getByRole('radio', { name: /^cash$/i })).toBeChecked());
+      expect(document.getElementById('payment-method-pay-later')).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('ignores a credit-settings read that lands after the modal has gone', async () => {
+    const creditSettings = defer<unknown>();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { view, restore } = await mountWith({}, {
+      get_credit_settings_scoped: () => creditSettings.promise,
+    });
+    try {
+      await screen.findByTestId('settle-button');
+      view.unmount();
+      // The promise still resolves — the guard, not the unmount, is what keeps it
+      // off a dead tree.
+      await act(async () => {
+        creditSettings.resolve({ enabled: true, maxLimitMinor: 0 });
+      });
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+      restore();
+    }
+  });
+});
