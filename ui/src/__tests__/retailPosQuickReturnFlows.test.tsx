@@ -1355,3 +1355,116 @@ describe('RetailPosScreen — the layout frame, the viewport clamp, and the cata
     expect(qs('#add-category-name')).toBeNull();
   });
 });
+
+// ── Hotkeys, document Escape and the load banner (round 157) ────────
+//
+// The six retail suites drive buttons; none of them drives the KEYBOARD
+// handler the screen installs on `document`, so fourteen of its arms
+// (RetailPosScreen.tsx:2043-2062), five of the document-Escape exits
+// (:2014-2018) and the function bar's own callbacks (:2377-2385) were dark.
+// A keyboard shortcut nobody presses is a documented feature that may not work:
+// F1 is the pay key, F9 the shift key, and Escape is the only way out of an
+// overlay that is not a modal.
+describe('RetailPosScreen hotkeys and document Escape (round 157)', () => {
+  const OPEN_SHIFT = {
+    id: 'shift-1', userId: 'user-1', terminalId: null,
+    openedAt: '2026-12-27T08:00:00.000Z', closedAt: null,
+    openingBalanceMinor: 100000, closingBalanceMinor: null,
+    expectedCashMinor: null, cashDifferenceMinor: null,
+    totalSalesMinor: 50000, totalCashMinor: 50000, totalCardMinor: 0,
+    totalOtherMinor: 0, totalVoidsMinor: 0, totalRefundsMinor: 0,
+    totalPayoutsMinor: 0, notes: '', status: 'open',
+    createdAt: '2026-12-27T08:00:00.000Z', updatedAt: '2026-12-27T08:00:00.000Z',
+  };
+
+  /** The shift badge swaps away from "No shift" once the read answers. */
+  async function mountWithShift(): Promise<void> {
+    mockShift.mockResolvedValue(OPEN_SHIFT as never);
+    await mount();
+    await waitFor(() => expect(screen.queryByText(/No shift/)).toBeNull());
+  }
+
+  function press(key: string): void {
+    fireEvent.keyDown(document.body, { key });
+  }
+
+  function fnButton(key: string): HTMLElement {
+    const el = qs<HTMLElement>(`[aria-keyshortcuts="${key}"]`);
+    expect(el).not.toBeNull();
+    return el!;
+  }
+
+  /** Puts one Indomie line in the cart: F3/F2 and F1-as-pay all need a line. */
+  async function addIndomie(): Promise<void> {
+    const row = screen.getByText('Indomie Goreng').closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Add Indomie Goreng to cart' }));
+    await waitFor(() => expect(qs('.retail-cart-qty-value')).not.toBeNull());
+  }
+
+  it('refuses F1 with no shift open and says which door to take first', async () => {
+    await mount();
+    press('F1');
+    await waitFor(() => expect(screen.getByText('Open a shift first')).toBeInTheDocument());
+    // :1592 is the refusal arm; the modal must NOT open behind it.
+    expect(qs('.payment-overlay')).toBeNull();
+  });
+
+  it('opens the customer search on F7 and closes it with Escape on the document', async () => {
+    await mount();
+    press('F7');
+    await waitFor(() => expect(qs('.retail-customer-overlay')).not.toBeNull());
+    // The per-modal focus trap consumes Escape on the OVERLAY; this dispatches at
+    // body, which is the path :2016 (the document handler's own exit) owns.
+    press('Escape');
+    await waitFor(() => expect(qs('.retail-customer-overlay')).toBeNull(), { timeout: 2000 });
+  });
+
+  it('routes F9 to the open-shift panel when no shift is open', async () => {
+    await mount();
+    press('F9');
+    await waitFor(() => expect(qs('.retail-shift-overlay')).not.toBeNull());
+  });
+
+  it('routes F9 to the close-shift form when a shift is open', async () => {
+    await mountWithShift();
+    press('F9');
+    // Both shift panels share .retail-shift-overlay; the recon table is the
+    // close form's own marker (RetailModals.tsx:318).
+    await waitFor(() => expect(qs('[data-testid="retail-close-shift-recon"]')).not.toBeNull());
+  });
+
+  it("toggles the shortcut sheet with '?' and closes it with Escape", async () => {
+    await mount();
+    press('?');
+    await waitFor(() => expect(qs('.retail-shortcuts-overlay')).not.toBeNull());
+    press('Escape');
+    await waitFor(() => expect(qs('.retail-shortcuts-overlay')).toBeNull(), { timeout: 2000 });
+  });
+
+  it('reaches the discount, quick-return and clear callbacks from the function bar', async () => {
+    await mount();
+    await addIndomie();
+
+    fireEvent.click(fnButton('F3'));
+    await waitFor(() => expect(qs('.retail-discount-overlay')).not.toBeNull());
+    press('Escape');
+    await waitFor(() => expect(qs('.retail-discount-overlay')).toBeNull(), { timeout: 2000 });
+
+    fireEvent.click(fnButton('F11'));
+    await waitFor(() => expect(quickReturnInput()).not.toBeNull());
+    press('Escape');
+    await waitFor(() => expect(quickReturnInput()).toBeNull(), { timeout: 2000 });
+
+    fireEvent.click(fnButton('F2'));
+    await waitFor(() => expect(qs('.retail-clear-overlay')).not.toBeNull());
+  });
+
+  it('dismisses the catalogue banner without retrying the read', async () => {
+    vi.mocked(productsApi.listProductsScoped).mockRejectedValueOnce(new Error('ipc down'));
+    // mount() waits for the product row; a rejected read leaves the demo banner instead.
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl);
+    await waitFor(() => expect(qs('.retail-load-error')).not.toBeNull());
+    fireEvent.click(qs<HTMLElement>('.retail-load-error-dismiss')!);
+    await waitFor(() => expect(qs('.retail-load-error')).toBeNull());
+  });
+});
