@@ -7046,3 +7046,28 @@ Both fixture gaps that cost a round: rows are sorted by sale_total_minor
 descending (my first expectation assumed currency order), and a card suite that
 renders more than once in a file needs within(container) queries because the
 earlier trees stay mounted.
+
+## Round 127 - the Ctrl+K command palette's keyboard layer (48/48 statements, 20/20 branches)
+
+Target: ui/src/features/analytics/useCommandPalette.ts (86 lines, 6 dark
+statements at 87.5% with branches 80%). AnalyticsScreen.test.tsx only ever CLICKS
+the palette open, so the keyboard layer - the entire point of a command palette -
+had no case of its own. The hook exposes its refs, so it can be driven directly
+with renderHook and no screen.
+
+New suite: ui/src/__tests__/useCommandPalette.test.tsx, 9 cases, commit
+0ba2a4f6b. RESULT (/tmp/ucp1): statements 48/48 = 100%, branches 20/20 = 100%,
+lines 40/40 = 100%, functions 12/13.
+
+Cases: Ctrl+K opens and Cmd+K is the same toggle (both clear the query and reset
+the selection); the chord is CLAIMED (defaultPrevented) so the browser does not
+run its own find; a bare k, Ctrl+J and Alt+K are ignored; ArrowDown walks to the
+last item and stops there, ArrowUp walks back to the first and stops; Enter runs
+the item under the cursor and does nothing once the filtered list empties; Escape
+closes AND clears the query, and once closed the arrow/Enter listeners are gone;
+the search input takes focus when the palette opens; the selection returns to the
+top when the query changes; and unmounting detaches the Ctrl+K listener.
+
+Ceiling: the one dark function is runItemRef's default no-op initialiser
+(useCommandPalette.ts:22), which the caller replaces every render and nothing
+calls.
