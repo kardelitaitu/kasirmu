@@ -11720,7 +11720,10 @@ stays ENABLED, and `handleEdit` refuses at :251-253. The new case asserts exactl
 button is not disabled, the refusal is the localized "Choose a colour from the palette", and
 no write is dispatched. Every other fixture in that suite uses a palette colour, which is why
 the arm was dark. The create-side twin (:189-190) stays dead — `newColour` is only ever
-`randomColour()` or a palette click.
+`randomColour()` or a palette click. This case landed AFTER the pair snapshot below was
+archived, so its two lines are verified by a targeted v8 run
+(`/Volumes/External/kasirmu-tmp/cat199`: :251 = 4 hits, :252/:253 = 1 each) rather than by the
+pair; the ratchet it earns is none, and none was claimed.
 
 **The census — five families proven dead, each behind a render gate:**
 
