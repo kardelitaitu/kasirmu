@@ -102,16 +102,31 @@ vi.mock('@/api/settings', () => ({
 // ── Screens: stubs, so each test asserts WHICH gate the shell landed on ─────
 
 vi.mock('@/features/auth/LicenseActivationScreen', () => ({
-  default: () => <div data-testid="license-activation-screen" />,
+  // The stub exposes the callback so a case can walk the activation -> bootstrap
+  // hand-off; the other cases only assert which gate rendered.
+  default: ({ onActivated, initialError }: { onActivated?: () => void; initialError?: string | null }) => (
+    <div data-testid="license-activation-screen">
+      <span data-testid="activation-stub-error">{initialError ?? ''}</span>
+      <button type="button" data-testid="activation-stub-activate" onClick={onActivated}>activate</button>
+    </div>
+  ),
 }));
 vi.mock('@/features/auth/CreatePinScreen', () => ({
-  default: () => <div data-testid="create-pin-screen" />,
+  default: ({ onCreated }: { onCreated?: () => void }) => (
+    <div data-testid="create-pin-screen">
+      <button type="button" data-testid="create-pin-stub-created" onClick={onCreated}>created</button>
+    </div>
+  ),
 }));
 vi.mock('@/features/auth/StaffLoginScreen', () => ({
   default: () => <div data-testid="staff-login-screen" />,
 }));
 vi.mock('@/features/setup/ProvisioningFlow', () => ({
-  default: () => <div data-testid="provisioning-flow" />,
+  default: ({ onProvisioned }: { onProvisioned?: () => void }) => (
+    <div data-testid="provisioning-flow">
+      <button type="button" data-testid="provisioning-stub-done" onClick={onProvisioned}>done</button>
+    </div>
+  ),
 }));
 vi.mock('@/features/workspaces/WorkspaceHome', () => ({
   default: () => <div data-testid="workspace-home" />,
@@ -247,6 +262,80 @@ describe('AppShell boot gate — unknown is not a licence', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.clearAllMocks();
+  });
+
+  it('walks activation, the owner bootstrap and login once the flow reports success', async () => {
+    // A fresh install the licence cannot vouch for: unactivated, unprovisioned and
+    // with no accounts. Every gate points at ActivationFlow.
+    mockGetLicenseStatus.mockImplementation(THROWS);
+    mockGetFirstRunState.mockResolvedValue(SETUP_FRESH);
+    mockHasUsers.mockResolvedValue(USERS_NONE);
+
+    await boot();
+    await waitFor(() => expect(screen.getByTestId('license-activation-screen')).toBeInTheDocument());
+
+    // Activation succeeded: ActivationFlow swaps to its own CreatePinScreen step.
+    fireEvent.click(screen.getByTestId('activation-stub-activate'));
+    await waitFor(() => expect(screen.getByTestId('create-pin-screen')).toBeInTheDocument());
+    expect(screen.queryByTestId('license-activation-screen')).not.toBeInTheDocument();
+
+    // The owner PIN exists now, so the shell may boot — and with no session it lands
+    // on the first-run bootstrap screen, whose own onCreated flips hasAnyUsers.
+    fireEvent.click(screen.getByTestId('create-pin-stub-created'));
+    await waitFor(() => expect(screen.getByTestId('create-pin-screen')).toBeInTheDocument());
+    expect(screen.queryByTestId('boot-badge-license-unknown')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('create-pin-stub-created'));
+    await waitFor(() => expect(screen.getByTestId('staff-login-screen')).toBeInTheDocument());
+  });
+
+  it('hands the licence verdict to the activation screen as its initial error', async () => {
+    // An EXPIRED licence on a fresh install: bootAllowed stays false, and the
+    // verdict's message is what the activation screen opens with.
+    mockGetLicenseStatus.mockResolvedValue(LICENCE_EXPIRED);
+    mockGetFirstRunState.mockResolvedValue(SETUP_FRESH);
+    mockHasUsers.mockResolvedValue(USERS_NONE);
+
+    await boot();
+    await waitFor(() => expect(screen.getByTestId('license-activation-screen')).toBeInTheDocument());
+    expect(screen.getByTestId('activation-stub-error')).toHaveTextContent('License expired');
+  });
+
+  it('clears the provisioning gate and re-reads the subscription when setup reports done', async () => {
+    // Licence fine, accounts present, session signed in — but the setup read still
+    // says unprovisioned, so the shell holds ProvisioningFlow rather than a screen.
+    mockGetLicenseStatus.mockResolvedValue(LICENCE_ACTIVE);
+    mockGetFirstRunState.mockResolvedValue(SETUP_FRESH);
+    mockHasUsers.mockResolvedValue(USERS_PRESENT);
+    authSession(true);
+
+    await boot();
+    await waitFor(() => expect(screen.getByTestId('provisioning-flow')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('provisioning-stub-done'));
+    await waitFor(() => expect(screen.queryByTestId('provisioning-flow')).toBeNull());
+    expect(screen.getByTestId('workspace-home')).toBeInTheDocument();
+  });
+
+  it('ignores boot reads that settle after the shell unmounted', async () => {
+    // The boot fan-out outlives an unmounted shell whenever the three reads are slow
+    // (a tablet switching workspaces mid-boot). Their continuations must return before
+    // touching state.
+    let releaseLicense: (v: unknown) => void = () => {};
+    mockGetLicenseStatus.mockImplementation(() => new Promise((resolve) => { releaseLicense = resolve; }));
+    mockGetFirstRunState.mockResolvedValue(SETUP_FRESH);
+    mockHasUsers.mockResolvedValue(USERS_NONE);
+
+    const { unmount } = await renderWithProviders(<AppShell />, settingsFtl, staffFtl);
+    await act(async () => {});
+    unmount();
+
+    await act(async () => {
+      releaseLicense(LICENCE_ACTIVE);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(document.querySelector('.app-splash')).toBeNull();
   });
 
   // (i) ── the whole boot round-trip throws on a fresh install ───────────────
@@ -667,4 +756,6 @@ describe('AppShell boot badge — the licence verdict is a control', () => {
     fireEvent.click(badge);
     expect(activationOpened.locales).toEqual([]);
   });
+
+
 });
