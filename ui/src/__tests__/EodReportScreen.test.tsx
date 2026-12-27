@@ -1241,3 +1241,228 @@ describe('closedShiftsOnStoreDay — store-day anchoring (REP-03)', () => {
     // never consulted -- so the same call must produce the same array under any
     // host. Only a host-sensitive implementation could break this, and the way
     // to break it here is to move the comparison to a gate that runs under
+    // several host zones; see the registration in scripts/checks/check-tz-invariance.py.
+    const shifts = [makeShift({ closedAt: closedAgo(STORE_TODAY_UTC_YESTERDAY) })];
+    const result = closedShiftsOnStoreDay(shifts, '-14:00', NOW);
+
+    expect(result).toHaveLength(1);
+    expect(result.map((s) => s.closedAt)).toEqual([closedAgo(STORE_TODAY_UTC_YESTERDAY)]);
+    // The instant's own date is the 3rd; the store at -14:00, which at midday
+    // UTC is still on the 3rd, is looking at the 3rd. A raw string comparison of
+    // the unshifted instant against UTC's day would have said 'no'.
+    expect(closedAgo(STORE_TODAY_UTC_YESTERDAY).slice(0, 10))
+      .not.toBe(utcDayAt(0));
+    expect(utcDayAt(STORE_TODAY_UTC_YESTERDAY)).toBe(storeDayAt(0, -14));
+  });
+
+  it('falls back to the store default when no zone is known', () => {
+    const shifts = [makeShift({ closedAt: closedAgo(STORE_TODAY_UTC_YESTERDAY) })];
+    // FALLBACK_STORE_TZ is UTC, so an unknown zone keeps the previous
+    // behaviour rather than silently adopting the device's (analytics-data:99-117
+    // is why that fallback is a fixed constant and not the host).
+    expect(closedShiftsOnStoreDay(shifts, null, NOW)).toHaveLength(0);
+    expect(closedShiftsOnStoreDay(shifts, undefined, NOW)).toHaveLength(0);
+    expect(closedShiftsOnStoreDay(shifts, FALLBACK_STORE_TZ, NOW)).toHaveLength(0);
+    // An IANA name OUTSIDE the ADR #48 presets still resolves to 0: the three
+    // presets are the only names core admits, so this is the floor for a value
+    // a writer could never produce (PRESET-OFFSET-UNRESOLVED-01 narrowed the
+    // limitation rather than removing it).
+    expect(closedShiftsOnStoreDay(shifts, 'Europe/Amsterdam', NOW)).toHaveLength(0);
+  });
+
+  it('ignores open shifts and shifts with no close time', () => {
+    const shifts = [
+      makeShift({ status: 'open', closedAt: closedAgo(SAME_DAY_BOTH) }),
+      makeShift({ status: 'closed', closedAt: null }),
+    ];
+    expect(closedShiftsOnStoreDay(shifts, '+14:00', NOW)).toHaveLength(0);
+  });
+
+  it('keeps every closed shift the store saw today, and drops the rest', () => {
+    // A drawer that reconciles three shifts must not lose one because the
+    // cashier's terminal sits in a different region than the store. 'a' is
+    // today everywhere; 'b' is today only for a store behind UTC; 'c' is
+    // yesterday everywhere.
+    const shifts = [
+      makeShift({ id: 'a', closedAt: closedAgo(UTC_TODAY_STORE_YESTERDAY) }),
+      makeShift({ id: 'b', closedAt: closedAgo(STORE_TODAY_UTC_YESTERDAY) }),
+      makeShift({ id: 'c', closedAt: closedAgo(BOTH_YESTERDAY) }),
+    ];
+    // Measured: UTC keeps 'a'; the -14:00 store, which at midday UTC is still on
+    // the 3rd, keeps 'a' and 'b'.
+    expect(closedShiftsOnStoreDay(shifts, 'UTC', NOW).map((s) => s.id)).toEqual(['a']);
+    expect(closedShiftsOnStoreDay(shifts, '-14:00', NOW).map((s) => s.id)).toEqual(['a', 'b']);
+  });
+});
+
+describe('hourly breakdown currency (HOURLY-EXPORT-MIXED-CURRENCY-01)', () => {
+  it('draws one hourly strip per currency instead of one mixed column', async () => {
+    mockEodReportScoped.mockResolvedValue(makeEodReport({
+      hourly_breakdown: [
+        { hour: 8, currency: 'USD', total_minor: 50000, sale_count: 1 },
+        { hour: 8, currency: 'IDR', total_minor: 450000, sale_count: 9 },
+      ],
+    }));
+    mockListShifts.mockResolvedValue([]);
+    renderScreen();
+
+    await waitFor(() => {
+      expect(screen.getByText('Sales by Hour')).toBeTruthy();
+    });
+
+    const groups = [...document.querySelectorAll('[data-testid="eod-hourly-group"]')];
+    expect(groups.map((g) => g.getAttribute('data-currency'))).toEqual(['USD', 'IDR']);
+    // Each strip keeps its own 24 slots — a sum would have shown one.
+    for (const group of groups) {
+      expect(group.querySelectorAll('.eod-report-hour-bar-row').length).toBe(24);
+    }
+  });
+
+  it('prints one labelled HOURLY BREAKDOWN block per currency', () => {
+    const groups = printHourlyGroups(
+      [
+        { hour: 8, currency: 'USD', total_minor: 50000, sale_count: 1 },
+        { hour: 8, currency: 'IDR', total_minor: 450000, sale_count: 9 },
+      ],
+      (minor, code) => `${code} ${minor}`,
+    );
+    expect(groups.map((g) => g.currency)).toEqual(['USD', 'IDR']);
+    expect(groups.every((g) => g.showCode)).toBe(true);
+    // Each block scales its own bars: USD's peak is its own 50 000, not IDR's.
+    expect(groups[0]?.peak).toBe(50000);
+    expect(groups[1]?.peak).toBe(450000);
+  });
+});
+
+// ── The report's own day (REP-03) ─────────────────────────────────────
+//
+// The EOD report speaks about one calendar day, and it said three different things
+// about WHICH day: the on-screen header and the printed sheet formatted
+// `lastRefresh` in the DEVICE's zone, the CSV's "Date" row and its filename took the
+// UTC day, and the cash-reconciliation section in the same CSV was already anchored
+// to the STORE's day (closedShiftsOnStoreDay). A `+07:00` store exporting at 01:00
+// local got a file named for the previous day whose drawer totals belonged to the
+// current one; a tablet set to UTC did the same on screen and on paper.
+describe('EodReportScreen report day (store anchor)', () => {
+  beforeEach(() => {
+    mockEodReportScoped.mockReset();
+    mockListShifts.mockReset();
+    mockPrintReceipt.mockReset();
+    mockDownloadCsv.mockReset();
+    mockGetPrimaryLocationScoped.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('stamps the CSV date row and filename with the STORE day, not the UTC day', async () => {
+    // 2026-12-24T18:00Z is 01:00 on the 25th for a +07:00 store.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-24T18:00:00Z'));
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '+07:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([]);
+    renderScreen();
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await screen.findByText('Export CSV');
+    await user.click(screen.getByText('Export CSV'));
+
+    await waitFor(() => expect(mockDownloadCsv).toHaveBeenCalledTimes(1));
+    const [csv, filename] = mockDownloadCsv.mock.calls[0] as [string, string];
+    const dateRow = csv.split('\n').find((line) => line.startsWith('Date,'));
+    expect(dateRow).toBe('Date,2026-12-25');
+    expect(filename).toBe('end-of-day-2026-12-25.csv');
+    // The drawer section of the same file was already store-anchored; the date above
+    // it now agrees with it instead of naming the previous day.
+    expect(csv).not.toContain('2026-12-24');
+  });
+
+  it('shows the STORE day in the header when the device is not on that day', async () => {
+    // 2026-12-25T02:00Z is 21:00 on the 24th for a -05:00 store.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-25T02:00:00Z'));
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '-05:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([]);
+    renderScreen();
+
+    await waitFor(() => {
+      expect(screen.getByText('Thursday, December 24, 2026')).toBeTruthy();
+    });
+  });
+
+  it('prints the STORE day, not the device day', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-25T02:00:00Z'));
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '-05:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([]);
+    mockPrintReceipt.mockResolvedValue(undefined);
+    renderScreen();
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const printBtn = await screen.findByText('Print');
+    await user.click(printBtn);
+
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    expect(payload.body).toContain('Thursday, December 24, 2026');
+    // The device running this test is in +07:00, where that instant is the 25th.
+    expect(payload.body).not.toContain('December 25');
+  });
+
+  // ── Shift clocks are STORE wall clocks ───────────────────────────
+  //
+  // A drawer is opened and closed in the store, and the EOD sheet is the record of
+  // that trading day, so every clock on it belongs to the store's calendar. These
+  // two cases pin a +08:00 store (a second Indonesian zone) while the host runs at
+  // +07:00, so a device-zone stamp cannot pass by luck.
+  it('shows a shift clock in the STORE wall clock, not the device clock', async () => {
+    // 2026-07-07T18:30Z is 02:30 on the 8th for a +08:00 store, 01:30 on a +07:00 host.
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '+08:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        status: 'open',
+        closedAt: null,
+        closingBalanceMinor: null,
+        openedAt: '2026-07-07T18:30:00.000Z',
+      }),
+    ]);
+    renderScreen();
+
+    const label = await screen.findByText('Active shift since');
+    const row = label.closest('.eod-report-active-shift-row') as HTMLElement;
+    expect(row.textContent).toContain('02:30');
+    expect(row.textContent).not.toContain('01:30');
+  });
+
+  it('prints a shift clock in the STORE wall clock, not the device clock', async () => {
+    // userEvent needs a mocked timer to drive its own waits; the instant is left
+    // to the wall clock because this case is about WHICH ZONE formats it.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '+08:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        status: 'open',
+        closedAt: null,
+        closingBalanceMinor: null,
+        openedAt: '2026-07-07T18:30:00.000Z',
+      }),
+    ]);
+    mockPrintReceipt.mockResolvedValue(undefined);
+    renderScreen();
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const printBtn = await screen.findByText('Print');
+    await user.click(printBtn);
+
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    expect(payload.body).toContain('Since: 02:30');
+    expect(payload.body).not.toContain('Since: 01:30');
+  });
+});
+
