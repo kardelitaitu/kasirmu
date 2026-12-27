@@ -81,8 +81,8 @@ struct AuditDiagnosticReport {
 /// the created output `File`, tests pass a budget-limited writer that
 /// dies at a chosen byte. Erasure keeps one instantiation of the
 /// archive writers below instead of one per sink type.
-trait ArchiveSink: Write + Seek {}
-impl<T: Write + Seek> ArchiveSink for T {}
+trait ArchiveSink: Write + Seek + Send {}
+impl<T: Write + Seek + Send> ArchiveSink for T {}
 type ArchiveZip = zip::ZipWriter<Box<dyn ArchiveSink>>;
 
 /// Append an encoded JSON entry, recording the entry name in
