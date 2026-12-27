@@ -196,6 +196,14 @@ Lua scripts run in a hardened sandbox:
   registrations past the cap are refused. Re-registering an identical
   `oz.register_hook` (event, function name) pair is an idempotent no-op,
   even at the cap
+- **Fail-loud bindings**: the `oz` bindings never silently drop a call.
+  If an internal registry lock is poisoned (a prior panic while it was
+  held), `oz.apply_discount`, `oz.register_hook`, `oz.on` and `oz.off`
+  raise a Lua error naming the poisoned lock instead of returning as
+  if the discount, hook, callback or unsubscribe had taken effect.
+  The pending-discount queue behind `oz.apply_discount` is likewise
+  bounded: at 64 queued discounts, further calls are refused with a
+  "queue is full" error
 - **Isolated environments**: each plugin loads into its own `_ENV`, with `_G`
   pointed at that environment — a plugin writing `_G.foo = ...` cannot affect
   any other plugin
