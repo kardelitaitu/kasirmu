@@ -3232,4 +3232,150 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     await userEvent.click(within(modalDialog()!).getByRole('button', { name: /cancel/i }));
     await waitFor(() => expect(document.querySelector('#tables-merge-dest-select')).toBeNull());
   });
+
+  // ── Round 171: the section store's rename and delete edges ─────────────
+  const openManageSections = async () => {
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await waitFor(() => expect(manageDialog()).not.toBeNull());
+  };
+
+  const renameSectionVia = async (from: string, to: string) => {
+    await userEvent.click(screen.getByTestId(`tables-rename-section-${from}`));
+    const input = document.querySelector('.tables-manage-section-edit-row input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: to } });
+    await userEvent.click(within(manageDialog()!).getByRole('button', { name: /^save$/i }));
+  };
+
+  it('renames the section that is currently filtering the plan', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', section: 'Terrace' }),
+    ]);
+    mockListSections.mockResolvedValue(['Main', 'Terrace']);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-section-badge-Terrace')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-section-badge-Terrace'));
+    await openManageSections();
+
+    await renameSectionVia('Terrace', 'Teras');
+
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(expect.objectContaining({ id: 't-1', section: 'Teras' })),
+    );
+    await waitFor(() => expect(mockSetSetting).toHaveBeenCalled());
+    // The active filter followed the rename instead of pointing at a section that
+    // no longer exists.
+    await waitFor(() => expect(document.querySelector('.tables-section-btn.active')).not.toBeNull());
+    expect(document.querySelector('.tables-section-btn.active')!.textContent).toContain('Teras');
+  });
+
+  it('reports a failed rename instead of pretending the section moved', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', section: 'Terrace' }),
+    ]);
+    mockListSections.mockResolvedValue(['Main', 'Terrace']);
+    mockUpdateTable.mockRejectedValueOnce(new Error('write refused'));
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await openManageSections();
+
+    await renameSectionVia('Terrace', 'Teras');
+
+    await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
+    expect(document.querySelector('[data-testid="tables-manage-section-Terrace"]')).not.toBeNull();
+  });
+
+  it('keeps a section when re-homing its tables fails, and reports it', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', section: 'Terrace' }),
+    ]);
+    mockListSections.mockResolvedValue(['Main', 'Terrace']);
+    mockUpdateTable.mockRejectedValueOnce(new Error('move refused'));
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await openManageSections();
+
+    await userEvent.click(screen.getByTestId('tables-delete-section-Terrace'));
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+
+    await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
+    expect(mockSetSetting).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="tables-manage-section-Terrace"]')).not.toBeNull();
+  });
+
+  it('returns the plan to All when the deleted section was the active filter', async () => {
+    mockListTables.mockImplementation((section?: string) =>
+      Promise.resolve([makeTable({ id: 't-1', name: 'Table 1', section: section ? 'Main' : 'Terrace' })]),
+    );
+    mockListSections.mockResolvedValue(['Main', 'Terrace']);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-section-badge-Terrace')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-section-badge-Terrace'));
+    await openManageSections();
+
+    await userEvent.click(screen.getByTestId('tables-delete-section-Terrace'));
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+
+    await waitFor(() => expect(mockSetSetting).toHaveBeenCalled());
+    await waitFor(() => expect(document.querySelector('.tables-section-btn.active')!.textContent).toContain('All'));
+  });
+
+  it('reports a failed section delete after the tables were re-homed', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', section: 'Terrace' }),
+    ]);
+    mockListSections.mockResolvedValue(['Main', 'Terrace']);
+    mockSetSetting.mockRejectedValueOnce(new Error('setting refused'));
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await openManageSections();
+
+    await userEvent.click(screen.getByTestId('tables-delete-section-Terrace'));
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+
+    await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
+  });
+
+  // ── Round 171b: the add-section success and a stray resize cancel ──────
+  it('adds a named section and stores it once', async () => {
+    mockListSections.mockResolvedValue(['Main']);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await openManageSections();
+
+    const input = screen.getByTestId('tables-new-section-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Patio' } });
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+
+    await waitFor(() => expect(screen.getByTestId('tables-manage-section-Patio')).toBeDefined());
+    const writes = mockSetSetting.mock.calls.filter((c) => c[1] === 'restaurant.table_sections');
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(String(writes[0]![2]))).toEqual(['Main', 'Patio']);
+  });
+
+  it('ignores a resize cancel that arrives with no drag in flight', async () => {
+    await enterArrange(makeTable({ id: 't-1', name: 'Table 1', width: 10, height: 10 }));
+
+    const handle = screen.getByTestId('tables-resize-handle-Table 1');
+    const writesBefore = mockUpdateTable.mock.calls.length;
+    fireEvent.pointerCancel(handle, { pointerId: 1 });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockUpdateTable.mock.calls.length).toBe(writesBefore);
+  });
+
+  it('reports a failed section add and keeps the current filter', async () => {
+    mockListSections.mockResolvedValue(['Main']);
+    mockSetSetting.mockRejectedValueOnce(new Error('setting refused'));
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await openManageSections();
+
+    const input = screen.getByTestId('tables-new-section-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Patio' } });
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+
+    await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
+    expect(input.value).toBe('Patio');
+  });
 });
