@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 7882,
+   "lines": 7920,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16588,7 +16588,8 @@
     "Round 142 — the terminal drawer's refused reads and the register-limit banner",
     "Round 143 — EDC terminal card: the form's writers and both replay latches",
     "Round 144 — KDS workspace card: the three writers and the retry affordance",
-    "Round 145 — gift-card tender: the zero-total refusal and the refused lookup"
+    "Round 145 — gift-card tender: the zero-total refusal and the refused lookup",
+    "Round 146 — offline queue: the clock, the plan writer and a dropped stale-error phase"
    ],
    "keywords": "amplop bindings cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing refund report resume retur return run sinkronisasi specta src stok struk toko v1 v8"
   },

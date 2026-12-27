@@ -7880,3 +7880,41 @@ rendered tree.
 
 Verification: 15/15 in the suite; UI typecheck at the standing 26 production errors with
 none from the file; ESLint exit 0.
+## Round 146 — offline queue: the clock, the plan writer and a dropped stale-error phase
+
+Date: 2026-12-27. Commit 2aa04d9e4 (fix + suite).
+
+| file | statements | functions | branches | cases |
+|---|---|---|---|---|
+| ui/src/features/offline/OfflineQueueScreen.tsx | 138/150 (92.0%) -> 150/150 (100%) | 28/28 | 102? -> 112/124 | 35 -> 45 |
+
+Basis: the module's own suite ui/src/__tests__/OfflineQueueScreen.test.tsx, before
+/tmp/board114 (full-run statement map) and after /tmp/off146c. Ten cases appended.
+
+DEFECT FIXED. deriveAsyncPhase answers 'staleError' when a read fails while rows are
+already on screen, and the table branch is what renders those rows — but nothing in the
+screen rendered that phase. So a refused Sync All, and a refused reload over a populated
+queue, left the untouched table on screen and said nothing at all; the sync catch's own
+copy 'offline-queue-sync-error' had NO reader anywhere in the file. The fix adds the
+banner the phase was missing: the copy the failing handler set, in the file's existing
+offline-queue-error container, with the existing offline-queue-retry control calling load.
+Detector: the new case 'reports a refused Sync All instead of a result line' failed on the
+old tree with 'Unable to find an element with the text: Sync failed'.
+
+Arms closed: formatRelativeTime's just-now and days-ago arms plus its unparsable-stamp
+guard (the summary falls back to 'Never synced' / 'Queue empty' rather than printing NaN);
+the plan read's failure writer (null = UNKNOWN renders as no plan row); both poll guards
+that fire when the poll answers after unmount -- success and failure; the sync-error toast;
+the per-row requeue latch (two taps in one tick, one write); and the delete-error line.
+
+HARNESS FACT worth keeping: the load effect's count read is the FIRST caller of
+pendingOfflineCountScoped and the poll is the SECOND, so a deferred promise queued with a
+single mockImplementationOnce gates the LOAD, not the poll. Pinning the poll guards needs
+mockResolvedValueOnce(0) for the load and the deferred implementation queued on the second
+call. The first draft of both poll cases was gated that way and left the failure guard
+dark while appearing to pass.
+
+Verification: 45/45 in the suite; 387/387 across it and the guard group
+(errorPolicyCompliance, screenExtraction, featureCommentPaths, focusVisibleCompliance,
+userActionTokenGuardReports); UI typecheck at the standing 26 production errors; ESLint
+exit 0.
