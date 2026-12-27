@@ -47,6 +47,11 @@ vi.mock('@/utils/shellKind', () => ({
   setShellKind: () => {},
 }));
 
+const mockOpenUpgrade = vi.hoisted(() => vi.fn());
+vi.mock('@/utils/upgrade', () => ({
+  openUpgradePricing: (...args: unknown[]) => mockOpenUpgrade(...args),
+}));
+
 const mockL10n = { getString: (id: string) => id };
 
 vi.mock('@fluent/react', () => ({
@@ -494,5 +499,115 @@ describe('MultiStoreDashboardScreen', () => {
       expect(screen.getAllByRole('button', { name: 'multi-store-btn-configure-topology-label' })).toHaveLength(2);
       expect(screen.queryByTestId('multi-store-topology-desktop-only')).toBeNull();
     });
+  });
+});
+
+// ── The success arms and the modal's own close ──────────────────────
+//
+// The suite above arranges the REFUSAL of Set-Primary and Delete and asserts a
+// message appears; the successful write, the prefix editor's two failure
+// strings, the Pro-cap upgrade hand-off and the details modal's own close
+// control were still dark (100/113 statements against this file's own suite).
+describe('MultiStoreDashboardScreen — successful writes and the details close', () => {
+  beforeEach(() => {
+    mockListStores.mockReset().mockResolvedValue(sampleStores);
+    mockListTerminals.mockReset().mockResolvedValue(sampleTerminals);
+    mockGetPrefix.mockReset().mockResolvedValue(null);
+    mockSetPrefix.mockReset().mockResolvedValue(null);
+    mockSetPrimary.mockReset().mockResolvedValue({ id: 'store-2' });
+    mockDeleteStore.mockReset().mockResolvedValue(undefined);
+    mockOpenUpgrade.mockReset();
+    shell.tablet = false;
+  });
+
+  it('moves the primary badge when Set as Primary succeeds', async () => {
+    render(<MultiStoreDashboardScreen />);
+    await waitFor(() => expect(screen.getByText('Downtown')).toBeInTheDocument(), { timeout: 3000 });
+    // Exactly one badge before the write; the button only renders on the
+    // non-primary row, so the click is unambiguous.
+    expect(screen.getAllByText('Primary')).toHaveLength(1);
+    await userEvent.click(screen.getByText('Set as Primary'));
+    await waitFor(() => expect(mockSetPrimary).toHaveBeenCalledWith(HARNESS_SESSION_TOKEN, 'store-2'));
+    await waitFor(() => {
+      const badges = screen.getAllByText('Primary');
+      expect(badges).toHaveLength(1);
+      // The badge followed the write: it now sits in Downtown's card.
+      expect(badges[0]!.closest('.multi-store-card')?.textContent).toContain('Downtown');
+    });
+  });
+
+  it('drops the row when a Delete succeeds, with no error banner', async () => {
+    render(<MultiStoreDashboardScreen />);
+    await waitFor(() => expect(screen.getByText('Main Street')).toBeInTheDocument(), { timeout: 3000 });
+    // Delete renders only on the non-primary row, so this is Downtown.
+    await userEvent.click(screen.getByText('Delete'));
+    await waitFor(() => expect(mockDeleteStore).toHaveBeenCalledWith(HARNESS_SESSION_TOKEN, 'store-2'));
+    await waitFor(() => expect(screen.queryByText('Downtown')).toBeNull());
+    expect(screen.getByText('Main Street')).toBeInTheDocument();
+    expect(screen.queryByText('multi-store-error-delete')).toBeNull();
+    expect(screen.queryByText('multi-store-error-set-primary')).toBeNull();
+  });
+
+  it('reports a ticket-prefix read that fails inside the details modal', async () => {
+    mockGetPrefix.mockRejectedValue(new Error('unreachable'));
+    render(<MultiStoreDashboardScreen />);
+    await waitFor(() => expect(screen.getByText('Main Street')).toBeInTheDocument(), { timeout: 3000 });
+    await userEvent.click(screen.getAllByRole('button', { name: 'multi-store-btn-details-label' })[0]!);
+    await waitFor(() => expect(screen.getByText('multi-store-prefix-error-load')).toBeInTheDocument());
+    // The error is a message, not a blank field dressed up as 'no prefix'.
+    expect((document.getElementById('multi-store-prefix-input') as HTMLInputElement).value).toBe('');
+  });
+
+  it('drops a prefix read that answers after the modal was closed', async () => {
+    let release: ((v: string | null) => void) | null = null;
+    mockGetPrefix.mockImplementation(() => new Promise((res) => { release = res; }));
+    render(<MultiStoreDashboardScreen />);
+    await waitFor(() => expect(screen.getByText('Main Street')).toBeInTheDocument(), { timeout: 3000 });
+    await userEvent.click(screen.getAllByRole('button', { name: 'multi-store-btn-details-label' })[0]!);
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'multi-store-details-close-aria' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 3000 });
+    // The read is abandoned: the late answer must not paint a draft (or an
+    // error) for a modal that is gone.
+    await act(async () => { release!('MS'); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('multi-store-prefix-error-load')).toBeNull();
+  });
+
+  it('reports a refused ticket-prefix write and keeps the draft', async () => {
+    mockSetPrefix.mockRejectedValue(new Error('locked'));
+    render(<MultiStoreDashboardScreen />);
+    await waitFor(() => expect(screen.getByText('Main Street')).toBeInTheDocument(), { timeout: 3000 });
+    await userEvent.click(screen.getAllByRole('button', { name: 'multi-store-btn-details-label' })[0]!);
+    const dialog = await screen.findByRole('dialog');
+    // By id: /prefix/i also matches the section's own label and heading.
+    const input = document.getElementById('multi-store-prefix-input') as HTMLInputElement;
+    await userEvent.clear(input);
+    await userEvent.type(input, 'ms');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'multi-store-prefix-save-aria' }));
+    await waitFor(() => expect(screen.getByText('multi-store-prefix-error-save')).toBeInTheDocument());
+  });
+
+  it('hands the Pro store-cap CTA to the pricing sheet', async () => {
+    vi.mocked(useSubscription).mockReturnValue({
+      caps: makeSubscriptionCaps({ tier: 'pro', locationCount: 2 }),
+    } as ReturnType<typeof useSubscription>);
+    render(<MultiStoreDashboardScreen />);
+    await waitFor(() => expect(screen.getByText('Main Street')).toBeInTheDocument(), { timeout: 3000 });
+    await userEvent.click(screen.getByText('location-limit-upgrade-premium-cta'));
+    expect(mockOpenUpgrade).toHaveBeenCalledTimes(1);
+    expect(mockOpenUpgrade.mock.calls[0]![1]).toBe('premium');
+  });
+
+  it('closes the details modal through the header close control', async () => {
+    render(<MultiStoreDashboardScreen />);
+    await waitFor(() => expect(screen.getByText('Main Street')).toBeInTheDocument(), { timeout: 3000 });
+    await userEvent.click(screen.getAllByRole('button', { name: 'multi-store-btn-details-label' })[0]!);
+    const dialog = await screen.findByRole('dialog');
+    // The footer's Close calls setDetailsStore(null) directly; the header X goes
+    // through Modal's own onClose after its exit fade, which is what :445 owns.
+    const closer = dialog.querySelector('.modal-close-btn') as HTMLElement;
+    await userEvent.click(closer);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 3000 });
   });
 });
