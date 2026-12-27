@@ -536,3 +536,113 @@ fn snapshot_dispatch_ignores_mid_dispatch_register_and_remove() {
     bridge.fire(&lua, "evt", Value::Nil).unwrap();
     assert_eq!(fire_count(&lua), 2, "new registration fires next event");
 }
+
+#[test]
+fn fire_gives_each_callback_an_isolated_copy_of_the_event_table() {
+    // A plugin mutating its event table (including nested tables and
+    // injected keys) must not change what the next plugin sees, nor
+    // the caller's original args table.
+    let lua = make_lua();
+    let mut bridge = LuaEventBridge::new();
+    let mutator = lua
+        .load(
+            "return function(e) e.total = 999 e.nested.qty = 999 \
+             e.injected = true end",
+        )
+        .eval::<Function>()
+        .unwrap();
+    let observer = lua
+        .load(
+            "return function(e) seen_total = e.total \
+             seen_qty = e.nested.qty seen_injected = e.injected end",
+        )
+        .eval::<Function>()
+        .unwrap();
+    bridge.register(&lua, "evt".into(), mutator).unwrap();
+    bridge.register(&lua, "evt".into(), observer).unwrap();
+
+    let nested = lua.create_table().unwrap();
+    nested.set("qty", 3i64).unwrap();
+    let args = lua.create_table().unwrap();
+    args.set("total", 42i64).unwrap();
+    args.set("nested", nested).unwrap();
+    bridge
+        .fire(&lua, "evt", Value::Table(args.clone()))
+        .unwrap();
+
+    let globals = lua.globals();
+    assert_eq!(globals.get::<i64>("seen_total").unwrap(), 42);
+    assert_eq!(globals.get::<i64>("seen_qty").unwrap(), 3);
+    assert!(matches!(
+        globals.get::<Value>("seen_injected").unwrap(),
+        Value::Nil
+    ));
+    assert_eq!(args.get::<i64>("total").unwrap(), 42);
+    assert_eq!(
+        args.get::<mlua::Table>("nested")
+            .unwrap()
+            .get::<i64>("qty")
+            .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn clone_value_refuses_tables_beyond_the_depth_and_node_caps() {
+    // The per-plugin copy is Rust-driven allocation the VM memory cap
+    // does not bound, so depth and node count are capped and refused.
+    let lua = make_lua();
+
+    // Shallow nesting copies fine.
+    let shallow = lua
+        .load("return { a = { b = { c = 1 } } }")
+        .eval::<Value>()
+        .unwrap();
+    assert!(clone_value(&lua, &shallow).is_ok());
+
+    // Nesting past the depth cap is refused, not copied.
+    let deep = lua
+        .load(
+            "local t = { leaf = 1 } for _ = 1, 12 do t = { child = t } end \
+             return t",
+        )
+        .eval::<Value>()
+        .unwrap();
+    let err = clone_value(&lua, &deep).unwrap_err();
+    assert!(
+        err.to_string().contains("too large"),
+        "depth cap must refuse, got: {err}"
+    );
+
+    // A wide table past the node cap is refused too.
+    let wide = lua.create_table().unwrap();
+    for i in 0..5000 {
+        wide.set(i, i).unwrap();
+    }
+    let err = clone_value(&lua, &Value::Table(wide)).unwrap_err();
+    assert!(
+        err.to_string().contains("too large"),
+        "node cap must refuse, got: {err}"
+    );
+}
+
+#[test]
+fn fire_refuses_a_cyclic_event_table_before_any_callback_runs() {
+    // A self-referential event table must hit the copy cap and fail
+    // the dispatch closed: no callback runs with a partial copy.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    bridge
+        .register(&lua, "evt".into(), counting_callback(&lua))
+        .unwrap();
+
+    let args = lua.create_table().unwrap();
+    args.set("self", args.clone()).unwrap();
+    let err = bridge.fire(&lua, "evt", Value::Table(args)).unwrap_err();
+    assert!(
+        err.to_string().contains("too large"),
+        "cyclic args must be refused, got: {err}"
+    );
+    assert_eq!(fire_count(&lua), 0, "no callback may run");
+}
