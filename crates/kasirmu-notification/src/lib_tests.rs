@@ -167,3 +167,43 @@ fn webhook_non_hex_64_char_signature_is_invalid_not_an_error() {
         );
     }
 }
+
+#[test]
+fn currency_parameter_without_amount_or_fallback_is_refused() {
+    // Overflow in `currency()` yields amount_1000 == None so the send
+    // path must refuse rather than render a saturated/wrong amount;
+    // a hand-built currency parameter with no (or empty) fallback text
+    // would render blank on clients without the currency widget.
+    // Both are local InvalidRequest refusals, never sent to Meta.
+    let overflow = TemplateParameter::currency("IDR", i64::MAX);
+    assert_eq!(overflow.amount_1000, None);
+    for param in [
+        overflow,
+        TemplateParameter {
+            param_type: "currency".into(),
+            text: None,
+            currency_code: Some("IDR".into()),
+            amount_1000: Some(50_000_000),
+        },
+        TemplateParameter {
+            param_type: "currency".into(),
+            text: Some(String::new()),
+            currency_code: Some("IDR".into()),
+            amount_1000: Some(50_000_000),
+        },
+    ] {
+        let err = validate_template_request("order_confirmed", &[param], Some("id")).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "{err:?}"
+        );
+    }
+    // The well-formed counterpart passes, so the refusals above are
+    // about the missing fields, not the currency type itself.
+    validate_template_request(
+        "order_confirmed",
+        &[TemplateParameter::currency("IDR", 50_000)],
+        Some("id"),
+    )
+    .unwrap();
+}
