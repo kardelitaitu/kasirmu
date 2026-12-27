@@ -8739,3 +8739,23 @@ WHAT WAS DARK:
 HARNESS FACTS: the host's localStorage is a plain object with its methods as OWN properties, so the write-failure cases spy on the instance and refuse only keys starting with the target prefix while everything else still lands — the earlier OFF-08 idiom of failing every write would make every case green for the wrong reason. exactOptionalPropertyTypes refuses both storeId: undefined and nextAttemptAt: undefined inside a Partial, so the three legacy fixtures build the object and delete the optional key instead (the first version moved the repo typecheck 26 -> 30; the COUNT is the gate).
 
 VERIFICATION: 58/58 in the suite; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 153 — analytics-cache: hydration cap and the sessionStorage adapter
+
+TARGET ui/src/features/analytics/analytics-cache.ts (498 lines), measured against its own suite only (ui/src/__tests__/analytics-cache.test.ts, /tmp/ac1): 151/160 statements, 25/26 functions, 68/79 branches.
+
+RESULT (/tmp/ac3): 157/160 statements = 98.1, 26/26 functions, 75/79 branches; 38 tests (6 new). Commit 6cf4e82a7.
+
+Closed arms:
+
+- the hydration cap — a snapshot carrying more rows than maxEntries stops restoring at the cap instead of overfilling the cache (the break arm had never run because every fixture snapshot was smaller than the default 200);
+- the REAL sessionStorage adapter's key(i)/length enumeration, including a null slot being dropped instead of hydrating an empty key, and the module-level console.info that reports a warm restore;
+- a defined-but-empty sessionStorage binding (typeof defined, value undefined) taking the no-persistence route;
+- a storage whose length getter throws, which must degrade to the base key with no restore and no log;
+- a storage property whose ACCESS throws, leaving the singleton usable in memory.
+
+CEILINGS (3 statements, proven and recorded in the suite): :168 snapshotKeys' no-persistence return (hydrate is its only caller and the constructor guards on persistence), :196 the matching hydrateFrom return inside an empty loop, and :335 evictIfNeeded's oldest === undefined break (the while condition guarantees a key, so Map iteration cannot yield undefined).
+
+HARNESS: these adapter cases must re-import the module against a swapped global, so each does vi.resetModules(), defines or deletes globalThis.sessionStorage (restoring the original descriptor in finally, then resetting modules again), and spies console.info where the warm-restore log matters. Statements are the honest metric here; the three dark ones are defensive returns no caller can reach.
+
+VERIFICATION: 38/38 suite; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
