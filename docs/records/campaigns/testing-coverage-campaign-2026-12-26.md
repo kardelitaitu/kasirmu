@@ -13224,3 +13224,63 @@ proposed by run A only and rejected.
    type-it-into-the-cart work reaches.
 3. **A guard that mirrors its button's `disabled` is dead, and the keyboard is the only other door** —
    check the keyboard hook's own guards before believing the key reaches the handler.
+
+## Round 245 — what a parked tab actually remembers (2026-12-28, UI)
+
+The Open Bill tender looked covered: its rail list is pinned in three cases, its gate is pinned by
+`PaymentModalOpenBillIdentity.test.ts`, and a tab can be saved end to end. But the suite's own
+probe (`renderedTenders`) only asserts that a RADIO is offered, and the identity test reads the
+source TEXT. The record the tab is built from had never been inspected.
+
+`complete()`'s `open_bill` arm writes one JSON `cart_data` (`:1597`-`:1662`), and every field in it
+is behind a conditional spread. A fixture with plain lines reached the save with none of them, so
+ten arms were dark while the tender was "tested":
+
+| field | why it matters |
+|---|---|
+| `courseId`, `coursingStatus` | the tab resumes through the same checkout push, so the course assignment must survive the hold |
+| `modifiers`, `note`, `dispatchedQty` | what the kitchen was already told |
+| `tipPercent`, `serviceChargeEnabled`, `serviceChargePercent` | the resume path RE-ARMS charges from the percents; an amount cannot be replayed |
+| `includedTaxMinor` | the exclusive tax already inside `total_minor`, absent from the store's rate |
+| `tableNumber`, `customerName` | both DINE-IN gated, and both were reachable only with a fixture that carried them |
+
+### Three cases
+
+1. **A dine-in tab with everything on it** -- a coursed line with a modifier, a note and a
+   `dispatchedQty`, plus discount percent + label, tip and service-charge percents, `cartTaxMinor`
+   and a `deductionLocationId`. Asserts the parsed `cart_data` line by line, then the bill's own
+   columns (`bill_type`, `customer_name`, `deduction_location_id`, `item_count`) and that the label
+   names the table.
+2. **A takeaway carrying a stray `T99`** -- the table is dropped (`:1607`'s false arm) rather than
+   persisted beside `orderType: 'takeaway'`, and Complete refuses until a name is typed, because a
+   takeaway may not use a table as its identity.
+3. **A dine-in tab with no customer** -- the table alone is a usable identity (`canComplete` `:1474`),
+   so the tab is saved with `tableNumber` and NO `customerName` key, and the bill's customer column
+   falls back to `Table 12`.
+
+### Evidence
+
+`features/sales/PaymentModal.tsx`: dark arms **94 -> 84**; dark statements unchanged at 33 (the
+lit points are all branch arms of the spreads, not statements).
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,769 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,941/29,424 = 91.56% |
+| B | 16,769 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,943/29,424 = 91.56% |
+
+One raise agreed by both runs: `features/sales branches 87.7 -> 87.9`. `features/tables 82.2` was
+proposed by run B only and rejected as jitter.
+
+Recorded dead: the label's fallback arm `heldCartLabel(...) ?? 'Open Bill #<timestamp>'` (`:1647`,
+arm 1) can only run when the table AND the name are both empty, and `canComplete` refuses exactly
+that state -- the anonymous tab that motivated the identity gate is unreachable now that the gate
+exists.
+
+### Lessons
+
+1. **A conditional spread is dark until a fixture carries its field.** A tender being offered,
+   selected and settled says nothing about which of its fields reached the record.
+2. **A percent is not an amount.** The tab must store `tipPercent`/`serviceChargePercent` because
+   resume recomputes the money; storing the amounts would look right and replay nothing.
+3. **The identity fallback and the label fallback are different strings** (`Table 12` vs a
+   label that keeps the prefix), and pinning one does not pin the other.
