@@ -119,3 +119,58 @@ async fn pg_memos_sync_refuses_another_tenants_memo_id() {
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// A lazily-built pool pointed at an unreachable port: nothing connects
+/// until `get()`, which then fails — the storage-error shape.
+async fn unreachable_pool() -> Pool {
+    use deadpool_postgres::Manager;
+    use std::str::FromStr;
+    let config = tokio_postgres::Config::from_str("postgres://nobody@127.0.0.1:1/none")
+        .expect("valid postgres URL");
+    let manager = Manager::new(config, tokio_postgres::NoTls);
+    deadpool_postgres::Pool::builder(manager)
+        .max_size(1)
+        .build()
+        .expect("pool build")
+}
+
+/// Storage failure must fail closed on every memo door, never read as
+/// an answer: a dead pool is not an empty active list (a terminal would
+/// clear a live banner), not a successful snapshot reconcile (the
+/// desktop would believe its retention deletes propagated), and not a
+/// missing recipient (an ack would 404 and the terminal would stop
+/// retrying). Each door must surface `PgError::Db` so the REST layer
+/// answers a retryable 5xx.
+#[tokio::test]
+async fn memo_doors_fail_closed_on_storage_errors() {
+    let pool = unreachable_pool().await;
+    let memo = memo_row("memo-dead-pool", "Heads up", "term-dead-pool");
+
+    assert!(
+        matches!(
+            sync_memos(&pool, "tenant-test", std::slice::from_ref(&memo)).await,
+            Err(PgError::Db(_))
+        ),
+        "sync_memos on a dead pool must be a storage error, not a reconcile"
+    );
+    assert!(
+        matches!(
+            ack_memo(&pool, "tenant-test", &memo.id, "term-dead-pool", None).await,
+            Err(PgError::Db(_))
+        ),
+        "ack_memo on a dead pool must be a storage error, not NotFound"
+    );
+    assert!(
+        matches!(
+            list_active_memos_for_terminal(
+                &pool,
+                "tenant-test",
+                "term-dead-pool",
+                "2026-09-07T08:00:00.000Z",
+            )
+            .await,
+            Err(PgError::Db(_))
+        ),
+        "list_active on a dead pool must be a storage error, not an empty list"
+    );
+}
