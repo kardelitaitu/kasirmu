@@ -1147,3 +1147,48 @@ fn seed_demo_restaurant_only_seeds_no_retail_products() {
         .unwrap();
     assert!(sales > 0, "restaurant-only must seed sales history");
 }
+
+// ── empty per-store file is a store to populate, not a foreign file ──
+
+/// The per-store preflight refuses a `store-*.sqlite` that already holds
+/// tables but is not a kasir.mu store. The other side of that guard was
+/// unpinned: a zero-byte file the app (or an operator) created ahead of
+/// time has no schema at all, so it must pass preflight and be migrated,
+/// reference-copied and ledger-seeded like any other per-store database
+/// — not refused as foreign, and not silently skipped while the run
+/// reports success.
+#[test]
+fn seed_demo_populates_an_empty_per_store_file() {
+    let dir = kasirmu_test_support::tempdir();
+    let main_path = dir.path().join("main.db");
+    let conn = Connection::open(&main_path).unwrap();
+
+    let store_path = dir.path().join("store-empty.sqlite");
+    std::fs::write(&store_path, b"").unwrap();
+
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    run_seed_demo(&conn, &args).expect("an empty per-store file must be populated, not refused");
+
+    let store = Connection::open(&store_path).unwrap();
+    let inventory: i64 = store
+        .query_row("SELECT COUNT(*) FROM inventory WHERE qty <> 0", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        inventory, 35,
+        "the empty per-store file must receive the retail reference copy"
+    );
+    let movements: i64 = store
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        movements, 35,
+        "the empty per-store file must carry the opening-stock ledger"
+    );
+}
