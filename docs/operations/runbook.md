@@ -1618,7 +1618,7 @@ The swap therefore happens at boot, before anything opens the database.
 
 The request is a file beside the live database:
 
-- **`<db>.restore-request.json`** — writer `restore_prepare` (`crates/kasirmu-bridge/src/data/restore.rs:184`, and the struct it fills runs to `:262`)
+- **`<db>.restore-request.json`** — writer `restore_prepare` (`crates/kasirmu-bridge/src/data/restore.rs:204`, and the struct it fills runs to `:262`)
   (constant `:41`); consumers `RESTORE_REQUEST_SUFFIX` at `apps/desktop-tauri/src/recovery.rs:33` and
   `apps/mobile-tauri/src/recovery.rs:38`. The suffix exists as two copies on purpose (the
   bridge's is private) and is pinned against the **consumer's own literal** by a bridge test
@@ -1640,7 +1640,7 @@ Two mechanisms exist, and **which one is available is not the same on the two sh
 **A. In-app request — the preferred path. Registered on the DESKTOP shell only.**
 `restore_prepare` validates the candidate, checks a typed confirmation against the candidate's
 own `store.name`, requires `SETTINGS_EDIT`, and writes the request file
-(`crates/kasirmu-bridge/src/data/restore.rs:184-262`). `list_restore_candidates` lists the backup <!-- dead-ref: ok: verified 2026-10-19; cites restore_prepare's body (:184-262), not list_restore_candidates (:124) -->
+(`crates/kasirmu-bridge/src/data/restore.rs:204-262`). `list_restore_candidates` lists the backup <!-- dead-ref: ok: verified 2026-10-19; cites restore_prepare's body (:184-262), not list_restore_candidates (:124) -->
 generations with their verdicts (`:124-175`); `restore_status` reports what is pending
 (`:265-299`).
 
@@ -1694,7 +1694,7 @@ at `apps/desktop-tauri/tests/gate_audit.rs:117-121`.
 
 > ⚠️ **What the bridge functions themselves take is NOT uniform — do not generalise from the two
 > reads.** `list_restore_candidates(db_path)` and `restore_status(db_path)` take **no session
-> token by design** — they are pure reads (`list_restore_candidates` at `crates/kasirmu-bridge/src/data/restore.rs:124`, `:265`).
+> token by design** — they are pure reads (`list_restore_candidates` at `crates/kasirmu-bridge/src/data/restore.rs:153`, `:265`).
 > `restore_prepare` **does** take one: its signature is
 > `(ctx, session_token, db_path, args)` and it enforces `SETTINGS_EDIT` itself at `:190-192`.
 > So the wrapper gate on `restore_prepare` is not an independent second check — removing it still
@@ -1885,7 +1885,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
 3. **Fix the cause, or decide not to restore.** The common cases:
    - `Corrupt` — the candidate is unusable. Choose another generation.
      `list_restore_candidates` lists every generation that exists **including** the unusable
-     ones, precisely so you can read why (`crates/kasirmu-bridge/src/data/restore.rs:124-159`).
+     ones, precisely so you can read why (`crates/kasirmu-bridge/src/data/restore.rs:153-188`).
      `list_restore_candidates` is itself an IPC command on the desktop shell (§11.2), so you can
      read the verdicts without leaving the app.
    - `NewerThanThisBuild` — the candidate came from a **newer** build (including a same-day build, G6.2). Do not force it: run the
