@@ -224,7 +224,16 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("legal_entities", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // LAN peer pin enrolment doors gate on settings:edit in the bridge.
     ("lan_peers", 3, &["SETTINGS_EDIT"]),
-    ("license", 3, &["SETTINGS_EDIT"]),
+    // 3 -> 7 and keys gain SETTINGS_READ in 43fd2dfb5 "fix(gates): gate
+    // sync-settings and license scoped reads in bridge" (gate-debt batch 2):
+    // the four scoped license reads in
+    // crates/kasirmu-bridge/src/license/scoped.rs (get_machine_id_scoped,
+    // get_hardware_fingerprint_scoped, check_license_status_scoped,
+    // get_license_status_scoped) gained SETTINGS_READ gates beside the
+    // three pre-existing SETTINGS_EDIT mutation gates (renew/pause/resume).
+    // test_auth_connection_scoped stays session-only, so 7 is the whole
+    // module; the desktop shell shim gates nothing.
+    ("license", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     ("local_api", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 3 -> 7 at a5212ca5f ("persist payment gateways with at-rest encryption"), which
     // registered four payment_gateways commands on this module: get / list / set /
@@ -474,6 +483,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // keeps its own top-level `registration_gate_debt.generated` row.
     ("tests", 0, &[]),
     ("topology", 6, &["AUDIT_VIEW", "TOPOLOGY_WRITE"]),
+    // Bridge `updater_guard` is the shared self-update trust-boundary guards
+    // extracted from the tablet shell in e808ef168: no commands, no gate
+    // calls (the tablet shell keeps the session checks). Pinned 0 so the
+    // absence is recorded, not inferred.
+    ("updater_guard", 0, &[]),
     ("void", 1, &["SALES_VOID"]),
     // 8 -> 9: one more gate call, same key set.
     (
