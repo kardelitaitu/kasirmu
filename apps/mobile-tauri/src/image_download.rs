@@ -654,6 +654,15 @@ impl ImageDownloadManager {
             }
         }
         let _ = downloaded;
+        // Enforce the budget in the cycle that exceeded it. Eviction
+        // used to run only at seed time (first cycle), so every
+        // later download touched the LRU without anything ever
+        // evicting again and the cache grew past its budget for the
+        // life of the process.
+        for hash in self.lru.evict() {
+            let _ =
+                tokio::fs::remove_file(cache_dir.join("images").join(format!("{hash}.webp"))).await;
+        }
     }
 
     /// Seed the LRU from the on-disk cache (mtime-order = age estimate).

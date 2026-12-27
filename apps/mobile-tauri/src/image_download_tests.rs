@@ -805,3 +805,52 @@ async fn run_cycle_without_a_timed_client_downloads_nothing() {
     assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn run_cycle_evicts_lru_after_downloads_exceed_the_budget() {
+    // Eviction ran only inside `seed_lru` (first cycle). Downloads after
+    // that `touch`ed the LRU but nothing ever evicted again, so a
+    // long-lived tablet process grew the cache past its 256 MB budget
+    // for the life of the process — the budget was a boot-time trim,
+    // not a bound. A cycle that downloads past the budget must evict
+    // the least-recently-used file from disk in the same cycle.
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body.clone()).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+
+    // An already-cached, already-seeded entry filling the whole budget:
+    // `seeded` is set so the seed-time eviction cannot be what saves us.
+    let old_hash = "aaaaaaaaaaaaaaaa";
+    let old_path = tmp.join("images").join(format!("{old_hash}.webp"));
+    std::fs::write(&old_path, vec![0u8; body.len()]).unwrap();
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(body.len() as u64);
+    mgr.lru.touch(old_hash, body.len() as u64);
+    mgr.seeded = true;
+
+    mgr.run_cycle(&db, &tmp).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+
+    let new_path = tmp.join("images").join(format!("{hash}.webp"));
+    assert_eq!(
+        std::fs::read(&new_path).unwrap(),
+        body,
+        "the downloaded image must be cached"
+    );
+    assert!(
+        !old_path.exists(),
+        "the LRU file must be evicted from disk once downloads exceed the budget"
+    );
+    assert!(
+        mgr.lru.total_bytes() <= mgr.lru.budget_bytes(),
+        "tracked bytes {} must be within the {}-byte budget after the cycle",
+        mgr.lru.total_bytes(),
+        mgr.lru.budget_bytes()
+    );
+    assert_eq!(mgr.lru.len(), 1, "only the new image remains tracked");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
