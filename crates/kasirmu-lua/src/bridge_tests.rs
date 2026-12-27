@@ -646,3 +646,50 @@ fn fire_refuses_a_cyclic_event_table_before_any_callback_runs() {
     );
     assert_eq!(fire_count(&lua), 0, "no callback may run");
 }
+
+#[test]
+fn callback_limit_is_per_owner_across_all_events() {
+    // The VM memory cap does not bound Rust-side registry growth, so
+    // one plugin may hold at most 128 callbacks in total — across
+    // every event, not per event. The 129th is refused and stores
+    // nothing; another owner is unaffected; re-registering an exact
+    // duplicate at the limit stays an idempotent no-op.
+    let lua = make_lua();
+    let mut bridge = LuaEventBridge::new();
+    let mut first: Option<Function> = None;
+    for i in 0..128 {
+        let func = lua.create_function(|_, ()| Ok(())).unwrap();
+        if i == 0 {
+            first = Some(func.clone());
+        }
+        let event = if i % 2 == 0 { "evt.a" } else { "evt.b" };
+        bridge
+            .register_for("plug".into(), &lua, event.into(), func)
+            .unwrap();
+    }
+    assert_eq!(bridge.callback_count(), 128);
+
+    let extra = lua.create_function(|_, ()| Ok(())).unwrap();
+    let err = bridge
+        .register_for("plug".into(), &lua, "evt.c".into(), extra)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("callback limit (128)"),
+        "129th callback must be refused, got: {err}"
+    );
+    assert_eq!(bridge.callback_count(), 128, "refusal stores nothing");
+    assert!(!bridge.has_callbacks("evt.c"));
+
+    // Exact duplicate at the limit: dedupe runs before the cap.
+    bridge
+        .register_for("plug".into(), &lua, "evt.a".into(), first.unwrap())
+        .unwrap();
+    assert_eq!(bridge.callback_count(), 128);
+
+    // The cap is per owner, not global.
+    let other = lua.create_function(|_, ()| Ok(())).unwrap();
+    bridge
+        .register_for("other".into(), &lua, "evt.c".into(), other)
+        .unwrap();
+    assert_eq!(bridge.callback_count(), 129);
+}
