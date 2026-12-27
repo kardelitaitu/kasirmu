@@ -178,3 +178,22 @@ fn lan_passphrase_error_never_echoes_the_passphrase() {
         );
     }
 }
+
+#[test]
+fn lan_passphrase_entropy_is_zero_for_empty_and_control_only_input() {
+    // The estimator feeds a refusal floor: input with no character class
+    // at all must estimate zero, never a plausible-looking pool size.
+    // Control characters belong to no class (not lowercase/uppercase/
+    // digit/space/punctuation/non-ASCII), so a control-only string has
+    // an empty pool however long it is.
+    assert_eq!(estimate_lan_passphrase_entropy_bits(""), 0.0);
+    assert_eq!(
+        estimate_lan_passphrase_entropy_bits("\t\n\r\u{b}\u{c}"),
+        0.0
+    );
+    assert_eq!(
+        estimate_lan_passphrase_entropy_bits(&"\t".repeat(64)),
+        0.0,
+        "length alone must not manufacture entropy from an empty pool"
+    );
+}
