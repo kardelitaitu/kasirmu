@@ -723,7 +723,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
 
 ## Extensibility
 - New device drivers can be added under `crates/kasirmu-hal/src/drivers/` by implementing the relevant trait.
-- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`plugins_dir` at `apps/desktop-tauri/src/state.rs:436`).
+- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`plugins_dir` at `apps/desktop-tauri/src/state.rs:464`).
 - Payment gateway integrations can be introduced as separate crates linked to `kasirmu-core`.
 - New REST endpoints go in `crates/kasirmu-api/src/routes/` and are registered in `lib.rs`.
 - See [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed execution roadmaps covering dynamic module lifecycle hot-reloading (`platform/kernel`), LAN peer-to-peer KDS sync, and Docker containerized cloud server deployments (`apps/cloud-server`).
