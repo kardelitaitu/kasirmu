@@ -5796,9 +5796,10 @@ export type EodReport_Deserialize = {
 	 */
 	totals_by_currency?: EodCurrencyTotal_Deserialize[],
 	/**
-	 *  True when the business day held completed sales in more than one
-	 *  currency, so a consumer can say so instead of presenting the headline
-	 *  slice as the whole day.
+	 *  True when the business day's money (completed sales, voids or
+	 *  receivable collections) spanned more than one currency, so a
+	 *  consumer can say so instead of presenting the headline slice as
+	 *  the whole day.
 	 */
 	mixed_currency?: boolean,
 };
@@ -5843,9 +5844,10 @@ export type EodReport_Serialize = {
 	 */
 	totals_by_currency: EodCurrencyTotal_Serialize[],
 	/**
-	 *  True when the business day held completed sales in more than one
-	 *  currency, so a consumer can say so instead of presenting the headline
-	 *  slice as the whole day.
+	 *  True when the business day's money (completed sales, voids or
+	 *  receivable collections) spanned more than one currency, so a
+	 *  consumer can say so instead of presenting the headline slice as
+	 *  the whole day.
 	 */
 	mixed_currency: boolean,
 };
@@ -8241,7 +8243,7 @@ export type MarkAuditReviewedArgs = {
  *  Display cadence served with the memo list. The backend is the single
  *  source of truth for the notification intervals — the UI schedules its polls
  *  from these values and never duplicates the literals (the spec's "coded as
- *  2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
+ *  2× the shared base interval" lives in `crate::memo`, not in TypeScript).
  */
 export type MemoCadenceDto = {
 	/**  Base notification interval in seconds (all non-KDS surfaces). */

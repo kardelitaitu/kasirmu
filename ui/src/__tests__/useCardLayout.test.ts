@@ -79,9 +79,12 @@ describe('useCardLayout', () => {
   });
 
   it('falls back to the default order when storage itself throws', () => {
-    // jsdom exposes localStorage's methods as OWN properties (the object's
-    // prototype is not Storage.prototype), so a prototype spy sees nothing here.
-    vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+    // Spy on Storage.prototype, NOT the instance: jsdom Storage is a
+    // named-properties object, so assigning localStorage.getItem stores a
+    // storage KEY named "getItem" instead of shadowing the method — an
+    // instance spy is never called and the refusal path never runs
+    // (measured: instance spy 0 calls, prototype spy intercepts).
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('storage denied');
     });
     const { result } = renderLayout();
@@ -90,7 +93,7 @@ describe('useCardLayout', () => {
   });
 
   it('keeps the in-memory order when the write is refused', () => {
-    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('quota exceeded');
     });
     try {
@@ -187,12 +190,14 @@ describe('useCardLayout', () => {
 
   it('still resets when removing the stored value is refused', () => {
     const { result } = renderLayout();
-    const removeItem = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => {
+    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
       throw new Error('storage denied');
     });
     try {
       act(() => { result.current.reorderCard('c', 'a'); });
       act(() => { result.current.resetLayout(); });
+      // Prove the refusal actually ran, not just that reset survived it.
+      expect(removeItem).toHaveBeenCalled();
       expect(result.current.cardOrder).toEqual(['a', 'b', 'c']);
     } finally {
       removeItem.mockRestore();

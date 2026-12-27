@@ -120,7 +120,7 @@ fn remove_idempotent() {
 fn load_all_empty_table() {
     let conn = fresh();
     let all = Settings::load_all(&conn).unwrap();
-    assert!(all.is_empty());
+    assert_eq!(all, []);
 }
 
 #[test]
@@ -1188,42 +1188,42 @@ fn write_delta_long_value() {
 
 #[test]
 fn keys_constants_are_non_empty() {
-    assert!(!keys::STORE_NAME.is_empty());
-    assert!(!keys::STORE_ADDRESS.is_empty());
-    assert!(!keys::STORE_TAX_ID.is_empty());
-    assert!(!keys::DEFAULT_CURRENCY.is_empty());
-    assert!(!keys::OLD_DEFAULT_CURRENCY.is_empty());
-    assert!(!keys::CURRENCY_FORMAT.is_empty());
-    assert!(!keys::CURRENCY_SYMBOL_POSITION.is_empty());
-    assert!(!keys::CURRENCY_DECIMAL_SEPARATOR.is_empty());
-    assert!(!keys::CURRENCY_THOUSANDS_SEPARATOR.is_empty());
-    assert!(!keys::STORE_PRESET.is_empty());
-    assert!(!keys::SETUP_COMPLETE.is_empty());
-    assert!(!keys::SHOW_SETUP_WIZARD.is_empty());
-    assert!(!keys::RECEIPT_SHOW_CURRENCY.is_empty());
-    assert!(!keys::RECEIPT_DECIMAL_SEP.is_empty());
-    assert!(!keys::RECEIPT_SHOW_TAX.is_empty());
-    assert!(!keys::RECEIPT_FOOTER.is_empty());
-    assert!(!keys::RECEIPT_PAPER_WIDTH.is_empty());
-    assert!(!keys::RECEIPT_SHOW_TABLE_NUMBER.is_empty());
-    assert!(!keys::SYNC_SERVER_URL.is_empty());
-    assert!(!keys::SYNC_API_KEY.is_empty());
-    assert!(!keys::SYNC_ENABLED.is_empty());
-    assert!(!keys::PG_SYNC_ENABLED.is_empty());
-    assert!(!keys::PG_SYNC_HOST.is_empty());
-    assert!(!keys::PG_SYNC_PORT.is_empty());
-    assert!(!keys::PG_SYNC_DBNAME.is_empty());
-    assert!(!keys::PG_SYNC_USER.is_empty());
-    assert!(!keys::PG_SYNC_PASSWORD.is_empty());
-    assert!(!keys::RATE_SYNC_ENABLED.is_empty());
-    assert!(!keys::RATE_SYNC_API_KEY.is_empty());
-    assert!(!keys::RATE_SYNC_INTERVAL.is_empty());
-    assert!(!keys::RATE_SYNC_BASE_CURRENCY.is_empty());
-    assert!(!keys::BRAND_PRIMARY_COLOUR.is_empty());
-    assert!(!keys::BRAND_LOGO_PATH.is_empty());
-    assert!(!keys::BRAND_STORE_NAME.is_empty());
-    assert!(!keys::LAN_SERVER_BIND.is_empty());
-    assert!(!keys::LAN_SERVER_PSK.is_empty());
+    assert_ne!(keys::STORE_NAME, "");
+    assert_ne!(keys::STORE_ADDRESS, "");
+    assert_ne!(keys::STORE_TAX_ID, "");
+    assert_ne!(keys::DEFAULT_CURRENCY, "");
+    assert_ne!(keys::OLD_DEFAULT_CURRENCY, "");
+    assert_ne!(keys::CURRENCY_FORMAT, "");
+    assert_ne!(keys::CURRENCY_SYMBOL_POSITION, "");
+    assert_ne!(keys::CURRENCY_DECIMAL_SEPARATOR, "");
+    assert_ne!(keys::CURRENCY_THOUSANDS_SEPARATOR, "");
+    assert_ne!(keys::STORE_PRESET, "");
+    assert_ne!(keys::SETUP_COMPLETE, "");
+    assert_ne!(keys::SHOW_SETUP_WIZARD, "");
+    assert_ne!(keys::RECEIPT_SHOW_CURRENCY, "");
+    assert_ne!(keys::RECEIPT_DECIMAL_SEP, "");
+    assert_ne!(keys::RECEIPT_SHOW_TAX, "");
+    assert_ne!(keys::RECEIPT_FOOTER, "");
+    assert_ne!(keys::RECEIPT_PAPER_WIDTH, "");
+    assert_ne!(keys::RECEIPT_SHOW_TABLE_NUMBER, "");
+    assert_ne!(keys::SYNC_SERVER_URL, "");
+    assert_ne!(keys::SYNC_API_KEY, "");
+    assert_ne!(keys::SYNC_ENABLED, "");
+    assert_ne!(keys::PG_SYNC_ENABLED, "");
+    assert_ne!(keys::PG_SYNC_HOST, "");
+    assert_ne!(keys::PG_SYNC_PORT, "");
+    assert_ne!(keys::PG_SYNC_DBNAME, "");
+    assert_ne!(keys::PG_SYNC_USER, "");
+    assert_ne!(keys::PG_SYNC_PASSWORD, "");
+    assert_ne!(keys::RATE_SYNC_ENABLED, "");
+    assert_ne!(keys::RATE_SYNC_API_KEY, "");
+    assert_ne!(keys::RATE_SYNC_INTERVAL, "");
+    assert_ne!(keys::RATE_SYNC_BASE_CURRENCY, "");
+    assert_ne!(keys::BRAND_PRIMARY_COLOUR, "");
+    assert_ne!(keys::BRAND_LOGO_PATH, "");
+    assert_ne!(keys::BRAND_STORE_NAME, "");
+    assert_ne!(keys::LAN_SERVER_BIND, "");
+    assert_ne!(keys::LAN_SERVER_PSK, "");
 }
 
 // ── ADR #22 resilience & correctness tests ───────────────────

@@ -600,11 +600,11 @@ async fn slice8_template_crud_branch_isolation_and_refusals() {
             .unwrap()["nodes"][0]["id"],
         "n2"
     );
-    assert!(
+    assert_eq!(
         list_topology_templates(&ctx, writer.clone(), Some("branch-b".into()))
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::string::String; 0]
     );
     assert!(
         load_topology_template(
@@ -2827,11 +2827,9 @@ async fn s23b_corrupt_template_loads_as_absent_but_stays_listed_and_deletable() 
             .unwrap(),
         "the corrupt row is still deletable"
     );
-    assert!(
-        list_topology_templates(&ctx, writer, branch)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        list_topology_templates(&ctx, writer, branch).await.unwrap(),
+        [] as [std::string::String; 0]
     );
 }
 

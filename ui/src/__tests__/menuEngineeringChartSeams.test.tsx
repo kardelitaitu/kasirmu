@@ -12,7 +12,7 @@
 // fetch generation guard (a stale read must not repaint) and the §B admin lock
 // (which returns before the screen mounts at all).
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, cloneElement } from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { LocalizationProvider } from '@fluent/react';
@@ -257,11 +257,35 @@ describe('MenuEngineeringScreen — the recharts props it hands out', () => {
 });
 
 describe('MenuEngineeringScreen — the fetch generation guard', () => {
+  // Pin the clock to 20:00Z: the UTC-anchored first window ends 2026-01-15
+  // while a +07:00 store is already on 2026-01-16, so the re-seed MOVES the
+  // window and a second read really is issued. Unpinned, the two windows
+  // name the same dates for most of the day (and all day on a +07:00 host),
+  // no second read fires, and these cases time out on the spinner — the
+  // guard was never the thing failing.
+  let nowSpy: ReturnType<typeof vi.spyOn> | null = null;
   beforeEach(() => {
     probe.gate = { locked: false, state: 'active' };
     vi.mocked(reportsApi.getMenuEngineering).mockReset();
     mockGetPrimaryLocationScoped.mockReset();
+    nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 15, 20, 0, 0));
   });
+  afterEach(() => {
+    nowSpy?.mockRestore();
+    nowSpy = null;
+  });
+
+  // The two reads must name DIFFERENT windows, or there is no stale read
+  // for the guard to ignore and the case proves nothing.
+  function expectWindowMoved() {
+    const windows = vi
+      .mocked(reportsApi.getMenuEngineering)
+      .mock.calls.map(([start, end]) => [start, end]);
+    expect(windows).toEqual([
+      ['2025-12-16', '2026-01-15'],
+      ['2025-12-17', '2026-01-16'],
+    ]);
+  }
 
   // The window re-seeds itself the moment the store timezone resolves, so a
   // mount with a late store profile puts TWO reads in flight with DIFFERENT
@@ -300,6 +324,7 @@ describe('MenuEngineeringScreen — the fetch generation guard', () => {
     // SECOND read. Without it the guard under test is never exercised.
     await waitFor(() => expect(vi.mocked(reportsApi.getMenuEngineering)).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByText('Fresh Item')).toBeTruthy());
+    expectWindowMoved();
 
     // The first read now answers with the window nobody is looking at.
     await act(async () => {
@@ -340,11 +365,15 @@ describe('MenuEngineeringScreen — the fetch generation guard', () => {
     // SECOND read. Without it the guard under test is never exercised.
     await waitFor(() => expect(vi.mocked(reportsApi.getMenuEngineering)).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByText('Fresh Item')).toBeTruthy());
+    expectWindowMoved();
 
     await act(async () => {
       slow.reject?.(new Error('backend went away'));
     });
-    // A stale rejection must not raise the banner over a good table.
+    // A stale rejection must not raise the banner over a good table. The
+    // banner is localized (raw backend text never renders), so assert on
+    // the banner element itself — the text check alone cannot fail.
+    expect(document.querySelector('.menu-eng-error')).toBeNull();
     expect(screen.queryByText(/backend went away/)).toBeNull();
     expect(screen.getByText('Fresh Item')).toBeTruthy();
   });

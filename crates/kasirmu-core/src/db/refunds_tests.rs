@@ -172,7 +172,7 @@ fn list_refunds_empty_for_sale() {
     seed_completed_sale(&conn);
     let s = store(&conn);
     let refunds = s.list_refunds_for_sale("ref-sale-1").unwrap();
-    assert!(refunds.is_empty());
+    assert_eq!(refunds, []);
 }
 
 #[test]
@@ -860,7 +860,7 @@ fn list_refunds_nonexistent_sale_returns_empty() {
     let conn = fresh();
     let s = store(&conn);
     let refunds = s.list_refunds_for_sale("no-such-sale").unwrap();
-    assert!(refunds.is_empty());
+    assert_eq!(refunds, []);
 }
 
 #[test]
@@ -1020,7 +1020,7 @@ fn list_refunds_multiple_sales_isolation() {
 
     // Sale-2 should have zero refunds
     let refunds2 = s.list_refunds_for_sale("ref-sale-2").unwrap();
-    assert!(refunds2.is_empty());
+    assert_eq!(refunds2, []);
 }
 
 #[test]

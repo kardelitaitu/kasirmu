@@ -201,7 +201,7 @@ pub async fn require_tax_permission(
 }
 
 /// Project a core scope onto its wire form.
-fn scope_dto(s: &kasirmu_core::db::tax::TaxRateScope) -> TaxRateScopeDto {
+pub fn scope_dto(s: &kasirmu_core::db::tax::TaxRateScope) -> TaxRateScopeDto {
     use kasirmu_core::db::tax::TaxRateScope;
     match s {
         TaxRateScope::Global => TaxRateScopeDto {
@@ -223,7 +223,7 @@ fn scope_dto(s: &kasirmu_core::db::tax::TaxRateScope) -> TaxRateScopeDto {
 }
 
 /// Project a core validity window onto its wire form.
-fn window_dto(w: &kasirmu_core::db::tax::TaxRateWindow) -> TaxRateWindowDto {
+pub fn window_dto(w: &kasirmu_core::db::tax::TaxRateWindow) -> TaxRateWindowDto {
     TaxRateWindowDto {
         effective_from: w.effective_from.clone(),
         effective_to: w.effective_to.clone(),
@@ -231,7 +231,7 @@ fn window_dto(w: &kasirmu_core::db::tax::TaxRateWindow) -> TaxRateWindowDto {
 }
 
 /// Project a core `TaxRate` onto the wire DTO, with scope/window unfilled.
-fn to_dto(r: kasirmu_core::tax_rate::TaxRate) -> TaxRateDto {
+pub fn to_dto(r: kasirmu_core::tax_rate::TaxRate) -> TaxRateDto {
     let display_rate = r.display_rate();
     TaxRateDto {
         id: r.id,

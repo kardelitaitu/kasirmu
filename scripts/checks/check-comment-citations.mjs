@@ -31,7 +31,7 @@
 // past-tense list, an `AS OF <sha>` stamp within two lines or anywhere in the comment
 // block above the citation, and its own `comment-citation: allow` pragma (the
 // `dead-ref: ok:` idiom). Cost: under a second for the whole repo, no service, no net.
-
+// skipcq: JS-0833 -- .mjs is an ES module by extension; the JavaScript analyzer parses it as a script despite module_system = "es-modules" (see .deepsource.toml)
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';

@@ -552,7 +552,7 @@
 
   .kds-card-header {
     flex: 0 0 auto; display: flex; align-items: center; gap: 9px;
-    padding: 9px 13px; font-size: 12px; font-weight: 500; /* SF Medium — emphasis */
+    padding: 9px 13px; font-size: 12px; /* SF Medium — emphasis */
     transition: background 0.2s;
     /* the whole header is a toggle button (minimize/restore the card) */
     width: 100%; border: none; text-align: left; cursor: pointer;
@@ -631,7 +631,7 @@
   /* fold: content compresses toward the top while the row collapses */
   .kds-card.collapsed .kds-card-collapsible-inner { transform: scaleY(0.85); }
 
-  .kds-category { border-bottom: 1px solid var(--border); padding: 3px 0 2px 0; transition: background 0.15s; }
+  .kds-category { border-bottom: 1px solid var(--border); padding: 3px 0 2px; transition: background 0.15s; }
   /* last category keeps its divider — the footer separator is the
      category's own bottom border, so it stays present even when the
      order has no notes */

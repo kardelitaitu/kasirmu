@@ -185,7 +185,7 @@ fn settings_updated_empty_changed_keys_serializes() {
     let json = serde_json::to_string(&event).unwrap();
     assert!(json.contains("\"changed_keys\":[]"));
     let back: SettingsUpdated = serde_json::from_str(&json).unwrap();
-    assert!(back.changed_keys.is_empty());
+    assert_eq!(back.changed_keys, [] as [std::string::String; 0]);
     assert_eq!(back.terminal_id, "term-a");
 }
 

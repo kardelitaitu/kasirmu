@@ -272,7 +272,7 @@ async fn the_download_in_flight_survives_its_own_prune() {
 #[test]
 fn test_detect_device_abi_is_valid() {
     let abi = detect_device_abi();
-    assert!(!abi.is_empty());
+    assert_ne!(abi, "");
     assert!(
         abi == "android-arm64-v8a" || abi == "android-armeabi-v7a" || abi == "android-universal"
     );

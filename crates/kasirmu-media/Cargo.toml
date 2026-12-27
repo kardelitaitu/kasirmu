@@ -14,6 +14,10 @@ workspace = true
 [dependencies]
 async-trait = { workspace = true }
 thiserror = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# image/webp/hex/sha2 back the `webp` ingest pipeline (spec 0046b),
+# extracted from kasirmu-bridge; specs live in the root workspace table.
+hex = { workspace = true }
+image = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
+webp = { workspace = true }

@@ -18,7 +18,6 @@ chrono = { workspace = true }
 foundation = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
-image = { workspace = true }
 # lettre backs the Wave-F email bridge domain: `send_test_report` builds a
 # multipart report (Message::builder / MultiPart / SinglePart) and drives it
 # through AsyncTransport. Spec + features live in the root workspace table.
@@ -31,6 +30,9 @@ kasirmu-hal = { workspace = true }
 # accept path that records it (kasirmu-lan::enrolment).
 kasirmu-lan = { workspace = true }
 kasirmu-lua = { workspace = true }
+# The pure WebP ingest pipeline (sniff/transcode/hash) lives in
+# kasirmu-media::webp; the bridge keeps the gated ingest doors.
+kasirmu-media = { workspace = true }
 kasirmu-plugin = { workspace = true }
 kasirmu-reporting = { workspace = true }
 kasirmu-security = { workspace = true }
@@ -50,7 +52,6 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
-webp = { workspace = true }
 zip = { workspace = true }
 
 # serde_json is a Wave D runtime dependency: EventSink payloads and the kds/pos
@@ -64,6 +65,9 @@ tempfile = { workspace = true }
 # `test-support` is the feature that ships the fixture helper for exactly
 # that case, and turning it on here does not affect any release build.
 [dev-dependencies]
+# The image-door tests build fixture photos with the image crate;
+# production transcoding is kasirmu-media::webp.
+image = { workspace = true }
 kasirmu-hal = { workspace = true, features = ["test-support"] }
 # Scratch directories for the harness. `std::env::temp_dir()` resolves to
 # `C:\WINDOWS\TEMP` on this project's Windows machines (machine-level TEMP

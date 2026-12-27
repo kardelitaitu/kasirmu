@@ -265,6 +265,23 @@ pub fn compare_for_push(a: &OfflineQueueItem, b: &OfflineQueueItem) -> std::cmp:
     (a.priority, &a.created_at, &a.id).cmp(&(b.priority, &b.created_at, &b.id))
 }
 
+/// A retained failure from applying a remote sync item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSyncFailure {
+    /// Remote item identifier.
+    pub item_id: String,
+    /// Remote action name.
+    pub action: String,
+    /// Original payload retained for operator inspection.
+    pub payload: String,
+    /// Number of failed application attempts.
+    pub attempts: i64,
+    /// Most recent application error.
+    pub last_error: String,
+    /// Whether retry is exhausted and the item is quarantined.
+    pub dead_lettered: bool,
+}
+
 #[cfg(test)]
 #[path = "offline_tests.rs"]
 mod tests;

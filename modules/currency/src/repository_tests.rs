@@ -28,7 +28,7 @@ fn list_exchange_rates_empty() {
     let conn = fresh();
     let repo = CurrencyRepository::new(&conn);
     let rates = repo.list_exchange_rates().unwrap();
-    assert!(rates.is_empty());
+    assert_eq!(rates, []);
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn delete_exchange_rate_removes() {
         .unwrap();
     repo.delete_exchange_rate(&row.id).unwrap();
     let rates = repo.list_exchange_rates().unwrap();
-    assert!(rates.is_empty());
+    assert_eq!(rates, []);
 }
 
 #[test]
@@ -824,5 +824,5 @@ fn list_latest_exchange_rates_is_pair_independent() {
 fn list_latest_exchange_rates_empty_table() {
     let conn = fresh();
     let repo = CurrencyRepository::new(&conn);
-    assert!(repo.list_latest_exchange_rates().unwrap().is_empty());
+    assert_eq!(repo.list_latest_exchange_rates().unwrap(), []);
 }

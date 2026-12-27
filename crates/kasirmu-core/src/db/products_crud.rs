@@ -494,7 +494,7 @@ impl Store<'_> {
             // thing entirely -- the CUST-11 shape, in a second table.
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation
-                    && e.extended_code == SQLITE_CONSTRAINT_FOREIGNKEY =>
+                    && e.extended_code.get() == SQLITE_CONSTRAINT_FOREIGNKEY =>
             {
                 return Err(CoreError::Validation {
                     field: "category_id",
@@ -901,7 +901,7 @@ impl Store<'_> {
             Ok(rows) => rows,
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation
-                    && e.extended_code == SQLITE_CONSTRAINT_FOREIGNKEY =>
+                    && e.extended_code.get() == SQLITE_CONSTRAINT_FOREIGNKEY =>
             {
                 // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
                 return Err(CoreError::Validation {
@@ -911,7 +911,7 @@ impl Store<'_> {
             }
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation
-                    && e.extended_code == SQLITE_CONSTRAINT_UNIQUE =>
+                    && e.extended_code.get() == SQLITE_CONSTRAINT_UNIQUE =>
             {
                 // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
                 return Err(CoreError::Conflict {

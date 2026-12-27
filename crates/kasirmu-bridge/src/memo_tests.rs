@@ -7,6 +7,11 @@
 
 use super::*;
 
+// Memo/ActiveMemo used to reach these tests through super::* while
+// the DTO band lived in memo.rs; the DTOs now live in
+// foundation::memo_dto, so the domain types are named directly.
+use kasirmu_core::memo::{ActiveMemo, Memo};
+
 use crate::testing::TestBridge;
 use kasirmu_core::migrations;
 use platform_core::StoreDatabaseManager;
@@ -131,7 +136,7 @@ fn create_args_deserialize_camel_case_and_optional_fields() {
     .unwrap();
     assert_eq!(args.title, "Heads up");
     assert_eq!(args.duration.as_deref(), Some("3d"));
-    assert!(args.location_ids.is_empty());
+    assert_eq!(args.location_ids, [] as [std::string::String; 0]);
 
     // One or more locationIds ⇒ a Location memo targeting those locations.
     let located: CreateMemoArgs = serde_json::from_value(serde_json::json!({

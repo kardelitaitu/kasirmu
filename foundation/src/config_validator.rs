@@ -1,6 +1,6 @@
 /*
 last audited 25-07-26 by RSA-Agent (kasirmu-core slice A)
-crate: kasirmu-core | status: SAFE | lint: CLEAN
+crate: foundation (moved from kasirmu-core 2026-12-27) | status: SAFE | lint: CLEAN
 findings: collect-all-failures design, testable inner function. COR-3 FIXED
 2026-10-04: both URL-embedding messages now redact userinfo before the
 string is built - redact_url(db_url) at :121 (DATABASE_URL scheme mismatch)
@@ -20,7 +20,7 @@ next: none | perf: N/A
 //! # Usage
 //!
 //! ```no_run
-//! use kasirmu_core::config_validator::{validate_config, ConfigValidationError};
+//! use foundation::config_validator::{validate_config, ConfigValidationError};
 //!
 //! match validate_config() {
 //!     Ok(()) => tracing::info!("configuration validated"),
@@ -70,6 +70,9 @@ pub fn validate_config() -> Result<(), Vec<ConfigValidationError>> {
 
 /// Validate configuration from a caller-supplied map of key-value pairs.
 /// Useful for testing without touching the real environment.
+// The map is the process environment shape (`std::env::vars().collect()`);
+// generalising the hasher would widen the public API for no caller.
+#[allow(clippy::implicit_hasher)]
 pub fn validate_config_with(
     vars: &HashMap<String, String>,
 ) -> Result<(), Vec<ConfigValidationError>> {
@@ -79,6 +82,14 @@ pub fn validate_config_with(
 /// Core validation logic — reads values from the given map instead of
 /// the process environment. This keeps the logic testable without `unsafe`
 /// env-var manipulation.
+// Long but linear: one independent check per config key, collect-all-failures
+// by design; splitting it would scatter the key list. The `get` helper sits
+// beside its first use. Both allows were crate-level in kasirmu-core.
+#[allow(
+    clippy::implicit_hasher,
+    clippy::too_many_lines,
+    clippy::items_after_statements
+)]
 fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<ConfigValidationError>> {
     let mut errors = Vec::new();
 

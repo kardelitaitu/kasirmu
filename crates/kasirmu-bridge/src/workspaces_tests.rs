@@ -1342,11 +1342,11 @@ async fn s18b_membership_default_flag_and_empty_set_clears() {
     set_user_workspace_instances_scoped(&ctx, &update, me.into(), vec![], None)
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         get_user_workspace_instances_scoped(&ctx, &read, me.into())
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::string::String; 0]
     );
     assert!(
         !get_workspace_instance_scoped(&ctx, &update, "ws-s18b-m".into())
@@ -1355,11 +1355,11 @@ async fn s18b_membership_default_flag_and_empty_set_clears() {
             .is_default
     );
     // Reading membership for a user with no rows is empty, not an error.
-    assert!(
+    assert_eq!(
         get_user_workspace_instances_scoped(&ctx, &read, "user-nobody".into())
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::string::String; 0]
     );
 }
 
@@ -1718,11 +1718,11 @@ async fn slice5_read_only_token_refuses_every_workspace_write() {
     let ctx = tb.ctx();
 
     // Reads the role does grant still work (the control).
-    assert!(
+    assert_eq!(
         get_user_workspace_instances_scoped(&ctx, &read, "user-pin-staff-read".into())
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::string::String; 0]
     );
     assert!(
         !list_all_workspaces_scoped(&ctx, &read)
@@ -2620,11 +2620,11 @@ async fn ws15_membership_clear_empty_set_and_ghost_read() {
     set_user_workspace_instances_scoped(&ctx, &update, target.into(), vec![], None)
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         get_user_workspace_instances_scoped(&ctx, &read, target.into())
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::string::String; 0]
     );
     // A default with an empty set is outside the set: refused by name.
     let denied = set_user_workspace_instances_scoped(
@@ -2638,11 +2638,11 @@ async fn ws15_membership_clear_empty_set_and_ghost_read() {
     assert!(matches!(denied, Err(BridgeError::Invalid(_))), "{denied:?}");
     // Reading a ghost user's assignments is an empty list, not a leak or
     // an invented membership.
-    assert!(
+    assert_eq!(
         get_user_workspace_instances_scoped(&ctx, &read, "user-ghost".into())
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::string::String; 0]
     );
 }
 

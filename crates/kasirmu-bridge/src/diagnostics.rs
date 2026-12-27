@@ -81,7 +81,7 @@ struct AuditDiagnosticReport {
 /// recording the entry name in `files_included`.
 fn write_json_entry<W: Write + Seek, T: Serialize>(
     zip: &mut zip::ZipWriter<W>,
-    options: zip::write::FileOptions<'_, ()>,
+    options: zip::write::FileOptions<'_, '_, ()>,
     name: &str,
     value: &T,
     files_included: &mut Vec<String>,
@@ -176,7 +176,7 @@ fn read_sync_audit_reports(
 /// telemetry log when present.
 fn add_log_entries<W: Write + Seek>(
     zip: &mut zip::ZipWriter<W>,
-    options: zip::write::FileOptions<'_, ()>,
+    options: zip::write::FileOptions<'_, '_, ()>,
     dir: &Path,
     files_included: &mut Vec<String>,
 ) -> Result<(), BridgeError> {
@@ -240,7 +240,7 @@ fn add_log_entries<W: Write + Seek>(
 /// contract support tooling reads.
 fn write_archive_entries<W: Write + Seek>(
     mut zip: zip::ZipWriter<W>,
-    options: zip::write::FileOptions<'_, ()>,
+    options: zip::write::FileOptions<'_, '_, ()>,
     sys_info: &SystemInfoDiagnostic,
     sync_rep: &SyncDiagnosticReport,
     audit_rep: &AuditDiagnosticReport,

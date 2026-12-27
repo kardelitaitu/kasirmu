@@ -181,7 +181,7 @@ async fn owner_can_create_promotion() {
     assert!(result.is_ok(), "owner should create a promotion");
     let p = result.unwrap();
     assert_eq!(p.name, "10% Off");
-    assert!(!p.id.is_empty());
+    assert_ne!(p.id, "");
 }
 
 #[tokio::test]
@@ -277,7 +277,7 @@ async fn staff_can_list_promotions() {
         result.is_ok(),
         "read-only list should be accessible to staff"
     );
-    assert!(result.unwrap().is_empty());
+    assert_eq!(result.unwrap(), []);
 }
 
 #[tokio::test]
@@ -313,7 +313,7 @@ async fn list_promotions_empty_when_none() {
     let bridge = scoped_state(conn, "tok", "user-owner", "role-owner", "s1");
 
     let list = list_promotions_scoped(&bridge.ctx(), "tok").await.unwrap();
-    assert!(list.is_empty());
+    assert_eq!(list, []);
 }
 
 #[tokio::test]
@@ -359,11 +359,11 @@ async fn slice14_promotions_invalid_session_and_ghost_doors() {
     let created = create_promotion_scoped(&ctx, "tok", &make_promo_args("Slice14"))
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         get_sale_promotions_scoped(&ctx, "tok", "ghost-sale")
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     assert!(
         apply_promotion_scoped(&ctx, "tok", "ghost-sale", &created.id)
