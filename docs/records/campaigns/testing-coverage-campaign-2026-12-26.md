@@ -9245,3 +9245,51 @@ Cases went into the existing suites: `DataManagementExport.test.tsx` gained the 
 - 462 tests across the 7 touched suites plus the guard group (`errorPolicyCompliance`, `featureCommentPaths`, `screenExtraction`, `mockFactorySurface`, `AppShell`), all green.
 - UI typecheck at the standing baseline of exactly 26 production errors; ESLint exit 0.
 - Commit `99495b03c` - 3 files, 178 insertions, 1 new test file.
+
+## Round 169 — the UI floors ratcheted onto a fresh identical pair (98.43/97.17/97.49/89.75)
+
+**Date:** 2026-12-27. **Scope:** `scripts/coverage-floors.json` only. The floors had not moved since round 151 (measured 98.08/96.52/96.48/89.10 against floors 96.0/94.5/94.4/87.1); seventeen rounds of gains sat unpaid, which is the exact defect this lane exists to prevent.
+
+### Protocol (the `_measurement_protocol` rule)
+
+1. `git archive HEAD` (354e0cc0b) extracted to `/tmp/head145`, re-inited as its own repo and committed, so `ui/src/build-id.node.ts` computes a real sha (a bare export stamps `unknown` and three footer suites fail). `ui/node_modules` symlinked to the checkout.
+2. TWO sequential full runs on that one tree, no edits between, each `--coverage.reporter=json --coverage.reporter=json-summary` into `/tmp/cov145a` and `/tmp/cov145b`.
+3. **998 test files, 16,322 passed | 3 skipped | 1 todo (16,326), EXIT 0 both.** Identical denominators both runs (lines 37,055; statements 42,325; functions 11,246; branches 29,422); covered counts identical except ONE branch, so every candidate used the LOWER run.
+
+### Measurement and the act
+
+| Metric | Round-151 measured | This pair (lower) | Old floor | New floor |
+|---|---|---|---|---|
+| lines | 98.08 | **98.43** | 96.0 | **96.4** |
+| statements | 96.52 | **97.17** | 94.5 | **95.1** |
+| functions | 96.48 | **97.49** | 94.4 | **95.4** |
+| branches | 89.10 | **89.75** | 87.1 | **87.7** |
+
+All four are RAISES; no floor was lowered. **72 per-area metrics moved across 25 of the 34 areas** (rule unchanged: measurement minus 2, floored to one decimal, raised only where it cleared the existing floor by more than 0.05). Biggest movers: `features/inventory` branches 86.5 -> 90.6, `features/audit` branches 90.1 -> 94.0 and functions 94.4 -> 98.0, `features/audit` statements 93.7 -> 97.2, `features/inventory` functions 94.4 -> 97.0.
+
+Recorded as `_ratchet_ui_2026_12_27_round10` with a refreshed `_measured_ui` (`files_measured` 717, covered/total vectors for all four metrics). Manifest edit is TEXT SURGERY on the hand-compacted arrays with `json.loads` as the guard - a `json.dump` round trip reflows every array.
+
+Gate: `python3.12 scripts/verify/verify-ui-coverage-floors.py` exits 0 (self-test + 4 aggregates + 34 areas) on `coverage/ui/coverage-summary.json` seeded from run A. Narrowest margins after: `features/tables` branches 81.09/79.0, `features/terminals` 82.53/80.5, `shared/small` lines 94.33/92.3.
+
+### Fresh board (for the next rounds)
+
+Ranking from `/tmp/cov145a/coverage-final.json` (dark statements; percentage):
+
+| Target | Dark | Statements |
+|---|---|---|
+| `features/retail/RetailPosScreen.tsx` | 141 | 88.28% |
+| `features/sales/PosScreen.tsx` | 87 | 88.54% |
+| `features/sales/PaymentModal.tsx` | 54 | 92.19% |
+| `features/tables/TableManagementScreen.tsx` | 53 | 94.64% |
+| `features/locations/TopologyScreen.tsx` | 24 | 94.57% |
+| `features/settings/SettingsPage.tsx` | 21 | 86.96% (19 are the dead `handleRevert`) |
+| `features/restaurant/RestaurantMenu.tsx` | 20 | 94.19% |
+| `i18n/barePlaceholderScan.ts` | 17 | 93.70% |
+| `features/sales/SalesHistoryScreen.tsx` | 17 | 96.41% |
+| `features/warehouse/WarehouseConsole.tsx` | 15 | 94.00% |
+
+Weakest percentages with at least four dark statements: `topologyMigrationDialog.tsx` 42.86 (4), `analytics/cards/VoidsCard.tsx` 78.95 (4), `sales/components/CourseSelectorBar.tsx` 80.00 (4), `analytics/cards/TablesCard.tsx` 83.33 (4), `kds/useKdsTabIndicator.ts` 84.00 (4), `hooks/useTerminalProfile.ts` 88.57 (4), `hooks/useKeyboardAvoidance.ts` 88.64 (5), `sync/SyncConflictReviewScreen.tsx` 89.13 (5).
+
+Two permanently-dark files remain as recorded: `build-id.node.ts` (0%, 15 - a design ceiling: `ui/vite.config.ts:5` imports it at config-evaluation time) and `utils/action-log.ts` (0%, 13 - a dead module nothing imports).
+
+Commit `00dcef99a` - one file, 50 insertions, 44 deletions.
