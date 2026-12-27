@@ -11243,3 +11243,40 @@ Commits: bb7a4b2bc (new suite, 4 cases, 143 insertions) and 9b59ee228 (2 wrapper
 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 214 — the open-bills shelf plumbing, and the reports gate (2026-12-27, UI)
+
+Two files, four statements, and one guard proven unreachable.
+
+- **`ui/src/features/sales/hooks/usePosHeldCarts.ts` — :177, :187, :196.** The shelf of open bills
+  is read through `loadOpenBills`, whose plumbing had no direct test: the generic-failure toast
+  (the three silent kinds — `invalidSession`, `permissionDenied`, `permission denied` — are
+  swallowed on purpose, so only a plain failure is actionable) and the two tab-sync doors that
+  re-read it, the Tauri `tabs:changed` subscription and the DOM `kasirmu:tabs:changed` event. New
+  suite `ui/src/__tests__/hooks/usePosHeldCarts.openBills.test.tsx`.
+  **The gate that hid all three:** `loadOpenBills` returns early unless the workspace scope's
+  `typeKey` is `restaurant-pos`, and the global test-setup scope is `'default'`, so the hook loads
+  nothing in a default test. Each case flips the scope explicitly.
+- **`ui/src/features/reports/SalesReportScreen.tsx` — :110.** The §B administrative gate: with a
+  non-active subscription the screen must render the lock INSTEAD of the report, so not one of its
+  queries can fire. The case overrides `useAdminGate` for a single call and asserts both halves
+  (the `.tier-locked` section present, `queryByTestId('bar-chart')` absent, no revenue read).
+
+**Proven dead — `ui/src/features/sales/EodReportScreen.tsx` :538–:543.** The close-shift handler's
+`balance === null || balance < 0` gate cannot be reached from the UI: the modal's confirm button is
+
+disabled on exactly those conditions (`EodReportScreen.tsx:1083-1088`:
+`!closingBalance.trim() || parseBalanceInput(...) === null || (parseBalanceInput(...) ?? -1) < 0`).
+A case built for it FAILED rather than passing vacuously — an EMPTY field parses to **0**
+(`parseBalanceInput` treats blank as zero, `types/domain.ts:514-517`), so the first attempt actually
+wrote a close instead of tripping the guard, and the negative variant is a disabled button. The
+case was reverted and the guard recorded as defensive duplication.
+
+**Measurement note:** a hook measured by its own new suite reads 40/141 while the full-UI union
+reads 135/141 — the hold/resume body is driven through the POS screen suites. Single-suite
+percentages are for locating arms; the claim that these three arms are now covered rests on
+per-statement hit counts (1 each for :177, :187, :196 in the isolated report).
+
+Commits: adf4d24a7 (1 new suite + 1 case, 132 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
