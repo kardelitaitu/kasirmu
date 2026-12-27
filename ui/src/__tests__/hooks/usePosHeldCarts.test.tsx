@@ -1260,3 +1260,72 @@ describe('usePosHeldCarts — the parked tab carries the quoted total', () => {
     expect(args.total_minor).toBe(400);
   });
 });
+
+// ── Round 127: the resume's two silent failure shapes ─────────────────
+describe('usePosHeldCarts — resume failures (round 127)', () => {
+  const addToast = vi.fn();
+  const noop = vi.fn();
+  const l10nRef = {
+    current: { getString: (id: string) => '«' + id + '»' },
+  } as unknown as UsePosHeldCartsParams['l10nRef'];
+
+  function params(over: Partial<UsePosHeldCartsParams> = {}): UsePosHeldCartsParams {
+    return {
+      sessionToken: 'tok',
+      addToast: addToast as unknown as UsePosHeldCartsParams['addToast'],
+      l10nRef,
+      activeShift: null,
+      lines: [],
+      subtotal: null,
+      discountPercent: 0,
+      discountLabel: '',
+      resetCart: noop,
+      setAppliedPromotions: noop,
+      setLines: noop,
+      setDiscount: noop,
+      setTableNumber: noop,
+      setCustomerName: noop,
+      ...over,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(useWorkspaceScope).mockReturnValue({ storeId: 's', instanceId: 'i', typeKey: 'restaurant-pos' });
+  });
+
+  it('reports a resume whose record the backend no longer holds, and changes nothing', async () => {
+    vi.mocked(getHeldCartScoped).mockResolvedValue(null as never);
+    const setLines = vi.fn();
+    const { result } = renderHook(() =>
+      usePosHeldCarts(params({ setLines: setLines as never })),
+    );
+    let resumed: boolean | undefined;
+    await act(async () => {
+      resumed = await result.current.handleResumeOpenBill('gone-1');
+    });
+    expect(resumed).toBe(false);
+    expect(setLines).not.toHaveBeenCalled();
+    expect(result.current.activeOpenBillId).toBeNull();
+    expect(addToast).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused held-cart read and leaves the tab closed', async () => {
+    vi.mocked(getHeldCartScoped).mockRejectedValue(new Error('db is locked') as never);
+    const setLines = vi.fn();
+    const { result } = renderHook(() =>
+      usePosHeldCarts(params({ setLines: setLines as never })),
+    );
+    let resumed: boolean | undefined;
+    await act(async () => {
+      resumed = await result.current.handleResumeOpenBill('tab-9');
+    });
+    expect(resumed).toBe(false);
+    expect(setLines).not.toHaveBeenCalled();
+    expect(result.current.activeOpenBillId).toBeNull();
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({
+      message: '«pos-toast-bill-resume-failed»',
+      type: 'error',
+    }));
+  });
+});
