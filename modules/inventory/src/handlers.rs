@@ -85,10 +85,7 @@ impl InventoryStockHandler {
         // O-M65: Fold product ID and product_type lookups into one query by SKU.
         let mut prod_stmt =
             tx.prepare_cached("SELECT id, product_type FROM products WHERE sku = ?1")?;
-        // Only a genuinely absent row may take the skip arm below.
-        // Collapsing every error into None made an undecodable
-        // product row indistinguishable from an unknown SKU, so
-        // the sale settled with no deduction at all.
+        // Only an absent row may skip; an undecodable row refuses.
         let product: Option<(String, Option<String>)> =
             match prod_stmt.query_row(params![sku], |row| Ok((row.get(0)?, row.get(1)?))) {
                 Ok(row) => Some(row),
@@ -194,9 +191,7 @@ impl InventoryStockHandler {
             // `Connection`; `Transaction` derefs to its `Connection`, so `tx` reaches
             // the same cache the connection keeps across transactions.
             let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 RETURNING qty")?;
-            // No row (or a negative result) is insufficient stock; a
-            // database error is not, and must surface as itself
-            // rather than being mislabelled a stock shortage.
+            // No row is a shortage; a database error surfaces as itself.
             let new_qty: Result<i64, rusqlite::Error> =
                 update_stmt.query_row(params![qty, now, &product_id], |r| r.get(0));
             match new_qty {
@@ -219,11 +214,7 @@ impl InventoryStockHandler {
             }
         } else {
             for (ingredient_product_id, quantity_required, ingredient_sku) in ingredients {
-                // A non-positive recipe amount would credit the
-                // ingredient (qty * -n) or settle the sale deducting
-                // nothing (qty * 0). The schema CHECKs this, but a
-                // row written outside the constraint must still
-                // refuse rather than move stock the wrong way.
+                // Non-positive would credit stock or deduct nothing.
                 if quantity_required <= 0 {
                     return Err(InventoryError::validation(
                         "quantity_required",
@@ -247,8 +238,7 @@ impl InventoryStockHandler {
                 // the already-prepared statement out of the connection's cache instead
                 // of preparing it once per ingredient.
                 let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 RETURNING qty")?;
-                // Same split as the simple arm: no row is a
-                // shortage, a database error surfaces as itself.
+                // Same split as the simple arm.
                 let new_qty: Result<i64, rusqlite::Error> = update_stmt
                     .query_row(params![deduct_qty, now, &ingredient_product_id], |r| {
                         r.get(0)
