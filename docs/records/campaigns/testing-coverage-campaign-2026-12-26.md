@@ -11147,3 +11147,29 @@ Commit: 476eb13b8 (3 cases, 37 insertions). Suite 27/27. Nothing pushed.
 
 Open objectives: keep improving test coverage.
 
+
+## Round 211 — the shortfall retry's invoice door, and a v8 attribution artifact that faked a gap (2026-12-27, UI)
+
+`ui/src/features/sales/PaymentModal.tsx`'s **shortfall retry** path. The full-run artifact showed
+`:2383` (`setCompletedSaleId(result.saleId)`) and `:2384` dark, and the two existing retry cases
+only prove the **print**. New case: a retry that commits `saleId`, with `get_sale_scoped` answering
+a detail carrying `displayCode: 'INV-77'`, must hand its receipt an **Issue Tax Invoice** button.
+That button is passed only when `sessionToken && completedSaleId` (`:2481`), so its presence is
+behavioural proof that the retry recorded the committed sale. Suite **124 -> 125 tests**, green.
+
+### What the measurement then showed
+
+The new case passes, the button is found — and v8 still reports **0 hits** for both `:2383` and
+`:2384`, while `:2385`, `:2386` and `:2445` (later statements in the same `try`) report 1.
+Sequential statements in one block cannot run out of order, so this is an **attribution artifact**,
+the same class recorded for `SettingsContext.tsx` in round 197 (where instrumented logs showed the
+"stale" returns executing while v8 reported their consequents at zero).
+
+The consequence for the campaign: a dark line is a *lead*, not a verdict. Behavioural proof (a
+control that can only render when the statement ran) outranks the counter, and a case built on that
+proof is worth committing even when the number refuses to move.
+
+Commits: 17c62bb4c (1 case, 76 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
+
