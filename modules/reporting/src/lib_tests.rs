@@ -91,6 +91,23 @@ fn reporting_module_manifest_matches_declaration() {
 }
 
 #[test]
+fn reporting_module_manifest_does_not_claim_sale_completed_wiring() {
+    // MSL-11 removed the `sale.completed` projection handler and Phase 3
+    // P3.1 retired the domain surface: this shell subscribes to nothing.
+    // The manifest is the metadata tooling and operators read, so its
+    // description must not keep promising wiring that no longer exists.
+    let parsed: serde_json::Value = serde_json::from_str(include_str!("../manifest.json"))
+        .expect("manifest.json must be valid JSON");
+    let description = parsed["description"]
+        .as_str()
+        .expect("description must be a string");
+    assert!(
+        !description.contains("sale.completed"),
+        "manifest description claims removed sale.completed wiring: {description}"
+    );
+}
+
+#[test]
 fn reporting_module_load_fails_without_dependencies() {
     let mut kernel = Kernel::new();
     kernel.register(Box::new(ReportingModule::new())).unwrap();
