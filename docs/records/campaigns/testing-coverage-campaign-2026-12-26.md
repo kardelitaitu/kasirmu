@@ -7071,3 +7071,47 @@ top when the query changes; and unmounting detaches the Ctrl+K listener.
 Ceiling: the one dark function is runItemRef's default no-op initialiser
 (useCommandPalette.ts:22), which the caller replaces every render and nothing
 calls.
+
+## Round 128 - the UI floor ratchet paid on a fresh identical pair
+
+Floors were last set in round 113 from a pair measured at /tmp/head113
+(97.14 / 95.30 / 95.11 / 87.68). Rounds 113-127 then added coverage in about two
+dozen files, and the round-125 board already read 95.64 statements against a 93.3
+floor - an unpaid ratchet, which is the same defect this lane started from.
+
+PROTOCOL: git archive of the checkout HEAD into /tmp/head128, re-inited as its
+own repo (ui/src/build-id.node.ts shells out to git; a bare export stamps
+unknown and three footer suites fail), ui/node_modules symlinked to the checkout.
+TWO sequential full runs on that one tree, no edits between, each with
+--coverage.reporter=json --coverage.reporter=json-summary into /tmp/cov128a and
+/tmp/cov128b: 976 files, 15785 passed | 3 skipped | 1 todo (15789), EXIT 0 both.
+
+Pair agreement: denominators identical (lines 37047, statements 42314, functions
+11244, branches 29415); covered counts identical for lines, statements and
+functions and ONE branch apart (utils/logged-invoke.ts 66.66 vs 50 on 2 of 4), so
+every candidate used the LOWER run.
+
+MEASURED (lower): 97.47 lines / 95.68 statements / 95.69 functions / 88.01
+branches. Floors, measured minus 2 rounded down: lines 95.1 -> 95.4, statements
+93.3 -> 93.6, functions 93.1 -> 93.6, branches 85.6 -> 86.0. All four RAISES;
+none lowered.
+
+The 34 per-area floors were re-based on the same pair (measurement minus 2
+floored to one decimal, raised only where it cleared the old floor by more than
+0.05): 36 area metrics moved across 13 areas. Largest: features/products lines
+94.2 -> 97.3, statements 93.4 -> 96.3, functions 92.4 -> 95.6, branches 85.6 ->
+88.4; features/settings statements 92.4 -> 93.5 and functions 90.8 -> 92.4;
+features/kds functions 90.6 -> 93.9; contexts lines 95.4 -> 96.2; hooks branches
+82.1 -> 82.9.
+
+Recorded in scripts/coverage-floors.json as _ratchet_ui_2026_12_27_round8 with a
+refreshed _measured_ui (covered_total vectors, files_measured 975). Method: text
+surgery on the hand-compacted arrays with json.loads as the guard - a json.dump
+round trip reflows every array and grows the file.
+
+GATE: coverage/ui/coverage-summary.json seeded from run B, python3.12
+scripts/verify/verify-ui-coverage-floors.py -> EXIT 0, 'ui-coverage-floors: OK
+(every metric at or above its floor; 34 area(s) graded)'. Every area sits exactly
+2.0 points above its floor by construction; the narrowest are
+features/stock-transfers branches 89.30/87.3, api branches 89.40/87.4 and app
+branches 91.90/89.9.

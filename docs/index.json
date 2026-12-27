@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 7074,
+   "lines": 7118,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16570,7 +16570,8 @@
     "Round 124 - Settings -> Data Management's row flash (24/24 statements)",
     "Round 125 - Settings -> General's draft wiring (9/9 statements); fresh board",
     "Round 126 - the Staff performance card's currency rules (42/43 statements, 34/34 branches)",
-    "Round 127 - the Ctrl+K command palette's keyboard layer (48/48 statements, 20/20 branches)"
+    "Round 127 - the Ctrl+K command palette's keyboard layer (48/48 statements, 20/20 branches)",
+    "Round 128 - the UI floor ratchet paid on a fresh identical pair"
    ],
    "keywords": "amplop bindings both cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing quota refund report resume retur run sinkronisasi specta src stok struk toko v1 v8"
   },
