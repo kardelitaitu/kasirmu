@@ -10674,3 +10674,42 @@ mostly evidence about REFUSALS, not about unhit functions. Read `statementMap` p
 Commit this round: c0a8ae4c2 (4 cases, 124 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 199 — AppShell reaches 262 of 263 statements (2026-12-27, UI)
+
+`AppShell.tsx` over its four suites (AppShell, AppShellFeatureGateRoute, appShellBootDevRead,
+appShellBootGate): **250 -> 262 of 263 statements** (95.1% -> 99.6%), **13 -> 1 dark**, 90 tests.
+
+The four suites stubbed every boot screen with a static div, so the boot flow could only ever be
+asserted as "which gate rendered". The activation and provisioning screens' callbacks were never
+invoked, which left the whole hand-off chain dark. The two stubs now render a button that calls
+the prop they receive, which turns each gate into a walkable step:
+
+- **activation -> owner bootstrap -> login** (:398-400, :571, :880-881, :887): a fresh install the
+  licence cannot vouch for lands on ActivationFlow; activation success swaps to that flow's own
+  CreatePinScreen (step 'bootstrap'), whose onCreated runs `handleActivationComplete` — the ONLY
+  place that writes bootAllowed=true from real evidence. With no session but `hasAnyUsers === false`
+  the shell then renders its first-run CreatePinScreen, and THAT one's onCreated flips hasAnyUsers
+  and finally reaches StaffLogin.
+- **The licence verdict reaches the activation screen as its initial error** (:283): an EXPIRED
+  licence on a fresh install keeps bootAllowed false, and 'License expired' arrives as
+  `initialError`.
+- **Provisioning clears its gate** (:596-602): licence fine, accounts present, session signed in,
+  but the setup read still says unprovisioned; ProvisioningFlow's onProvisioned marks setup known
+  complete, refreshes the subscription and re-opens the shell.
+- **A boot read that settles after unmount is dropped** (:234): the three reads are held on a
+  deferred, the shell unmounts, then the licence read resolves — the continuation returns at the
+  cancelled check instead of touching state.
+
+Two fixture corrections: the first attempt put the new case inside the SECOND describe in the file
+(the badge describe), which has no `workspaceHome()` beforeEach, so `useWorkspace()` returned
+undefined and the shell crashed — the first describe owns the harness. And the file imports no
+`userEvent`, only `fireEvent`.
+
+Remaining dark: :150 `setIsLocked(false)` in `handleUnlock`, which requires SessionLockScreen to
+call its `onUnlock` after a real PIN match; the lock screen's own suite drives that callback, and
+the note at ui/src/__tests__/AppShell.test.tsx:1556 already records this as covered-by-proxy.
+
+Commit this round: 0b70eb1c1 (4 cases + 2 stub callbacks, 94 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.

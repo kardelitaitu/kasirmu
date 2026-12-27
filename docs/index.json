@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 10677,
+   "lines": 10716,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16655,7 +16655,8 @@
     "Round 195 — The section store and a stray resize cancel (2026-12-27, UI)",
     "Round 196 — The invoice refusals, driven instead of read (2026-12-27, UI)",
     "Round 197 — The PIN pad's zero, the locked keys, and the no-timer unlock (2026-12-27, UI)",
-    "Round 198 — The move/merge refusal arms, and a reading of the dark count (2026-12-27, UI)"
+    "Round 198 — The move/merge refusal arms, and a reading of the dark count (2026-12-27, UI)",
+    "Round 199 — AppShell reaches 262 of 263 statements (2026-12-27, UI)"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota langganan lanjutkan lokasi must opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk target tmp toko v1 v8 void"
   },
