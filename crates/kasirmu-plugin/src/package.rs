@@ -494,6 +494,29 @@ impl KasirpkArchive {
             }
             if let Some(parent) = target_path.parent() {
                 std::fs::create_dir_all(parent)?;
+                // The lexical check above cannot see symlinks already
+                // inside the destination: a pre-existing `link/` (or a
+                // parent component) pointing outside would make the
+                // write land outside `dest` while the lexical path
+                // still starts with it. The canonical parent is the
+                // authoritative boundary (PLG-01).
+                let canonical_parent = std::fs::canonicalize(parent)?;
+                if !canonical_parent.starts_with(&canonical_dest) {
+                    return Err(PluginError::Archive(format!(
+                        "entry '{name}' resolves outside the destination directory — rejected"
+                    )));
+                }
+            }
+            // Likewise refuse to write through a pre-existing symlink
+            // at the target itself, dangling or not: extraction
+            // creates regular files, it never follows links.
+            if std::fs::symlink_metadata(&target_path)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err(PluginError::Archive(format!(
+                    "entry '{name}' would overwrite a symlink in the destination — rejected"
+                )));
             }
             std::fs::write(&target_path, data)?;
         }
