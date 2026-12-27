@@ -1626,6 +1626,13 @@ describe('NodeTopologyEditor — zoom to selection & zoom shortcuts', () => {
     } as never);
     renderEditor();
     await waitFor(() => expect(getNodeCount()).toBe(2));
+    // waitFor observes the DOM commit, not the passive-effect flush: the
+    // window keydown listener is re-registered by an effect closing over
+    // zoomToFit -> nodes, so dispatching before that flush fits the
+    // pre-load retail seed (1080 / 840 = 1.28571) instead of this diagram.
+    // Flush BEFORE mocking the canvas size so the load auto-fit still sees
+    // a zero-sized canvas and Ctrl+0 remains the only fit under test.
+    await act(async () => { await Promise.resolve(); });
     mockCanvasSize(1200, 800);
 
     fireEvent.keyDown(document, { key: '0', ctrlKey: true });
