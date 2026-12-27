@@ -2253,3 +2253,74 @@ describe('RetailPosScreen — the scan flash timer and the IPC barcode fallback'
     expect(screen.queryByText(/No product or bundle matches this barcode/)).not.toBeInTheDocument();
   });
 });
+
+// ── Round 182: the sidebar's Settings door, the modifier IPC fallback, and a
+//    product with no category (the grid's hue fallback) ─────────────────────
+describe('RetailPosScreen — sidebar navigation, modifier fallback and hue fallback', () => {
+  beforeEach(async () => {
+    mockedBarcode.reset();
+    const sp = await import('@/features/sales/usePosState');
+    vi.mocked(sp.usePosState).mockReset();
+    vi.mocked(sp.usePosState).mockReturnValue(createUsePosStateMock());
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('leaves the till for Settings through the sidebar tile', async () => {
+    const onNavigate = vi.fn();
+    await renderWithProviders(<RetailPosScreen onNavigate={onNavigate} />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getAllByText('Indomie Goreng').length).toBeGreaterThan(0));
+
+    fireEvent.click(document.querySelector('.retail-sidebar-toggle') as HTMLElement);
+    const options = screen.getByTestId('retail-sidebar-options');
+    fireEvent.click(options);
+
+    expect(onNavigate).toHaveBeenCalledWith('settings');
+  });
+
+  it('resolves a cart line the product list no longer carries and reports the missing modifiers', async () => {
+    const productsApi = await import('@/api/products');
+    // The line's SKU is not in listProductsScoped -- the shelf dropped it after the
+    // cart was filled, which is the only way the IPC lookup arm runs.
+    vi.mocked(productsApi.lookupProductBySkuScoped).mockResolvedValue({
+      sku: 'SKU-GONE-182', name: 'Delisted Product', category: null,
+      price: { minor_units: 4000, currency: 'IDR' }, barcode: null,
+      in_stock: true, stock_qty: 2, tax_rate_ids: [], created_at: '',
+      price_updated_at: '', product_type: 'retail', notes: null,
+    });
+    const sp = await import('@/features/sales/usePosState');
+    vi.mocked(sp.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [{ id: 'line-1' as LineId, sku: 'SKU-GONE-182' as Sku, name: 'Delisted Product', category: '', qty: 1, unit_price: { minor_units: 4000, currency: 'IDR' } }],
+      total: { minor_units: 4000, currency: 'IDR' },
+      subtotal: { minor_units: 4000, currency: 'IDR' },
+    }));
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    const modifierBtn = await screen.findByRole('button', { name: /Modifiers for Delisted Product/i });
+    await userEvent.click(modifierBtn);
+
+    await waitFor(() => expect(productsApi.lookupProductBySkuScoped).toHaveBeenCalledWith(expect.any(String), 'SKU-GONE-182'));
+    // The lookup found it, but it carries no modifier groups: the dialog must NOT
+    // open, and the cashier is told why rather than left with a dead button.
+    await waitFor(() => {
+      const toast = screen.getByRole('alert');
+      expect(toast.textContent).toMatch(/pos-toast-no-modifiers|no modifiers/i);
+    });
+    expect(document.querySelector('.modifier-modal')).toBeNull();
+  });
+
+  it('paints a product with no category with the fallback hue', async () => {
+    const productsApi = await import('@/api/products');
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([
+      { ...retailProducts[0]!, sku: 'SKU-NOCAT-182', name: 'Kategori Kosong', category: null, barcode: null },
+    ]);
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+
+    // The grid renders the same product in more than one view (card and row),
+    // so pick the tile button itself rather than the first accessible match.
+    const matches = await screen.findAllByRole('button', { name: /Kategori Kosong/i });
+    const tile = matches.find((el) => el.classList.contains('retail-product-btn'))!;
+    // catHue('') is the falsy arm: 210, the neutral hue, not 0.
+    expect(tile.getAttribute('style') ?? '').toContain('--cat-hue: 210');
+  });
+});
