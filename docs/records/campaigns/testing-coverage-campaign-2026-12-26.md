@@ -8250,3 +8250,55 @@ Four writers/rungs that the suite's null-only settings mock could not reach:
 
 Verification: 28/28 across the three stock-count and inventory-card suites; UI typecheck at the
 standing 26 production errors (it caught one unused import before ESLint did); ESLint exit 0.
+
+## Round 121 (tables) - the session guards, driven through a lapsing token
+
+ui/src/features/tables/TableManagementScreen.tsx, own-suite basis over its three suites
+(TableManagementScreen.test.tsx, tableManagementFlows.test.tsx and the new
+tableManagementSessionGuards.test.tsx): statements 919/989 (92.92%) -> 936/989 (94.64%),
+functions 243/250, branches 669/844 -> 681/844. 133 tests green.
+
+### Why the guards were unreachable
+
+ui/src/test-setup.ts installs a GLOBAL mock of '@/contexts/WorkspaceContext' whose
+useWorkspace answers one constant token and IGNORES every provider value. Its own comment
+says custom values must be overridden per test. Both sibling suites mount through
+renderWithWorkspace and never override the hook, so every `if (!sessionToken) return;`
+in the screen was dead by construction - the same frozen-harness class recorded in rounds
+56 and 105. The new file overrides the module with a token held in a store read through
+useSyncExternalStore, so a case lapses the session MID-LIFE: loadTables returns early
+without clearing, the floor plan survives, and a tap still reaches each handler's own guard.
+
+### Cases (8)
+
+- Add Table Save, Delete Table confirm, Reserve confirm, Move confirm and Merge confirm each
+  refused with a lapsed session, asserting no write reached the API and the localized
+  'sign in again' warning reached the toast.
+- Add Section, Rename Section and Delete Section refused with a lapsed session, asserting
+  no settings write. Add and rename are SILENT guards (no toast) - the section delete is
+  too, and only the table/booking writers report.
+
+### Harness facts
+
+- The table delete confirmation is an INLINE banner inside the detail panel with plain
+  Delete / Cancel buttons, NOT the shared ConfirmDialog; the section delete is the shared
+  ConfirmDialog (data-testid confirm-dialog-confirm). Two different consent shapes on one
+  screen.
+- A reactive token needs a per-file vi.mock of the context module: providing a custom
+  WorkspaceContext.Provider is ignored by the global hook mock, and a probe rendered
+  beside the screen measured exactly that (it read the harness token from inside a
+  provider that held null).
+- '@tauri-apps/api/event' must be mocked inertly for this screen; without it the real
+  listen wiring delivered a payload that replaced the table list.
+
+### Ceilings recorded
+
+TableManagementScreen.tsx:540 (`!tableModal.name.trim()`) and :554 (`!existing`) sit behind
+a required input and an edit-only modal; :1474/:1475 (mark cleaned) and :1136/:1137
+(walk-in seating) need a cleaning-status table and the quick-seat row respectively; the
+resize/drag guards at :1288, :1368, :1371 and :1394 belong to the arrange-mode harness in the
+flows suite. The remaining dark lines are:268, :317, :387, :617, :711, :801-:817, :915-:934,
+:1058, :1424-:1467, :1488-:1536, :1612-:1701, the JSX writers :1767/:1951/:1957/:2019/:2032.
+
+Verification: 133/133 across the three suites; UI typecheck at the standing 26 production
+errors (it caught one unused import before ESLint did); ESLint exit 0.
