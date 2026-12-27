@@ -10145,3 +10145,43 @@ Commits this round: 2756f6730 (2 cases, 2 files, 107 insertions) and this record
 pushed.
 
 Open objectives: keep improving test coverage.
+## Round 185 — the table dialogs' own exit controls (2026-12-27, UI)
+
+`TableManagementScreen.tsx` is the fifth-largest dark file on the UI board. Measured
+with its one mounting suite (`ui/src/__tests__/TableManagementScreen.test.tsx`):
+**763 -> 782 of 989 statements** (77.15% -> 79.07%), **198 -> 180 dark statement lines**,
+91 tests green (85 before this round), zero regressions.
+
+Five cases, all appended INSIDE the file's single top-level `describe` — a new `describe`
+does not inherit its `beforeEach` and dies with `TypeError: Cannot read properties of
+undefined (reading 'then')`:
+
+- **Add Table** — header ✕ (`:2594`) and footer Cancel (`:2704`).
+- **Manage sections** — header ✕ (`:2454`), the rename-mode Cancel (`:2507`), the
+  section-delete consent's Cancel (`:3050`), and the footer Close (`:2566`).
+- **Detail delete consent** (`:2256`), **reserve** header ✕ (`:2942`) and footer Cancel
+  (`:3033`), **move** footer Cancel (`:2803`) and header ✕ (`:2731`), **merge**
+  no-candidate Close (`:2858`) and header ✕ (`:2835`), and **move**'s no-target Close
+  (`:2754`). The move case asserts a cancelled move touches nothing:
+  `deleteHeldCart`, `holdCart`, `releaseTable` all uncalled.
+
+**Still dark, deliberately.** `:2910` is the merge footer's Cancel, which only renders when
+a merge CANDIDATE exists — reaching it costs the whole two-bill merge fixture for one
+statement, so it was left. The remaining 180 dark lines are two clusters that need real
+interaction rather than a door: the resize/arrange pointer handlers (`:1288-1488`,
+53 lines — pointer capture and drag-resize) and the section-management write paths
+(`:1549-1701`, 26 lines).
+
+**Lessons.** (1) A new top-level `describe` in this file is a trap: the mock defaults live
+in the main describe's `beforeEach`, and an unreset mock fails as a `TypeError` far from
+the missing setup. Append inside the existing describe instead. (2) The header ✕'s
+`aria-label` is `requiredLocalized(l10n, 'close')`, which renders the literal lowercase
+`close` without the FTL key — `/close/i` then matches BOTH the ✕ and a footer `Close`;
+address the ✕ by `.tables-modal-close-btn`. (3) Two dialogs share the
+`.tables-modal-dialog` class, so the move/merge cases must also assert the body text
+(`No available tables to move to.`) to prove the right panel rendered.
+
+Commits this round: 508e2a04d (5 cases, 1 file, 192 insertions) and this record. Nothing
+pushed.
+
+Open objectives: keep improving test coverage.
