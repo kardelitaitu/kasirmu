@@ -7532,3 +7532,86 @@ the totals row class is `.eod-report-shift-row--total` (not `...-total-row`); an
 deferred close gate had to become a boxed object (`{ release }`) because a bare `let` assigned
 only inside a promise executor is flow-narrowed to null at the call site (TS2349) — the repo
 typecheck count is exactly 26 production errors and it caught this twice.
+
+---
+
+## Round 138 — nodeTopologyEditorViewport: no suite at all to 99.17% statements
+
+TARGET `ui/src/features/locations/nodeTopologyEditorViewport.ts` (317 lines, 121 statements,
+32 functions). The round-136 board showed it at 90.08% because that figure is a UNION over the
+editor suites; against its OWN mount it had **zero** coverage — 0/121 statements, 0 functions,
+0 branches. Every helper here (the debounced viewport persist, the minimap preference, centre /
+nudge / fit / reset, and the three per-diagram view prefs) had never been called directly.
+
+NEW `ui/src/__tests__/topologyEditorViewport.test.ts` (28 tests, commit b75dc6fcd). RESULT:
+statements 120/121 = 99.17%, functions 32/32 = 100%, branches 58/60 = 96.66%, lines 100/100 =
+100% (reports /tmp/vp1 through /tmp/vp4). No production change.
+
+What the cases pin, in the order the risks actually rank:
+- the 250ms trailing persist: nothing at 249ms, the exact `{ zoom, pan }` JSON at 250ms, and a
+  change INSIDE the window pushes the timer back rather than writing twice.
+- the unmount flush (a branch switch must not drop the last 250ms of panning).
+- a storage layer that throws on write is survived silently (private mode) — the arm that keeps
+  a locked-down WebView from breaking the canvas.
+- the minimap preference: default visible, per-branch key, the `unassigned` fallback, and a
+  stored '0' restoring the hidden choice on the next mount.
+- centring math against a live 800x600 canvas at zoom 2 AND against a null ref (0x0).
+- fit-to-diagram at the 40% floor with a 4000x3000 diagram, at the 150% cap for a one-node
+  diagram, and the pan computed at the APPLIED zoom (the off-centre defect the source comment
+  describes); the 800x600 defaults when no canvas is mounted.
+- fit-to-selection: only selected nodes, the 150% cap, the default canvas, an empty selection and
+  a stale id doing nothing, and both non-finite guards (NaN bounds; a finite minimum with an
+  infinite maximum, which takes the SECOND operand of the guard).
+- zoomBy through its functional updater: 1→2, 1.5→2 (cap), 0.5→1, 0.1→0.4 (floor).
+- resetView anchoring the store node at the 60px margin, and the identity transform without one.
+- the three view prefs: per-branch read, legacy per-install inheritance with the write-back
+  MIGRATING the value onto the branch key, defaults, an unexpected routing value read as
+  'curved', the `unassigned` key set, and a refusing storage layer surviving every toggle.
+
+Ceilings: `nodeTopologyEditorViewport.ts:86` (`if (!v) return` in persistViewport) — the ref is
+assigned by the mount effect before either the timer or the unmount flush can call it, so the
+null arm needs a timer that survives a render in which the effect never ran; and branch `:101`
+(the unmount `if (viewPersistTimerRef.current)` false arm) — the ref is never reset to null after
+a fire, so it is always truthy at unmount.
+
+HARNESS LESSON paid for: `localStorage` on this host carries its methods as OWN properties, so a
+throwing-write stub must RESTORE the captured original. My first draft deleted the property in
+afterEach, which left the object without `setItem`; every later write then vanished into the
+hook's own catch and two minimap cases failed with 'expected null to be 0'. Restoring the
+original fixed all six failures at once.
+
+---
+
+## Round 139 — RoleAuthoringPanel: 90.41% to 98.8% statements, 74.57% to 99.15% branches
+
+TARGET `ui/src/features/staff/components/RoleAuthoringPanel.tsx` (719 lines, 167 statements) —
+the weakest BRANCH figure on the round-136 board with real mass (74.57%). Own-suite basis
+(`src/__tests__/RoleAuthoringPanel.test.tsx`, 26 cases): statements 151/167 = 90.41%, functions
+34/37, branches 88/118 = 74.57%, lines 140/152. AFTER (report /tmp/rp8): statements 165/167 =
+98.8%, functions 36/37, branches 117/118 = 99.15%, lines 152/152 = 100%; 38 tests (commit
+b36b6cb71; 2ca33ac43 for the type accesses).
+
+Cases added (12), by what they protect:
+- the HOLDER MATRIX: `HolderResource`'s legal-entity and location arms (both with a null id,
+  which is the `?? ''` arm) and `HolderDims`' three list combinations plus the both-lists tail,
+  an inactive account marked, and the `?? 0` arms for a list-scoped holder that carries no
+  count. Before this the panel only ever rendered an `all/all`, organization-wide holder, so an
+  admin could have been told 'all branches and workspaces' about a scoped manager in silence.
+- the TAB EXIT effect: flipping `active` false closes the editor AND clears a pending delete.
+- Save with a lapsed token paints the session error and issues NO `create_role_scoped` (the
+  silent-return defect the source comment records).
+- delete-while-editing closes the editor (`if (editingId === target.id) closeEditor()`).
+- a delete confirmed with the token already gone writes nothing.
+- the description field reaches the create payload, and a delete dialog cancelled writes nothing.
+- a role WITH a description renders its list line (the `&&` true arm).
+- two holder reads overlapping: the row whose read finished clears only ITS spinner (the
+  `id === role.id` alternate arm) and the second row's answer still lands later.
+
+Ceilings: `RoleAuthoringPanel.tsx:267` — `refresh().catch(() => undefined)` on mount; `refresh`
+is an async callback whose own try/catch/finally covers every await, so the promise it returns
+never rejects and the arrow cannot run (a defensive arm, kept because a future edit could make
+refresh throw before its try). `:385` — `if (editingId === null) return` in save(); the only
+caller is the Save button inside the SettingsPopup, which renders only while an editor is open.
+
+Verification for both rounds: UI typecheck at the standing 26 production errors (the count
+caught seven TS4111 index-signature reads on the new call-ledger assertions), ESLint clean.
