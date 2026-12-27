@@ -52,7 +52,14 @@ pub(crate) fn applied_migration_count(conn: &Connection) -> Result<i64> {
 /// path is a runtime error (exit 1), not a fresh store. A file without a
 /// `schema_migrations` ledger counts every registry migration as pending.
 pub(crate) fn run_migrate_check(db_path: &str) -> Result<()> {
-    if !std::path::Path::new(db_path).is_file() {
+    let path = std::path::Path::new(db_path);
+    if path.exists() && !path.is_file() {
+        return Err(crate::error::CliError::Runtime(anyhow::anyhow!(
+            "{db_path} is not a file; migrate --check inspects a database file and never creates one"
+        ))
+        .into());
+    }
+    if !path.is_file() {
         return Err(crate::error::CliError::Runtime(anyhow::anyhow!(
             "no database at {db_path}; run `kasir migrate` first (this check never creates a file)"
         ))
@@ -61,17 +68,27 @@ pub(crate) fn run_migrate_check(db_path: &str) -> Result<()> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {db_path} read-only"))?;
 
-    let has_ledger: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
-        [],
-        |row| row.get(0),
-    )?;
+    // Context on every read: this is the diagnostic an operator runs on a
+    // suspect file, and a raw rusqlite error ("file is not a database",
+    // "no such column: id") naming no path sends them hunting.
+    let has_ledger: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |row| row.get(0),
+        )
+        .with_context(|| format!("inspecting the database at {db_path}"))?;
     let applied: Vec<String> = if has_ledger == 0 {
         Vec::new()
     } else {
-        let mut stmt = conn.prepare("SELECT id FROM schema_migrations")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<std::result::Result<_, _>>()?
+        let mut stmt = conn
+            .prepare("SELECT id FROM schema_migrations")
+            .with_context(|| format!("reading the migration ledger in {db_path}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .with_context(|| format!("reading the migration ledger in {db_path}"))?;
+        rows.collect::<std::result::Result<_, _>>()
+            .with_context(|| format!("reading the migration ledger in {db_path}"))?
     };
     let pending: Vec<&str> = kasirmu_core::migrations::ALL
         .iter()

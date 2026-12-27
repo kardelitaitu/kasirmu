@@ -433,6 +433,68 @@ fn init_db_refuses_when_the_admin_row_already_exists() {
     assert_eq!(hash, "pre-existing-hash");
 }
 
+/// `migrate --check` is the read-only diagnostic an operator runs when a
+/// store looks wrong, so its refusals must name the file inspected. A
+/// directory got the missing-file remedy ("run `kasir migrate` first",
+/// which cannot succeed on a directory), and a corrupt file or a
+/// malformed ledger surfaced a raw rusqlite error naming no path at all.
+#[test]
+fn migrate_check_refusals_name_the_inspected_path() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-check");
+
+    let as_dir = dir.path().to_str().unwrap().to_owned();
+    let error = run_migrate_check(&as_dir).expect_err("a directory is not a database");
+    assert!(
+        error.to_string().contains(&as_dir) && error.to_string().contains("not a file"),
+        "directory refusal must name the path as not a file: {error}"
+    );
+
+    let corrupt = dir.path().join("corrupt.db");
+    std::fs::write(&corrupt, b"this is not a sqlite database").unwrap();
+    let corrupt = corrupt.to_str().unwrap().to_owned();
+    let error = run_migrate_check(&corrupt).expect_err("a corrupt file must refuse");
+    assert!(
+        format!("{error:#}").contains(&corrupt),
+        "corrupt-file refusal must name the path: {error:#}"
+    );
+
+    let malformed = dir.path().join("malformed.db");
+    let conn = rusqlite::Connection::open(&malformed).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations (note TEXT); INSERT INTO schema_migrations VALUES ('x');",
+    )
+    .unwrap();
+    drop(conn);
+    let malformed = malformed.to_str().unwrap().to_owned();
+    let error = run_migrate_check(&malformed).expect_err("a ledger without id must refuse");
+    assert!(
+        format!("{error:#}").contains(&malformed),
+        "malformed-ledger refusal must name the path: {error:#}"
+    );
+}
+
+/// An empty (zero-byte) file is a valid empty SQLite database: every
+/// registry migration is pending, the check is a Finding, and the
+/// read-only open must not grow or otherwise write the file.
+#[test]
+fn migrate_check_on_an_empty_file_reports_all_pending_without_writing() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-check-empty");
+    let empty = dir.path().join("empty.db");
+    std::fs::write(&empty, b"").unwrap();
+
+    let error = run_migrate_check(empty.to_str().unwrap())
+        .expect_err("an empty database has every migration pending");
+    let cli = error
+        .downcast::<CliError>()
+        .expect("pending migrations stay a typed Finding");
+    assert!(matches!(cli, CliError::Finding(_)), "{cli:?}");
+    assert_eq!(
+        std::fs::metadata(&empty).unwrap().len(),
+        0,
+        "migrate --check must not write the file it inspects"
+    );
+}
+
 #[test]
 fn run_product_get_not_found() {
     let conn = setup_in_memory_db();
