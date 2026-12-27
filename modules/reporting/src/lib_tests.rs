@@ -238,3 +238,20 @@ impl Module for OtherModule {
         Ok(())
     }
 }
+
+#[test]
+fn reporting_handlers_doc_does_not_claim_retired_surface() {
+    // handlers.rs is not wired into the crate (lib.rs declares no
+    // `mod handlers`), so nothing type-checks or rustdoc-checks its
+    // prose: it kept claiming the crate "still owns the report DTOs
+    // and the read-only ReportingRepository" after Phase 3 P3.1
+    // retired that surface. Pin the file to the shell-only truth so
+    // the next reader is not sent looking for types that do not exist.
+    let handlers = include_str!("handlers.rs");
+    for retired in ["ReportingRepository", "report DTOs"] {
+        assert!(
+            !handlers.contains(retired),
+            "handlers.rs still claims retired surface: {retired}"
+        );
+    }
+}
