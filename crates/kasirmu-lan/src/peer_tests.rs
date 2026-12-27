@@ -720,3 +720,67 @@ async fn peer_phase_replay_flush_failure_rebuffers_failed_and_remaining_in_order
         "failed line plus every queued line behind it must be re-buffered in order"
     );
 }
+
+/// Phase 3 ignores a non-uplink line without dropping the peer, but
+/// a line past the plain cap is a read error: framing is unknown
+/// from there, so the peer is dropped instead of streamed to.
+#[tokio::test]
+async fn peer_phase3_oversized_line_drops_peer_after_ignoring_non_uplink() {
+    let (handler, seen) = recorder();
+    let (server, mut client, _buffer, _tx) =
+        spawn_plain_phase_peer(Some(handler), Vec::new()).await;
+
+    tokio::io::AsyncWriteExt::write_all(
+        &mut client,
+        b"not an uplink\n{\"type\":\"kds.order_placed\"}\n",
+    )
+    .await
+    .unwrap();
+    // The valid uplink proves the garbage line neither dispatched
+    // nor disconnected the peer.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if seen.lock().expect("recorder lock").len() == 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "uplink after a non-uplink line must still dispatch"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        seen.lock().expect("recorder lock")[0],
+        "{\"type\":\"kds.order_placed\"}"
+    );
+
+    // One line past PLAIN_MAX_LINE (65535): the capped reader errors
+    // and the peer task must end, closing the socket.
+    let oversized = vec![b'a'; 70_000];
+    let _ = tokio::io::AsyncWriteExt::write_all(&mut client, &oversized).await;
+    let _ = tokio::io::AsyncWriteExt::write_all(&mut client, b"\n").await;
+    let mut received = Vec::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received),
+    )
+    .await
+    .expect("oversized phase-3 line must drop the peer (EOF or reset)");
+    // The server closes with part of the oversized line still unread
+    // in its receive buffer, so the close may surface as a reset
+    // rather than a clean EOF; either proves the drop.
+    match read {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e) => panic!("unexpected read error after drop: {e}"),
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end after the read error")
+        .unwrap();
+    assert_eq!(
+        seen.lock().expect("recorder lock").len(),
+        1,
+        "the oversized line must never reach the handler"
+    );
+}
