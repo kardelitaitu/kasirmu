@@ -869,3 +869,40 @@ fn validate_sql_rejects_ddl_beyond_prefixed_tables() {
     validate_sql("CREATE TABLE plugin_p_items (id INTEGER)", "plugin_p_").unwrap();
     validate_sql("DROP TABLE plugin_p_items", "plugin_p_").unwrap();
 }
+
+#[test]
+fn validate_sql_temp_table_ddl_stays_inside_plugin_namespace() {
+    // TEMP/TEMPORARY is the one qualifier the DDL allowlist skips over
+    // before demanding TABLE. That skip must not become a namespace
+    // bypass: a temp table shadows the main schema for unqualified
+    // names on a shared connection, so CREATE TEMP TABLE <core name>
+    // is exactly as dangerous as the plain form and must refuse on
+    // the prefix, while a prefixed temp table is legitimate plugin
+    // scratch space. TEMP VIEW/TRIGGER stay refused outright.
+    validate_sql(
+        "CREATE TEMP TABLE plugin_p_scratch (id INTEGER)",
+        "plugin_p_",
+    )
+    .unwrap();
+    validate_sql(
+        "CREATE TEMPORARY TABLE plugin_p_scratch (id INTEGER)",
+        "plugin_p_",
+    )
+    .unwrap();
+    validate_sql("DROP TEMP TABLE plugin_p_scratch", "plugin_p_").unwrap();
+
+    for sql in [
+        "CREATE TEMP TABLE sales (id INTEGER)",
+        "CREATE TEMPORARY TABLE sales (id INTEGER)",
+        "DROP TEMP TABLE sales",
+        "DROP TEMPORARY TABLE sales",
+        "CREATE TEMP VIEW plugin_p_v AS SELECT * FROM plugin_p_items",
+        "CREATE TEMP TRIGGER plugin_p_t AFTER INSERT ON plugin_p_items \
+         BEGIN INSERT INTO plugin_p_log VALUES (NEW.id); END",
+    ] {
+        assert!(
+            validate_sql(sql, "plugin_p_").is_err(),
+            "must refuse: {sql}"
+        );
+    }
+}
