@@ -14005,3 +14005,17 @@ When an apply/pull reports `0` rows and the assertion prints only counts, put th
 into the assertion message. The guess ("add `track_serial`") cost one run; the message named
 `missing field track_serial`, then `is_active`, and the repair was mechanical. That message is now
 permanent.
+
+### The pre-flight is now a script (round 238)
+
+`bash scripts/verify/verify-rust-cov-preflight.sh` runs the three suites that own the pins the five
+breaks hit, with `--all-features` (the fifth break only fires there), and prints one OK line:
+
+```
+== gate audit (census pins) ==
+== bridge tax contract ==
+== mobile sync pull fixtures ==
+rust-cov-preflight: OK (three pin suites green under --all-features)
+```
+
+Under a minute warm; a wasted pair is ~35 minutes per run, so the trade is obvious.
