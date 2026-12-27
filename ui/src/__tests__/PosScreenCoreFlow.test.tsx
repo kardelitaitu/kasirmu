@@ -4602,6 +4602,88 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
       code: string) => mockLookupByBarcode(code)) as never);
   });
+
+  // ── Round 159: the two course-sync wrappers and the receipt-settings failure ──
+  //
+  // PosScreen keeps TWO wrapper closures that write through to the server after the
+  // local reducer has already moved (PosScreen.tsx:2402-2413). They are the only
+  // callers of `syncLineCourse` on this screen and both were dark: the reducer's own
+  // tests (usePosState) exercise the state machine, never the wrapper.
+  //
+  // The line comes from a MENU TILE, not a scan: the barcode scanner is disabled on
+  // the restaurant workspace (PosScreen.tsx:567), and the restaurant add is also the
+  // only path that gives the line a course and a 'hold' status (inferCourseForProduct
+  // in handleRestaurantAddProduct, :2199-2213).
+  it('assigns a course from the line chip and fires it through the bar', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    const restoreMatchMedia = stubLandscape();
+    try {
+      vi.mocked(settingsApi.getSettingScoped).mockImplementation(((_token: string | null,
+        key: string) => (key === 'restaurant.course_firing'
+        ? Promise.resolve('true')
+        : Promise.resolve(null))) as never);
+      // The RESTAURANT menu reads the SCOPED list (useProducts), not the bare
+      // listProducts the retail lookup uses.
+      vi.mocked(productsApi.listProductsScoped).mockResolvedValue([
+        {
+          sku: 'REST-159',
+          name: 'Sate Padang 159',
+          category: 'Makanan',
+          price: { minor_units: 25000, currency: 'IDR' },
+          barcode: 'BAR-R159',
+          in_stock: true,
+          stock_qty: 10,
+          tax_rate_ids: [],
+          product_type: 'restaurant',
+          created_at: '',
+          price_updated_at: '',
+        } as never,
+      ]);
+
+      await renderPosScreenWithShift();
+      await userEvent.click(await screen.findByText('Sate Padang 159'));
+      await waitFor(() =>
+        expect(screen.getAllByTestId('cart-panel-line-item').length).toBeGreaterThan(0),
+      );
+
+      // The chip only exists when CartPanel receives onAssignCourse, which the bar's
+      // read under test gates. Reaching it at all proves the read answered 'true'.
+      const chip = await screen.findByTestId('cart-line-course-chip');
+      fireEvent.click(chip);
+      fireEvent.click(await screen.findByTestId('cart-line-course-option-dessert'));
+
+      // assignCourseAndSync ran: the reducer moved the line to 'dessert' on hold...
+      expect(await screen.findByTestId('cart-line-course-status-hold')).toBeInTheDocument();
+      // ...and the bar now offers that course for firing.
+      const fireButton = await screen.findByTestId('fire-course-dessert');
+      fireEvent.click(fireButton);
+
+      // fireCourseAndSync ran: every held line of that course is now 'fired', and the
+      // hold badge is gone (not merely joined by the fired one).
+      expect(await screen.findByTestId('cart-line-course-status-fired')).toBeInTheDocument();
+      expect(screen.queryByTestId('cart-line-course-status-hold')).toBeNull();
+    } finally {
+      restoreMatchMedia();
+    }
+  });
+
+  // The receipt-settings read is best-effort: a failure must NOT take the till down,
+  // and an 'invalidSession' failure is deliberately silent (the session banner already
+  // speaks). PosScreen.tsx:1688-1691 was dark end to end.
+  it('keeps the till usable when the receipt-settings read fails', async () => {
+    vi.mocked(settingsApi.getReceiptSettingsScoped).mockRejectedValueOnce(
+      new Error('ipc down'),
+    );
+
+    renderPosScreenWithShift();
+
+    expect(await screen.findByText('Failed to load receipt settings')).toBeInTheDocument();
+    // The screen survived the rejection: its controls are still mounted and the shift
+    // chrome is up, i.e. the catch did not unmount or blank the till.
+    expect(screen.getAllByRole('button').length).toBeGreaterThan(0);
+  });
+
 });
 
 // ── The restaurant Escape cascade, driven deterministically ─────────────
