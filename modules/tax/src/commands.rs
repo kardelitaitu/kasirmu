@@ -243,6 +243,23 @@ pub fn scoped_scope(
     })
 }
 
+/// Refuse a blank or whitespace-padded identifier at the command
+/// boundary, naming the garbled field. The core doors answer a
+/// blank/padded rate id with `NotFound` (indistinguishable from a
+/// genuinely missing row) and a blank/padded category id with a
+/// bare foreign-key `Db` error; neither tells the operator which
+/// field was garbled, and a padded spelling must never be trimmed
+/// into the row it almost names.
+fn refuse_garbled_id(field: &'static str, id: &str) -> Result<(), CoreError> {
+    if id.trim().is_empty() || id.trim() != id {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("{field} must not be blank or padded with whitespace"),
+        });
+    }
+    Ok(())
+}
+
 // ── Pure bodies ──────────────────────────────────────────────────────
 
 /// Business logic for listing tax rates over a locked store connection.
@@ -343,12 +360,15 @@ pub fn run_create_tax_rate(
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] for the mutual-exclusion refusal and for
-/// any core write failure (validation / not-found on the rate row).
+/// Returns [`CoreError`] for a blank or padded rate id and the
+/// mutual-exclusion refusal (typed `Validation` errors naming the
+/// field) and for any core write failure (validation / not-found
+/// on the rate row).
 pub fn run_update_tax_rate(
     conn: &Connection,
     args: &UpdateTaxRateArgs,
 ) -> Result<TaxRateDto, CoreError> {
+    refuse_garbled_id("id", &args.id)?;
     let store = Store::new(conn);
     let wants_scope = args.legal_entity_id.is_some()
         || args.location_id.is_some()
@@ -471,11 +491,17 @@ pub fn run_tax_rate_dependency_counts(
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] for an unknown rate id or category id.
+/// Returns [`CoreError`] for a blank or padded category or rate
+/// id (a typed `Validation` naming the field, refused before any
+/// write) and for an unknown rate id or category id.
 pub fn run_set_category_tax_rates(
     conn: &Connection,
     args: &SetCategoryTaxRatesArgs,
 ) -> Result<(), CoreError> {
+    refuse_garbled_id("category_id", &args.category_id)?;
+    for id in &args.tax_rate_ids {
+        refuse_garbled_id("tax_rate_ids", id)?;
+    }
     Store::new(conn).set_category_tax_rates(&args.category_id, &args.tax_rate_ids)
 }
 

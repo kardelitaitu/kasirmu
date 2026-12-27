@@ -765,3 +765,155 @@ fn create_refusals_fault_as_validation_and_write_nothing() {
         "no refused create wrote a rate"
     );
 }
+
+// ── Update-side refusal matrix ──────────────────────────────────────
+
+/// Garbled update input faults as a typed `Validation` naming the
+/// field, on both arms, and preserves the stored rate: a blank or
+/// padded rate id (a padded spelling of a real id is not trimmed
+/// into that row), a blank name, a rate outside the bounded bps
+/// range, both scope targets at once, a blank or padded scope id,
+/// and a blank or padded window date.
+#[test]
+fn update_refusals_fault_as_validation_and_preserve_the_rate() {
+    let conn = temp_conn();
+    let seed = run_create_tax_rate(&conn, &create_args("Seed", 1100)).unwrap();
+    let refuse = |args: &UpdateTaxRateArgs, field: &str| {
+        let err = run_update_tax_rate(&conn, args).expect_err("garbled update input must refuse");
+        match err {
+            CoreError::Validation { field: got, .. } => {
+                assert_eq!(got, field, "refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on {field}, got {other:?}"),
+        }
+    };
+
+    refuse(&update_args("", "Renamed", 1200), "id");
+    refuse(&update_args("   ", "Renamed", 1200), "id");
+    refuse(
+        &update_args(&format!(" {} ", seed.id), "Renamed", 1200),
+        "id",
+    );
+
+    refuse(&update_args(&seed.id, "   ", 1200), "name");
+    refuse(&update_args(&seed.id, "Neg", -1), "rate_bps");
+    // One past the core's MAX_TAX_RATE_BPS bound (1_000_000).
+    refuse(&update_args(&seed.id, "Huge", 1_000_001), "rate_bps");
+
+    // The scoped arm validates the same invariants, not just scope.
+    let mut scoped_neg = update_args(&seed.id, "ScopedNeg", -1);
+    scoped_neg.location_id = Some("default".into());
+    refuse(&scoped_neg, "rate_bps");
+
+    let mut both = update_args(&seed.id, "Both", 1200);
+    both.legal_entity_id = Some("default:default-legal-entity".into());
+    both.location_id = Some("default".into());
+    refuse(&both, "legal_entity_id");
+
+    let mut blank_loc = update_args(&seed.id, "BlankLoc", 1200);
+    blank_loc.location_id = Some("  ".into());
+    refuse(&blank_loc, "location_id");
+
+    let mut padded_loc = update_args(&seed.id, "PaddedLoc", 1200);
+    padded_loc.location_id = Some(" default ".into());
+    refuse(&padded_loc, "location_id");
+
+    let mut blank_ent = update_args(&seed.id, "BlankEnt", 1200);
+    blank_ent.legal_entity_id = Some(String::new());
+    refuse(&blank_ent, "legal_entity_id");
+
+    let mut padded_ent = update_args(&seed.id, "PaddedEnt", 1200);
+    padded_ent.legal_entity_id = Some(" default:default-legal-entity ".into());
+    refuse(&padded_ent, "legal_entity_id");
+
+    let mut blank_from = update_args(&seed.id, "BlankFrom", 1200);
+    blank_from.effective_from = Some(String::new());
+    refuse(&blank_from, "effective_from");
+
+    let mut blank_to = update_args(&seed.id, "BlankTo", 1200);
+    blank_to.effective_to = Some("  ".into());
+    refuse(&blank_to, "effective_to");
+
+    let mut padded_to = update_args(&seed.id, "PaddedTo", 1200);
+    padded_to.effective_to = Some("2027-01-01 ".into());
+    refuse(&padded_to, "effective_to");
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no refused update wrote a rate");
+    assert_eq!((rows[0].name.as_str(), rows[0].rate_bps), ("Seed", 1100));
+    assert_eq!(rows[0].scope.as_ref().unwrap().scope, "global");
+    assert!(
+        rows[0]
+            .window
+            .as_ref()
+            .is_some_and(|w| w.effective_from.is_none() && w.effective_to.is_none()),
+        "the refused window was not stored"
+    );
+}
+
+// ── Category-rate id refusal matrix ─────────────────────────────────
+
+/// A blank or padded category id, or a blank or padded rate id in
+/// the assignment list, faults as a typed `Validation` naming the
+/// field and writes nothing: the existing assignment survives every
+/// refusal and no orphan junction row is left under a garbled
+/// category spelling.
+#[test]
+fn category_rate_garbled_ids_fault_as_validation_and_write_nothing() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+
+    let refuse = |category_id: &str, tax_rate_ids: Vec<String>, field: &str| {
+        let err = run_set_category_tax_rates(
+            &conn,
+            &SetCategoryTaxRatesArgs {
+                category_id: category_id.into(),
+                tax_rate_ids,
+            },
+        )
+        .expect_err("garbled category-rate input must refuse");
+        match err {
+            CoreError::Validation { field: got, .. } => {
+                assert_eq!(got, field, "refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on {field}, got {other:?}"),
+        }
+    };
+
+    refuse("", vec![rate.id.clone()], "category_id");
+    refuse("   ", vec![rate.id.clone()], "category_id");
+    refuse(" cat-1 ", vec![rate.id.clone()], "category_id");
+    refuse("cat-1", vec![String::new()], "tax_rate_ids");
+    refuse("cat-1", vec!["  ".into()], "tax_rate_ids");
+    refuse("cat-1", vec![format!(" {} ", rate.id)], "tax_rate_ids");
+    // One garbled id refuses the whole set, valid neighbour included.
+    refuse(
+        "cat-1",
+        vec![rate.id.clone(), String::new()],
+        "tax_rate_ids",
+    );
+
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no garbled category was assigned");
+    assert_eq!(rows[0].category_id, "cat-1");
+    assert_eq!(rows[0].tax_rate_ids, vec![rate.id]);
+    let orphans: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM category_taxes WHERE category_id != 'cat-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "no orphan junction row was written");
+}
