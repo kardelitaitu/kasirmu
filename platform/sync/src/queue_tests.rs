@@ -8158,3 +8158,82 @@ fn merged_stock_effect_key_canonicalises_keys_not_array_order() {
     );
     assert_eq!(inventory_qty(&store, "COFFEE"), 62, "56 + 5 + 1");
 }
+
+/// Legacy parity: the non-atomic `apply_remote` mirror runs the same
+/// `customer.erased` scrub as the atomic arm — identity gone, ledger
+/// kept, loyalty forfeited — tolerates a terminal that never had the
+/// row, and refuses a payload that names nobody instead of receipting
+/// an erasure that never happened.
+#[test]
+fn apply_remote_legacy_customer_erasure_scrubs_and_tolerates_absent() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO customers (id, name, email, phone, notes, total_spent_minor,
+                                    created_at, updated_at)
+             VALUES ('cust-legacy-1', 'Alice', 'alice@example.com', '+1-555-0101', 'Regular', 2500,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, created_at, updated_at)
+             VALUES ('la-legacy-1', 'cust-legacy-1', 40, 90,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new(
+                "customer.erased",
+                r#"{"customer_id":"cust-legacy-1","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+            ),
+        )
+        .unwrap();
+    let tombstone = store.get_customer("cust-legacy-1").unwrap().unwrap();
+    assert_eq!(tombstone.name, "Erased customer");
+    assert!(tombstone.email.is_none() && tombstone.phone.is_none());
+    assert_eq!(tombstone.total_spent_minor, 2500, "the ledger is preserved");
+    let points: i64 = store
+        .conn()
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE customer_id = 'cust-legacy-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(points, 0, "receiver forfeits the points balance");
+
+    // A receiver that never had the row: already satisfied.
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new(
+                "customer.erased",
+                r#"{"customer_id":"never-here","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+            ),
+        )
+        .unwrap();
+
+    // A payload naming nobody is drift, not a satisfied erasure.
+    assert!(
+        queue
+            .apply_remote(
+                &store,
+                &OfflineQueueItem::new("customer.erased", r#"{"customer_id":""}"#),
+            )
+            .is_err(),
+        "an empty customer_id must refuse, not receipt"
+    );
+    // A payload that is not JSON at all refuses the same way.
+    assert!(
+        queue
+            .apply_remote(
+                &store,
+                &OfflineQueueItem::new("customer.erased", "not json"),
+            )
+            .is_err(),
+        "a garbled payload must refuse, not receipt"
+    );
+}
