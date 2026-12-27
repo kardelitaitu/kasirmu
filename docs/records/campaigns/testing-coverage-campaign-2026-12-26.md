@@ -8614,3 +8614,59 @@ handleKeyDown, and :622/:657-658 the pin-step forwarding inside handleCardKeyDow
 surface's own handler wins the event in every reachable arrangement).
 
 COMMIT: f5bc37ece (suite, create mode).
+## Round 149 — LicenseActivationScreen: pairing, tablet entry, Google and email (65.4% to 99.2%)
+
+TASK: standing coverage goal. Target ui/src/features/auth/LicenseActivationScreen.tsx (1,080 lines).
+
+WHY: the file's board figure (94.09%) was a UNION. Against its OWN four suites
+(LicenseActivationScreen.test.tsx, ProvisioningFlow.test.tsx, appShellBootGate.test.tsx,
+AppShell.test.tsx; 146 tests) it measured 155/237 statements (65.4%), 31/53 functions,
+97/164 branches (59.1%).
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 155/237 = 65.4% | 235/237 = 99.2% |
+| functions | 31/53 = 58.5% | 53/53 = 100% |
+| branches | 97/164 = 59.1% | 143/164 = 87.2% |
+
+NEW ui/src/__tests__/licenseActivationFlows.test.tsx (20 cases, 375 lines); 43 tests green
+across the two files; UI typecheck at the standing 26 production errors; ESLint 0.
+
+THE STRUCTURAL CAUSE: the existing suite's '@/api/license' factory exports only
+activateLicense / getMachineId / getHardwareFingerprint / the email trio, so
+linkDeviceGoogle, startDevicePairing and pollDevicePairing did not exist on the mock at all.
+Every route that needs them — the Google button, the pairing view, the tablet entry screen —
+could only throw, and the suite never went there. The new file owns the full module, a
+mutable shell box for isTabletShell, and a clipboard stub.
+
+WHAT THE CASES PIN:
+
+- the TABLET entry screen offers pair + Google + email and NOT the license-key route; the pair
+  button mints exactly ONE session (the click-time call must not race the effect into a
+  second one — the comment at :664-672 records the duplicate-code bug that fixed);
+- the DESKTOP pair tab loads from the effect exactly once and names the shell 'Desktop POS';
+- the pairing code is formatted from 8 Crockford characters ('ABCD - 1234') and printed whole
+  when it cannot be split;
+- the 3 s poll: a rejection warns 'Pairing poll error' and keeps waiting, the next tick's
+  claimed status toasts auth-pair-success, refreshes the subscription and finishes;
+- an expired session shows the expired alert and its Refresh Code button mints a fresh
+  session; a session that cannot be minted shows the failure banner and no code;
+- Google success activates; a reserved admin address reports the SPECIFIC sentence through
+  data-reason=auth-setup-google-failed-reserved (linkFailedMessageKey), not 'try again';
+- the email flow's three steps: send (trimmed address), a refused code painting auth-email-failed
+  in place, the retry succeeding, and the password route calling loginWithEmailPassword;
+- the shared re-entry ref: two verify clicks in one tick reach the bridge ONCE, and the same
+  for two password submits;
+- the context-menu paste writes the email, phone and license-key fields (the key upper-cased),
+  reports a clipboard refusal as a localized toast, and a right-click elsewhere closes the menu;
+- the mode tabs and setup-back return to the entry screen; a failed version read keeps 0.0.44
+  and warns.
+
+CEILINGS (2 statements): :198 submitEmailPassword's emailBusyRef re-entry return (the submit
+button is disabled on the same busy flag, so a queued second click never reaches it — the
+verify twin at :172 IS reachable because its click lands before React commits the disabled
+state); :379 handlePaste's !contextMenu guard (the menu that renders the only caller unmounts
+with the state it tests). The 21 residual branch arms are Fluent Localized ternaries and
+optional aliases.
+
+COMMIT: cd4fb5ac5 (suite, create mode).
