@@ -1469,6 +1469,8 @@ fn host_allow_list_is_exact_and_port_tolerant() {
         "LOCALHOST",
         "LocalHost:3099",
         "localhost.",
+        "localhost.:3099",
+        "127.0.0.1.",
         " 127.0.0.1:3099 ",
     ] {
         assert!(is_loopback_host(allowed), "{allowed:?} must be accepted");
@@ -1485,6 +1487,10 @@ fn host_allow_list_is_exact_and_port_tolerant() {
         "127.0.0.1:http",
         "127.0.0.1:",
         "[::1",
+        "[::1].",
+        "[::1]junk",
+        "[::1]:abc",
+        "[::1]:",
         "",
         " ",
     ] {
