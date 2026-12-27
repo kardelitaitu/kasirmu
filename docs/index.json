@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 11283,
+   "lines": 11332,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16671,7 +16671,8 @@
     "Round 211 — the shortfall retry's invoice door, and a v8 attribution artifact that faked a gap (2026-12-27, UI)",
     "Round 212 — the swipe door, a hold with nothing to park, and a refused settlement (2026-12-27, UI)",
     "Round 213 — the analytics chrome nobody rendered, and two routes without a mount (2026-12-27, UI)",
-    "Round 214 — the open-bills shelf plumbing, and the reports gate (2026-12-27, UI)"
+    "Round 214 — the open-bills shelf plumbing, and the reports gate (2026-12-27, UI)",
+    "Round 215 — the second full-UI pair, and the floors it moved (2026-12-27, UI)"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi must opname outlet pause pelanggan pembayaran printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

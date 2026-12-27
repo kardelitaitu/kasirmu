@@ -11280,3 +11280,52 @@ per-statement hit counts (1 each for :177, :187, :196 in the isolated report).
 Commits: adf4d24a7 (1 new suite + 1 case, 132 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 215 — the second full-UI pair, and the floors it moved (2026-12-27, UI)
+
+Nine rounds of slices had accumulated since the 2026-12-27 pair at `89463a3`, so the board was
+re-derived from a fresh **identical pair** over an immutable snapshot of `3854bd947`.
+
+**Method** (unchanged from round 205): `git archive HEAD` into `/tmp/uipair191`, `ui/node_modules`
+symlinked to the checkout, its own git identity so the build-id footer suite passes (the live
+checkout is unusable — other lanes rewrite `ui/src` between runs). Two consecutive
+`npx vitest run --coverage` runs, each preceded by nothing but the previous run finishing.
+
+| run | started | duration | files | tests |
+|---|---|---|---|---|
+| A | 20:24:39 | 234.49 s | 1009 | 16,596 passed \| 3 skipped \| 1 todo |
+| B | 20:28:44 | 229.28 s | 1009 | 16,596 passed \| 3 skipped \| 1 todo |
+
+| metric | A | B |
+|---|---|---|
+| lines | 98.90 (36651/37055) | 98.90 (36651/37055) |
+| statements | 97.84 (41413/42325) | 97.84 (41413/42325) |
+| functions | 98.15 (11039/11246) | 98.15 (11039/11246) |
+| branches | 90.53 (26639/29424) | 90.53 (26638/29424) |
+
+Denominators are identical in all four metrics **and for every one of the 1,009 files**; the only
+delta is one covered branch of 29,424. One area jittered: `features/kds` branches 93.18 -> 93.10
+(a single file, `KdsScreenFooter.tsx`, 88.88 -> 85.18). The raised floor is 91.1 — still two points
+under the LOWER run — and the gate is green on both reports.
+
+**Ratchet** (`21258a07d`, act block `_ratchet_ui_2026_12_27_pair2`): lines 96.8 -> 96.9,
+statements 95.7 -> 95.8, functions 96.0 -> 96.1, branches 88.3 -> 88.5, plus 8 of 34 areas raised —
+analytics (97.3/95.4/96.0/87.1), inventory (97.2/97.0/98.0/90.6), kds (97.1/96.4/96.3/91.1),
+reports (97.3/96.9/96.7/86.1), retail (95.6/93.0/91.4/86.0 — the largest move, from the retail
+rounds), sales (95.8/94.3/93.8/85.7), tables (97.3/95.7/98.0/81.5) and shared/small
+(98.0/98.0/98.0/95.2). **Raises only; no floor was lowered.**
+
+Compared with the pair it replaced (98.81 / 97.71 / 98.03 / 90.39 at `89463a3`) the workspace moved
++0.09 lines, +0.13 statements, +0.12 functions, +0.14 branches — the rounds 207-214 slices, none of
+which looked large on its own.
+
+The fresh union artifact (`/tmp/uicov191b/coverage-final.json`) is now the reference for locating
+the next dark arms; the 181 artifact it replaces is retired.
+
+Gate evidence: `verify-ui-coverage-floors.py --summary` reports `ui-coverage-floors: OK (34 areas
+graded)` on BOTH reports before and after the raises, and both self-tests are green (15 measurement
+cases, 9 shell-ladder cases; 10 rungs on the crate-side script).
+
+Commits: 21258a07d (floors). Nothing pushed.
+
+Open objectives: keep improving test coverage.
