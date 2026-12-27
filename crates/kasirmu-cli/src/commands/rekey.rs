@@ -94,8 +94,8 @@ use kasirmu_core::export::cloud_destination::CLOUD_EXPORT_SETTINGS_KEY;
 use kasirmu_core::settings::{Settings, keys};
 use kasirmu_security::Keyring;
 use kasirmu_security::install_key::{
-    INSTALL_KEY_PREV_ENTRY, begin_install_key_rotation, resume_install_key_rotation,
-    retire_previous_install_key,
+    INSTALL_KEY_PREV_ENTRY, InstallKeyRotation, begin_install_key_rotation,
+    resume_install_key_rotation, retire_previous_install_key,
 };
 
 use crate::cli::RekeyArgs;
@@ -939,11 +939,37 @@ pub(crate) fn run_rekey_with_keyring(
         begin_install_key_rotation(keyring).context("beginning the rotation")?
     };
 
+    finish_confirmed_rotation(
+        conn,
+        keyring,
+        rotation,
+        kasirmu_core::crypto::set_install_key,
+        kasirmu_core::crypto::set_previous_install_key,
+    )
+}
+
+/// The tail of a confirmed rotation, once the keychain holds both keys:
+/// install both, sweep and verify in one transaction, retire the parked key
+/// LAST, then report.
+///
+/// The two installers are parameters because the production setters write
+/// process-global `OnceLock`s — first-call-wins, impossible to undo — so the
+/// ordering this function exists to guarantee (retire only after a verified
+/// sweep; a refusal anywhere keeps the parked key) could otherwise only be
+/// exercised by a real rotation against a real keychain. Production passes
+/// the real setters; tests pass recording stand-ins and drive the same body.
+fn finish_confirmed_rotation(
+    conn: &Connection,
+    keyring: &dyn Keyring,
+    rotation: InstallKeyRotation,
+    install_current: impl FnOnce([u8; 32]) -> bool,
+    install_previous: impl FnOnce([u8; 32]) -> bool,
+) -> Result<()> {
     // CRITICAL ORDERING: `set_install_key` is first-call-wins for the whole
     // process, so both keys must be installed before ANY other crypto call. The
     // parked key is installed as a READ candidate only; `portable_key` never
     // consults it, so no write can land under the outgoing key.
-    if !kasirmu_core::crypto::set_install_key(rotation.new_secret) {
+    if !install_current(rotation.new_secret) {
         bail!(
             "an install key was already installed in this process before the rotation began, so \
              a sweep would re-encrypt under the wrong key. This is a programming error, not a \
@@ -952,7 +978,7 @@ pub(crate) fn run_rekey_with_keyring(
         );
     }
     if let Some(outgoing) = rotation.outgoing
-        && !kasirmu_core::crypto::set_previous_install_key(outgoing)
+        && !install_previous(outgoing)
     {
         bail!(
             "the outgoing key could not be installed as a read candidate, so rows still under it \

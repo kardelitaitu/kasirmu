@@ -1267,3 +1267,192 @@ fn visitors_skip_blobs_with_no_sealed_field() {
         );
     }
 }
+
+// ── The confirmed-rotation tail ──────────────────────────────────────────────
+//
+// `finish_confirmed_rotation` takes its two key installers as parameters
+// because the production setters write process-global OnceLocks. These cases
+// drive the same body with recording stand-ins; the store rows are damaged
+// ciphertext no candidate key opens, so the sweep outcome does not depend on
+// which key another test installed in this binary.
+
+/// A confirmed rotation installs BOTH keys (current first, then the parked
+/// outgoing as read candidate), sweeps, and only then retires the parked
+/// entry. Retiring earlier would strand every row still under the old key.
+#[test]
+fn a_confirmed_rotation_installs_both_keys_then_retires_the_parked_one() {
+    use std::cell::RefCell;
+
+    let conn = fresh_db();
+    let damaged = "A".repeat(64);
+    set_setting(&conn, keys::SYNC_API_KEY, &damaged);
+    let keyring = DurableKeyring(InMemoryKeyring::new());
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, "parked-entry")
+        .expect("seed the parked entry");
+
+    let installed: RefCell<Vec<(&str, [u8; 32])>> = RefCell::new(Vec::new());
+    finish_confirmed_rotation(
+        &conn,
+        &keyring,
+        InstallKeyRotation {
+            new_secret: [7; 32],
+            outgoing: Some([9; 32]),
+        },
+        |secret| {
+            installed.borrow_mut().push(("current", secret));
+            true
+        },
+        |secret| {
+            installed.borrow_mut().push(("previous", secret));
+            true
+        },
+    )
+    .expect("the confirmed rotation completes");
+
+    assert_eq!(
+        installed.into_inner(),
+        vec![("current", [7; 32]), ("previous", [9; 32])],
+        "both keys are installed, current first, before the sweep"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        None,
+        "the parked key is retired after the verified sweep"
+    );
+    assert_eq!(
+        read_setting(&conn, keys::SYNC_API_KEY),
+        damaged,
+        "an unreadable row is left byte-identical, not destroyed"
+    );
+}
+
+/// A sweep refusal (the all-or-nothing licence arm) must keep the parked key:
+/// retiring it would make the unmigrated licence row undecryptable.
+#[test]
+fn a_refused_sweep_keeps_the_parked_key() {
+    let conn = fresh_db();
+    let damaged = "A".repeat(64);
+    set_setting(&conn, keys::LICENSE_API_KEY, &damaged);
+    let keyring = DurableKeyring(InMemoryKeyring::new());
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, "parked-entry")
+        .expect("seed the parked entry");
+
+    let err = finish_confirmed_rotation(
+        &conn,
+        &keyring,
+        InstallKeyRotation {
+            new_secret: [7; 32],
+            outgoing: Some([9; 32]),
+        },
+        |_| true,
+        |_| true,
+    )
+    .expect_err("an unmigratable licence row refuses the rotation");
+    assert!(
+        err.to_string().contains(keys::LICENSE_API_KEY),
+        "the refusal names the credential, got: {err}"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        Some("parked-entry".to_string()),
+        "the parked key survives a refused sweep"
+    );
+    assert_eq!(read_setting(&conn, keys::LICENSE_API_KEY), damaged);
+}
+
+/// If either installer refuses — a key was already installed in this process —
+/// nothing is swept and the parked key stays, because a sweep under the wrong
+/// key (or without the outgoing read candidate) would strand rows.
+#[test]
+fn an_installer_refusal_sweeps_nothing_and_keeps_the_parked_key() {
+    use std::cell::Cell;
+
+    for current_ok in [false, true] {
+        let conn = seeded_store();
+        let keyring = DurableKeyring(InMemoryKeyring::new());
+        keyring
+            .set_secret(INSTALL_KEY_PREV_ENTRY, "parked-entry")
+            .expect("seed the parked entry");
+        let previous_called = Cell::new(false);
+
+        let err = finish_confirmed_rotation(
+            &conn,
+            &keyring,
+            InstallKeyRotation {
+                new_secret: [7; 32],
+                outgoing: Some([9; 32]),
+            },
+            |_| current_ok,
+            |_| {
+                previous_called.set(true);
+                false
+            },
+        )
+        .expect_err("an installer refusal stops the rotation");
+        assert!(
+            err.to_string().contains(if current_ok {
+                "read candidate"
+            } else {
+                "already installed"
+            }),
+            "the refusal names the failed install (current_ok = {current_ok}), got: {err}"
+        );
+        assert_eq!(
+            previous_called.get(),
+            current_ok,
+            "the outgoing key is installed only after the current one"
+        );
+        assert_eq!(
+            keyring
+                .get_secret(INSTALL_KEY_PREV_ENTRY)
+                .expect("read back"),
+            Some("parked-entry".to_string()),
+            "the parked key is not retired (current_ok = {current_ok})"
+        );
+        assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "sealed-row-value");
+    }
+}
+
+/// A first-key rotation (nothing parked, no outgoing key) completes without
+/// installing a previous key and without inventing a parked entry to retire.
+#[test]
+fn a_first_key_rotation_installs_no_previous_key() {
+    use std::cell::Cell;
+
+    let conn = fresh_db();
+    let keyring = DurableKeyring(InMemoryKeyring::new());
+    let previous_called = Cell::new(false);
+
+    finish_confirmed_rotation(
+        &conn,
+        &keyring,
+        InstallKeyRotation {
+            new_secret: [7; 32],
+            outgoing: None,
+        },
+        |_| true,
+        |_| {
+            previous_called.set(true);
+            true
+        },
+    )
+    .expect("a first-key rotation completes");
+
+    assert!(
+        !previous_called.get(),
+        "no outgoing key, no previous install"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        None,
+        "no parked entry is created or left behind"
+    );
+}
