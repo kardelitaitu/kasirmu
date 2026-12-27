@@ -4,7 +4,7 @@
   "message": "2.0M",
   "color": "147EFB",
   "stats": {
-    "totalLines": 2037037,
+    "totalLines": 2037097,
     "totalFiles": 5717,
     "languages": {
       "astro": {
@@ -57,7 +57,7 @@
       },
       "typescript": {
         "files": 2072,
-        "lines": 605652
+        "lines": 605712
       }
     }
   }
