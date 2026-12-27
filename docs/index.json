@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 8866,
+   "lines": 8885,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16617,7 +16617,8 @@
     "Round 157 — the topology canvas keyboard controller: 178/178 statements",
     "Round 158 — the cart key handler: empty cart and stale rows",
     "Round 159 — useRestore: verdicts, byte ranges, and the tab that is not open",
-    "Round 160 — StatutoryNumberingCard: 93/93 statements, and a spinner that never stopped"
+    "Round 160 — StatutoryNumberingCard: 93/93 statements, and a spinner that never stopped",
+    "Round 161 — three guard layers to 100%: rename, topology export, cart handle"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features file gudang harga jeda karyawan kasir kuota lanjutkan lokasi opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk target tmp toko v1 v8"
   },
