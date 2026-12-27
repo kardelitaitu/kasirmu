@@ -10464,3 +10464,37 @@ Not chased.
 Commit this round: f2ae44014 (2 cases, 42 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 194 — All badges, arrange decrements, and the modal fields (2026-12-27, UI)
+
+`TableManagementScreen.tsx`, same one-suite measurement: **913 -> 922 of 989 statements**
+(92.3% -> 93.2%), **76 -> 67 dark lines**, 114 tests green (110 before).
+
+Four small surfaces, none of them previously driven:
+
+- **Both `setSection(null)` controls**: the `All` badge in the strip (a `Button` whose child
+  span carries no testid — the testid lives on the SECTION badges, so `tables-section-badge-all`
+  is the strip's All) and the `All` button inside the filtered empty state. The empty state
+  only renders when the filter yields nothing, and a section badge only renders when
+  `counts.total > 0`, so the fixture needs a table IN `Terrace` and a `listTables(section)`
+  that returns `[]` for any argument — the first attempt had no Terrace table and the badge
+  never appeared.
+- **Arrange +/- steps**: `tables-arrange-height-dec` and `-width-dec`. Width and height are
+  COUPLED for a circle/square (one step moves both, clamped to the 6% floor), so a default
+  8x8 table can only be stepped once; the case enters arrange on a 10x10 circle and steps
+  height then width. A right-click in arrange mode must not open the detail panel (:1951),
+  and a pointer cancel with no drag in flight must leave the inspector alone (:1957).
+- **The arrange inspector's vanished-selection arm (:2032)**: after selecting a table in
+  arrange mode, dispatching the `tables:deleted` payload for it removes the row from `tables`
+  while `arrangeSelectedTableId` still names it, so the inspector renders null.
+- **Two modal fields**: the reserve party-size input clamps `0` back to `1`
+  (`Math.max(1, parseInt(...) || 1)`), and the merge footer's Cancel closes a merge dialog
+  that only opens when TWO occupied tables both carry a tab.
+
+The case that re-renders the screen mid-test uses `cleanup()` from
+`@testing-library/react` (not imported before) to unmount the first tree before mounting the
+second, so the two `screen` queries cannot see each other's tables.
+
+Commit this round: 0e3d1c206 (4 cases, 94 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
