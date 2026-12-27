@@ -916,3 +916,125 @@ async fn ref_image_refuses_invalid_hash_and_negative_bytes_before_touching_the_p
         "negative bytes: expected Validation, got {err:?}"
     );
 }
+
+/// The image spine lifecycle, end to end on Postgres: a repeat `ref_image`
+/// raises the refcount without double-counting quota bytes, existence and
+/// byte totals are tenant-scoped and count ACTIVE refs only, and the GC
+/// sweep removes exactly the caller's expired zero-refcount rows — never
+/// an active row however old, never a fresh zero row, never another
+/// tenant's row. The cross-tenant guard then answers from what remains.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_image_spine_lifecycle_refcount_quota_and_gc_boundaries() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_spine").await else {
+        return;
+    };
+    let hash_a = "aaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbb";
+    let hash_c = "cccccccccccccccc";
+    let hash_d = "dddddddddddddddd";
+    let hash_e = "eeeeeeeeeeeeeeee";
+    let hash_f = "ffffffffffffffff";
+
+    // Repeat upload of the same content: one row, refcount 2, bytes once.
+    ref_image(&pool, "tenant-a", hash_a, 100).await.unwrap();
+    ref_image(&pool, "tenant-a", hash_a, 100).await.unwrap();
+    ref_image(&pool, "tenant-a", hash_b, 50).await.unwrap();
+    ref_image(&pool, "tenant-b", hash_a, 100).await.unwrap();
+    {
+        let client = pool.get().await.unwrap();
+        let refcount: i64 = client
+            .query_one(
+                "SELECT refcount FROM image_refs WHERE tenant_id = 'tenant-a' AND hash = $1",
+                &[&hash_a],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(refcount, 2, "a repeat ref increments, not duplicates");
+        // Zero-refcount rows either side of the grace boundary, an ACTIVE
+        // row far past it, and another tenant's expired zero row. The
+        // zero rows carry huge bytes so a quota sum that forgot the
+        // refcount predicate cannot pass by accident.
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        for (tenant, hash, refcount, bytes, updated_at) in [
+            ("tenant-a", hash_c, 0i64, 999i64, "2020-01-01T00:00:00.000Z"),
+            ("tenant-a", hash_d, 0, 888, now.as_str()),
+            ("tenant-a", hash_e, 1, 7, "2020-01-01T00:00:00.000Z"),
+            ("tenant-b", hash_f, 0, 777, "2020-01-01T00:00:00.000Z"),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at) \
+                     VALUES ($1, $2, $3, $4, $5)",
+                    &[&tenant, &hash, &refcount, &bytes, &updated_at],
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    assert!(image_ref_exists(&pool, "tenant-a", hash_a).await.unwrap());
+    assert!(
+        !image_ref_exists(&pool, "tenant-b", hash_b).await.unwrap(),
+        "another tenant's active ref is not this tenant's"
+    );
+    assert!(
+        !image_ref_exists(&pool, "tenant-a", hash_c).await.unwrap(),
+        "a zero-refcount row is not an active reference"
+    );
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-a").await.unwrap(),
+        157,
+        "100 (once, despite refcount 2) + 50 + 7; zero rows excluded"
+    );
+    assert_eq!(image_bytes_used(&pool, "tenant-b").await.unwrap(), 100);
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-c").await.unwrap(),
+        0,
+        "an unknown tenant uses no bytes, not an error"
+    );
+
+    // One day of grace: only tenant-a's expired zero row is swept.
+    let swept = gc_images(&pool, "tenant-a", 86_400).await.unwrap();
+    assert_eq!(swept, vec![hash_c.to_string()]);
+    assert!(
+        gc_images(&pool, "tenant-a", 86_400)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a second sweep finds nothing new: fresh zero and active rows stay"
+    );
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-a").await.unwrap(),
+        157,
+        "the sweep removed no active bytes"
+    );
+
+    // The sweep list is every tenant still holding rows, distinct, sorted.
+    assert_eq!(
+        image_ref_tenants(&pool).await.unwrap(),
+        vec!["tenant-a".to_string(), "tenant-b".to_string()]
+    );
+    // IMG-01 guard: shared content stays referenced while ANY tenant holds
+    // it; a swept or never-active hash does not.
+    assert!(image_hash_still_referenced(&pool, hash_a).await.unwrap());
+    assert!(image_hash_still_referenced(&pool, hash_e).await.unwrap());
+    assert!(
+        !image_hash_still_referenced(&pool, hash_c).await.unwrap(),
+        "the swept hash is referenced by nobody"
+    );
+    assert!(
+        !image_hash_still_referenced(&pool, hash_f).await.unwrap(),
+        "another tenant's ZERO row is not a live reference"
+    );
+
+    // Tenant-b's expired zero row survives tenant-a's sweep and is taken
+    // only by its own.
+    assert_eq!(
+        gc_images(&pool, "tenant-b", 86_400).await.unwrap(),
+        vec![hash_f.to_string()]
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
