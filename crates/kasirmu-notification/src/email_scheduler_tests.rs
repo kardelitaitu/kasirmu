@@ -1225,3 +1225,90 @@ async fn poll_once_swallows_scheduler_errors() {
     let db = test_db();
     poll_once(&db).await;
 }
+
+/// The production loop itself: first poll after 60s (not before),
+/// then it repeats every 60s indefinitely.
+///
+/// Every other test drives poll_once/try_send_scheduled
+/// directly, so the loop wrapper — the only entry point production
+/// actually spawns — was unexercised: a wrong interval, a poll
+/// before the first sleep, or a loop that exits after one poll
+/// would all have shipped silently. Paused tokio time makes the
+/// 60s cadence deterministic; the observable poll effect is the
+/// all-delivered close-out (ledger already covers the recipient,
+/// SMTP unreachable), which records the sent-timestamp without
+/// touching the network. Clearing that timestamp between cycles
+/// makes the second poll observable the same way.
+#[tokio::test(start_paused = true)]
+async fn scheduler_loop_polls_every_sixty_seconds_and_repeats() {
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com"]);
+    seed_scheduler(&db, &smtp_config(1), &schedule).await;
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        let period = email_sender::delivery_period(&schedule);
+        email_sender::record_recipient_delivered(&store, &period, "owner@example.com")
+            .expect("seed delivered ledger row");
+    }
+    assert!(last_sent_at(&db).await.is_none(), "period starts open");
+
+    let handle = tokio::spawn(run_scheduler_loop(db.clone()));
+    // Let the spawned loop reach its first sleep before advancing
+    // the paused clock, so the deadline is anchored at t=0.
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+
+    tokio::time::advance(std::time::Duration::from_secs(59)).await;
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        last_sent_at(&db).await.is_none(),
+        "no poll before the first 60s interval elapses"
+    );
+
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        last_sent_at(&db).await.is_some(),
+        "the poll at 60s closes the all-delivered period"
+    );
+    assert!(
+        !handle.is_finished(),
+        "the loop does not exit after one poll"
+    );
+
+    // Re-open the period: only a second poll, one interval later,
+    // may close it again.
+    exec_sql(
+        &db,
+        &format!(
+            "DELETE FROM settings WHERE key = '{}';",
+            email_sender::LAST_SENT_KEY
+        ),
+    )
+    .await;
+    tokio::time::advance(std::time::Duration::from_secs(59)).await;
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        last_sent_at(&db).await.is_none(),
+        "no second poll before the next 60s interval elapses"
+    );
+
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        last_sent_at(&db).await.is_some(),
+        "the second poll repeats the close-out"
+    );
+
+    handle.abort();
+}
