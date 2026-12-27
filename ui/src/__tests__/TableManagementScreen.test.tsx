@@ -3378,4 +3378,128 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
     expect(input.value).toBe('Patio');
   });
+
+  // ── Round 174: the move/merge refusal and fallback arms ────────────────
+  const occupiedTable = (id: string, name: string) => makeTable({ id, name, status: 'occupied' });
+  const openBill = (id: string, label: string, total: number) => ({
+    id, label, item_count: 1, total_minor: total, currency: 'IDR',
+    created_at: '2026-10-12T00:00:00Z', bill_type: 'open_bill', customer_name: null,
+  });
+  const heldCart = (id: string, label: string, total: number, cartData: string) => ({
+    id, label, cart_data: cartData, item_count: 1, total_minor: total, currency: 'IDR',
+    created_at: '2026-10-12T00:00:00Z', bill_type: 'open_bill', customer_name: null,
+    deduction_location_id: null,
+  });
+
+  it('refuses to move a tab when its held cart cannot be read', async () => {
+    const table1 = occupiedTable('t-1', 'Table 1');
+    const table2 = makeTable({ id: 't-2', name: 'Table 2', status: 'available' });
+    mockListTables.mockResolvedValue([table1, table2]);
+    mockListOpenBills.mockResolvedValue([openBill('bill-1', 'Table 1', 25000)]);
+    // The read that precedes every write answers nothing: the handler must refuse
+    // BEFORE hold/delete, because a delete here is unrecoverable.
+    mockGetHeldCart.mockResolvedValue(null);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-move-table-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-move-table-btn'));
+    await waitFor(() => expect(screen.getByTestId('tables-move-confirm-btn')).toBeDefined());
+
+    await userEvent.click(screen.getByTestId('tables-move-confirm-btn'));
+
+    await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+    // The dialog closes rather than inviting a retry against a plan the failed
+    // read just proved stale.
+    await waitFor(() => expect(screen.queryByTestId('tables-move-confirm-btn')).toBeNull());
+  });
+
+  it('falls back to available when the destination refuses occupied', async () => {
+    const table1 = occupiedTable('t-1', 'Table 1');
+    const table2 = makeTable({ id: 't-2', name: 'Table 2', status: 'available' });
+    mockListTables.mockResolvedValue([table1, table2]);
+    mockListOpenBills.mockResolvedValue([openBill('bill-1', 'Table 1', 25000)]);
+    mockGetHeldCart.mockResolvedValue(heldCart('bill-1', 'Table 1', 25000, JSON.stringify({
+      lines: [{ sku: 'SKU-1', name: 'Mie Goreng', qty: 1, unit_price: { minor_units: 25000, currency: 'IDR' } }],
+    })));
+    // TBL-01: 'occupied' is refused when no active sale backs it; the table still has
+    // to leave the available pool, so the handler retries with 'available'.
+    mockUpdateTableStatus.mockImplementation((_token: string, _id: string, status: string) =>
+      status === 'occupied' ? Promise.reject(new Error('no active sale')) : Promise.resolve(undefined),
+    );
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-move-table-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-move-table-btn'));
+    await waitFor(() => expect(screen.getByTestId('tables-move-confirm-btn')).toBeDefined());
+
+    await userEvent.click(screen.getByTestId('tables-move-confirm-btn'));
+
+    await waitFor(() =>
+      expect(mockUpdateTableStatus).toHaveBeenCalledWith(MOCK_SESSION_TOKEN, 't-2', 'available'),
+    );
+    expect(mockUpdateTableStatus).toHaveBeenCalledWith(MOCK_SESSION_TOKEN, 't-2', 'occupied');
+    expect(screen.queryByTestId('tables-move-confirm-btn')).toBeNull();
+  });
+
+  it('merges two tabs whose stored cart payloads are not JSON', async () => {
+    const table1 = occupiedTable('t-1', 'Table 1');
+    const table2 = occupiedTable('t-2', 'Table 2');
+    mockListTables.mockResolvedValue([table1, table2]);
+    mockListOpenBills.mockResolvedValue([
+      openBill('bill-1', 'Table 1', 25000),
+      openBill('bill-2', 'Table 2', 50000),
+    ]);
+    mockGetHeldCart.mockImplementation((id: string) => Promise.resolve(
+      id === 'bill-1'
+        ? heldCart('bill-1', 'Table 1', 25000, 'not-json')
+        : heldCart('bill-2', 'Table 2', 50000, '{oops'),
+    ));
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-merge-table-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    await waitFor(() => expect(screen.getByTestId('tables-merge-confirm-btn')).toBeDefined());
+
+    await userEvent.click(screen.getByTestId('tables-merge-confirm-btn'));
+
+    // Both parses fall back to an empty object, so the merge still lands with the two
+    // totals and no line data — it must not throw on the corrupt payloads.
+    await waitFor(() =>
+      expect(mockHoldCart).toHaveBeenCalledWith(
+        expect.objectContaining({ label: 'Table 2', total_minor: 75000, item_count: 0 }),
+      ),
+    );
+    expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
+    expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-2');
+  });
+
+  it('moves a tab whose stored cart payload is not JSON', async () => {
+    const table1 = occupiedTable('t-1', 'Table 1');
+    const table2 = makeTable({ id: 't-2', name: 'Table 2', status: 'available' });
+    mockListTables.mockResolvedValue([table1, table2]);
+    mockListOpenBills.mockResolvedValue([openBill('bill-1', 'Table 1', 25000)]);
+    mockGetHeldCart.mockResolvedValue(heldCart('bill-1', 'Table 1', 25000, 'not-json'));
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-move-table-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-move-table-btn'));
+    await waitFor(() => expect(screen.getByTestId('tables-move-confirm-btn')).toBeDefined());
+
+    await userEvent.click(screen.getByTestId('tables-move-confirm-btn'));
+
+    // The unreadable payload falls back to an empty object; the move still lands and the
+    // bill keeps the totals the read reported.
+    await waitFor(() =>
+      expect(mockHoldCart).toHaveBeenCalledWith(
+        expect.objectContaining({ label: 'Table 2', total_minor: 25000 }),
+      ),
+    );
+    expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
+  });
 });
