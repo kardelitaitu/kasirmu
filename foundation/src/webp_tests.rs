@@ -204,6 +204,27 @@ fn webp_dimensions_refuses_malformed_headers() {
         None,
         "VP8X with no image chunk"
     );
+    // VP8X wrapping a malformed image chunk: the canvas alone must not
+    // wave the file through — a present-but-unparsable VP8/VP8L frame is
+    // refused, not skipped in favour of the declared canvas.
+    assert_eq!(
+        webp_dimensions(&webp_vp8x(
+            512,
+            512,
+            webp_container(&[(b"VP8 ", vec![0u8; 10])])
+        )),
+        None,
+        "malformed inner VP8 frame"
+    );
+    assert_eq!(
+        webp_dimensions(&webp_vp8x(
+            512,
+            512,
+            webp_container(&[(b"VP8L", vec![0u8; 5])])
+        )),
+        None,
+        "malformed inner VP8L frame"
+    );
     // An ANMF chunk after a still-looking canvas is animation, refused.
     let mut animated = webp_container(&[(b"VP8X", vp8x_payload(0)), (b"ANMF", vec![0u8; 16])]);
     animated.extend_from_slice(&webp_vp8(512, 512)[12..]);
