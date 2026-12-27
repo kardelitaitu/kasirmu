@@ -7719,3 +7719,61 @@ both went red ('expected spy to be called with .../pricing/#plus'). The conventi
 `window.open` spy; it also proves the `openExternalUrl` fallback rather than the call.
 
 Commits: 49a8c38bd (suite). Nothing pushed.
+
+## Round 142 — the terminal drawer's refused reads and the register-limit banner
+
+Date: 2026-12-27. Target: `ui/src/features/terminals/TerminalManagementScreen.tsx` (1,246 lines),
+next on the round-136 board at 23 dark statements (91.96%).
+
+Basis: its two mounting suites (`TerminalManagementScreen.test.tsx` +
+`terminalManagementFlows.test.tsx`). Before (report `/tmp/tm141`): **263/286 statements = 91.96%**,
+54/59 functions, 133/166 branches. After (report `/tmp/tm142`, 40 cases green):
+**274/286 statements = 95.80%**, **59/59 functions = 100%**, 136/166 branches = 81.93%.
+Typecheck 26; ESLint 0.
+
+### Cases added (6)
+
+| Case | What it pins |
+|---|---|
+| Override list read rejects | the section says 'Failed to load feature overrides' instead of rendering as 'no overrides', which would read as 'the defaults are in force' |
+| Binding read rejects | 'Failed to load the terminal binding.', and the selectors stay usable rather than inviting a rebind over an unknown claim |
+| Clear binding rejects | the localized failure is shown AND the Clear control stays on screen — hiding it would claim an unbind that did not happen |
+| Metadata + Active writers | the textarea text and the un-ticked switch both reach `update_terminal_scoped` (`metadata`, `isActive: false`) |
+| Override switch dispatched twice in one tick | one `set_terminal_override_scoped`, carrying `enabled: false` — the value the operator saw, not the DOM state one tick later |
+| Register-limit banner CTA | at `terminalCount >= maxPosInstances` the banner names the cap and the CTA opens `/pricing/#pro` |
+
+### Ceilings (12 statements, each behind an identical predicate)
+
+`391:63` — the bind handler's incomplete-selection guard; the Bind button is
+`disabled={!selectedStoreId || !selectedInstanceId}`. `412:20` / `451:20` / `494:20` — the
+`if (!editingId) return;` heads of the clear-binding, override-toggle and reset handlers; those
+three sections live inside the edit modal, which only exists with an id. `416:34` — the
+clear-binding ref guard; Clear is `disabled={bindingSaving}`. `457:44` — the stale-state half of
+the override guard; the switch is `disabled={overrideSaving || overridesLoading}`. `514/515`,
+`518/519` — the blank name / blank device validations; `saveDisabled` repeats them. `525:27` —
+the save ref guard; `SettingsPopup`'s default footer sets `disabled={saving || saveDisabled}`
+(the file's own comment records that this OR exists because the spread order once let a spinner
+stay clickable). `560:23` — the delete handler's null-target guard; the confirmation popup only
+renders with `open={deleteTarget !== null}`.
+
+The delete REPLAY itself is a real window, unlike the others: that popup uses a CUSTOM footer
+whose Delete button passes `loading={deleting}` and no `disabled`, so a double tap does reach
+`handleDelete` twice and `deletingRef` is what stops the second write. That path is already
+covered by the fixture lane's double-tap case, which is why only its null-target sibling shows
+here as dark.
+
+### Harness facts
+
+1. `setTerminalOverrideScoped` is POSITIONAL (`token, terminalId, feature, enabled`), not an
+   args object — the first draft asserted an object and failed with a call printed as
+   `['tok-1', 't-1', 'simple-retail', false]`.
+2. The banner's count arrives inside Fluent bidi isolation marks (U+2066..U+2069), so the
+   assertion has to read the sentence around it ('register limit for your plan'), never
+   '1-register limit'.
+3. The suite now mocks `@/contexts/SubscriptionContext` through a hoisted `capsRef` whose
+   default is `caps: null` — the screen's real context default is provider-dependent, and a
+   file-wide pinned caps object would silently switch the banner on for every other case.
+4. The CTA is asserted on a `window.open` spy (the `/pricing/#pro` anchor), never by mocking
+   `@/utils/upgrade`: that is the same mistake round 141 recorded for the staff screen.
+
+Commits: 466a77717 (suite). Nothing pushed.
