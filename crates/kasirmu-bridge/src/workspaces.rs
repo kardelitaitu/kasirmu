@@ -9,7 +9,7 @@
 //! `state.*` -> `ctx.*` (`bridge_ctx()` seam), `AppError::` ->
 //! `BridgeError::`, and `picker_ticket::` -> `crate::picker::`.
 
-use crate::auth::now_unix_secs;
+use crate::auth::now_or_refuse;
 
 use serde::Serialize;
 
@@ -196,11 +196,7 @@ pub async fn list_workspaces(
     store_id: String,
 ) -> Result<Vec<WorkspaceDto>, BridgeError> {
     // 1. Verify the ticket — uniform denial for forged/expired/malformed.
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(BridgeError::Internal(
-            "cannot read the system clock; refusing to verify a picker ticket".into(),
-        ));
-    };
+    let now_ts = now_or_refuse("cannot read the system clock; refusing to verify a picker ticket")?;
     let user_id = crate::picker::verify_picker_ticket(&ctx.picker_ticket_secret, &ticket, now_ts)
         .ok_or_else(|| {
         BridgeError::PermissionDenied("invalid or expired picker session".into())
@@ -312,11 +308,7 @@ pub async fn list_workspace_screens(
     type_key: String,
     store_id: String,
 ) -> Result<Vec<WorkspaceScreenDto>, BridgeError> {
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(BridgeError::Internal(
-            "cannot read the system clock; refusing to verify a picker ticket".into(),
-        ));
-    };
+    let now_ts = now_or_refuse("cannot read the system clock; refusing to verify a picker ticket")?;
     let user_id = crate::picker::verify_picker_ticket(&ctx.picker_ticket_secret, &ticket, now_ts)
         .ok_or_else(|| {
         BridgeError::PermissionDenied("invalid or expired picker session".into())
@@ -1049,16 +1041,39 @@ fn verify_binding_hmac(
         Ok(b) => b,
         Err(_) => return false,
     };
-    let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
-        Ok(m) => m,
-        Err(_) => return false,
-    };
+    // INVARIANT: HMAC-SHA256 accepts any key length (picker::new_mac
+    // records the same proof), so new_from_slice cannot fail here; the
+    // dead Err arm it replaces could never run.
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC-SHA256 accepts any key length");
     mac.update(terminal_id.as_bytes());
     mac.update(b":");
     mac.update(store_id.as_bytes());
     mac.update(b":");
     mac.update(instance_id.as_bytes());
     mac.verify_slice(&expected_bytes).is_ok()
+}
+
+/// The device id boot resolution looks the terminal up by: the
+/// caller's id when it names one, else `COMPUTERNAME`, else
+/// `HOSTNAME`, else empty (the primary-store path). An EMPTY env
+/// value is no id at all — it must not shadow the next name, or a
+/// container exporting `COMPUTERNAME=` would unpin a bound terminal
+/// whose `HOSTNAME` names it. The lookup is injected so the
+/// precedence is testable without mutating process env under
+/// parallel tests.
+fn resolve_boot_device_id(
+    device_id: Option<String>,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> String {
+    device_id
+        .filter(|d| !d.is_empty())
+        .or_else(|| {
+            ["COMPUTERNAME", "HOSTNAME"]
+                .iter()
+                .find_map(|name| lookup(name).filter(|v| !v.is_empty()))
+        })
+        .unwrap_or_default()
 }
 
 /// Resolve the active store and instance from device binding.
@@ -1069,14 +1084,7 @@ pub async fn resolve_boot_store(
     ctx: &BridgeCtx<'_>,
     device_id: Option<String>,
 ) -> Result<BootResolution, BridgeError> {
-    let device_id = device_id
-        .filter(|d| !d.is_empty())
-        .or_else(|| {
-            ["COMPUTERNAME", "HOSTNAME"]
-                .iter()
-                .find_map(|name| std::env::var(name).ok())
-        })
-        .unwrap_or_default();
+    let device_id = resolve_boot_device_id(device_id, |name| std::env::var(name).ok());
 
     if device_id.is_empty() {
         let primary_id = {

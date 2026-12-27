@@ -86,7 +86,7 @@ fn unix_secs_from(
 /// unreadable. Each credential door names its own refusal text; the
 /// shared part is that `None` is an `Internal` denial, never a
 /// defaulted timestamp the door proceeds with.
-fn now_or_refuse(refusal: &str) -> Result<i64, BridgeError> {
+pub(crate) fn now_or_refuse(refusal: &str) -> Result<i64, BridgeError> {
     now_or_refuse_from(now_unix_secs(), refusal)
 }
 
