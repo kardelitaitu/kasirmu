@@ -1168,3 +1168,92 @@ fn clock_skew_bound_boundary_and_config_parser_are_pinned() {
     assert_eq!(parse_max_future_skew_hours(Some("0")), 0);
     assert_eq!(parse_max_future_skew_hours(Some(" 48 ")), 48);
 }
+
+#[test]
+fn padded_product_created_identities_refuse_instead_of_landing_verbatim() {
+    // Follow-up to the padded-identity sweep: `product.created` parses
+    // its identities out of an untyped payload in both dispatchers, and
+    // neither gate refused padding. A padded sku lands as a distinct
+    // product no sale, scan, or deletion naming the real sku can ever
+    // match (and the real product never arrives, receipted as
+    // applied); a padded category_id orphans the product from its
+    // category, a padded barcode is a code no scanner read matches,
+    // and a padded product_type lands as a type string no
+    // tracks-inventory / KDS comparison exact-matches. No producer
+    // pads an identity it minted, so padding is payload drift:
+    // permanent Validation naming the field, no receipt, no product
+    // row, on BOTH dispatchers.
+    let base = |extra: &str| {
+        format!(
+            r#"{{"sku":"COLA","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0{extra}}}"#
+        )
+    };
+    let cases: Vec<(String, &str)> = vec![
+        (
+            r#"{"sku":" COLA ","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0}"#
+                .to_string(),
+            "sku",
+        ),
+        (base(r#","category_id":" cat-1 ""#), "category_id"),
+        (
+            r#"{"sku":"","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0}"#
+                .to_string(),
+            "sku",
+        ),
+        (
+            r#"{"name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0}"#.to_string(),
+            "sku",
+        ),
+        (base(r#","barcode":" 8991234 ""#), "barcode"),
+        (base(r#","product_type":" retail ""#), "product_type"),
+    ];
+    for (i, (payload, want_field)) in cases.iter().enumerate() {
+        for legacy in [false, true] {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            let it = item("product.created", payload, &format!("pc{i}-{legacy}"));
+            let result = if legacy {
+                #[allow(deprecated)]
+                queue.apply_remote(&store, &it).map(|_| ())
+            } else {
+                queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+            };
+            match result {
+                Err(CoreError::Validation { field, .. }) => {
+                    assert_eq!(field, *want_field, "payload {payload} (legacy={legacy})")
+                }
+                other => panic!(
+                    "padded {want_field} (legacy={legacy}): expected Validation, got {other:?}"
+                ),
+            }
+            assert_eq!(
+                count(&conn, "products"),
+                0,
+                "no product from a padded identity (legacy={legacy})"
+            );
+            assert_eq!(
+                count(&conn, "sync_applied_items"),
+                0,
+                "no receipt for a refusal (legacy={legacy})"
+            );
+        }
+    }
+    // Control: the same payload unpadded applies on both dispatchers,
+    // so the gate refuses padding, not the product.
+    for legacy in [false, true] {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let store = Store::new(&conn);
+        let queue = SyncQueue::new();
+        let payload = base(r#","barcode":"8991234","product_type":"retail""#);
+        let it = item("product.created", &payload, "pc-clean");
+        let result = if legacy {
+            #[allow(deprecated)]
+            queue.apply_remote(&store, &it).map(|_| ())
+        } else {
+            queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+        };
+        result.unwrap_or_else(|e| panic!("clean payload (legacy={legacy}) must apply: {e:?}"));
+        assert_eq!(count(&conn, "products"), 1, "legacy={legacy}");
+    }
+}

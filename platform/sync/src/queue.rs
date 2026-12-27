@@ -816,7 +816,6 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
-                let sku = payload["sku"].as_str().unwrap_or("");
                 let name = payload["name"].as_str().unwrap_or("");
                 let price_minor = payload["price_minor"].as_i64().unwrap_or(-1);
                 let currency = payload["currency"].as_str().unwrap_or("");
@@ -829,6 +828,7 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             }
                         })?;
+                let sku = product_created_sku(&payload)?;
                 // `initial_stock` is a required field of the producer event,
                 // so a missing or non-integer value is payload drift.
                 // Defaulting it to 0 would invent a PLAUSIBLE stock level no
@@ -1284,6 +1284,33 @@ fn customer_erasure_identity<'a>(
     Ok((customer_id, erased_at))
 }
 
+/// The sku a `product.created` payload names, or a refusal.
+///
+/// A missing, non-string, or empty sku names nothing, and a
+/// whitespace-PADDED one names a product that does not exist: it would
+/// land verbatim as a distinct row no sale, scan, or deletion naming
+/// the real sku can match, while the real product never arrives and
+/// the delivery receipts as applied. No producer pads an identity it
+/// minted, so padding is payload drift, exactly like the padded
+/// identities the other pull arms refuse. Both dispatchers parse this
+/// arm out of an untyped payload, so both go through here.
+fn product_created_sku(payload: &Value) -> Result<&str, CoreError> {
+    let sku = payload["sku"].as_str().unwrap_or("");
+    if sku.trim().is_empty() {
+        return Err(CoreError::Validation {
+            field: "sku",
+            message: "sku must not be empty".to_string(),
+        });
+    }
+    if sku.trim() != sku {
+        return Err(CoreError::Validation {
+            field: "sku",
+            message: "sku must not be whitespace-padded".to_string(),
+        });
+    }
+    Ok(sku)
+}
+
 /// An optional string field of a `product.created` payload, or a refusal.
 ///
 /// Absent and JSON null both mean "not carried" — the producer serializes
@@ -1299,11 +1326,22 @@ fn optional_payload_str<'a>(
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => {
             // Present-but-empty names nothing: an empty category_id/barcode
-            // would land as a real identity value on the product row.
+            // would land as a real identity value on the product row. A
+            // whitespace-padded value is the same drift one step on: it
+            // lands verbatim as an identity no reader exact-matches (an
+            // orphaned category, a barcode no scan matches, a
+            // product_type no comparison recognises), receipted as
+            // applied.
             if value.trim().is_empty() {
                 return Err(CoreError::Validation {
                     field,
                     message: format!("{field} must not be empty"),
+                });
+            }
+            if value.trim() != value {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!("{field} must not be whitespace-padded"),
                 });
             }
             Ok(Some(value))
