@@ -10838,3 +10838,41 @@ empty `no record` report earlier in the round).
 Commit this round: fdfcb6271 (3 cases, 73 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 203 — RetailPosScreen: the close-shift refusals and the modifier dialog's other door (2026-12-27, UI)
+
+`RetailPosScreen.tsx` over its seven mounting suites (204 tests, up from 201): **1090 -> 1094 of
+1203 statements** (90.61% -> 90.94%), **113 -> 109 dark**.
+
+The close-shift form has TWO failure surfaces and only the success tail was tested
+(`RetailPosScreen.test.tsx`, which closes a shift and reads the summary). They cannot share a
+path:
+
+- **A REFUSED close never reaches the write.** The Counted field starts empty and the Close
+  button is disabled only while `closingShift` is in flight (RetailModals.tsx:363), so pressing it
+  first is a path a cashier walks. `parseMoneyInput('')` returns null and `handleCloseShift`
+  returns at :1276 — no `closeShiftScoped` call, no error banner (a refused count is not a failed
+  close), and the recon table stays up for the recount.
+- **A REJECTED close is a different surface.** The write ran and core said no, so the reason
+  belongs INSIDE the form the cashier is still looking at: `.retail-shift-error` carries the
+  rejection text (:1293-:1294) and `#retail-closing` stays mounted for a recount instead of
+  dropping back to the till.
+
+The modifier dialog was tested only through Confirm (both the success and the refused-price
+write). Dismiss is the other door and runs `closeModifierModal` (:1484-:1485), which clears the
+product AND the line: a dismiss that forgot one would leave the pane re-openable over a line the
+cart no longer holds. The case opens the dialog from a note-configured product, clicks the header
+X (accessible name lowercase `close`, from the shared key), asserts the dialog unmounts and
+`updateLineModifiers` was never called.
+
+Two dark statements were re-measured and left alone:
+
+- **`:1273 if (!activeShift) return;`** is the close handler's own precondition, and the form it
+  serves only opens from an OPEN-shift row or F9 with a shift mounted. No surface calls the
+  handler without a shift, so the arm is dead rather than untested.
+- **`:1664 if (!full) return;`** (resume a hold that answers null) IS reachable in principle — a
+  tab listed by another terminal and deleted before the tap — and is the next candidate.
+
+Commit this round: 0640c55c3 (3 cases, 61 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
