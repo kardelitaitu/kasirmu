@@ -8548,3 +8548,51 @@ fn apply_remote_legacy_payment_inserts_once_and_absent_sale_is_noop() {
     );
     assert_eq!(payments_row_count(&store), 1);
 }
+
+#[test]
+fn apply_remote_atomic_refuses_a_blank_or_padded_envelope_id() {
+    // The envelope id keys BOTH the applied receipt and the
+    // dead-letter row. A blank id therefore does not name this
+    // delivery: the first blank-id item receipts under "", and a
+    // second, distinct blank-id item is then read as its redelivery
+    // and silently skipped while the anchor advances past it. A
+    // padded id is the same drift one spelling over -- no producer
+    // pads the id it minted. Refuse before either ledger is probed,
+    // and record nothing under the unusable identity: a dead-letter
+    // row keyed "" would poison every later blank-id item into a
+    // silent skip. The refusal stays loud (the daemon retains its
+    // anchor) until the corrupt remote row is fixed.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for raw_id in ["", "   ", " remote-blank-id", "remote-blank-id "] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a blank/padded envelope id must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "id {raw_id:?} must refuse naming the id field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "id {raw_id:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "id {raw_id:?} must not leave an applied receipt"
+        );
+        assert!(
+            !store.is_remote_failure_dead_lettered(raw_id).unwrap(),
+            "id {raw_id:?} must not leave a dead-letter row keying later items"
+        );
+    }
+}

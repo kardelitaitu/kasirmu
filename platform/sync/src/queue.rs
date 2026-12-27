@@ -536,6 +536,19 @@ impl SyncQueue {
         store: &Store<'_>,
         item: &OfflineQueueItem,
     ) -> Result<ApplyOutcome, CoreError> {
+        // Envelope-identity gate, before every ledger probe: the id
+        // keys both the applied receipt and the dead-letter row, so
+        // a blank id names no delivery -- the first blank-id item
+        // would receipt under "" and a second, distinct one would
+        // be read as its redelivery and silently skipped while the
+        // anchor advances past it. A padded id is the same drift
+        // (no producer pads the id it minted). Nothing is recorded
+        // under the unusable identity: a dead-letter row keyed ""
+        // would poison every later blank-id item into a silent
+        // skip. The refusal itself is the loud signal -- the daemon
+        // retains its anchor until the corrupt remote row is fixed.
+        refuse_blank_envelope_id(item)?;
+
         // A quarantined item must not be retried by every subsequent page
         // pull. Operators can inspect the retained payload and explicitly
         // requeue it after correcting the source or client version.
@@ -1088,6 +1101,26 @@ impl SyncQueue {
         }
         Ok(())
     }
+}
+
+/// Refuse an envelope whose id is blank or whitespace-padded: it
+/// cannot key the applied receipt or the dead-letter row without
+/// aliasing distinct deliveries onto one ledger entry (see the
+/// gate at the head of `apply_remote_atomic_full`).
+fn refuse_blank_envelope_id(item: &OfflineQueueItem) -> Result<(), CoreError> {
+    if item.id.trim().is_empty() {
+        return Err(CoreError::Validation {
+            field: "id",
+            message: "sync item id must not be empty".into(),
+        });
+    }
+    if item.id.trim() != item.id {
+        return Err(CoreError::Validation {
+            field: "id",
+            message: "sync item id must not be whitespace-padded".into(),
+        });
+    }
+    Ok(())
 }
 
 /// G3.1: refuse an envelope from a newer sync version than this build
