@@ -255,3 +255,30 @@ fn reporting_handlers_doc_does_not_claim_retired_surface() {
         );
     }
 }
+
+#[test]
+fn reporting_manifest_grants_stay_read_only_and_reports_scoped() {
+    // The shell owns no domain surface and claims no namespace grants,
+    // so its manifest must not quietly widen either: capabilities are
+    // exactly a read grant per declared dependency (no write/admin
+    // capability over sales or inventory), and permissions are exactly
+    // the two reports doors the bridge enforces (view, and the
+    // stronger export) — nothing from another vertical.
+    let parsed: serde_json::Value = serde_json::from_str(include_str!("../manifest.json"))
+        .expect("manifest.json must be valid JSON");
+    let strings = |key: &str| -> Vec<&str> {
+        parsed[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key} must be an array"))
+            .iter()
+            .map(|v| v.as_str().expect("manifest entry must be a string"))
+            .collect()
+    };
+    let expected_capabilities: Vec<String> = ReportingModule::new()
+        .dependencies()
+        .iter()
+        .map(|dep| format!("read:{dep}"))
+        .collect();
+    assert_eq!(strings("capabilities"), expected_capabilities);
+    assert_eq!(strings("permissions"), ["reports:view", "reports:export"]);
+}
