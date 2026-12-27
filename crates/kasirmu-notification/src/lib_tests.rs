@@ -207,3 +207,24 @@ fn currency_parameter_without_amount_or_fallback_is_refused() {
     )
     .unwrap();
 }
+
+#[test]
+fn malformed_language_code_is_refused() {
+    // A language code with spaces, slashes, punctuation or non-ASCII
+    // letters is not a BCP 47 tag Meta can resolve; sending it verbatim
+    // loses the message at the provider instead of refusing locally.
+    // (Empty language is already pinned in whatsapp_tests; this pins
+    // the character-set arm.)
+    for lang in ["en US", "en/US", "id!", "en.", "é"] {
+        let err = validate_template_request("order_confirmed", &[], Some(lang)).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "lang {lang:?} -> {err:?}"
+        );
+    }
+    for lang in ["id", "en_US", "pt-BR", "zh-Hans-CN"] {
+        validate_template_request("order_confirmed", &[], Some(lang))
+            .unwrap_or_else(|e| panic!("lang {lang:?} refused: {e:?}"));
+    }
+    validate_template_request("order_confirmed", &[], None).unwrap();
+}
