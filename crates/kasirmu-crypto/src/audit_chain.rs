@@ -97,3 +97,7 @@ pub const AUDIT_HEAD_CHECKPOINT_KEY: &str = "audit.chain.head.v1";
 pub fn checkpoint_payload(count: u64, head_hash: &str) -> String {
     format!("{count}|{head_hash}")
 }
+
+#[cfg(test)]
+#[path = "audit_chain_tests.rs"]
+mod tests;
