@@ -13782,7 +13782,7 @@ so a later reader does not mistake the number for work outstanding.
 | `i18n/barePlaceholderScan.ts` | 15 | 14 | not a gap: the `hits.push` arms run only when a violation exists, and the i18n gate refuses a violating bundle before commit (round 202) |
 | `contexts/SettingsContext.tsx` | 14 | 20 | mixed: six `if (stale()) return` race guards need two overlapping loads; the `version` scope is dead (rounds 201, 225) |
 | `utils/action-log.ts` | 13 | 6 | dead: the module has no importer (round 199) |
-| `features/restaurant/RestaurantMenu.tsx` | 12 | 22 | **open** -- no verdict recorded yet |
+| `features/restaurant/RestaurantMenu.tsx` | 12 | 22 | screened this round: the sort/size fallbacks are ALREADY covered by other suites (a targeted run seeding restaurant-user-1-sort=zzz, -cardsize=abc and -fontsize=9 flipped NOTHING); the stepper guards next===cardSize / next===fontSize are dead behind disabled={cardSize <= 0} / disabled={cardSize >= 4}; the rest are unmount races and the error-boundary resets |
 | `features/locations/NodeTopologyEditor.tsx` | 11 | 44 | **open** -- no verdict recorded yet |
 | `features/terminals/TerminalManagementScreen.tsx` | 11 | 29 | dead: four `if (!editingId)` guards on dialogs that only open with an id, validators behind `saveDisabled`, and two ref re-entry guards that React's own `disabled` reaches first (round 225) |
 | `features/sales/SalesHistoryScreen.tsx` | 9 | 50 | dead: the stamp re-check the input makes impossible, the `voidTarget` guard, the closed-union default and five `if (!detail)` drawer guards (round 242) |
