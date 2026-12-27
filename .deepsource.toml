@@ -178,3 +178,9 @@ enabled = true
 [[analyzers]]
 name = "secrets"
 enabled = true
+
+# Coverage artifacts are reported from CI (report-only steps in
+# dev-ci.yml via scripts/ci/report-deepsource-coverage.sh, OIDC auth).
+[[analyzers]]
+name = "test-coverage"
+enabled = true
