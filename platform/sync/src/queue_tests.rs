@@ -8816,3 +8816,113 @@ fn apply_remote_atomic_refuses_control_characters_in_tenant_or_sale_id() {
         );
     }
 }
+
+#[test]
+fn apply_remote_atomic_refuses_interior_whitespace_in_envelope_identities() {
+    // Trimming only catches whitespace at the edges; an interior space
+    // sails through the blank / padded / control gate verbatim. No
+    // producer mints such an identity: envelope and sale ids are UUID
+    // v7, the origin is a terminal-row UUID (or legacy UUID), and the
+    // tenant is "default", a charset-restricted store id, or a
+    // server-issued license tenant. A space-bearing copy therefore
+    // names no store, sale, delivery, or terminal any producer
+    // minted: it misses the exact-match expected-tenant comparison,
+    // sale point probe, receipt ledger, and origin gate, and on an
+    // install with no expected tenant it would apply under the local
+    // tenant anyway. Refuse before any ledger is probed, naming the
+    // field, instead of trimming it into an identity it is not.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for (raw_tenant, raw_id) in [
+        ("ten ant", "remote-tenant-space"),
+        ("tenant\u{a0}1", "remote-tenant-nbsp"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            tenant_id: raw_tenant.into(),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a space-bearing tenant must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "tenant_id"),
+            "tenant {raw_tenant:?} must refuse naming the tenant field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "tenant {raw_tenant:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "tenant {raw_tenant:?} must not leave an applied receipt"
+        );
+    }
+
+    for (raw_sale, raw_id) in [("sale 1", "remote-sale-space")] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            sale_id: Some(raw_sale.into()),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a space-bearing sale id must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
+            "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "sale {raw_sale:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "sale {raw_sale:?} must not leave an applied receipt"
+        );
+    }
+
+    // The shared helper covers the other two exact-match identities
+    // the same way: a space-bearing envelope id or origin terminal.
+    let remote = OfflineQueueItem {
+        id: "remote item 1".into(),
+        action: "stock.adjusted".into(),
+        payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+        ..OfflineQueueItem::new("stock.adjusted", "{}")
+    };
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a space-bearing envelope id must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+        "envelope id must refuse naming the id field, got: {err:?}"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    assert!(!store.is_remote_item_applied("remote item 1").unwrap());
+
+    let remote = OfflineQueueItem {
+        id: "remote-origin-space".into(),
+        action: "stock.adjusted".into(),
+        payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+        origin_terminal_id: Some("terminal 1".into()),
+        ..OfflineQueueItem::new("stock.adjusted", "{}")
+    };
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a space-bearing origin must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "origin_terminal_id"),
+        "origin must refuse naming the origin field, got: {err:?}"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    assert!(!store.is_remote_item_applied("remote-origin-space").unwrap());
+}

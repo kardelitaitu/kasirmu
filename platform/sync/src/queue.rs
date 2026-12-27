@@ -1138,20 +1138,23 @@ impl SyncQueue {
 }
 
 /// Refuse an envelope identity (`id`, `origin_terminal_id`,
-/// `tenant_id`, `sale_id`) that is blank, whitespace-padded, or
-/// control-bearing:
-/// every one is an exact-match key (receipt/dead-letter ledger,
-/// origin gate, expected-tenant comparison, sale point probe), so
-/// a blank value names nothing and a padded copy misses the match
-/// it was minted for (see the gates at the head of
-/// `apply_remote_atomic_full`). Interior control characters (NUL, newline,
-/// tab, DEL,
-/// other C0/C1) survive trimming, so they need their own
-/// check: no producer mints an identity carrying one, and
-/// verbatim it aliases in ledger keys and logs that
-/// truncate or split on the control. Optional identities
-/// are only
-/// checked when present -- `None` stays the legacy unknown case.
+/// `tenant_id`, `sale_id`) that is blank, whitespace-padded,
+/// control-bearing, or whitespace-bearing anywhere: every one is
+/// an exact-match key (receipt/dead-letter ledger, origin gate,
+/// expected-tenant comparison, sale point probe), so a blank
+/// value names nothing and a padded copy misses the match it was
+/// minted for (see the gates at the head of
+/// `apply_remote_atomic_full`). Interior control characters
+/// (NUL, newline, tab, DEL, other C0/C1) and interior whitespace
+/// (a plain space, NBSP) survive trimming, so they need their
+/// own checks: no producer mints an identity carrying either --
+/// envelope, sale, and terminal ids are UUIDs, and the tenant is
+/// `default`, a charset-restricted store id, or a server-issued
+/// license tenant -- and verbatim a control aliases in ledger
+/// keys and logs that truncate or split on it, while a
+/// space-bearing copy names a store, sale, delivery, or terminal
+/// that does not exist. Optional identities are only checked
+/// when present -- `None` stays the legacy unknown case.
 fn refuse_malformed_envelope_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
     if value.trim().is_empty() {
         return Err(CoreError::Validation {
@@ -1169,6 +1172,12 @@ fn refuse_malformed_envelope_identity(field: &'static str, value: &str) -> Resul
         return Err(CoreError::Validation {
             field,
             message: format!("sync item {field} must not contain control characters"),
+        });
+    }
+    if value.chars().any(char::is_whitespace) {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("sync item {field} must not contain whitespace"),
         });
     }
     Ok(())
