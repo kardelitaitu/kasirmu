@@ -288,3 +288,85 @@ fn oversize_grants_file_is_refused() {
         .to_string();
     assert!(err.contains("exceeds the maximum"), "got: {err}");
 }
+
+/// Parser bounds: the grants file may name at most 1024 plugins. The
+/// boundary itself is legitimate; one past it refuses naming the count,
+/// so a bloated/hostile grants file cannot grow the in-memory grant map
+/// without bound.
+#[test]
+fn grants_plugin_count_cap_boundary() {
+    let write_grants = |count: usize| {
+        let dir = kasirmu_test_support::tempdir();
+        let entries: Vec<String> = (0..count)
+            .map(|i| format!("\"plugin-{i}\":[\"cart:read\"]"))
+            .collect();
+        std::fs::write(
+            dir.path().join(GRANTS_FILE_NAME),
+            format!(
+                "{{\"schema_version\":1,\"grants\":{{{}}}}}",
+                entries.join(",")
+            ),
+        )
+        .unwrap();
+        dir
+    };
+
+    let at_cap = write_grants(1024);
+    assert!(
+        load(at_cap.path()).is_ok(),
+        "exactly 1024 granted plugins must load"
+    );
+
+    let over_cap = write_grants(1025);
+    let err = load(over_cap.path())
+        .expect_err("1025 granted plugins must refuse")
+        .to_string();
+    assert!(
+        err.contains("1025"),
+        "error must name the count, got: {err}"
+    );
+    assert!(
+        err.contains("maximum of 1024"),
+        "error must name the cap, got: {err}"
+    );
+}
+
+/// Parser bounds: one plugin may be granted at most 64 permission
+/// entries. The boundary itself is legitimate; one past it refuses
+/// naming the plugin and the count.
+#[test]
+fn grants_per_plugin_permission_cap_boundary() {
+    let write_grants = |count: usize| {
+        let dir = kasirmu_test_support::tempdir();
+        let names: Vec<&str> = vec!["\"cart:read\""; count];
+        std::fs::write(
+            dir.path().join(GRANTS_FILE_NAME),
+            format!(
+                "{{\"schema_version\":1,\"grants\":{{\"p\":[{}]}}}}",
+                names.join(",")
+            ),
+        )
+        .unwrap();
+        dir
+    };
+
+    let at_cap = write_grants(64);
+    assert!(
+        load(at_cap.path()).is_ok(),
+        "exactly 64 granted permission entries must load"
+    );
+
+    let over_cap = write_grants(65);
+    let err = load(over_cap.path())
+        .expect_err("65 granted permission entries must refuse")
+        .to_string();
+    assert!(
+        err.contains("\"p\""),
+        "error must name the plugin, got: {err}"
+    );
+    assert!(err.contains("65"), "error must name the count, got: {err}");
+    assert!(
+        err.contains("maximum of 64"),
+        "error must name the cap, got: {err}"
+    );
+}
