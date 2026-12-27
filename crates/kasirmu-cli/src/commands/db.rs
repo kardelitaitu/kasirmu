@@ -262,6 +262,34 @@ fn path_label(conn: &Connection) -> String {
 /// `set_batch_with_policy(&tx, .., TrustedLocal)` writes the same rows inside
 /// the caller's transaction.
 pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()> {
+    // --- Feature preset ---
+    // CLI-INITDB-PRESET-DRIFT-01: this match was a second copy of the
+    // preset→features fact and knew only four slugs. Core's
+    // `features::preset_registry` owns SIX (`simple-retail`, `restaurant`,
+    // `full-store`, `cafe`, `franchise`, `custom`) and first-run provisioning
+    // reads the same owner, so `--preset cafe` or `--preset franchise` — two of
+    // the store types the Setup flow asks the merchant to pick — fell into the
+    // "unknown" arm and seeded a store with ZERO features enabled while
+    // exiting 0. A typo (`--preset resturant`) took the same arm and silently
+    // produced a custom store. Resolve through the one owner instead of
+    // restating its lists: a slug this build does not know is refused before
+    // anything is migrated or seeded, so the refusal's "nothing was
+    // changed" promise holds on a fresh database too (resolution used
+    // to run after the fresh-database migration arm).
+    let registry = match kasirmu_core::features::preset_registry(&args.preset) {
+        Some(registry) => registry,
+        None => {
+            return Err(crate::error::CliError::Validation {
+                field: "preset",
+                message: format!(
+                    "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was changed — init-db refuses a preset this build does not know instead of silently seeding a store with every feature disabled.",
+                    args.preset
+                ),
+            }
+            .into());
+        }
+    };
+
     crate::output::status_line(format_args!(
         "seeding database with preset: {}",
         args.preset
@@ -356,32 +384,6 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
             "kasir init-db refuses to provision a store that already holds data ({shown}{more}). Re-running would reset store.name to 'My Store', currency.default to 'USD' and the feature preset to the one requested, overwriting the live configuration. Nothing was changed. If you really want a fresh store, point --db at a new path."
         );
     }
-
-    // --- Feature preset ---
-    // CLI-INITDB-PRESET-DRIFT-01: this match was a second copy of the
-    // preset→features fact and knew only four slugs. Core's
-    // `features::preset_registry` owns SIX (`simple-retail`, `restaurant`,
-    // `full-store`, `cafe`, `franchise`, `custom`) and first-run provisioning
-    // reads the same owner, so `--preset cafe` or `--preset franchise` — two of
-    // the store types the Setup flow asks the merchant to pick — fell into the
-    // "unknown" arm and seeded a store with ZERO features enabled while
-    // exiting 0. A typo (`--preset resturant`) took the same arm and silently
-    // produced a custom store. Resolve through the one owner instead of
-    // restating its lists: a slug this build does not know is refused before
-    // the transaction starts, so nothing is half-seeded.
-    let registry = match kasirmu_core::features::preset_registry(&args.preset) {
-        Some(registry) => registry,
-        None => {
-            return Err(crate::error::CliError::Validation {
-                field: "preset",
-                message: format!(
-                    "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was changed — init-db refuses a preset this build does not know instead of silently seeding a store with every feature disabled.",
-                    args.preset
-                ),
-            }
-            .into());
-        }
-    };
 
     // One transaction for the whole init: a failed step must leave nothing
     // behind, not a half-initialised store. Everything below writes through

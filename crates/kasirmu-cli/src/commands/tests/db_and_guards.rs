@@ -365,6 +365,33 @@ fn init_db_occupied_tables_skips_absent_tables() {
     assert_eq!(occupied, vec![("products", 2)]);
 }
 
+/// The unknown-preset refusal promises "Nothing was changed", but preset
+/// resolution ran after the fresh-database migration arm: `init-db
+/// --preset nope` on a brand-new database applied every migration before
+/// refusing, so the validation error left a fully migrated store behind.
+#[test]
+fn init_db_unknown_preset_refuses_before_migrating_a_fresh_store() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let args = crate::cli::InitDbArgs {
+        preset: "nope".to_owned(),
+    };
+
+    let error = run_init_db(&mut conn, &args).expect_err("unknown preset must refuse");
+    let cli = error
+        .downcast::<CliError>()
+        .expect("unknown preset stays a typed validation error");
+    assert_eq!(cli.exit_code(), 4, "{cli}");
+
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "a refused preset must not migrate the database");
+}
+
 #[test]
 fn run_product_get_not_found() {
     let conn = setup_in_memory_db();
