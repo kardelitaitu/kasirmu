@@ -13086,3 +13086,72 @@ Both runs proposed the same single raise, applied: `features/sales branches 87.5
    not to leave the line counted as a gap.
 3. **Check what the suite already cycles before writing a new case for it.** A sortable table's
    comparator arms are usually complete; the misses sit in the cells the fixtures never fill.
+
+## Round 243 — nine dismissals, eight props nobody calls, and the sale nobody had finished (2026-12-28, UI)
+
+`RetailPosScreen.tsx` was the largest pocket left on the pair: 88 dark statements, 116 dark arms.
+The screen is fully mocked around its cart state, so what was dark was the WIRING -- the props the
+screen hands its overlays and its payment dialog.
+
+### The finding: eight `onClose` wrappers nothing invokes
+
+`RetailModals.tsx` declares `onClose: () => void` on nine of its section interfaces (`:79`-`:159`).
+The screen builds a wrapper for every one of them (`:2442`, `:2450`, `:2457`, `:2463`, `:2470`,
+`:2478`, `:2484`, `:2488`). But only `override`, `editProduct`, `addCategory` and `addProduct` pass
+`onClose` down to a component that calls it (`:840`-`:865`). The other panels close through
+`exit.requestClose` directly -- the customer sheet's own Close button is
+`onClick={() => customer.exit.requestClose()}` (`:658`), the quantity picker's Cancel is the same
+(`:741`). So eight of the screen's closures are **dead props**: an interface promise no child keeps.
+
+That is why the round's cases close each overlay through the control a cashier actually presses:
+the wrapper is not on the path, and a test asserting it would assert nothing.
+
+### The sale that had never been completed
+
+Five statement arms on `:2111` (`onComplete`) were dark in a 16,753-test run: no suite had ever
+completed a retail sale through `PaymentModal`. The recipe that reaches it:
+
+1. an active shift (F9 opens the open-shift modal otherwise), a cart line and a total;
+2. Pay opens the dialog; type the amount into Amount Tendered -- `settle-button` stays disabled
+   until the tender parses at the cart currency;
+3. the settle click does NOT hand control back. A completed sale with receipt args renders
+   `ReceiptPreview` (`:2472`), and only its **Skip** (`:2504`) or Print reaches `onComplete`.
+   The done-screen's own auto-dismiss timer (`:2071`-`:2082`) runs **only when there is no receipt
+   preview**: 1.5 s normally, 3 s when change is due. A case that waits on the settle click alone
+   times out at 1 s and looks like a failed sale.
+
+Side observation worth recording: the shared hardware mock has no `openCashDrawerScoped` export, so
+a completed cash sale logs `Cash drawer auto-kick failed`. The sale itself commits; but nothing in
+the suite has ever asserted the drawer kick, because no suite had ever got this far.
+
+### Evidence
+
+| file | statements dark | arms lit |
+|---|---|---|
+| `features/retail/RetailPosScreen.tsx` before | 88 | 156 / 658 |
+| after | 74 | 170 / 658 |
+
+Fourteen statements lit (`:1784`, `:1896`, `:1900` exit hooks; `:2111` x5; `:2440` x3 and `:2441` x3
+for the customer select/clear handlers), and the file's branch arms rose by 14. New suite
+`src/__tests__/RetailPosOverlayDismissals.test.tsx`: **10 cases**, each closing one overlay by its own
+control and asserting it left the screen (plus the customer select/clear round trip).
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,763 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,927/29,424 = 91.51% |
+| B | 16,763 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,927/29,424 = 91.51% |
+
+Both runs identical. `--suggest` agreed on three `features/retail` raises, applied: lines
+95.6 -> 95.8, statements 93.0 -> 93.6, functions 91.4 -> 92.4. A fourth row (branches 86.9 -> 87.0)
+appeared on run B only and was rejected as the known area jitter.
+
+### Lessons
+
+1. **An `onClose` in an interface is not wiring.** Grep the child for the read (`props.x.onClose`, or
+   `.onClose` at all) before believing a screen's wrapper is exercised; here eight were unreadable.
+2. **A completed sale is not observable at the settle click.** The receipt preview owns the exit;
+   Skip is the route to the parent's `onComplete`, and the done-screen timer never runs when a
+   receipt is present.
+3. **A shared mock's missing export can be the only reason a path has no assertion.** The drawer
+   kick failed into a console.error that nothing asserted, because nothing had ever completed a
+   cash sale on this screen.
