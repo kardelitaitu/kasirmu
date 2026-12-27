@@ -8131,3 +8131,122 @@ commit that clears it.
 
 Verification: 86/86 suite green; UI typecheck at the standing 26 production errors (the COUNT is the
 gate); ESLint exit 0. Commit c8d65275c.
+
+## Round 119 (small modules) - one latch, the orientation host fallbacks and two card tails
+
+Four targets, chosen from the round-114 board by percentage rather than mass: a 90%-covered
+screen hides more risk per statement than a 88%-covered one with 141 dark lines. Statements
+before -> after, functions, branches:
+
+| file | statements | functions | branches |
+| --- | --- | --- | --- |
+| ui/src/features/terminals/TerminalManagementScreen.tsx | 274/286 -> 275/286 (96.15%) | 59/59 | 136/166 -> 137/166 |
+| ui/src/hooks/useOrientation.ts | 70/77 -> 77/77 (100%) | 15/15 | 19/32 -> 31/32 |
+| ui/src/features/settings/screens/CreditFacilityCard.tsx | 73/81 -> 81/81 (100%) | 10/11 -> 11/11 | 30/36 -> 35/36 |
+| ui/src/features/settings/screens/SyncStatusScreen.tsx | 71/78 -> 78/78 (100%) | 8/9 -> 9/9 | 70/73 -> 73/73 |
+
+Commits: 3b9754905 (terminals latch), c7c1aa5c8 (the other three suites).
+
+### useOrientation - the guards exist for hosts the stub never was
+
+All seven remaining statements are host-API paths: no matchMedia, a THROWING matchMedia, a
+throwing screen.orientation getter, an orientation object with `angle` but no `lock`, the API
+withdrawn between mount and the tap, and the no-op controls on an unsupported device. Two
+shapes were needed that the naive stub misses:
+
+- a matchMedia that throws once then answers. It ALWAYS throwing crashes at mount because the
+  listener-subscription effect calls window.matchMedia unguarded (useOrientation.ts:211) - only
+  readIsLandscape's read is wrapped. Recorded as an observation for the owning lane: the
+  fallback protects the predicate, not the subscription.
+- a getter that answers the FULL API for the first two reads (render seed, supported effect) and
+  a lock-less object on the third (initial-lock effect). That read order is the only way the
+  initialLock guard at :151 sees supported=true with no lock method.
+
+### CreditFacilityCard - a frozen workspace mock hid the whole session ladder
+
+The suite's '@/contexts/WorkspaceContext' was a literal { sessionToken: 'tok-1' }, so no
+token guard could run (the round-56 ThresholdConfig class). The mock is now a store read through
+useSyncExternalStore; the ladder cases cover a null-token mount (neither read issued, card never
+claims an empty editor), a save whose session lapsed after load (refused, no write), and a
+currency answer landing after unmount (dropped, no second load).
+
+The reminder field had never been typed into with rubbish: 'soon' is refused by name
+(settings-credit-error-reminder, 'Enter a valid reminder interval.') and no write occurs. The
+empty-currency case pins the exponent instead of a currency key - the payload is
+{ enabled, reminderIntervalHours, maxLimitMinor } and nothing else, so the assertion is that
+500000 crosses UNScaled.
+
+### SyncStatusScreen - the time floor, a thrown pull and the cancel path
+
+formatRelativeTime's three floors were dark because every fixture used a two-hour-old stamp:
+under a minute reads 'just now', three days reads '3d ago', and an unparseable stamp reads
+'Never' rather than echoing the raw value. The pull THROW is a different arm from a result
+carrying error: it zeroes the counts, writes the localized 'Sync failed' into sync-pull-result
+and toasts the same copy, with the transport text kept out (ERR-05). The dialog's Cancel closes
+without calling syncPull.
+
+### TerminalManagementScreen - the latch, and why the validation arms stay dark
+
+One case: two Save clicks inside one act send exactly one register (savingRef, :525). The two
+blank-field refusals (:514-519) are CEILINGS: the popup's Save is disabled by
+saveDisabled={!form.name.trim() || !form.deviceId.trim()}, the identical expression the guards
+test, so the handler cannot be entered through any rendered control. The remaining guards
+(!editingId, bindingSavingRef, overrideSaving, !deleteTarget) sit behind modals whose own
+controls are disabled by the same predicates.
+
+Verification: 59/59 across the three suites and 41/41 across the terminals suites; UI typecheck
+at the standing 26 production errors (the COUNT is the gate - it caught one TS4111 index
+signature read in the orientation case); ESLint exit 0.
+
+## Round 120 (inventory surfaces) - the count-history failed read and the inventory card's writers
+
+Two files measured on their OWN suites first (the board figure is a union, and it hid the
+gap in both directions this round):
+
+| file | statements | functions | branches |
+| --- | --- | --- | --- |
+| ui/src/features/inventory/StockCountHistory.tsx | 49/55 -> 54/55 (98.18%) | 13/13 | 31/39 -> 34/39 |
+| ui/src/features/settings/workspace-cards/WorkspaceInventorySettings.tsx | 44/50 -> 50/50 (100%) | 9/12 -> 12/12 | 36/46 -> 41/46 |
+| ui/src/features/settings/workspace-cards/WorkspaceKdsSettings.tsx | 57/57 (confirmed) | 18/18 | 43/44 |
+| ui/src/features/settings/screens/RegionalSettingsCard.tsx | 88/88 (confirmed) | 15/16 | 39/39 |
+| ui/src/features/settings/components/EdcTerminalsCard.tsx | 136/136 (confirmed) | 25/25 | 80/81 |
+
+The last three were re-measured rather than trusted: the round-114 board showed 7-15 dark
+statements each, and all three are already at 100% on their own suites - the union figure was
+counting statements another suite covers. Re-measuring before writing cases saved three rounds
+of duplicated work.
+
+Commit 7d81978b9 creates ui/src/__tests__/stockCountHistoryGuards.test.tsx and adds four cases to
+ui/src/__tests__/WorkspaceInventorySettings.test.tsx.
+
+### StockCountHistory
+
+The sibling suite renders against the REAL workspace provider, so the token was never null and
+the load's own throw (:65) could not fire; nothing refused a read either, so the error render
+(:142) had never painted. The new file owns the token through a useSyncExternalStore store. Two
+cases: a refused list read paints the error PANEL with the localized fallback (and never the
+backend text), and a null-token mount issues neither read and lands on the same panel.
+
+Two harness facts: the toast and the error panel BOTH carry role=alert, so the panel is addressed
+as .sc-load-error; and the error copy is the generic 'Failed to load history' - the FTL line is
+shorter than the key name suggests, so asserting the key's words fails.
+
+CEILING: handleSelectCount's no-session throw (:86) is unreachable from a mounted row. `load`
+depends on sessionToken, so lapsing the token re-runs the effect, paints the error branch and
+unmounts the list before any row can dispatch the tap (measured: SC-001 is gone and the panel is
+up).
+
+### WorkspaceInventorySettings
+
+Four writers/rungs that the suite's null-only settings mock could not reach:
+
+- ADOPTION: a stored threshold of 5 and a stored 'true' arrive untouched and become the visible
+  values AND the baseline (Save stays disabled).
+- a refused write toasts the localized 'Save failed', keeps the backend text out, and leaves the
+  card dirty so the retry is armed.
+- the deduction switch writes through touchedRef and arms Save (the toggle had only ever been
+  counted, never clicked).
+- Retry after a failed read clears the banner once the second answer lands.
+
+Verification: 28/28 across the three stock-count and inventory-card suites; UI typecheck at the
+standing 26 production errors (it caught one unused import before ESLint did); ESLint exit 0.

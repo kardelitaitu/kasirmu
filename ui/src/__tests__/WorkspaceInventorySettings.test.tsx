@@ -228,3 +228,64 @@ describe('WorkspaceInventorySettings', () => {
     expect(screen.queryByRole('button', { name: /save/i })).not.toBeInTheDocument();
   });
 });
+
+// ── Adoption, the failed save, the switch writer and Retry (round 120) ──
+//
+// The suite's getSettingScoped always answers null, so the ADOPTION arm (:85) never ran;
+// no case made the write reject, so the save toast (:134) was dark; and the deduction
+// switch and the Retry control were only ever counted, never driven.
+describe('WorkspaceInventorySettings writers and retry', () => {
+  it('adopts a stored threshold and deduction preference when untouched', async () => {
+    const mockGet = getSettingScoped as ReturnType<typeof vi.fn>;
+    mockGet.mockImplementation((_token: unknown, key: string) =>
+      Promise.resolve(key === 'inventory.low_stock_threshold' ? '5' : 'true'));
+    try {
+      renderCard({ locationId: 'loc-1' });
+
+      await waitFor(() => {
+        expect((document.getElementById('inv-low-stock') as HTMLInputElement).value).toBe('5');
+      });
+      expect((document.getElementById('inv-deduction-wh') as HTMLInputElement).checked).toBe(true);
+      // The adopted values are the BASELINE: nothing to save.
+      expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+    } finally {
+      mockGet.mockReset();
+      mockGet.mockResolvedValue(null);
+    }
+  });
+
+  it('reports a refused save and keeps the card dirty', async () => {
+    const mockSet = setSettingsScoped as ReturnType<typeof vi.fn>;
+    mockSet.mockRejectedValueOnce(new Error('db is locked'));
+    renderCard();
+    fireEvent.change(document.getElementById('inv-low-stock')!, { target: { value: '5' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(screen.getByText('Save failed')).toBeInTheDocument());
+    expect(screen.queryByText(/db is locked/)).toBeNull();
+    expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled();
+  });
+
+  it('writes the deduction switch through touched and arms Save', async () => {
+    renderCard({ locationId: 'loc-1' });
+    const toggle = document.getElementById('inv-deduction-wh') as HTMLInputElement;
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(toggle.checked).toBe(true));
+    expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled();
+  });
+
+  it('clears the load-failure banner when Retry answers', async () => {
+    const mockGet = getSettingScoped as ReturnType<typeof vi.fn>;
+    mockGet.mockRejectedValueOnce(new Error('offline'));
+    mockGet.mockResolvedValue(null);
+    renderCard();
+
+    await waitFor(() => expect(screen.getByTestId('inv-settings-load-error')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('inv-settings-load-retry-btn'));
+
+    await waitFor(() => expect(screen.queryByTestId('inv-settings-load-error')).toBeNull());
+  });
+});

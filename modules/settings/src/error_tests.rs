@@ -35,3 +35,32 @@ fn settings_error_from_rusqlite() {
     let err = SettingsError::from(rusqlite_err);
     assert!(matches!(err, SettingsError::Db(_)));
 }
+
+#[test]
+fn settings_error_from_namespace_keeps_the_violation() {
+    use kasirmu_core::db::namespaced::{ModuleId, NamespaceError};
+    use std::error::Error as _;
+
+    // The namespace refusal is how a foreign-table reach surfaces through
+    // this crate: conversion must keep the variant (callers match on it),
+    // the message must name the table and owner, and the source chain
+    // must stay intact for diagnostics.
+    let err = SettingsError::from(NamespaceError::Foreign {
+        table: "sales".into(),
+        owner: ModuleId("sales"),
+        self_owner: ModuleId("settings"),
+    });
+    assert!(
+        matches!(
+            err,
+            SettingsError::Namespace(NamespaceError::Foreign { .. })
+        ),
+        "expected the namespace variant, got {err:?}"
+    );
+    let message = format!("{err}");
+    assert!(
+        message.contains("sales") && message.contains("settings"),
+        "message must name table and module, got: {message}"
+    );
+    assert!(err.source().is_some(), "source chain must stay intact");
+}

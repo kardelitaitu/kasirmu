@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 8134,
+   "lines": 8253,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16594,7 +16594,9 @@
     "Round 115 — the transaction log to 100% statements, the refund modal's exits",
     "Round 116 — the cart-resize input shapes and the hardware updater arms",
     "Round 117 — the gift-card status filter and both refusal writers",
-    "Round 118 (staff) - StaffManagementScreen: the exit ladder, mid-write dismissals and a refused impersonation"
+    "Round 118 (staff) - StaffManagementScreen: the exit ladder, mid-write dismissals and a refused impersonation",
+    "Round 119 (small modules) - one latch, the orientation host fallbacks and two card tails",
+    "Round 120 (inventory surfaces) - the count-history failed read and the inventory card's writers"
    ],
    "keywords": "amplop bindings cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing report resume retur return run sinkronisasi specta src stok struk toko v1 v8"
   },
