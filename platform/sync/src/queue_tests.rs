@@ -8734,3 +8734,85 @@ fn apply_remote_atomic_refuses_a_blank_or_padded_tenant_or_sale_id() {
         );
     }
 }
+
+#[test]
+fn apply_remote_atomic_refuses_control_characters_in_tenant_or_sale_id() {
+    // Trimming only catches control characters at the edges (tab and
+    // newline are whitespace); interior ones sail through the blank /
+    // padded gate verbatim. A tenant or sale identity carrying NUL,
+    // newline, carriage return, tab, another C0 control, or DEL names
+    // no store or sale any producer minted: it misses the exact-match
+    // expected-tenant comparison and sale point probe, aliases in
+    // logs and ledger keys that truncate or split on the control, and
+    // on an install with no expected tenant it would apply under the
+    // local tenant anyway. Refuse before any ledger is probed, naming
+    // the field, instead of applying under an unusable identity.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for (raw_tenant, raw_id) in [
+        ("tenant\0-1", "remote-tenant-nul"),
+        ("tenant\n-1", "remote-tenant-newline"),
+        ("tenant\r-1", "remote-tenant-cr"),
+        ("tenant\t-1", "remote-tenant-tab"),
+        ("tenant\u{7}-1", "remote-tenant-bel"),
+        ("tenant\u{7f}-1", "remote-tenant-del"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            tenant_id: raw_tenant.into(),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a control-bearing tenant must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "tenant_id"),
+            "tenant {raw_tenant:?} must refuse naming the tenant field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "tenant {raw_tenant:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "tenant {raw_tenant:?} must not leave an applied receipt"
+        );
+    }
+
+    for (raw_sale, raw_id) in [
+        ("sale\0-1", "remote-sale-nul"),
+        ("sale\n-1", "remote-sale-newline"),
+        ("sale\t-1", "remote-sale-tab"),
+        ("sale\u{7f}-1", "remote-sale-del"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            sale_id: Some(raw_sale.into()),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a control-bearing sale id must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
+            "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "sale {raw_sale:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "sale {raw_sale:?} must not leave an applied receipt"
+        );
+    }
+}

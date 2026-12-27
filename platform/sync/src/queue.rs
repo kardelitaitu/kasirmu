@@ -547,7 +547,7 @@ impl SyncQueue {
         // would poison every later blank-id item into a silent
         // skip. The refusal itself is the loud signal -- the daemon
         // retains its anchor until the corrupt remote row is fixed.
-        refuse_blank_envelope_identity("id", &item.id)?;
+        refuse_malformed_envelope_identity("id", &item.id)?;
 
         // Origin-identity gate, same reasoning one field over: the
         // origin gate below is an exact match against this
@@ -562,7 +562,7 @@ impl SyncQueue {
         // stamped; refuse instead of trimming the identity into
         // one that matches.
         if let Some(origin) = item.origin_terminal_id.as_deref() {
-            refuse_blank_envelope_identity("origin_terminal_id", origin)?;
+            refuse_malformed_envelope_identity("origin_terminal_id", origin)?;
         }
 
         // Tenant/sale identity gate, same reasoning for the two
@@ -578,9 +578,9 @@ impl SyncQueue {
         // sale, and a blank one names no sale (`None` is the
         // no-sale case). Refuse instead of trimming either
         // identity into one that matches.
-        refuse_blank_envelope_identity("tenant_id", &item.tenant_id)?;
+        refuse_malformed_envelope_identity("tenant_id", &item.tenant_id)?;
         if let Some(sale_id) = item.sale_id.as_deref() {
-            refuse_blank_envelope_identity("sale_id", sale_id)?;
+            refuse_malformed_envelope_identity("sale_id", sale_id)?;
         }
 
         // A quarantined item must not be retried by every subsequent page
@@ -1138,14 +1138,21 @@ impl SyncQueue {
 }
 
 /// Refuse an envelope identity (`id`, `origin_terminal_id`,
-/// `tenant_id`, `sale_id`) that is blank or whitespace-padded:
+/// `tenant_id`, `sale_id`) that is blank, whitespace-padded, or
+/// control-bearing:
 /// every one is an exact-match key (receipt/dead-letter ledger,
 /// origin gate, expected-tenant comparison, sale point probe), so
 /// a blank value names nothing and a padded copy misses the match
 /// it was minted for (see the gates at the head of
-/// `apply_remote_atomic_full`). Optional identities are only
+/// `apply_remote_atomic_full`). Interior control characters (NUL, newline,
+/// tab, DEL,
+/// other C0/C1) survive trimming, so they need their own
+/// check: no producer mints an identity carrying one, and
+/// verbatim it aliases in ledger keys and logs that
+/// truncate or split on the control. Optional identities
+/// are only
 /// checked when present -- `None` stays the legacy unknown case.
-fn refuse_blank_envelope_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
+fn refuse_malformed_envelope_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
     if value.trim().is_empty() {
         return Err(CoreError::Validation {
             field,
@@ -1156,6 +1163,12 @@ fn refuse_blank_envelope_identity(field: &'static str, value: &str) -> Result<()
         return Err(CoreError::Validation {
             field,
             message: format!("sync item {field} must not be whitespace-padded"),
+        });
+    }
+    if value.chars().any(char::is_control) {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("sync item {field} must not contain control characters"),
         });
     }
     Ok(())
