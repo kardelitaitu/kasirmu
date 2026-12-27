@@ -1233,7 +1233,7 @@ not before.
 
 **Which of those saves is wired today, measured at HEAD, because three are and two
 are not.** `set_sync_api_key` is called from command lanes both shells reach
-(`crates/kasirmu-bridge/src/sync.rs:79` and `crates/kasirmu-bridge/src/sync.rs:174`, both `Settings::set_sync_api_key`; the tablet shell reaches the second through its `update_sync_settings_data` adapter at `apps/mobile-tauri/src/commands/sync.rs:50`), from
+(`crates/kasirmu-bridge/src/sync.rs:89` and `crates/kasirmu-bridge/src/sync.rs:203`, both `Settings::set_sync_api_key`; the tablet shell reaches the second through its `update_sync_settings_data` adapter at `apps/mobile-tauri/src/commands/sync.rs:50`), from
 the sync daemon (`platform/sync/src/daemon.rs:480`, `Settings::set_sync_api_key` with an `unwrap_or(false)` fallback), from terminal auth
 (`crates/kasirmu-core/src/sync_auth.rs:476`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
@@ -1601,7 +1601,7 @@ database flag defaulting to `./var/kasir.db` (`crates/kasirmu-cli/src/cli.rs:39-
 `restore --input` takes the backup path (`:68-73`). It checkpoints the WAL, closes the
 connection, then hands the swap to `restore_from` — validate, snapshot, drop the
 `-wal`/`-shm` sidecars, stage and verify, atomic rename, re-verify, roll back on failure
-(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:461`, with the CLI-4 rationale at `:444-452`). It prints the candidate's verdict reason
+(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:471`, with the CLI-4 rationale at `:454-462`). It prints the candidate's verdict reason
 and the pre-restore snapshot path. §11 covers the boot-time request path and the rest of the
 recovery surface.
 
@@ -1911,7 +1911,7 @@ kasir --db "$DB" restore --input "/path/to/kasir.db.backup.db"
 ```
 
 It prints the candidate's verdict reason and the pre-restore snapshot path
-(`crates/kasirmu-cli/src/commands/backup.rs:403`). It uses the **same** validator and the
+(`status_line` at `crates/kasirmu-cli/src/commands/backup.rs:486`). It uses the **same** validator and the
 same swap as the boot path — one `validate_candidate`, one `restore_from` — so every verdict in
 §11.4 applies identically. What it does *not* do is use `<db>.restore-request.json`: it performs
 the swap directly, which is why the app must be closed.
