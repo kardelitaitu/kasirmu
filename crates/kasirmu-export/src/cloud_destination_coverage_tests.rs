@@ -820,6 +820,30 @@ fn a_non_https_snowflake_account_url_refuses() {
 }
 
 #[test]
+fn a_refused_snowflake_account_url_is_not_echoed_back() {
+    // The refused forms are exactly the ones that can carry a secret:
+    // userinfo passwords and query tokens. The refusal reaches operator
+    // logs, so it must name the field, never republish the value.
+    for url in [
+        "https://svc:s3cr3t-pass@acct.snowflakecomputing.com",
+        "https://acct.snowflakecomputing.com?token=s3cr3t-token",
+        "https://acct.snowflakecomputing.com#s3cr3t-frag",
+    ] {
+        let mut cfg = sf_config("hunter2");
+        let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+            panic!("expected Snowflake")
+        };
+        inner.account_url = url.to_string();
+        let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+        assert_eq!(validation_field(&err), "account_url", "url: {url:?}");
+        assert!(
+            !err.to_string().contains("s3cr3t"),
+            "refusal echoed the refused URL: {err}"
+        );
+    }
+}
+
+#[test]
 fn hostile_snowflake_identifiers_refuse_before_login() {
     // Identifiers used to be checked only inside the batch loop, after
     // the password had already been POSTed to the account URL.

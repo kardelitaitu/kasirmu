@@ -560,10 +560,15 @@ fn validate_destination_config(destination: &ExportDestination) -> Result<(), Ex
             if !is_safe_snowflake_account_url(&cfg.account_url) {
                 return Err(ExportError::Validation {
                     field: "account_url",
-                    message: format!(
-                        "{:?} is not a plain https:// Snowflake account URL; the login                          request carries the password, so http, userinfo, query and                          fragment forms are refused",
-                        cfg.account_url
-                    ),
+                    // The refused value is never echoed: the forms
+                    // refused here are exactly the ones that can carry
+                    // a secret (userinfo password, query token), and
+                    // this message reaches operator logs.
+                    message: "the configured account URL is not a plain https:// \
+                              Snowflake account URL; the login request carries \
+                              the password, so http, userinfo, query and \
+                              fragment forms are refused"
+                        .into(),
                 });
             }
             snowflake_insert_statement(&cfg.database, &cfg.schema, &cfg.table, 1)?;
