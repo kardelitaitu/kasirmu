@@ -2159,5 +2159,93 @@ describe('StaffManagementScreen feedback and route entry', () => {
       expect(invokeMock).toHaveBeenCalledWith('list_staff_scoped', expect.anything());
     });
   });
+
+// ── Replay guards, lapsed sessions and the Pro CTA (round 141) ───
+
+describe('StaffManagementScreen — replay guards and lapsed sessions (round 141)', () => {
+  function holdUpdateStaff() {
+    const box: { resolve: ((value: unknown) => void) | null } = { resolve: null };
+    const gate = new Promise((resolve) => {
+      box.resolve = resolve;
+    });
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'update_staff_scoped') return gate;
+      return defaultInvokeTable(cmd);
+    });
+    return box;
+  }
+
+  it('writes the deactivation once when Confirm is dispatched twice in one tick', async () => {
+    const box = holdUpdateStaff();
+    renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+    await waitForTable();
+    fireEvent.click(screen.getByTestId('staff-edit-staff-1'));
+    fireEvent.click(await screen.findByTestId('staff-toggle-active-staff-1'));
+
+    const dialog = await screen.findByRole('dialog');
+    // Both clicks land before React commits `loading`, so both reach the handler;
+    // the ref is the only thing standing between the account and two writes.
+    act(() => {
+      fireEvent.click(within(dialog).getByTestId('confirm-dialog-confirm'));
+      fireEvent.click(within(dialog).getByTestId('confirm-dialog-confirm'));
+    });
+
+    await waitFor(() => {
+      const writes = invokeMock.mock.calls.filter(
+        (call: unknown[]) => call[0] === 'update_staff_scoped',
+      );
+      expect(writes).toHaveLength(1);
+    }, FAST_WAIT);
+    await act(async () => {
+      box.resolve?.(null);
+    });
+  });
+
+  it('keeps the confirmation open when Escape lands mid-write', async () => {
+    const box = holdUpdateStaff();
+    renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+    await waitForTable();
+    fireEvent.click(screen.getByTestId('staff-edit-staff-1'));
+    fireEvent.click(await screen.findByTestId('staff-toggle-active-staff-1'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByTestId('confirm-dialog-confirm'));
+
+    await act(async () => {
+      fireEvent.keyDown(document, { key: 'Escape' });
+    });
+    // cancelDeactivate refuses while the write is in flight: dismissing the
+    // dialog here would strand the operator with no spinner and no answer.
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await act(async () => {
+      box.resolve?.(null);
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), FAST_WAIT);
+  });
+
+  it('sells Premium from the approaching-limit banner', async () => {
+    vi.mocked(useSubscription).mockReturnValue({
+      caps: makeSubscriptionCaps({ tier: 'pro', maxStaffUsers: 20, staffCount: 16 }),
+      state: 'active',
+      loading: false,
+      refresh: vi.fn(),
+    });
+    renderWithProvidersSync(<ImpersonationProvider><StaffManagementScreen /></ImpersonationProvider>, staffFtl);
+    await waitForTable();
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      fireEvent.click(screen.getByTestId('staff-quota-upgrade-btn'));
+      // The banner copy names the cap; the DESTINATION is the only place the
+      // target tier is stated, and a wrong anchor lands on an unbuyable card.
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/pricing/#premium'),
+        '_blank',
+        expect.any(String),
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+});
 });
 
