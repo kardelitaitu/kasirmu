@@ -553,10 +553,16 @@ pub fn install_panic_hook(log_dir: Option<std::path::PathBuf>) {
                 shell: None,
             };
 
-            let dir = PANIC_LOG_DIR
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
+            // try_read, never read: a panic raised while the write
+            // lock is held (retargeting, or a test poisoning the
+            // lock) would otherwise deadlock inside the hook itself.
+            // A contended lock degrades to no directory for this
+            // entry; a poisoned lock still recovers its path.
+            let dir = match PANIC_LOG_DIR.try_read() {
+                Ok(guard) => guard.clone(),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().clone(),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
             let _ = write_crash_report_entry(dir.as_deref(), &report);
 
             prev_hook(panic_info);

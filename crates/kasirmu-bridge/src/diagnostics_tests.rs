@@ -1,6 +1,19 @@
 use super::*;
 use crate::testing::TestBridge;
 
+/// Serializes the tests that install the process-global panic hook
+/// and retarget PANIC_LOG_DIR: under a shared-process runner
+/// (libtest, as llvm-cov drives it) they would otherwise retarget
+/// each other mid-panic. Nextest process isolation makes the lock
+/// uncontended there.
+static PANIC_HOOK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn panic_hook_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    PANIC_HOOK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[test]
 fn test_sanitize_log_text_redacts_tokens_and_passwords() {
     let raw = r#"
@@ -1187,6 +1200,7 @@ fn off15_crash_report_tolerates_crash_file_being_a_directory() {
 /// neighbouring test; the hook is still removed before returning.
 #[test]
 fn off15_panic_hook_records_sanitized_crash_and_retargets() {
+    let _hook_guard = panic_hook_test_guard();
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-panic-hook");
     let first = scratch.path().join("first");
     let second = scratch.path().join("second");
@@ -1261,8 +1275,10 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
     let handle = std::thread::spawn(|| std::panic::panic_any(42_i32));
     assert!(handle.join().is_err());
 
-    // Remove our hook so a shared-process runner is left clean.
-    let _ = std::panic::take_hook();
+    // The hook itself stays installed (install is once-only via
+    // PANIC_HOOK_INSTALLED, so taking it would silently disable
+    // crash logging for every later test in this process); the
+    // None directory above leaves it writing nowhere.
 }
 
 // ── slice 28a: archive fault arms, second-stage DB failures, panic payload ──
@@ -1718,6 +1734,7 @@ fn s35a_add_log_entries_refuses_when_the_log_write_fails_mid_entry() {
 /// recovery itself is what keeps a shared-process runner working.
 #[test]
 fn s35a_panic_hook_retargets_after_the_log_dir_lock_is_poisoned() {
+    let _hook_guard = panic_hook_test_guard();
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-panic-poison");
     let dir = scratch.path().join("crashes");
 
@@ -1748,7 +1765,8 @@ fn s35a_panic_hook_retargets_after_the_log_dir_lock_is_poisoned() {
         decoded.message
     );
 
-    // Leave the process as the off15 hook test does.
+    // Leave the hook installed with no directory, as the off15
+    // hook test does: install is once-only, so taking the hook
+    // would disable crash logging for later tests in-process.
     install_panic_hook(None);
-    let _ = std::panic::take_hook();
 }
