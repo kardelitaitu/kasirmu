@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 8339,
+   "lines": 8377,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16598,9 +16598,10 @@
     "Round 119 (small modules) - one latch, the orientation host fallbacks and two card tails",
     "Round 120 (inventory surfaces) - the count-history failed read and the inventory card's writers",
     "Round 121 (tables) - the session guards, driven through a lapsing token",
-    "Round 122 (reports) - a fresh full-run board, then the sales report's compare readers"
+    "Round 122 (reports) - a fresh full-run board, then the sales report's compare readers",
+    "Round 123 (warehouse) - WarehouseCountFlow 149/161 -> 161/161 statements"
    ],
-   "keywords": "amplop bindings cabang case cashier empty envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing resume retur return sinkronisasi specta src still stok struk toko v1 v8"
+   "keywords": "amplop bindings cabang case cashier empty envelope features file gudang harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing resume retur return sinkronisasi specta src still stok struk toko v1 v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

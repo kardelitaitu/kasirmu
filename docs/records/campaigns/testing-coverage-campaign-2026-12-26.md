@@ -8336,3 +8336,41 @@ predicate, which no fixture exercises.
 
 Verification: 62 passed | 1 todo across the two report suites; UI typecheck at the standing 26
 production errors; ESLint exit 0.
+
+## Round 123 (warehouse) - WarehouseCountFlow 149/161 -> 161/161 statements
+
+Target ui/src/features/warehouse/WarehouseCountFlow.tsx (161 statements), own-suite basis over
+its two suites (WarehouseCountFlowCountedInput.test.tsx, warehouseCountFlowFlows.test.tsx):
+statements 149/161, functions 34/36, branches 79/90. The round-122 board reported 12 dark
+statements at 92.54% - the union figure matched here, and every dark statement was a SESSION or
+LOCATION guard the sibling suite could not reach because it always mounts with a live token and
+a chosen location:
+
+- :106 loadCounts with no token (read nothing, claim nothing),
+- :121-122 the products effect with no token or no location (products = null, not []),
+- :155 a refused line read, :167 handleCreate's guard, :197 and :199 the scan guards,
+- :255 handleRecord, :269 handleRemove, :281 handleComplete.
+
+RESULT: statements 161/161 = 100%, functions 35/36, branches 87/90. NEW
+ui/src/__tests__/warehouseCountFlowSessionGuards.test.tsx (10 cases, commit b5e81c079).
+
+Cases: no-session mount reads neither the count list nor the catalogue and claims no empty
+state; a tokenless or locationless mount leaves the catalogue UNKNOWN; a token and a location
+arriving later start both reads; a refused line read paints the localized 'Count failed' and
+never the backend text; a lapsed session writes nothing from scan, record, remove or complete;
+a lapsed session refuses a create (the picker is the only surface that can open the dialog, so
+the create guard needs the picker mounted, not a count); a blank scan adds no line; the create
+dialog's Cancel writes nothing; a refused record and a refused remove each report and keep the
+row on screen.
+
+HARNESS: sessionToken and locationId are PROPS, so the lapse is a re-render - a small Harness
+holds both in useState and publishes its setters from an EFFECT (a module binding assigned
+during render is what the react-hooks lint rules forbid). The first draft asserted
+listStockCounts was called with a location argument it does not take, and put the create half
+of the lapse case in the OPEN-count branch where 'Start Count' does not exist; both were fixed
+by asserting the FIRST argument and splitting the create guard into its own picker-mounted case.
+
+Remaining: one function and three branches, all documented rather than faked.
+
+Verification: 30 tests green across the three suites; UI typecheck at the standing 26
+production errors; ESLint exit 0.
