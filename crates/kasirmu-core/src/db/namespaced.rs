@@ -424,8 +424,17 @@ pub fn check_statement(
     sql: &str,
     posture: Posture,
 ) -> Result<(), NamespaceError> {
-    ensure_no_quoted_identifiers(sql)?;
+    // Scan for quoted identifiers on the comment-stripped text, never the
+    // raw statement (mirrors the plugin scanner). A single quote inside a
+    // comment is comment text, but scanning raw SQL read it as a string
+    // opener: `-- '` plus a closing comment quote put `"products"` "inside
+    // a string", extraction named only the first FROM table, and a foreign
+    // read reached the shared connection. The same raw scan false-rejected
+    // legitimate SQL whose comments merely contained quote characters.
+    // `strip_sql_comments` leaves string literals intact, so values keep
+    // their invisibility to both the scan and extraction.
     let stripped = strip_sql_comments(sql);
+    ensure_no_quoted_identifiers(&stripped)?;
     if matches!(posture, Posture::ReadOnly) && is_write_statement(&stripped) {
         return Err(NamespaceError::Sql(
             "write statements are not allowed on a foreign (read-only) namespace".into(),

@@ -113,6 +113,48 @@ fn quoted_identifiers_are_rejected() {
     }
 }
 
+/// A single quote inside a COMMENT is comment text, not a string opener.
+/// The quoted-identifier scan must therefore run on comment-stripped SQL:
+/// scanning the raw text let `-- '` toggle the scan into "inside a string"
+/// state, so the `"products"` after it read as string data, extraction saw
+/// no table, and a foreign write reached the shared connection (the same
+/// raw-scan escape fixed in the plugin scanner).
+#[test]
+fn comment_quote_cannot_hide_quoted_foreign_table() {
+    // The trailing comment quote closes the fake string the leading one
+    // opened, so the raw scan ends balanced and reports nothing.
+    for sql in [
+        "-- '\nDELETE FROM \"products\"; -- '",
+        "/* ' */ DELETE FROM `products`; /* ' */",
+        "-- '\nDELETE FROM [products]; -- '",
+        "SELECT * FROM sales; -- '\nDELETE FROM \"products\"; -- '",
+        // The comma form is the one that reached execution: extraction
+        // reads only the first FROM name (`sales`), so nothing else in
+        // the check ever named the quoted foreign table.
+        "-- '\nSELECT * FROM sales, \"products\"; -- '",
+    ] {
+        let err = check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite).unwrap_err();
+        assert!(
+            matches!(err, NamespaceError::Sql(ref reason) if reason.contains("quoted identifiers")),
+            "comment-hidden quoted foreign table must be rejected: {sql:?} -> {err:?}"
+        );
+    }
+}
+
+/// The same lexical rule in the other direction: quote characters that sit
+/// inside a comment are not identifiers, so a legitimate own-table statement
+/// carrying them must still pass. Scanning raw text false-rejected these.
+#[test]
+fn quote_chars_inside_comments_do_not_reject_own_sql() {
+    for sql in [
+        "-- don't \"quote\" [this] `here`\nSELECT * FROM sales",
+        "/* it's \"fine\" [really] */ SELECT * FROM sales",
+    ] {
+        check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite)
+            .unwrap_or_else(|e| panic!("comment quotes must not reject {sql:?}: {e:?}"));
+    }
+}
+
 #[test]
 fn comment_hidden_foreign_table_is_still_caught() {
     let sql = "SELECT x FROM/**/products";
@@ -209,6 +251,34 @@ mod db_backed {
             .unwrap_err();
         assert!(
             matches!(err, NamespaceError::Foreign { ref table, .. } if table == "products"),
+            "{err:?}"
+        );
+    }
+
+    /// End to end through `Namespace::query`: the comment-quote comma form
+    /// must be refused before execution. Before the fix it returned the
+    /// foreign row: extraction named only `sales`, and the raw scan read
+    /// the quoted foreign table as string data.
+    #[test]
+    fn comment_quote_query_cannot_read_foreign_rows() {
+        let conn = mem();
+        conn.execute_batch(
+            "CREATE TABLE products (id TEXT PRIMARY KEY); INSERT INTO products VALUES ('p1');",
+        )
+        .expect("seed products");
+        conn.execute("INSERT INTO sales VALUES ('s1', 100)", [])
+            .expect("seed sales");
+        let ns = NamespacedStore::new(Store::new(&conn), SALES, Grants::none());
+        let err = ns
+            .own()
+            .query(
+                "-- '\nSELECT products.id FROM sales, \"products\"; -- '",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, NamespaceError::Sql(ref reason) if reason.contains("quoted identifiers")),
             "{err:?}"
         );
     }
