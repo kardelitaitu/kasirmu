@@ -6735,3 +6735,47 @@ failed move looks like.
 
 One statement remains: :140, handleSavePrefix's `if (!detailsStore || !sessionToken) return;`,
 which can only be reached from a Save button that is rendered inside the modal the guard checks.
+
+## Round 118 — the feature-flag screen and the bundle screen, on their own suites
+
+Date: 2026-12-27. Branch 0.0.44. Nothing pushed.
+
+### ui/src/features/settings/FeatureToggleScreen.tsx — 86.3% -> 98.4%
+
+Own-suite basis 107/124 statements = 86.29, 37/40 functions, 64/79 branches. After the six
+appended cases (commit c79ea7b1a, +99 lines; reports /tmp/fb1 and /tmp/ft2): 122/124 = 98.38
+statements, 40/40 functions, 74/79 = 93.67 branches, 112/114 lines.
+
+Closed: six of the ten group-icon arms (Business Rules, Restaurant, Scaling, Reporting,
+Advanced and the default) by a fixture carrying one feature per group — and the measurement
+corrected a wrong assumption: GROUP_ORDER holds exactly the ten groups the switch handles, so
+the `default` arm is UNREACHABLE from the UI, an eleventh 'Miscellaneous' group is never
+grouped at all, and the case pins that instead of pretending to cover the default. Also closed:
+the empty-bulk guard (Enable All on an already-enabled group must not even open a transaction),
+both refusal toasts (single toggle and bulk), the search field's context-menu affordance (the
+hook's own onContextMenu, renderable now that the menu's real class .ctx-menu is known), and the
+replaced flash timer when a row is toggled twice inside its 1400 ms window.
+
+Two statements remain: the default icon arm above, and :188, `setFeatures(result.features)` in
+the load success path, which reports ZERO hits while the enclosing conditional that produces its
+argument reports 22 — the list is plainly rendered in every passing case, so this is the V8
+attribution caveat again, not a gap.
+
+### ui/src/features/products/BundleManagementScreen.tsx — 88.1% -> 99.2%
+
+Own-suite basis 111/126 statements = 88.09, 39/43 functions, 60/77 branches. After the six
+appended cases (commit 045d4ed2f, +83 lines; reports /tmp/fb1 and /tmp/bm3): 125/126 = 99.21
+statements, 43/43 functions, 68/77 = 88.31 branches, 114/114 lines.
+
+Closed: the failed LOAD's empty-list reset plus the retry control that re-reads (the empty state
+must not stand in for a refused read), the client-side price refusal (parseMoneyInput answers
+null for '12.5.5' and the write never happens), the item-validation throw as an ITEM error rather
+than a save error, a refused write falling to the save message with the backend text kept out
+(ERR-05), a refused delete leaving the row up, and the description field's onChange reaching the
+create payload.
+
+Harness facts: this screen's copy comes from shared-ui/locales/bundles.ftl, which has NO
+'bundles-error-load' and NO 'retry' key (retry lives in shared.ftl, not loaded here), so the
+failed-load case asserts the role=alert surface and addresses the retry button inside that card
+rather than by text. One statement remains: :188, the edit-path `if (!existing) return;`, which
+needs an editingId whose row has vanished from the list between opening the editor and saving.

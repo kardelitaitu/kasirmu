@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 6738,
+   "lines": 6782,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16560,7 +16560,8 @@
     "Round 114 - AppearanceSettings: 112/128 -> 126/128 statements, and the Rust gate attempted",
     "Round 115 - the Rust coverage gate is green for the first time, and the crate floors are re-based (2026-12-27)",
     "Round 116 — two red-HEAD repairs, a fresh green board, and two optional-affordance files",
-    "Round 117 — the shift lifecycle to 100%, and the multi-store success arms"
+    "Round 117 — the shift lifecycle to 100%, and the multi-store success arms",
+    "Round 118 — the feature-flag screen and the bundle screen, on their own suites"
    ],
    "keywords": "bindings both cabang case cashier error file harga jeda karyawan kasir kuota lanjutkan lines lokasi opname outlet pause pelanggan pembayaran printing quota refund resume retur row run sinkronisasi specta src stok struk toko v1 v8"
   },
