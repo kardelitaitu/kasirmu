@@ -165,3 +165,55 @@ fn credential_shaped_fields_are_redacted() {
         "ordinary fields stay: {output:?}"
     );
 }
+
+// Credential names in camelCase must redact too: `accessToken` and
+// `clientSecret` are the spellings JSON APIs use, and segmenting only
+// on `_` let both through in plain text. The typed record paths are
+// pinned at the same time -- a numeric PIN or a Debug-formatted secret
+// is the same leak as a string password.
+#[test]
+fn camel_case_and_typed_credential_fields_are_redacted() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            accessToken = "tok-456",
+            clientSecret = ?"shh-789",
+            pin_code = 1234_u64,
+            token = -9_i64,
+            password_set = true,
+            user = "cashier-2"
+        );
+    });
+    for leaked in ["tok-456", "shh-789", "1234", "-9"] {
+        assert!(!output.contains(leaked), "{leaked} leaked: {output:?}");
+    }
+    for name in [
+        "accessToken",
+        "clientSecret",
+        "pin_code",
+        "token",
+        "password_set",
+    ] {
+        assert!(
+            output.contains(&format!("{name}=[REDACTED]")),
+            "{name} must redact: {output:?}"
+        );
+    }
+    assert!(
+        output.contains("cashier-2"),
+        "ordinary fields stay: {output:?}"
+    );
+}
+
+#[test]
+fn message_controls_are_escaped_not_emitted_raw() {
+    let output = capture_event(|| {
+        event!(Level::INFO, message = "a\rb\tc\u{1b}[31md\u{0}e");
+    });
+    for raw in ['\r', '\t', '\u{1b}', '\u{0}'] {
+        assert!(!output.contains(raw), "raw {raw:?} emitted: {output:?}");
+    }
+    assert!(output.contains(r"a\rb\tc"), "{output:?}");
+    assert!(output.contains(r"\u{1b}"), "{output:?}");
+    assert!(output.contains(r"\u{0}"), "{output:?}");
+}
