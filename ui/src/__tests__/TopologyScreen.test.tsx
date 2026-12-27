@@ -119,8 +119,14 @@ vi.mock('@/contexts/SubscriptionContext', () => ({
 // pinned below: Manager holds `staff:update` but not `topology:write`.
 let mockIsManager: boolean = true;
 let mockSessionPermissions: string[] | null = null;
+// A screen can render before any user is signed in (the tiles mount off the
+// licence gate). Every other case supplies a session, which left both
+// permission memos' `if (!session)` arm unreachable — the harness defect class,
+// not a production ceiling.
+let mockSessionNull = false;
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => {
+    if (mockSessionNull) return { isManager: false, session: null };
     if (mockSessionPermissions !== null) {
       return {
         isManager: true,
@@ -501,6 +507,7 @@ describe('TopologyScreen', () => {
     mockLicenseTier = 'plus';
     mockIsManager = true;
     mockSessionPermissions = null;
+    mockSessionNull = false;
     mockRenderRealHeader = false;
     mockIsTablet.value = false;
     mockCanSaveTopology.mockImplementation(() => Promise.resolve(mockIsManager));
@@ -2519,31 +2526,118 @@ describe('TopologyScreen', () => {
 
   // ── Residual arms, measured ───────────────────────────────────────
   //
-  // What is left uncovered in TopologyScreen.tsx is guard duplication or a
-  // control that cannot exist in the state the guard needs, not untested
-  // behaviour:
+  // 427 / 442 statements, 103 / 110 functions, 240 / 274 branches. What is
+  // left is guard duplication, a trigger that unmounts with the state its
+  // guard needs, or a .catch arrow on a callback that swallows its own
+  // failures — not untested behaviour:
   //
   //  :143, :154  parseTopologyHash's window-less branch and its
   //              URLSearchParams throw — no such input in jsdom.
-  //  :755, :769  canSaveTopologyLocally / canViewTopologyHistory with no AUTH
-  //              session; this suite's AuthContext always supplies one.
-  //  :826, :962, :1444, :1450, :1451
-  //              the no-token arms of the history and compare flows: those
-  //              controls only render once a selected branch exists, and the
-  //              branch comes from the store read the token gates.
-  //  :860, :1030, :1033, :1035, :1042
-  //              .catch arrows on callbacks that swallow their own failures
-  //              (load, loadWorkspaceInstances, loadCompare, armRestoreDraft),
-  //              so the arrow itself has no reachable throw.
+  //  :826       the no-token arm of armRestoreDraft. Its only triggers live
+  //             inside the history browser, whose slot requires a token of its
+  //             own (:253) — MEASURED: after the token lapses, a preview click
+  //             re-renders and probe-restore is gone from the DOM, so the
+  //             guard cannot be the thing that stops a call.
+  //  :860, :1030, :1033, :1035, :1042, :1518
+  //             .catch arrows on callbacks that catch their own failures
+  //             (armRestoreDraft, load, loadWorkspaceInstances, loadCompare),
+  //             so the arrow itself has no reachable throw. :1518's own
+  //             discard-and-restore path IS exercised — the dark slot is the
+  //             arrow after it.
   //  :1069       records lastBranchRef when the selection appears outside the
-  //              defaulting effect; every path that sets it records the ref first.
+  //             defaulting effect; every path that sets it records the ref first.
   //  :1150       the add-branch in-flight guard behind the input's own guard
-  //              (:375) and the disabled confirm button.
-  //  :1186, :1189, :1193, :1240, :1244
-  //              delete/rename no-target and no-token guards behind controls
-  //              that cannot render without a resolved branch and a session.
-  //  :1375       the second isTabletShell() read: the first one (:693) already
-  //              returned the notice on the same render.
+  //             (:375) and the disabled confirm button.
+  //  :1186       the delete-branch confirm with no target: its button renders
+  //             only inside the dialog that sets the target.
+  //  :1375       the second isTabletShell() read: the wrapper at :173 already
+  //             returned the notice on the same render.
+  //  :1444       the history handler with no branch selected: the button that
+  //             calls it renders only when a branch exists.
   //  :640        the fallback-branch ternary's own statement slot: the default
-  //              path is exercised, but the arm resolves in resolveDeepLinkBranch.
+  //             path is exercised, but the arm resolves in resolveDeepLinkBranch.
+
+  // ── A session that lapses after the branch loaded ─────────────────
+  //
+  // The residual-arms note below used to claim the no-token history, compare,
+  // delete and rename arms were unreachable 'because those controls only render
+  // once a selected branch exists, and the branch comes from the store read the
+  // token gates'. That holds at MOUNT only: workspaceScope is mutable, and any
+  // state change re-renders the JSX handlers with the empty token. These cases
+  // lapse it and force that re-render, which is how the guards were measured.
+
+  it('opens deploy history with no session and fetches no revision', async () => {
+    await renderReady();
+    const readsBefore = mockLoadTopology.mock.calls.length;
+    workspaceScope.sessionToken = '';
+    // The handler must close over the EMPTY token, so the re-render has to
+    // happen first — clicking Add Branch is a state change that re-renders
+    // every JSX handler. Then: the button is live, the guard spares the read,
+    // and the history SLOT (which requires a token of its own, :253) renders
+    // nothing, so the operator is not left staring at an empty panel.
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy history' }));
+    await waitFor(() => expect(mockLoadTopology).toHaveBeenCalledTimes(readsBefore));
+    expect(screen.queryByTestId('revision-browser-probe')).toBeNull();
+    expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
+  it('refuses a branch delete with no session and names the reason', async () => {
+    await renderReady();
+    workspaceScope.sessionToken = '';
+    // Re-render through the history toggle (opening it is a state change), so
+    // the handlers below close over the empty token.
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy history' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Branch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith({
+        message:
+          'Could not delete branch: Still connecting to your store. Please try again in a moment.',
+        type: 'error',
+      }),
+    );
+    expect(mockDeleteStore).not.toHaveBeenCalled();
+    // The branch is still offered: refusing is not deleting.
+    expect(capturedBranchOptions).toHaveLength(1);
+  });
+
+  it('refuses a branch rename with no session', async () => {
+    await renderReady();
+    workspaceScope.sessionToken = '';
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    const ok = await capturedEditorProps.onRenameBranch!('store-1', 'Main Street (Flagship)');
+
+    expect(ok).toBe(false);
+    expect(mockUpdateStore).not.toHaveBeenCalled();
+    expect(mockAddToast).toHaveBeenCalledWith({
+      message:
+        'Could not rename branch: Still connecting to your store. Please try again in a moment.',
+      type: 'error',
+    });
+  });
+
+  it('does not fetch a comparison with no session', async () => {
+    mockListStores.mockResolvedValue([
+      ...sampleStores,
+      { id: 'store-2', name: 'Second Street', is_primary: false, address: '', tax_id: '', currency: 'USD', timezone: 'UTC', created_at: '', updated_at: '' },
+    ]);
+    await renderReady(1);
+    const readsBefore = mockLoadTopology.mock.calls.length;
+    workspaceScope.sessionToken = '';
+    fireEvent.click(screen.getByRole('button', { name: 'Add Branch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+
+    await waitFor(() => expect(screen.queryByTestId('revision-browser-probe')).toBeNull());
+    expect(mockLoadTopology).toHaveBeenCalledTimes(readsBefore);
+  });
+
+  it('withholds save and history when no auth session is present', async () => {
+    mockSessionNull = true;
+    await renderReady();
+
+    expect(capturedEditorProps.canSave).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Deploy history' })).toBeNull();
+  });
 });
