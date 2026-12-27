@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 9524,
+   "lines": 9594,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16630,7 +16630,8 @@
     "Round 170 — the five smallest dark files on the board, all five to 100%",
     "Round 171 — the settings modal's trap, the KDS ticker and the keyboard-avoidance listeners",
     "Round 172 - the apply dialog's PIN loop, and the KDS filter options behind their labels",
-    "Round 173 - the sync review board stops claiming an empty read, and the screen reaches 100%"
+    "Round 173 - the sync review board stops claiming an empty read, and the screen reaches 100%",
+    "Round 174 - the topology screen's guards, driven from a lapsed session"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota lanjutkan lokasi opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk target tmp toko typecheck v1 v8"
   },

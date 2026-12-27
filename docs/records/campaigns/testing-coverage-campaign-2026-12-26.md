@@ -9521,3 +9521,73 @@ nothing.
   the rejected load / loadWorkspaceInstances / loadCompare catches, the
   branch-switch refetch, and lapsed-session variants of delete, rename, restore
   and open-history. Round 150 candidate.
+
+---
+
+## Round 174 - the topology screen's guards, driven from a lapsed session
+
+Target ui/src/features/locations/TopologyScreen.tsx, 418/442 statements
+(94.57%) and 234/274 branches on its own suite.
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 418 / 442 (94.57%) | 427 / 442 (96.61%) |
+| functions | 103 / 110 | 103 / 110 |
+| branches | 234 / 274 | 240 / 274 |
+| cases | 102 | 107 |
+
+### The ceiling note that was wrong
+
+The suite carried a 'Residual arms, measured' block claiming nine arms were
+unreachable, including 'the no-token arms of the history and compare flows:
+those controls only render once a selected branch exists, and the branch comes
+from the store read the token gates'.
+
+That is true at MOUNT and false afterwards. workspaceScope is a mutable hoisted
+object, and any state change re-renders every JSX handler with the empty token,
+so the controls keep existing while the handlers stop being able to act. This
+is the same 'the harness cannot produce the state' mistake the lane has now
+fixed five times on other screens - here it was written into a comment instead
+of into a mock.
+
+### Cases added (5)
+
+- deploy history with no session: the handler is live and spares the fetched
+  read, and the history SLOT (which needs a token of its own, :253) renders
+  nothing - the operator is not left staring at an empty panel;
+- branch delete with no session: the confirm toast names the operation and the
+  fallback ('Could not delete branch: Still connecting to your store...'), the
+  write never happens and the branch stays offered;
+- branch rename with no session: onRenameBranch resolves false, no write, same
+  toast shape;
+- comparison with no session: opening Compare fetches neither diagram;
+- no AUTH session at all: canSave is false and Deploy history is withheld.
+
+The last one needed a new `mockSessionNull` switch on the file's AuthContext
+mock - every case had supplied a session, which is why both permission memos'
+`if (!session)` arm was dark.
+
+### An arm proved UNREACHABLE (and removed from the note)
+
+armRestoreDraft's no-token return (:826) cannot be hit: its only triggers live
+inside the history browser, and that slot requires a token (:253). MEASURED -
+open the panel with a token, lapse it, click preview to force a re-render, and
+probe-restore is GONE from the DOM. A test that tried to click it failed with
+'Unable to find an accessible element ... name "probe-restore"', which is the
+proof the guard cannot be what stops a call.
+
+The rewritten note now lists only: the two jsdom-impossible parseTopologyHash
+arms, :826 with the measurement above, the .catch arrows on callbacks that
+swallow their own failures (:860, :1030, :1033, :1035, :1042, :1518 - the
+discard-and-restore path itself IS exercised; the dark slot is the arrow after
+it), the ref-record at :1069, the add-branch in-flight guard behind its own
+disabled confirm (:1150), the delete-confirm target guard (:1186), the second
+isTabletShell read behind the wrapper (:1375), the no-branch history handler
+(:1444) and the fallback-branch ternary slot (:640).
+
+### Verification
+
+- 107 / 107 in the suite; 470 / 470 with errorPolicyCompliance,
+  featureCommentPaths, screenExtraction and mockFactorySurface
+- UI typecheck at the standing 26 production errors, ESLint clean
+- commit 32da4227a (one test file, +115/-21)
