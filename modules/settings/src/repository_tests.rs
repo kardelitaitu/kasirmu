@@ -239,3 +239,59 @@ fn set_and_get_refuse_empty_or_padded_key() {
     repo.set("store.name", "Toko").unwrap();
     assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
 }
+
+// ── Storage failures must never masquerade as absence or success ───────
+
+/// A missing settings table is a storage failure, not "no such key":
+/// `get` must surface the error instead of returning `Ok(None)`, which a
+/// caller would read as "setting unset" and silently fall back.
+#[test]
+fn get_surfaces_storage_failure_instead_of_none() {
+    let conn = fresh();
+    conn.execute_batch("DROP TABLE settings").unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let err = repo
+        .get("store.name")
+        .expect_err("a dropped settings table must not read as an unset key");
+    assert!(
+        matches!(err, SettingsError::Db(_) | SettingsError::Namespace(_)),
+        "expected a storage error, got {err:?}"
+    );
+}
+
+/// The write face of the same rule: `set` against a missing table must
+/// refuse, never report a write that did not land.
+#[test]
+fn set_surfaces_storage_failure_instead_of_success() {
+    let conn = fresh();
+    conn.execute_batch("DROP TABLE settings").unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let err = repo
+        .set("store.name", "Toko")
+        .expect_err("a dropped settings table must not accept a write");
+    assert!(
+        matches!(err, SettingsError::Db(_) | SettingsError::Namespace(_)),
+        "expected a storage error, got {err:?}"
+    );
+}
+
+/// A row whose value is not text (a BLOB seeded by another door; NULL is
+/// already refused by the schema's NOT NULL constraint) is corrupt data,
+/// not an unset key and not an empty string: `get` must surface it.
+#[test]
+fn get_surfaces_non_text_value_instead_of_none_or_empty() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, x'00ff', '')",
+        rusqlite::params!["store.name"],
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let err = repo
+        .get("store.name")
+        .expect_err("a non-text stored value must not read as unset or empty");
+    assert!(
+        matches!(err, SettingsError::Db(_) | SettingsError::Namespace(_)),
+        "expected a storage error, got {err:?}"
+    );
+}
