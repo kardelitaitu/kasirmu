@@ -66,7 +66,7 @@ Nothing on this page had drifted. Re-derived:
   at `platform/startup/src/startup_tests.rs:65`.
 - The flag is still `purchase-orders`, and the live receiving path the stub anticipates is
   already in the bridge: `receive_purchase_order` at
-  `crates/kasirmu-bridge/src/purchasing.rs:494`.
+  `crates/kasirmu-bridge/src/purchasing.rs:505`.
 
 NOT re-measured: whether any UI surface drives purchase orders today.
 
