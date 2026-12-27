@@ -493,7 +493,11 @@ pub fn run_tax_rate_dependency_counts(
 ///
 /// Returns [`CoreError`] for a blank or padded category or rate
 /// id (a typed `Validation` naming the field, refused before any
-/// write) and for an unknown rate id or category id.
+/// write), for a well-formed but unknown category id (a typed
+/// `NotFound` naming the category — the core door would answer a
+/// bare foreign-key `Db` error when rates are assigned and silent
+/// success when the list is empty, so a clear of a category that
+/// does not exist would read as done), and for an unknown rate id.
 pub fn run_set_category_tax_rates(
     conn: &Connection,
     args: &SetCategoryTaxRatesArgs,
@@ -502,7 +506,14 @@ pub fn run_set_category_tax_rates(
     for id in &args.tax_rate_ids {
         refuse_garbled_id("tax_rate_ids", id)?;
     }
-    Store::new(conn).set_category_tax_rates(&args.category_id, &args.tax_rate_ids)
+    let store = Store::new(conn);
+    if store.get_category(&args.category_id)?.is_none() {
+        return Err(CoreError::NotFound {
+            entity: "category",
+            id: args.category_id.clone(),
+        });
+    }
+    store.set_category_tax_rates(&args.category_id, &args.tax_rate_ids)
 }
 
 #[cfg(test)]

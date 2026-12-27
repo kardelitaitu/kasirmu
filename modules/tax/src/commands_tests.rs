@@ -917,3 +917,60 @@ fn category_rate_garbled_ids_fault_as_validation_and_write_nothing() {
         .unwrap();
     assert_eq!(orphans, 0, "no orphan junction row was written");
 }
+
+// ── Unknown-category existence refusal ───────────────────────────────
+
+/// A well-formed but nonexistent category id faults as a typed
+/// `NotFound` naming the category, with rates assigned or with an
+/// empty list alike, and writes nothing: without the existence
+/// check the rates arm surfaces a bare foreign-key `Db` error and
+/// the empty arm silently succeeds (a clear of a category that
+/// does not exist reads as done), while the seeded neighbour's
+/// assignment must survive both refusals untouched.
+#[test]
+fn category_rate_unknown_category_faults_as_not_found_and_writes_nothing() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+
+    for tax_rate_ids in [vec![rate.id.clone()], Vec::new()] {
+        let err = run_set_category_tax_rates(
+            &conn,
+            &SetCategoryTaxRatesArgs {
+                category_id: "cat-ghost".into(),
+                tax_rate_ids,
+            },
+        )
+        .expect_err("an unknown category must refuse the assignment");
+        match err {
+            CoreError::NotFound { entity, id } => {
+                assert_eq!(entity, "category", "refusal must name the missing entity");
+                assert_eq!(id, "cat-ghost", "refusal must name the missing id");
+            }
+            other => panic!("expected NotFound on category, got {other:?}"),
+        }
+    }
+
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no ghost category was assigned");
+    assert_eq!(rows[0].category_id, "cat-1");
+    assert_eq!(rows[0].tax_rate_ids, vec![rate.id]);
+    let orphans: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM category_taxes WHERE category_id != 'cat-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "no orphan junction row was written");
+}
