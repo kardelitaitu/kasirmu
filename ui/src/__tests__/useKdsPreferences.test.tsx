@@ -1,7 +1,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { useKdsPreferences } from '@/features/kds/hooks/useKdsPreferences';
+import { readLocalPrefs, STORAGE_KEY_PREFIX, useKdsPreferences } from '@/features/kds/hooks/useKdsPreferences';
+import { getUserPreferencesScoped, setUserPreferencesScoped } from '@/api/settings';
 
 // ── Mocks ────────────────────────────────────────────────────────────
 
@@ -213,5 +214,64 @@ describe('useKdsPreferences', () => {
     }));
     const { result } = renderHook(() => useKdsPreferences(), { wrapper: Wrapper });
     expect(result.current.prefs.layout).toBe('kanban');
+  });
+
+  // Round 154: a signed-out till and a token-less session are the two early
+  // returns, and the persist guard is the third. Every earlier case seeded
+  // both a user and a token, so none of them could run.
+  it('stops loading and reads nothing when no user is signed in', () => {
+    mockUserId = '';
+    const { result } = renderHook(() => useKdsPreferences(), { wrapper: Wrapper });
+    expect(result.current.loading).toBe(false);
+    expect(vi.mocked(getUserPreferencesScoped)).not.toHaveBeenCalled();
+  });
+
+  it('keeps the instant-restore defaults and writes nothing without a session token', () => {
+    mockUserId = 'user-1';
+    mockSessionToken = '';
+    const { result } = renderHook(() => useKdsPreferences(), { wrapper: Wrapper });
+    expect(result.current.loading).toBe(false);
+    expect(vi.mocked(getUserPreferencesScoped)).not.toHaveBeenCalled();
+    act(() => {
+      result.current.setLayout('metro');
+    });
+    expect(result.current.prefs.layout).toBe('metro');
+    expect(vi.mocked(setUserPreferencesScoped)).not.toHaveBeenCalled();
+  });
+
+  it('readLocalPrefs refuses a stored value it cannot parse or validate', () => {
+    localStorage.setItem(STORAGE_KEY_PREFIX + 'user-1', '{not json');
+    expect(readLocalPrefs('user-1')).toBeNull();
+    localStorage.setItem(STORAGE_KEY_PREFIX + 'user-1', JSON.stringify({ layout: 'bogus' }));
+    expect(readLocalPrefs('user-1')).toBeNull();
+    localStorage.setItem(STORAGE_KEY_PREFIX + 'user-1', JSON.stringify({ layout: 'focus' }));
+    expect(readLocalPrefs('user-1')?.layout).toBe('focus');
+  });
+
+  it('keeps the instant-restore value when the server read refuses', async () => {
+    localStorage.setItem(
+      STORAGE_KEY_PREFIX + 'user-1',
+      JSON.stringify({ layout: 'focus', showOrderId: false, showTableNumber: true, kdsZone: '', autoAcknowledge: false, acknowledgeDelayMin: 2 }),
+    );
+    vi.mocked(getUserPreferencesScoped).mockRejectedValueOnce(new Error('db is locked'));
+    const { result } = renderHook(() => useKdsPreferences(), { wrapper: Wrapper });
+    await act(async () => {});
+    expect(result.current.loading).toBe(false);
+    // The cached layout survives a failed read; the server is not the only source.
+    expect(result.current.prefs.layout).toBe('focus');
+    expect(result.current.prefs.showOrderId).toBe(false);
+  });
+
+  it('swallows a refused persistence write', async () => {
+    vi.mocked(setUserPreferencesScoped).mockRejectedValueOnce(new Error('db is locked'));
+    const { result } = renderHook(() => useKdsPreferences(), { wrapper: Wrapper });
+    await act(async () => {});
+    act(() => {
+      result.current.setLayout('metro');
+    });
+    await act(async () => {});
+    expect(vi.mocked(setUserPreferencesScoped)).toHaveBeenCalledTimes(1);
+    expect(result.current.prefs.layout).toBe('metro');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + 'user-1') ?? '{}').layout).toBe('metro');
   });
 });

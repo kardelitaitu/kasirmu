@@ -242,3 +242,46 @@ describe('PromotionsModal — failure and close', () => {
     }
   });
 });
+
+// Round 154: the two lifecycle guards that only fire when the modal goes away
+// mid-flight — the pending exit timer, and a list answer that lands after the
+// tree is gone (the cancelled flag at PromotionsModal.tsx:93 and :98).
+describe('PromotionsModal lifecycle guards (round 154)', () => {
+  it('clears its pending exit timer when it unmounts mid-fade', async () => {
+    const onClose = vi.fn();
+    listPromotionsScoped.mockResolvedValue([promo()]);
+    const view = renderModal({ onClose });
+    await screen.findByRole('checkbox');
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByLabelText('pos-promotions-close-aria'));
+      view.unmount();
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops a list that resolves after unmount', () => {
+    let release: (list: unknown[]) => void = () => {};
+    listPromotionsScoped.mockImplementationOnce(
+      () => new Promise((resolve) => { release = resolve as (list: unknown[]) => void; }),
+    );
+    const view = renderModal();
+    view.unmount();
+    release([promo()]);
+  });
+
+  it('drops a load failure that lands after unmount', () => {
+    let fail: (error: unknown) => void = () => {};
+    listPromotionsScoped.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { fail = reject; }),
+    );
+    const view = renderModal();
+    view.unmount();
+    fail(new Error('db is locked'));
+  });
+});

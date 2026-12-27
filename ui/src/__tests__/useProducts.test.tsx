@@ -355,4 +355,46 @@ describe('useProducts', () => {
       expect(isServiceItem(retail)).toBe(false);
     });
   });
+
+  // Round 154: the invalidation listener and the cancelled-refusal guard never
+  // ran — nothing dispatched the event, and no refusal ever landed on a read a
+  // token change had already superseded.
+  it('reloads when the catalogue is invalidated, and ignores another store token', async () => {
+    const { result } = renderHook(() => useProducts(TOKEN));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(mocks.listProducts).toHaveBeenCalledTimes(1);
+    act(() => {
+      window.dispatchEvent(new CustomEvent('catalog-invalidated'));
+    });
+    await waitFor(() => expect(mocks.listProducts).toHaveBeenCalledTimes(2));
+    act(() => {
+      window.dispatchEvent(new CustomEvent('catalog-invalidated', { detail: { token: TOKEN } }));
+    });
+    await waitFor(() => expect(mocks.listProducts).toHaveBeenCalledTimes(3));
+    act(() => {
+      window.dispatchEvent(new CustomEvent('catalog-invalidated', { detail: { token: 'other-store' } }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(mocks.listProducts).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops a refusal from the read a token change superseded', async () => {
+    const gate: { reject: (error: unknown) => void } = { reject: () => {} };
+    mocks.listProducts
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { gate.reject = reject; }))
+      .mockResolvedValueOnce([makeProductDto({ sku: 'SECOND' })]);
+    const view = renderHook(({ token }: { token: string }) => useProducts(token), {
+      initialProps: { token: 'tok-a' },
+    });
+    view.rerender({ token: 'tok-b' });
+    await waitFor(() => expect(mocks.listProducts).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      gate.reject(new Error('db is locked'));
+    });
+    await waitFor(() => expect(view.result.current.loading).toBe(false));
+    expect(view.result.current.error).toBeNull();
+    expect((view.result.current.products ?? []).map((p) => p.sku)).toEqual(['SECOND']);
+  });
 });
