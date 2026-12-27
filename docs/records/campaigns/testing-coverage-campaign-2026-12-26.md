@@ -11418,3 +11418,34 @@ licence cannot flip while the method persists. The arm is unreachable, not untes
 Commit: 04effed29 (3 cases, 146 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 219 — who owns Escape: stock inquiry, and the editor that must keep it (2026-12-27, UI)
+
+Two arms of `ui/src/features/sales/PosScreen.tsx`'s document-level Escape cascade
+(:2141-2183), and one of them turned out to be dead by design.
+
+- **:2167 — stock inquiry closes back to the sale view.** The sub-screen opens from the
+  cart panel's Stock control (`ui/src/features/sales/components/CartPanel.tsx:523-531`,
+  the pointer twin of F8); pressing Escape must return to the till instead of leaving the
+  operator on a surface whose only exit is the pointer. The case asserts the sub-screen's
+  own root (`.product-lookup--subscreen`, the modifier `ProductLookupScreen.tsx:247`
+  adds when the parent passes `onBack`) appears, the cart panel goes, and both reverse on
+  Escape. **Trap:** the SALE VIEW renders its own `ProductLookupScreen` panel
+  (PosScreen.tsx:2572), so a bare `.product-lookup` query is non-null before the click and
+  makes the "it opened" half vacuous.
+- **:2168 — the menu-editor arm is UNREACHABLE, and the case records why instead of
+  pretending.** The editor claims Escape in the CAPTURE phase and stops propagation
+  (`ui/src/features/restaurant/screens/RestaurantMenuEditorScreen.tsx:918-1010`, added after
+  round 177's defect where the whole editor vanished and an untouched form was lost). With
+  the editor up the cascade never sees the key — its own guard `isAnyAriaModalOpen()`
+  is not even the reason — and with it down `showMenuEditor` is already `false`, so the
+  branch cannot run. The case therefore pins the DIRECTION of the ownership transfer:
+  Escape from the editor returns to the sale view. Per statement the report agrees: the
+  test statement at :2168 evaluates (5 hits across the suite) while the
+  `setShowMenuEditor(false)` consequent stays at 0.
+
+Hits: :2167 test → 6, consequent → 1; :2168 consequent → 0 with the editor open (proved).
+
+Commit: 509001163 (2 cases, 76 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
