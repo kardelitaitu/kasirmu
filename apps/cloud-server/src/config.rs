@@ -408,6 +408,10 @@ impl CloudServerConfig {
     /// # Validation
     ///
     /// * `OZ_REDIRECT_ONLY=true` requires `OZ_SYNC_REDIRECT_URL` to be set.
+    /// * `OZ_SYNC_REDIRECT_URL`, when set and non-blank, must be an
+    ///   http(s) URL with a host and no credentials; a malformed value
+    ///   refuses the boot instead of stranding clients on a migration
+    ///   target they will refuse to follow.
     /// * `OZ_API_PORT` / `OZ_SMTP_PORT`, when set and non-blank, must be
     ///   usable ports (1-65535); a malformed value refuses the boot
     ///   instead of silently substituting the default.
@@ -485,7 +489,7 @@ impl CloudServerConfig {
         master_key: Result<bool, kasirmu_core::crypto::MasterKeyError>,
     ) -> Result<Self, String> {
         let redirect_only = env_bool_via(&lookup, "OZ_REDIRECT_ONLY");
-        let sync_redirect_url = lookup("OZ_SYNC_REDIRECT_URL");
+        let sync_redirect_url = parse_sync_redirect_url(lookup("OZ_SYNC_REDIRECT_URL"))?;
 
         if redirect_only && sync_redirect_url.is_none() {
             return Err("OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set".into());
@@ -688,6 +692,45 @@ fn parse_port_via(
              refusing to boot on a substituted default"
         )),
     }
+}
+
+/// Parse `OZ_SYNC_REDIRECT_URL`: blank/unset is absent (`None`, the
+/// Docker/compose shape for an unset host variable); surrounding
+/// whitespace is stripped, matching the other string settings in this
+/// file. Anything else present must be a target a sync client will
+/// actually follow — an absolute http(s) URL with a host and no
+/// embedded credentials. A relative, non-http(s), hostless or
+/// credential-bearing value refuses the boot naming the variable:
+/// accepting it would boot a healthy-looking server whose
+/// `server_migrated` redirect every client refuses, stranding
+/// terminals on the old server with no error anywhere. The value is
+/// never echoed in the error, because the credential-bearing shape
+/// would leak its password into the startup log. Plain http stays
+/// legal: whether a migration may downgrade transport is the
+/// client's policy call, and loopback/LAN deployments use it.
+fn parse_sync_redirect_url(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = raw.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let refuse = |reason: &str| {
+        Err(format!(
+            "OZ_SYNC_REDIRECT_URL {reason}; refusing to boot with a migration \
+             target clients will not follow"
+        ))
+    };
+    let Ok(url) = reqwest::Url::parse(&value) else {
+        return refuse("must be an absolute URL like https://new.example.com");
+    };
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return refuse("must use http or https");
+    }
+    if url.host_str().is_none_or(|host| host.is_empty()) {
+        return refuse("must name a host");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return refuse("must not carry credentials");
+    }
+    Ok(Some(value))
 }
 
 fn env_bool_via(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> bool {

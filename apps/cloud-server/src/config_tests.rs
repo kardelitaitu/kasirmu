@@ -1034,3 +1034,92 @@ fn boolean_normalisation_does_not_widen_the_vocabulary() {
         );
     }
 }
+
+/// A present-but-unusable `OZ_SYNC_REDIRECT_URL` must refuse the boot,
+/// naming the variable. The value is handed verbatim to every sync
+/// client as the `server_migrated` target, and clients refuse a target
+/// that does not parse, is not http(s), has no host, or carries
+/// credentials — so accepting one here boots a healthy-looking server
+/// whose migration redirect no client will ever follow, stranding
+/// every terminal on the old server. The error must not echo the
+/// value: a credential-bearing URL would leak its password into the
+/// startup log.
+#[test]
+fn malformed_sync_redirect_url_refuses_instead_of_stranding_clients() {
+    for value in [
+        "new.example.com",
+        "/api/sync",
+        "ftp://new.example.com",
+        "https://operator:sentinel-redirect-password@new.example.com",
+        "https://new example.com",
+    ] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_SYNC_REDIRECT_URL", value),
+        ]))
+        .expect_err(&format!(
+            "OZ_SYNC_REDIRECT_URL={value:?} must refuse the boot"
+        ));
+        assert!(
+            err.contains("OZ_SYNC_REDIRECT_URL"),
+            "the error must name the variable: {err}"
+        );
+        assert!(
+            !err.contains("sentinel-redirect-password"),
+            "the error must not echo a credential-bearing value: {err}"
+        );
+    }
+}
+
+/// Blank is absent, not a redirect target: Docker/compose pass `""`
+/// for an unset host variable, and that shape must neither enable the
+/// redirect middleware with an empty `new_url` nor satisfy
+/// `OZ_REDIRECT_ONLY`'s requirement. A padded valid value from a CRLF
+/// env file is the URL the operator wrote, trimmed before it reaches
+/// clients. Plain http stays legal (the https-only migration policy
+/// is the client's call, and loopback/LAN deployments use it).
+#[test]
+fn blank_sync_redirect_url_is_absent_and_padded_value_is_trimmed() {
+    for value in ["", "   "] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_SYNC_REDIRECT_URL", value),
+        ]))
+        .unwrap_or_else(|e| panic!("OZ_SYNC_REDIRECT_URL={value:?} is absent, not malformed: {e}"));
+        assert_eq!(
+            config.sync_redirect_url, None,
+            "OZ_SYNC_REDIRECT_URL={value:?} must not enable the redirect"
+        );
+
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_REDIRECT_ONLY", "true"),
+            ("OZ_SYNC_REDIRECT_URL", value),
+        ]))
+        .expect_err("redirect-only with a blank target must refuse the boot");
+        assert!(
+            err.contains("OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL"),
+            "got: {err}"
+        );
+    }
+
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SYNC_REDIRECT_URL", " https://new.example.com\r"),
+    ]))
+    .expect("a padded redirect URL is the URL the operator wrote");
+    assert_eq!(
+        config.sync_redirect_url.as_deref(),
+        Some("https://new.example.com")
+    );
+
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SYNC_REDIRECT_URL", "http://127.0.0.1:3099"),
+    ]))
+    .expect("plain-http loopback redirect stays legal");
+    assert_eq!(
+        config.sync_redirect_url.as_deref(),
+        Some("http://127.0.0.1:3099")
+    );
+}
