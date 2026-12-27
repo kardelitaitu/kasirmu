@@ -30,6 +30,7 @@ import {
   scanLocalizedVars,
   scanTranslationVars,
   scanAttributeOmissions,
+  scanAttributeOnlyGetString,
   localizedAttributeOmission,
   localizedAttributeMissing,
   translationVarDrift,
@@ -442,5 +443,31 @@ describe('scanLocalizedVars (repo integrity)', () => {
     // scan runs inside the lint:i18n gate so a mismatch fails closed
     // with the file, line, id, and the missing/extra names.
     expect(scanLocalizedVars()).toEqual([]);
+  });
+});
+describe('scanAttributeOnlyGetString (repo integrity)', () => {
+  it('finds no attribute-only message read through getString or requiredLocalized', () => {
+    // Round 169: a message declared as \`key =\n    .attr = value\` has a null
+    // VALUE, so \`getString(id)\`/\`requiredLocalized(l10n, id)\` return the raw
+    // id instead of any attribute text — the label ships as the Fluent key.
+    // The scan runs in the lint:i18n gate so such a site fails closed.
+    expect(scanAttributeOnlyGetString()).toEqual([]);
+  });
+});
+describe('malformed input (round 164)', () => {
+  it('skips parse-error entries instead of inventing an id for them', () => {
+    // An unterminated select expression is Junk to the real Fluent parser: the
+    // entry has no usable id. The contract map must simply not contain it —
+    // inventing one would make every later scan compare against a ghost.
+    const map = messageDeclaredVars('fine = ok\nbroken = { $n, select,\n');
+    expect(map.has('fine')).toBe(true);
+    expect(map.size).toBe(1);
+  });
+
+  it('returns no sites when an opening tag never closes', () => {
+    // Truncated JSX (a file cut mid-edit): scanOpeningTagEnd returns -1 (:246)
+    // and the walk stops rather than slicing an unterminated tag (:354).
+    expect(findLocalizedSites('<Localized id="foo" vars={{ a: 1 }}')).toEqual([]);
+    expect(findLocalizedSites('<div><Localized id="bar"')).toEqual([]);
   });
 });
