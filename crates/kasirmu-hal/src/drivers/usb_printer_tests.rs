@@ -207,3 +207,61 @@ async fn cut_on_a_printer_without_an_out_endpoint_is_refused_before_connecting()
     );
     assert!(printer.handle.lock().await.is_none());
 }
+
+#[test]
+fn a_transfer_acknowledging_more_than_sent_is_refused_not_success() {
+    // A bulk transfer cannot move more bytes than it was handed. If the
+    // device (or a broken transport) claims it did, the byte accounting is
+    // untrustworthy: reporting Ok would claim a receipt printed on the word
+    // of a count that is provably impossible.
+    let err = write_bulk_all(b"AB", |_| Ok(3))
+        .expect_err("over-acknowledgement must not read as a completed write");
+    assert_eq!(
+        err,
+        UsbWriteError::OverAcknowledged {
+            acknowledged: 3,
+            remaining: 2
+        }
+    );
+    // The bound is the bytes remaining, not the whole payload: a second
+    // transfer may not claim the already-delivered prefix again.
+    let mut first = true;
+    let err = write_bulk_all(b"ABCDEF", |_| {
+        if first {
+            first = false;
+            Ok(4)
+        } else {
+            Ok(3)
+        }
+    })
+    .expect_err("claiming 3 of the 2 remaining bytes is impossible");
+    assert_eq!(
+        err,
+        UsbWriteError::OverAcknowledged {
+            acknowledged: 3,
+            remaining: 2
+        }
+    );
+}
+
+#[test]
+fn an_over_acknowledgement_keeps_the_cached_handle_and_reports_the_counts() {
+    let mut slot = Some(7u32);
+    let res = settle_write(
+        &mut slot,
+        Err(UsbWriteError::OverAcknowledged {
+            acknowledged: 3,
+            remaining: 2,
+        }),
+    );
+    match res {
+        Err(HalError::Protocol(msg)) => {
+            assert!(
+                msg.contains("3") && msg.contains("2"),
+                "counts must surface: {msg}"
+            );
+        }
+        other => panic!("expected Protocol over-acknowledgement, got {other:?}"),
+    }
+    assert_eq!(slot, Some(7), "the device may still be present");
+}

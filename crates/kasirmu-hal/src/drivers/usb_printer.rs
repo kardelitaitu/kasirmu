@@ -36,6 +36,12 @@ enum UsbWriteError {
     Usb(String),
     /// A transfer reported zero bytes written, so the loop cannot advance.
     ZeroProgress { written: usize, total: usize },
+    /// A transfer claimed to move more bytes than it was handed, so its
+    /// byte accounting cannot be trusted.
+    OverAcknowledged {
+        acknowledged: usize,
+        remaining: usize,
+    },
 }
 
 /// Write `data` until every byte has been transferred.
@@ -57,6 +63,12 @@ where
                 return Err(UsbWriteError::ZeroProgress {
                     written,
                     total: data.len(),
+                });
+            }
+            Ok(n) if n > data.len() - written => {
+                return Err(UsbWriteError::OverAcknowledged {
+                    acknowledged: n,
+                    remaining: data.len() - written,
                 });
             }
             Ok(n) => written += n,
@@ -86,6 +98,12 @@ fn settle_write<T>(
         }
         Err(UsbWriteError::ZeroProgress { written, total }) => Err(HalError::Protocol(format!(
             "USB bulk transfer stalled after {written} of {total} bytes"
+        ))),
+        Err(UsbWriteError::OverAcknowledged {
+            acknowledged,
+            remaining,
+        }) => Err(HalError::Protocol(format!(
+            "USB bulk transfer acknowledged {acknowledged} bytes with only {remaining} remaining"
         ))),
         Err(UsbWriteError::Usb(msg)) => Err(HalError::Usb(msg)),
     }
