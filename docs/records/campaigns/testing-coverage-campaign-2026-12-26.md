@@ -12560,7 +12560,7 @@ Both exits 0; `verify-ui-coverage-floors.py` prints OK on both reports (34 areas
 was a record THIS screen had just written, so every optional key the render tree reads was present —
 `product_type`, `category`, `tax_rate_ids`, `notes`, `is_active`, a category `colour` and `icon`. A read
 from an older build, or a category inserted by another surface, carries none of them, and the file's own
-comments say those paths must survive exactly that. Eleven cases (suite 31 → 42) in
+comments say those paths must survive exactly that. Ten cases (suite 32 → 42) in
 `ui/src/__tests__/RestaurantMenuEditorScreen.test.tsx` (+309 lines) drive those shapes.
 
 **What the fixtures prove.**
