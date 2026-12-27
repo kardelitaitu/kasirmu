@@ -727,3 +727,57 @@ fn fire_snapshot_retrieval_errors_follow_the_all_fail_contract() {
     );
     assert_eq!(fire_count(&lua), 1, "no callback ran");
 }
+
+#[test]
+fn off_for_removing_last_callback_removes_the_event() {
+    // off_for (plugin oz.off) removing an owner's sole callback
+    // removes the event entry entirely, so has_callbacks/event_count
+    // read empty and a later fire is a clean no-op; off_for for an
+    // unknown owner or event leaves other registrations untouched.
+    let lua = make_lua();
+    let mut bridge = LuaEventBridge::new();
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), counting_callback(&lua))
+        .unwrap();
+    lua.globals().set("fire_count", 0i64).unwrap();
+
+    bridge.off_for("other", "evt");
+    bridge.off_for("plug", "no.such.event");
+    assert!(
+        bridge.has_callbacks("evt"),
+        "non-matching off_for is a no-op"
+    );
+    assert_eq!(bridge.callback_count(), 1);
+
+    bridge.off_for("plug", "evt");
+    assert!(!bridge.has_callbacks("evt"));
+    assert_eq!(bridge.event_count(), 0);
+    assert_eq!(bridge.callback_count(), 0);
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 0, "removed callback must not fire");
+}
+
+#[test]
+fn clone_value_copies_raw_entries_ignoring_hostile_pairs_metamethod() {
+    // The per-plugin copy iterates raw entries (lua_next), so a
+    // __pairs metamethod cannot truncate, replace, or error the
+    // copy: plugins receive exactly the event data that was fired,
+    // and the copy carries no metatable of its own.
+    let lua = make_lua();
+    let tbl: mlua::Table = lua
+        .load(
+            "return setmetatable({ total_minor = 500 }, { __pairs = function() \
+             return function() error('hostile pairs') end end })",
+        )
+        .eval()
+        .unwrap();
+    let cloned = clone_value(&lua, &Value::Table(tbl)).unwrap();
+    let Value::Table(copy) = cloned else {
+        panic!("clone of a table must be a table, got {cloned:?}");
+    };
+    assert_eq!(copy.raw_get::<i64>("total_minor").unwrap(), 500);
+    assert!(
+        copy.metatable().is_none(),
+        "copy must not inherit the metatable"
+    );
+}
