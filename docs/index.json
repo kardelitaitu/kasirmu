@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 12244,
+   "lines": 12303,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16686,7 +16686,8 @@
     "Round 226 — a topbar with no suite, and the heatmap states nobody drew (2026-12-27, UI)",
     "Round 227 — what a reprint and a bill actually print (2026-12-27, UI)",
     "Round 228 — the branch after a write lands (2026-12-27, UI)",
-    "Round 229 — the held-cart hook, and the payload nobody had typed (2026-12-27, UI)"
+    "Round 229 — the held-cart hook, and the payload nobody had typed (2026-12-27, UI)",
+    "Round 230 — the settings row the receipts form had never seen (2026-12-27, UI)"
    ],
    "keywords": "amplop because bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pause pelanggan pembayaran printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

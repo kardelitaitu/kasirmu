@@ -12241,3 +12241,62 @@ currency, the test only reads it back.
 
 
 Open objectives: keep improving test coverage.
+
+## Round 230 — the settings row the receipts form had never seen (2026-12-27, UI)
+
+Why this file: ranked the round-205 pair by branch arms dark in both runs; `RestaurantReceiptsScreen.tsx` sat sixth with 66 dark arms on 289 branches, 687/691 statements and 100 % lines. The pattern is a 3,041-line screen whose suite is 2,267 lines long and whose four remaining dark statements were all in the SEED path.
+
+The cause is one line of the test harness, not the screen. `renderWithProviders` wraps Brand/Theme/Toast/Zoom providers and nothing else, so `useOptionalSettings()` returns null in that suite and `settings` falls through to `FALLBACK_SETTINGS` (screen :49-72) in every single case. Every seed arm that exists for "the real row has no value" was therefore unreachable:
+
+| Line | Arm | Why it never ran |
+|---|---|---|
+| :284 | `if (settingsCtx?.loading) return;` | no context at all, so `undefined` — never true |
+| :291-299 | `?? 'half_up'`, `?? ''`, `\|\| 5` fallbacks; `store.name ? … : 'KASIR.MU RESTAURANT'` | the fallback constants carry values, so the right-hand operands and the name branch were dead |
+| :347 | `initialShowThousandsSep = localThousandsSep === 'true';` | guarded at :346 by `settings.store.thousandsSeparator == null`, and the fallback store row says `'none'` |
+| :671 | overlay's anti-clobber `return cur;` | needs the operator to flip Show Currency while `getReceiptFormatScoped` is still in flight; every case let it land first |
+
+Four cases in a new suite, `ui/src/__tests__/RestaurantReceiptsSettingsSeed.test.tsx` (4 cases, 291 lines), which supplies a controllable `useOptionalSettings` through a hoisted handle and keeps every other mock from the 2,267-line suite:
+
+1. **loading gate** — mount with `loading: true` and a named store row; the Receipt Title input is empty, then a `revealLoaded()` state flip (the same flip production makes when the provider finishes) fills it with `WARUNG BUDI`. That is :284 followed by :298's THEN arm.
+2. **sparse row** — a receipt row with no footer, no margins, no taxRoundingMode and a store row with no address/logo/thousandsSeparator, plus a cached `resto_rcpt_thousands_sep:default = 'true'`. Asserts the built-in geometry (5/8/3/3 mm), the uppercased store name, an empty header line, and the digit-grouping toggle ON from the cache alone — :291, :292, :293-296, :297, :298, :299 and :347 in one mount.
+3. **store authority** — same cache seeded to `'false'` with the store saying `'dot'`; the toggle must stay ON. This is the :341-344 comment ("a cached browser value must not resurrect a choice another terminal has since changed") asserted instead of described.
+4. **layout race** — `getReceiptFormatScoped` returns a deferred promise; the operator clicks Show Currency (cur true, originals false), then the layout lands with `content.showCurrency = false`. The toggle must stay ON and the preview must keep `Rp 109000`: the updater's `cur !== originalsRef.showCurrency` arm at :671, which had never executed.
+
+Evidence from a targeted v8 run of the new suite against the screen (`/Volumes/External/kasirmu-tmp/rrseed206`):
+
+| Site | Before (global pair 205) | After (targeted) |
+|---|---|---|
+| :284 statement | dark | 5 hits (+1 on the effect's own arm) |
+| :291-297 second operands | 0 each | 1 each |
+| :298 cond | `[0, 97]` | `[2, 2]` |
+| :346 if / :347 statement | 0 arms / dark | `[1, 3]` / 1 hit |
+| :671 statement (:667 if) | dark | 2 hits (`[2, 2]`) |
+
+File-level, from the confirming pair: statements 687 → 690 of 691, branch arms dark in both runs 66 → **53**. The one statement left dark is :1162 `if (!sessionToken) return;` at the top of the save handler, and the screen's own comment at :1157-1161 says it is "Not reachable through the UI today — the mock always supplies a token, and the Save button is disabled until an edit makes the screen dirty". Recorded as dead-by-construction, not a gap.
+
+Pinned divergence: the pair ran **1,016 files / 16,693 passed | 3 skipped | 1 todo (16,697)** twice, and every total agrees to the last digit — lines 36,698/37,054 = 99.03; statements 41,474/42,324 = 97.99; functions 11,056/11,245 = 98.31; branches 26,747/29,424 = 90.90. 193 files differ in their raw hit sums (the usual per-run jitter), and this time the differences cancel exactly — the totals are identical, which is the property the ratchet needs.
+
+| Metric | Run A | Run B |
+|---|---|---|
+| lines | 36,698 / 37,054 = 99.03 | same |
+| statements | 41,474 / 42,324 = 97.99 | same |
+| functions | 11,056 / 11,245 = 98.31 | same |
+| branches | 26,747 / 29,424 = 90.90 | same |
+
+Ratchet — 4 raises, proposed identically by `--suggest` on both runs (no jitter to arbitrate this time), all raises, none lowered:
+
+| Kind | Area | Metric | Floor |
+|---|---|---|---|
+| aggregate | ui | branches | 88.8 → 88.9 |
+| area | features/restaurant | lines | 97.2 → 97.3 |
+| area | features/restaurant | statements | 96.2 → 96.3 |
+| area | features/restaurant | branches | 87.3 → 87.9 |
+
+`features/restaurant` functions stays 96.5 (measured 98.59, so measured − 2 is already the floor). `--suggest` is silent after the write and both reports grade `ui-coverage-floors: OK … 34 area(s) graded`.
+
+Lessons:
+
+1. **A screen that reads `useOptionalSettings()` is seeded from the module's FALLBACK row in most suites.** `renderWithProviders` supplies Brand/Theme/Toast/Zoom only, so "the screen is 100 % line-covered" says nothing about the branch that exists for a real store row. When a guard reads `settings.*`, check whether the suite has a provider before calling the arm unreachable.
+2. **A merged fixture keeps a key present-but-undefined, which is a DIFFERENT branch from absent.** The first sparse fixture spread `FULL_RECEIPT` and overrode `footer: undefined`, so `settings.receipt.footer ?? ''` still took its first operand and the six fallback arms stayed at 0. Building the row literally (no spread) flipped them in one mount.
+3. **Deferring a promise is how a load-race arm becomes reachable.** The anti-clobber updaters only execute their else-arm when a human touches the field between mount and resolve; `mockReturnValueOnce(pending)` + a click + `release()` is the whole recipe, and it is the same shape round 228 used for the settings save.
+4. **Jitter that cancels is still jitter.** 193 of 717 files differed between runs while every aggregate matched to the digit. Compare totals before believing a per-file delta is a regression, and never take a raise from one run's file-level number.
