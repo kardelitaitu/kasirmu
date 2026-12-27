@@ -1,4 +1,4 @@
-//! Pins for the audit sink's parked-event queue ([`PENDING_AUDIT`]).
+//! Pins for the audit sink's per-sink parked-event queue ([`ParkedAudit`]).
 //!
 //! The module doc names the hazard and the remedy in one breath: "a poisoned
 //! lock must never permanently stall the trail (`unpoisoned_lock`)". Three
@@ -39,15 +39,15 @@ fn tag_of(msg: &AuditMsg) -> Option<&str> {
     }
 }
 
-/// Poison [`PENDING_AUDIT`] while a guard is held, exactly the shape of the
-/// panic that turns one earlier panic into a permanent outage.
-fn poison_parked_queue() {
+/// Poison a sink's parked queue while a guard is held, exactly the shape
+/// of the panic that turns one earlier panic into a permanent outage.
+fn poison_parked_queue(queue: &ParkedAudit) {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // `unpoisoned_lock`, not `.lock()`: this must work whether or not a
         // concurrent pin has already poisoned the queue.
-        let _held = unpoisoned_lock(&PENDING_AUDIT);
+        let _held = unpoisoned_lock(queue);
         panic!("poison the parked-queue mutex for this test");
     }));
     std::panic::set_hook(prev);
@@ -56,8 +56,8 @@ fn poison_parked_queue() {
 /// One audit event sitting in the queue before the poison, so the assertion
 /// that follows is about events already promised a place, not about events a
 /// test could simply push back in afterwards.
-fn park_one(id: &'static str) {
-    unpoisoned_lock(&PENDING_AUDIT).push_back(AuditMsg::Row(AuditRow(entry_tagged(id))));
+fn park_one(sink: &StoreAuditSink, id: &'static str) {
+    unpoisoned_lock(&sink.pending).push_back(AuditMsg::Row(AuditRow(entry_tagged(id))));
 }
 
 /// A sink with no writer task behind it: the method under test is reached
@@ -70,6 +70,7 @@ fn sink_with_held_receiver(tag: &str) -> (StoreAuditSink, mpsc::Receiver<AuditMs
         failures: Arc::new(AtomicU64::new(0)),
         reports: Arc::new(AtomicU64::new(0)),
         writers_spawned: Arc::new(AtomicU64::new(0)),
+        pending: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         shutdown: None,
     };
     (sink, rx)
@@ -85,14 +86,14 @@ fn sink_with_held_receiver(tag: &str) -> (StoreAuditSink, mpsc::Receiver<AuditMs
 /// `count_audit_failure` ran, so neither the counter nor the log said a word.
 #[tokio::test]
 async fn a_poisoned_parked_queue_still_delivers_its_events() {
-    park_one("PARKED-DRAIN");
-    poison_parked_queue();
-
     let (sink, mut rx) = sink_with_held_receiver("poisoned-drain");
+    park_one(&sink, "PARKED-DRAIN");
+    poison_parked_queue(&sink.pending);
     let failures = Arc::clone(&sink.failures);
 
     StoreAuditSink::drain_parked_then_send(
         sink.tx.clone(),
+        Arc::clone(&sink.pending),
         Arc::new(AtomicU64::new(0)),
         Arc::new(AtomicU64::new(0)),
         AuditMsg::Row(AuditRow(entry_tagged("LIVE-DRAIN"))),
@@ -131,12 +132,11 @@ async fn a_poisoned_parked_queue_still_delivers_its_events() {
 /// path exists for.
 #[test]
 fn a_poisoned_parked_queue_still_parks_what_arrives() {
-    poison_parked_queue();
-
     let (sink, _rx_held) = sink_with_held_receiver("poisoned-park");
+    poison_parked_queue(&sink.pending);
     sink.await_room(AuditMsg::Row(AuditRow(entry_tagged("PARKED-PARK"))));
 
-    let parked = unpoisoned_lock(&PENDING_AUDIT);
+    let parked = unpoisoned_lock(&sink.pending);
     assert!(
         parked.iter().any(|m| tag_of(m) == Some("PARKED-PARK")),
         "an event that arrives for parking must be parked; a poisoned lock must not answer \"not overflowed\" and drop it"
@@ -333,6 +333,7 @@ async fn flush_reports_a_dead_writer_instead_of_hanging() {
         failures: Arc::new(AtomicU64::new(0)),
         reports: Arc::new(AtomicU64::new(0)),
         writers_spawned: Arc::new(AtomicU64::new(0)),
+        pending: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         shutdown: None,
     };
     drop(rx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -357,6 +358,7 @@ async fn flush_reports_a_dropped_reply() {
         failures: Arc::new(AtomicU64::new(0)),
         reports: Arc::new(AtomicU64::new(0)),
         writers_spawned: Arc::new(AtomicU64::new(0)),
+        pending: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         shutdown: None,
     };
     let taker = tokio::spawn(async move {
@@ -378,8 +380,8 @@ async fn flush_reports_a_dropped_reply() {
 /// The defect counted one failure and returned, silently discarding the
 /// remaining queued events — exactly the uncounted hole in the trail the
 /// failure counter exists to make visible. Driven at the `send_pending`
-/// seam with its own queue, so the count is exact: the process-global
-/// parked queue would let a concurrent pin add (or steal) events.
+/// seam with its own queue, so the count is exact: the parked queue
+/// would let a concurrent pin add (or steal) events.
 #[tokio::test]
 async fn sending_to_a_dead_writer_counts_every_lost_event() {
     let (sink, rx) = sink_with_held_receiver("dead-send");
@@ -449,4 +451,89 @@ async fn a_writer_dying_mid_drain_counts_only_the_undelivered_events() {
         2,
         "the first event was handed over; the two still undelivered must be counted"
     );
+}
+
+/// THE PIN (per-sink parked queue): an event parked by sink A (a sync
+/// caller with no runtime, queue full) must be published by sink A only —
+/// never drained into sink B's trail, where it would land in the wrong
+/// store's audit_log, and never stranded when B drains first.
+///
+/// The defect was a process-global parked queue: whichever sink next
+/// hit a full queue on a runtime thread drained EVERY parked event into
+/// its own writer, regardless of which store produced it.
+#[tokio::test]
+async fn a_parked_event_is_published_by_its_own_sink_only() {
+    let (sink_a, mut rx_a) = sink_with_held_receiver("store-a");
+    let (sink_b, mut rx_b) = sink_with_held_receiver("store-b");
+
+    // Park A's event from a runtime-less thread, the sync-caller shape.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            sink_a.await_room(AuditMsg::Row(AuditRow(entry_tagged("A-PARKED"))));
+        });
+    });
+
+    // Fill B's writer queue, then record on B: the full queue spawns B's
+    // drain task, which (pre-fix) publishes the global parked queue —
+    // including A's event — into B.
+    for i in 0..8 {
+        sink_b
+            .tx
+            .try_send(AuditMsg::Row(AuditRow(entry_tagged(
+                // leak-free distinct tags are unnecessary; fillers share one
+                "B-FILLER",
+            ))))
+            .unwrap_or_else(|_| panic!("filler {i} must fit B's queue"));
+    }
+    sink_b.record(&write_event("/api/v1/products/B-LIVE", 200, None));
+
+    let mut delivered_b = Vec::new();
+    let collect_b = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !delivered_b.iter().any(|t: &String| t == "B-LIVE") {
+            match rx_b.recv().await {
+                Some(msg) => delivered_b.push(tag_of(&msg).unwrap_or_default().to_string()),
+                None => break,
+            }
+        }
+    })
+    .await;
+    assert!(
+        collect_b.is_ok(),
+        "B's drain must deliver B-LIVE; got {delivered_b:?}"
+    );
+    assert!(
+        !delivered_b.iter().any(|t| t == "A-PARKED"),
+        "sink B must never publish sink A's parked event into its own trail; delivered: {delivered_b:?}"
+    );
+
+    // And A's event is not stranded by B draining first: A's own next
+    // full-queue record publishes it into A.
+    for i in 0..8 {
+        sink_a
+            .tx
+            .try_send(AuditMsg::Row(AuditRow(entry_tagged("A-FILLER"))))
+            .unwrap_or_else(|_| panic!("filler {i} must fit A's queue"));
+    }
+    sink_a.record(&write_event("/api/v1/products/A-LIVE", 200, None));
+
+    let mut delivered_a = Vec::new();
+    let collect_a = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !delivered_a.iter().any(|t: &String| t == "A-LIVE") {
+            match rx_a.recv().await {
+                Some(msg) => delivered_a.push(tag_of(&msg).unwrap_or_default().to_string()),
+                None => break,
+            }
+        }
+    })
+    .await;
+    assert!(
+        collect_a.is_ok(),
+        "A's drain must deliver A-LIVE; got {delivered_a:?}"
+    );
+    assert!(
+        delivered_a.iter().any(|t| t == "A-PARKED"),
+        "sink A must still publish its own parked event; delivered: {delivered_a:?}"
+    );
+    assert_eq!(sink_a.failure_count(), 0, "no loss on A's side");
+    assert_eq!(sink_b.failure_count(), 0, "no loss on B's side");
 }

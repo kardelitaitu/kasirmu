@@ -11,8 +11,9 @@
 //!
 //! Invariants: a poisoned lock must never permanently stall the trail
 //! (`unpoisoned_lock`); rows are built on the request path so
-//! `created_at` is observation time; and `PENDING_AUDIT` is the only
-//! queue, so there is exactly one writer per live sink.
+//! `created_at` is observation time; and each sink's parked queue is
+//! its own, so there is exactly one writer per live sink and a parked
+//! event can only ever be published into its own store's trail.
 
 use super::*;
 
@@ -55,6 +56,16 @@ pub async fn await_audit_writers() {
         tokio::task::yield_now().await;
     }
 }
+
+/// Events parked by [`StoreAuditSink::await_room`] when no runtime
+/// existed to wait on the full queue (a sync caller outside Tokio).
+///
+/// PER-SINK, deliberately: this was a process-global queue, so whichever
+/// sink next hit a full queue on a runtime thread drained EVERY parked
+/// event into its own writer — an event produced for one store landed in
+/// another store's `audit_log`, or was stranded uncounted when the wrong
+/// sink's writer was gone. A sink now parks and publishes only its own.
+pub(crate) type ParkedAudit = Arc<std::sync::Mutex<std::collections::VecDeque<AuditMsg>>>;
 
 /// Audit sink writing API mutations into the SERVED store's
 /// `audit_log` table, so script writes appear in the merchant's audit
@@ -120,6 +131,8 @@ pub struct StoreAuditSink {
     /// The queue into the single writer. Visible to the crate's tests,
     /// which drive the sink on a fake target.
     pub(crate) tx: mpsc::Sender<AuditMsg>,
+    /// This sink's parked events (see [`ParkedAudit`]).
+    pending: ParkedAudit,
     store_id: String,
     failures: Arc<AtomicU64>,
     reports: Arc<AtomicU64>,
@@ -336,6 +349,7 @@ impl StoreAuditSink {
         }
         Self {
             tx,
+            pending: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             store_id,
             failures,
             reports,
@@ -412,16 +426,19 @@ impl StoreAuditSink {
     /// * there is a runtime to park on — `send().await` waits for a slot and
     ///   the request that produced the event waits with it;
     /// * there is NOT (a sync caller outside any runtime) — the event is
-    ///   parked in [`PENDING_AUDIT`] and the next `record` on a runtime
+    ///   parked in this sink's own parked queue and the next `record` on a runtime
     ///   thread publishes it, so the event is still not lost, only late;
     /// * the writer is gone — the event is counted as a failure, never
     ///   silently discarded.
     fn await_room(&self, msg: AuditMsg) {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let tx = self.tx.clone();
+            let pending = Arc::clone(&self.pending);
             let failures = self.failures.clone();
             let reports = self.reports.clone();
-            handle.spawn(Self::drain_parked_then_send(tx, failures, reports, msg));
+            handle.spawn(Self::drain_parked_then_send(
+                tx, pending, failures, reports, msg,
+            ));
             return;
         }
 
@@ -439,7 +456,7 @@ impl StoreAuditSink {
         // counter and no log line. Recovering instead keeps the documented
         // outcome: parked, then published by the next runtime caller.
         let overflowed = {
-            let mut q = unpoisoned_lock(&PENDING_AUDIT);
+            let mut q = unpoisoned_lock(&self.pending);
             if q.len() >= AUDIT_CHANNEL_CAPACITY {
                 true
             } else {
@@ -460,13 +477,14 @@ impl StoreAuditSink {
     /// turn (waiting for a slot when the queue is full), then keep draining.
     async fn drain_parked_then_send(
         tx: mpsc::Sender<AuditMsg>,
+        pending_queue: ParkedAudit,
         failures: Arc<AtomicU64>,
         reports: Arc<AtomicU64>,
         msg: AuditMsg,
     ) {
         // Publish what an earlier runtime-less caller left behind
         // first, so the queue stays in observation order.
-        let parked: Vec<AuditMsg> = unpoisoned_lock(&PENDING_AUDIT).drain(..).collect();
+        let parked: Vec<AuditMsg> = unpoisoned_lock(&pending_queue).drain(..).collect();
         let mut pending: std::collections::VecDeque<AuditMsg> = parked.into();
         pending.push_back(msg);
 
@@ -475,9 +493,8 @@ impl StoreAuditSink {
                 // The writer is gone, so nothing parked meanwhile can ever
                 // be delivered by this sink either: run those events through
                 // the same counted refusal rather than stranding them
-                // uncounted (or letting a later sink publish them into the
-                // wrong trail).
-                let stranded: Vec<AuditMsg> = unpoisoned_lock(&PENDING_AUDIT).drain(..).collect();
+                // uncounted in this sink's own parked queue.
+                let stranded: Vec<AuditMsg> = unpoisoned_lock(&pending_queue).drain(..).collect();
                 if stranded.is_empty() {
                     return;
                 }
@@ -489,7 +506,7 @@ impl StoreAuditSink {
             // parked", which strands every parked event for the life of the
             // process. Recover the guard instead, so a panic cannot turn
             // into a permanent outage of the trail.
-            let next = unpoisoned_lock(&PENDING_AUDIT).pop_front();
+            let next = unpoisoned_lock(&pending_queue).pop_front();
             let Some(next) = next else { return };
             pending = std::collections::VecDeque::from([next]);
         }
@@ -531,11 +548,6 @@ impl StoreAuditSink {
         true
     }
 }
-
-/// Events parked by [`StoreAuditSink::await_room`] when no runtime existed to
-/// wait on the full queue (a sync caller outside Tokio).
-static PENDING_AUDIT: std::sync::Mutex<std::collections::VecDeque<AuditMsg>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
 
 /// Where a queued row is written.
 pub(crate) trait AuditTarget: Send + Sync + 'static {
