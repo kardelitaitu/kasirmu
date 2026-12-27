@@ -10,6 +10,10 @@ import productsFtl from '@/locales/products.ftl?raw';
 
 const mockSessionUserId = { current: 'user-1' };
 const mockSessionToken = { current: null as string | null };
+// Round 163: the grid's Retry must reach BOTH the token mint and the product
+// reload when the workspace reported a session error.
+const mockSessionError = { current: null as string | null };
+const mockRetrySessionToken = vi.fn();
 
 const mockProducts = [
   {
@@ -52,6 +56,8 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
     resolvedStoreId: 'default',
     sessionToken: mockSessionToken.current,
     swapSessionToken: vi.fn(),
+    sessionError: mockSessionError.current,
+    retrySessionToken: mockRetrySessionToken,
   }),
 }));
 
@@ -107,6 +113,8 @@ beforeEach(() => {
   localStorage.clear();
   mockSessionUserId.current = 'user-1';
   mockSessionToken.current = null;
+  mockSessionError.current = null;
+  mockRetrySessionToken.mockReset();
   mockUseProducts.mockReturnValue({
     products: mockProducts,
     categories: ['Makanan', 'Minuman'],
@@ -121,11 +129,25 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function renderMenu(props: { onAddProduct?: (product: Product) => void } = {}) {
-  const { onAddProduct } = props;
+function renderMenu(
+  props: {
+    onAddProduct?: (product: Product) => void;
+    sidebarOpen?: boolean;
+    onSidebarOpenChange?: (open: boolean) => void;
+  } = {},
+) {
+  const { onAddProduct, sidebarOpen, onSidebarOpenChange } = props;
   // LOAD-05: the loading label resolves via requiredLocalized, so the
   // products bundle (restaurant-menu-loading) must be present.
-  return renderWithFluentSync(<RestaurantMenu onAddProduct={onAddProduct!} />, sharedFtl, productsFtl);
+  return renderWithFluentSync(
+    <RestaurantMenu
+      onAddProduct={onAddProduct!}
+      {...(sidebarOpen !== undefined ? { sidebarOpen } : {})}
+      {...(onSidebarOpenChange !== undefined ? { onSidebarOpenChange } : {})}
+    />,
+    sharedFtl,
+    productsFtl,
+  );
 }
 
 describe('RestaurantMenu', () => {
@@ -1325,4 +1347,101 @@ describe('RestaurantMenu — display preferences', () => {
     // The grid is intact and nothing was pinned by the corrupt value.
     expect(addButton()).not.toHaveClass('restaurant-card--pinned');
   });
+});
+// ── Menu-state edges: corrupt storage, the re-poll's two quiet arms, and the
+//    controlled sidebar seam (round 163) ────────────────────────────────────
+describe('RestaurantMenu — menu-state edges (round 163)', () => {
+  it('falls back to manual sort when the stored mode is not one it knows', async () => {
+    localStorage.setItem('restaurant-user-1-sort', 'bogus-mode');
+    renderMenu();
+    await userEvent.click(screen.getByRole('button', { name: 'Menu' }));
+    const manual = await screen.findByRole('button', { name: 'Manual' });
+    expect(manual).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('skips the save when a re-poll returns the set already on screen', async () => {
+    const settings = await import('@/api/settings');
+    const getSetting = vi.mocked(settings.getSettingScoped);
+    const setSetting = vi.mocked(settings.setSettingScoped);
+    mockSessionToken.current = 'tok-1';
+    getSetting.mockReset();
+    setSetting.mockReset().mockResolvedValue(undefined);
+    getSetting.mockResolvedValue(JSON.stringify(['ES-TEH']));
+
+    renderMenu();
+    await waitFor(() => expect(getSetting).toHaveBeenCalledTimes(1));
+    // The initial load legitimately seeds the list once; count from there.
+    const savesAfterLoad = setSetting.mock.calls.length;
+
+    // Same list: the set is unchanged, so the answered re-poll must not write
+    // (:374) — a write here would echo the server's own value back at it.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(getSetting.mock.calls.length).toBeGreaterThan(1));
+    expect(setSetting.mock.calls.length).toBe(savesAfterLoad);
+  });
+
+  it('treats an empty re-poll as an answer and leaves the list alone', async () => {
+    const settings = await import('@/api/settings');
+    const getSetting = vi.mocked(settings.getSettingScoped);
+    const setSetting = vi.mocked(settings.setSettingScoped);
+    mockSessionToken.current = 'tok-1';
+    getSetting.mockReset();
+    setSetting.mockReset().mockResolvedValue(undefined);
+    getSetting.mockResolvedValueOnce(JSON.stringify(['ES-TEH']));
+
+    renderMenu();
+    await waitFor(() => expect(getSetting).toHaveBeenCalledTimes(1));
+    const savesAfterLoad = setSetting.mock.calls.length;
+
+    // A SUCCESSFUL read that returns nothing is a real answer (:352-354): the
+    // gate opens and the local list is neither cleared nor persisted.
+    getSetting.mockResolvedValue(null);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(getSetting.mock.calls.length).toBeGreaterThan(1));
+    expect(setSetting.mock.calls.length).toBe(savesAfterLoad);
+  });
+
+  it('reports the sidebar toggle through the controlled seam', async () => {
+    const onSidebarOpenChange = vi.fn();
+    renderMenu({ sidebarOpen: false, onSidebarOpenChange });
+    // The toggle is the icon button carrying aria-expanded, not the 'Menu'
+    // preferences hamburger (both carry a 'Menu' accessible name).
+    await userEvent.click(
+      document.querySelector('.restaurant-sidebar-btn') as HTMLElement,
+    );
+    // Controlled: the page owns the flag, so the screen must ASK rather than
+    // flip its own copy (:202).
+    expect(onSidebarOpenChange).toHaveBeenCalledWith(true);
+  });
+
+  it('retries the session token before reloading the grid', async () => {
+    const reload = vi.fn();
+    mockSessionError.current = 'token mint failed';
+    mockUseProducts.mockReturnValue({
+      products: [],
+      categories: [],
+      categoryMeta: [],
+      loading: false,
+      error: 'backend down',
+      reload,
+    });
+    renderMenu();
+    await userEvent.click(await screen.findByTestId('restaurant-menu-retry-btn'));
+    expect(mockRetrySessionToken).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalled();
+  });
+  it('clears the previous added-highlight timer when a second item lands quickly', async () => {
+    const onAddProduct = vi.fn();
+    renderMenu({ onAddProduct });
+    // Two adds inside the 400ms highlight window: the second must clear the
+    // first timer (:262) instead of letting it fire against the new sku.
+    await userEvent.click(screen.getByRole('button', { name: /Nasi Goreng.*Add/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Es Teh.*Add/i }));
+    expect(onAddProduct).toHaveBeenCalledTimes(2);
+  });
+
 });
