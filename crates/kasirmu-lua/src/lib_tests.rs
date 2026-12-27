@@ -1926,3 +1926,110 @@ fn validate_order_lookup_error_fails_closed_not_as_no_hook() {
     // With the hostile metatable gone, absence is again no hook.
     assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
 }
+
+#[test]
+fn hostile_result_table_lookups_drop_pricing_fail_safe() {
+    // A pricing hook returning a table whose __index ERRORS on the
+    // fields the parser reads is a half-formed/hostile result: the
+    // whole result must drop fail-safe (None -> DB pricing), never
+    // error the sale and never price from a partially-read table.
+    // Covers percent/rate_bps lookup failure and the label /
+    // is_inclusive lookup failure after a valid first field.
+    for (hook, call) in [
+        (
+            "function apply_discount(_) return setmetatable({}, { __index = function() error('hostile') end }) end",
+            "discount",
+        ),
+        (
+            "function apply_discount(_) return setmetatable({ percent = 10 }, { __index = function() error('hostile') end }) end",
+            "discount",
+        ),
+        (
+            "function calc_line_tax() return setmetatable({}, { __index = function() error('hostile') end }) end",
+            "tax",
+        ),
+        (
+            "function calc_line_tax() return setmetatable({ rate_bps = 100 }, { __index = function() error('hostile') end }) end",
+            "tax",
+        ),
+    ] {
+        let lua = runtime();
+        lua.load_str(hook).unwrap();
+        match call {
+            "discount" => assert!(
+                lua.apply_discount(&[]).unwrap().is_none(),
+                "hostile discount table must yield None: {hook}"
+            ),
+            _ => assert!(
+                lua.calc_line_tax("SKU", 1, 1000, "USD").unwrap().is_none(),
+                "hostile tax table must yield None: {hook}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn invalid_utf8_label_drops_discount_and_validate_entry_fails_closed() {
+    // Lua strings are byte strings: a label/entry that is not valid
+    // UTF-8 cannot cross into Rust. For pricing that drops the
+    // result fail-safe; for validation it must fail CLOSED (Err),
+    // never silently drop the entry and read as "order is valid".
+    let lua = runtime();
+    lua.load_str(r#"function apply_discount(_) return { percent = 10, label = "\xFF" } end"#)
+        .unwrap();
+    assert!(
+        lua.apply_discount(&[]).unwrap().is_none(),
+        "non-UTF-8 label must drop the discount"
+    );
+
+    let lua = runtime();
+    lua.load_str(r#"function validate_order() return { "\xFF" } end"#)
+        .unwrap();
+    assert!(
+        matches!(lua.validate_order(&[], 0, "USD"), Err(LuaError::Script(_))),
+        "non-UTF-8 validation entry must refuse, not be dropped"
+    );
+}
+
+#[test]
+fn load_str_in_env_refuses_when_env_protection_cannot_install() {
+    // The env-isolation contract (_G pinned to the env, metatable
+    // protected) is enforced at load: if either write is refused by
+    // a hostile __newindex, the load must Err rather than run the
+    // plugin in an unprotected env it could escape from.
+    let lua = runtime();
+
+    // _G write refused.
+    let env = lua.lua.create_table().unwrap();
+    let mt = lua.lua.create_table().unwrap();
+    let refuse = lua
+        .lua
+        .create_function(|_, _: (mlua::Value, mlua::Value, mlua::Value)| {
+            Err::<(), _>(mlua::Error::RuntimeError("hostile newindex".into()))
+        })
+        .unwrap();
+    mt.set("__newindex", refuse.clone()).unwrap();
+    env.set_metatable(Some(mt)).unwrap();
+    let err = lua
+        .load_str_in_env("marker = 1", &env)
+        .expect_err("refused _G write must refuse the load");
+    assert!(err.to_string().contains("hostile newindex"), "got: {err}");
+
+    // Metatable-protection write refused: the env metatable itself
+    // carries a refusing metatable, while _G installs fine.
+    let env = lua.lua.create_table().unwrap();
+    let mt = lua.lua.create_table().unwrap();
+    let mt_mt = lua.lua.create_table().unwrap();
+    mt_mt.set("__newindex", refuse).unwrap();
+    mt.set_metatable(Some(mt_mt)).unwrap();
+    env.set_metatable(Some(mt)).unwrap();
+    let err = lua
+        .load_str_in_env("marker = 1", &env)
+        .expect_err("refused __metatable write must refuse the load");
+    assert!(err.to_string().contains("hostile newindex"), "got: {err}");
+    // And nothing was loaded into the env behind the refusal.
+    assert!(matches!(
+        env.raw_get::<mlua::Value>("marker").unwrap(),
+        mlua::Value::Nil
+    ));
+}
