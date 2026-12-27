@@ -11199,3 +11199,47 @@ Commits: 41aab5a11 (3 cases, 106 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
 
+
+## Round 213 — the analytics chrome nobody rendered, and two routes without a mount (2026-12-27, UI)
+
+A fresh sweep of the full-UI union found only five modules at **zero** covered statements. Two were
+already answered (`build-id.node.ts` in round 207, `action-log.ts` recorded dead on 2026-12-26);
+the other three are this round.
+
+- **`ui/src/features/analytics/components/SessionRecoveryBanner.tsx` — 0/2 → 2/2.** The
+  session-expired banner is rendered from exactly one place
+  (`AnalyticsScreen.tsx:1013`), only when the screen's session has lapsed, and
+  `AnalyticsScreen.test.tsx:2554` had already recorded that the state "belongs to
+  SessionRecoveryBanner's own suite" — a suite that did not exist. New file
+  `ui/src/__tests__/analyticsSmallChrome.test.tsx` mounts it with the analytics FTL and grades the
+  notice (role `alert`, both lines) and the single action.
+- **`ui/src/features/analytics/components/CommandPalette.tsx` — :75 / :76.** The per-row
+  `onMouseEnter` (index report) and `onClick` (run the item) hands. The screen suites drive the
+  palette by keyboard only, so both arms were dark while the rows rendered fine.
+- **`ui/src/features/analytics/components/CacheMetricsPanel.tsx` — :99.** The "No queries yet"
+  row. It only renders when `analyticsDataCache.metrics().perKey` is empty, which a screen suite
+  cannot guarantee once any earlier case has touched the cache; the new case stubs the singleton's
+  `metrics()` with an empty snapshot and also grades the unmeasured rate cell (`–`, from a null
+  `hitRate`).
+- **`ui/src/features/inventory/InventoryLogScreen.tsx` and `InventoryThresholdsScreen.tsx` — 0/1
+  → 1/1 each.** Both are one-statement route wrappers and each is the **sole importer** of its
+  screen, so the screens' own (complete, green) suites never executed the wrapper: the route was
+  registered and the module read as zero coverage. The mount cases went into the consumers'
+  suites (`TransactionLogScreen.test.tsx`, `ThresholdConfigScreen.test.tsx`) rather than a new
+  file, so each proves the composition the router actually uses.
+
+**Proven dead — `AnalyticsCardFrame.tsx:217`** (`if (items.length === 0) return;` inside the
+menu's keydown handler). The handler queries `[role="menuitem"]:not([disabled])`, and the expand
+and collapse items (`:251`, `:255`) carry no `disabled` at all; the four move items can be
+disabled only in pairs (first/last), so the NodeList is never empty. Left uncovered as defensive
+duplication, not a gap.
+
+**Trap worth keeping:** `renderWithFluent` is the async `renderInAct` form. Calling it without
+`await` returns before the tree is in the document, and the failure reads as
+`Unable to find an accessible element with the role "dialog" … There are no accessible roles` — a
+role-query symptom whose cause is a missing await.
+
+Commits: bb7a4b2bc (new suite, 4 cases, 143 insertions) and 9b59ee228 (2 wrapper cases, 25
+insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
