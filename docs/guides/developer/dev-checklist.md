@@ -90,7 +90,7 @@ Features are gated by the `get_subscription_capabilities` IPC. The dev database 
   },
 ```
 - [ ] **`get_license_status` returns active** — Returns `{ isActive: true, status: 'valid', tier: getMockTier(), ... }` — the tier is read from the one mock tier model, not the hardcoded `'pro'` this row previously quoted.
-- [ ] **`check_license_status` returns active** — Returns `{ status: 'active', tier: MOCK_TIER_NAMES[getMockTier()], active: true, deviceRevoked: false, expiresAt: null, graceUntil: null, maxLocations: ... }` (field-for-field with `ServerLicenseStatus`; `ui/src/dev-mock/handlers/settings.ts:70`).
+- [ ] **`check_license_status_scoped` returns active** — Returns `{ status: 'active', tier: MOCK_TIER_NAMES[getMockTier()], active: true, deviceRevoked: false, expiresAt: null, graceUntil: null, maxLocations: ... }` (field-for-field with `ServerLicenseStatus`; `ui/src/dev-mock/handlers/settings.ts:71`).
 
 ### 2c. UI Feature Gates (4 screens)
 

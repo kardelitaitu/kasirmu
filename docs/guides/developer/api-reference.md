@@ -502,11 +502,10 @@ A legal entity is the contracting body an organization registers; tenants hang o
 - **`list_legal_entities_scoped`** [D+T] — List Legal Entities for the authenticated Organization/Tenant.
 - **`update_legal_entity_scoped`** [D+T] — Update a Legal Entity for the authenticated Organization/Tenant.
 
-### `commands::license` (14)
+### `commands::license` (13)
 
 - **`activate_license`** [D] — Activates a license key for the given email, phone, and machine ID.
-- **`check_license_status`** [D+T] — Checks the license status against the PocketBase license server.
-- **`check_license_status_scoped`** [D] — Session-scoped variant of [`check_license_status`].
+- **`check_license_status_scoped`** [D+T] — Checks the license status against the PocketBase license server (session-scoped).
 - **`get_hardware_fingerprint`** [D] — Retrieves the device-level hardware fingerprint (SPEC-2026-TRIAL-LOCK).
 - **`get_hardware_fingerprint_scoped`** [D] — Session-scoped variant of [`get_hardware_fingerprint`].
 - **`get_license_status`** [D+T] — Analyzes the local license state and returns a comprehensive status response.

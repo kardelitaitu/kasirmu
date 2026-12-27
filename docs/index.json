@@ -2780,7 +2780,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1065,
+   "lines": 1064,
    "headings": [
     "API Reference — kasir.mu",
     "commands::analytics (7)",
@@ -2811,7 +2811,7 @@
     "commands::kdsrouting (3)",
     "commands::lanpeers (3)",
     "commands::legalentities (4)",
-    "commands::license (14)",
+    "commands::license (13)",
     "commands::localapi (6)",
     "commands::localpayment (6)",
     "commands::loyalty (8)",
