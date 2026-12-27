@@ -6641,3 +6641,40 @@ so it is found by text.
 - UI typecheck at the standing 26 production errors (the COUNT is the gate) -- the first draft of
   the close case carried an await in a non-async test, which esbuild rejected outright;
 - ESLint needed one fix: the outer stopPropagation probe div needed role="presentation".
+
+### Round 116 target 3 — ui/src/features/kds/components/KdsProductPickerModal.tsx
+
+Own-suite basis 95/118 = 80.5% statements, 37/45 functions, 51/72 = 70.83% branches over the four
+pre-existing picker suites. After (commit d99d4e1d3, new
+ui/src/__tests__/kdsProductPickerDismiss.test.tsx, 188 lines, 7 cases; 74 tests across five
+suites; reports /tmp/kppmbase and /tmp/kppm3): 115/118 = 97.45% statements, 45/45 functions =
+100%, 65/72 = 90.27% branches, 97/98 lines.
+
+The contract suite always mounts with isOpen hard-coded true, so the whole dismiss lifecycle was
+dark even though production renders this modal UNCONDITIONALLY (KdsScreen.tsx:652 passes
+isOpen={pickerOrderId !== null}). What the new cases do:
+
+- mount CLOSED: renders nothing and issues no product read (the real first-render state, and the
+  one that covers the effect's `if (!isOpen) return;`);
+- type in the search box and use the empty-state clear control (the search onChange and the
+  clear button had never been driven; the search-filter sibling tests the pure helper);
+- add the same product twice, step the quantity down, and pin that the decrement disables at 1;
+- remove a picked row and watch the confirm button fall back to disabled;
+- close from the header: onClose fires once, the overlay gains --exiting, the surface is STILL
+  mounted during the fade and gone after 300 ms (the whole schedule block, the retired
+  `return null`);
+- reopen mid-fade: the pending timer is cancelled and --exiting is dropped;
+- unmount mid-fade: cleanup cancels the timer (asserted through a clearTimeout spy).
+
+Harness notes: the picker's close control has testid kds-picker-close; product tiles are
+kds-picker-product-<sku> (addressing them by ROLE name is ambiguous because the picked row's
+remove button repeats the product name); a Harness publishes its setter from an EFFECT, since
+reassigning a module binding during render is what the react-hooks rules reject; the parent owns
+isOpen, so a state flip alone must NOT call onClose -- only the header control does.
+
+Three statements remain, each argued: 192:6 is the second close's stale-timer clear, but the
+effect's dependency is [isOpen] so the branch that throws a timer away can only be reached by a
+true->false transition while a timer exists, and the true branch clears it first (dead);
+270:20 is adjustQty's `if (!current) return prev;`, which needs a SKU that left the basket since
+the row rendered (the row unmounts with it); 282:40 is handleConfirm's empty/pending guard behind
+`disabled={picked.length === 0 || pending}`.
