@@ -1351,3 +1351,97 @@ async fn peer_phase0_unknown_selector_is_refused() {
         "unknown-selector peer must receive nothing, not even the salt frame"
     );
 }
+
+/// Phase 3 send deadline, both loops: a peer that stops reading
+/// must not pin its task on a broadcast write forever. The write
+/// times out, the undelivered event is buffered under the peer's
+/// replay identity for its reconnect, and the task ends — in the
+/// uplink loop (which distinguishes the timeout from a plain write
+/// error) and in the no-uplink loop alike. The clients never read,
+/// so one event far past the loopback socket buffers blocks the
+/// write until `PEER_SEND_TIMEOUT` fires.
+#[tokio::test]
+async fn peer_phase3_broadcast_send_timeout_buffers_event_and_disconnects_in_both_loops() {
+    let (handler, _seen) = recorder();
+    // Spawn both loops up front so their 8s send deadlines run in
+    // parallel rather than back to back.
+    let mut peers = Vec::new();
+    for handler in [None, Some(handler)] {
+        peers.push(spawn_plain_phase_peer(handler, Vec::new()).await);
+    }
+    // ~10 MiB in one line: far past loopback socket buffers, so the
+    // write cannot complete into a peer that never reads.
+    let event = format!("{{\"event\":\"{}\"}}", "x".repeat(10 * 1024 * 1024));
+    for (_server, _client, _buffer, tx) in &peers {
+        tx.send(event.clone()).unwrap();
+    }
+
+    for (server, mut client, buffer, _tx) in peers {
+        tokio::time::timeout(std::time::Duration::from_secs(60), server)
+            .await
+            .expect("peer task must end at the broadcast send deadline")
+            .unwrap();
+
+        // Only a partial line reached the kernel: no newline, and
+        // strictly less than the whole event.
+        let mut received = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+            .await
+            .unwrap();
+        assert!(
+            received.len() < event.len() && !received.contains(&b'\n'),
+            "stopped-reading peer must not receive the whole event ({} of {} bytes)",
+            received.len(),
+            event.len()
+        );
+
+        // The undelivered event — and only it — is buffered for the
+        // peer's reconnect, exactly as a plain write error buffers.
+        let buffered = buffer
+            .drain(&ReplayKey::Addr("phase-peer".to_string()))
+            .await
+            .events;
+        // Compare without assert_eq!: the event is 10 MiB and a
+        // failure must not dump it into the test log.
+        assert!(
+            buffered.len() == 1 && buffered[0] == event,
+            "timed-out broadcast must be buffered for replay, not lost ({} lines buffered)",
+            buffered.len()
+        );
+    }
+}
+
+/// Phase 3 heartbeat failure, no-uplink loop: that loop has no
+/// read arm, so the heartbeat write is its only dead-peer
+/// detector. A peer that vanishes with a RST (linger-0 close, like
+/// a tablet dropping off Wi-Fi) must end the task at a heartbeat
+/// tick instead of leaking it, and the failed ping must not be
+/// buffered as if it were an event. The first post-RST write may
+/// still be accepted by the kernel, so detection may take two
+/// heartbeat intervals.
+#[allow(deprecated)]
+#[tokio::test]
+async fn peer_phase3_heartbeat_write_failure_ends_no_uplink_peer() {
+    let (server, client, buffer, _tx) = spawn_plain_phase_peer(None, Vec::new()).await;
+    let started = std::time::Instant::now();
+    client.set_linger(Some(std::time::Duration::ZERO)).ok();
+    drop(client);
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("heartbeat write failure must end the no-uplink peer task")
+        .unwrap();
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(4),
+        "detection must wait for a heartbeat tick, not fire on connect (took {:?})",
+        started.elapsed()
+    );
+    let buffered = buffer
+        .drain(&ReplayKey::Addr("phase-peer".to_string()))
+        .await
+        .events;
+    assert!(
+        buffered.is_empty(),
+        "a failed heartbeat ping is not an event and must not be buffered: {buffered:?}"
+    );
+}
