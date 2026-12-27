@@ -625,3 +625,23 @@ fn jwt_cache_stale_queue_slot_does_not_evict_refreshed_entry() {
         .expect("refreshed entry must survive its stale queue slot");
     assert_eq!(entry.claims.sub, "refreshed");
 }
+
+/// The minted JWT is a bearer credential: Debug output (logs, panic
+/// messages, error reports) must never carry it, while the
+/// non-secret fields stay visible for diagnosis.
+#[test]
+fn token_response_debug_redacts_the_bearer_token() {
+    let resp = TokenResponse {
+        token: "header.payload.signature".into(),
+        expires_at: "2026-12-28T00:00:00Z".into(),
+        token_id: "tok-123".into(),
+    };
+    let debug = format!("{resp:?}");
+    assert!(
+        !debug.contains("header.payload.signature"),
+        "Debug must not leak the bearer token: {debug}"
+    );
+    assert!(debug.contains("<redacted>"), "got: {debug}");
+    assert!(debug.contains("tok-123"), "got: {debug}");
+    assert!(debug.contains("2026-12-28T00:00:00Z"), "got: {debug}");
+}
