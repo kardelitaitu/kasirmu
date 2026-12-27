@@ -1847,3 +1847,25 @@ async fn reqwest_post_form_transport_error_echoes_no_assertion() {
     assert!(err.starts_with("token request:"), "{err}");
     assert!(!err.contains("signed-assertion-marker"), "{err}");
 }
+
+#[tokio::test]
+async fn snowflake_export_to_an_unreachable_account_refuses_without_echoing_the_password() {
+    // The production shell end to end — dispatch, client construction,
+    // login POST — against an https loopback port nothing listens on.
+    // The refusal must name the auth phase and must not carry the
+    // password that the login body was transporting.
+    let mut cfg = sf_config("hunter2-marker");
+    let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+        panic!("expected Snowflake")
+    };
+    inner.account_url = closed_loopback_url().replacen("http://", "https://", 1);
+    let err = CloudExporter::export(&full_bundle(), &cfg)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+    assert!(
+        err.to_string().contains("Snowflake auth request failed"),
+        "got: {err}"
+    );
+    assert!(!err.to_string().contains("hunter2-marker"), "got: {err}");
+}
