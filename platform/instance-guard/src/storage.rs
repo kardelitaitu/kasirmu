@@ -57,6 +57,38 @@ fn storage_is_low(space: Result<DiskSpace, String>) -> bool {
     }
 }
 
+/// Turn a finished `statvfs` call into the caller's measurement.
+///
+/// Split from the platform query so both arms are testable: the failure
+/// arm is unreachable through the public path in a test, because
+/// [`volume_dir`] hands `statvfs` an existing directory and measuring one
+/// essentially never fails -- yet the arm is real (a volume unmounted or
+/// erroring between the existence check and the query), and its verdict
+/// is the caller's whole decision: an `Err` skips the low-storage
+/// preflight, while a fabricated `Ok` of zero bytes would read as a full
+/// disk and refuse the backup. The block arithmetic saturates for the
+/// same reason: a wrapping multiply on an enormous volume would report
+/// near-zero available bytes and trip the low-storage refusal on a disk
+/// that is anything but full. `error` is read by the caller immediately
+/// after the `statvfs` call and ignored on success, when it may be stale.
+#[cfg(unix)]
+fn space_from_statvfs(
+    ret: libc::c_int,
+    available_blocks: u64,
+    total_blocks: u64,
+    fragment_size: u64,
+    error: std::io::Error,
+) -> Result<DiskSpace, String> {
+    if ret == 0 {
+        Ok(DiskSpace {
+            available_bytes: available_blocks.saturating_mul(fragment_size),
+            total_bytes: total_blocks.saturating_mul(fragment_size),
+        })
+    } else {
+        Err(format!("statvfs failed: {error}"))
+    }
+}
+
 /// The directory whose volume `path` lives on — the argument both platform
 /// backends below hand to their FFI call.
 ///
@@ -149,17 +181,13 @@ mod imp {
         let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
         let ret = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
 
-        if ret == 0 {
-            let available = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
-            let total = (stat.f_blocks as u64).saturating_mul(stat.f_frsize as u64);
-            Ok(DiskSpace {
-                available_bytes: available,
-                total_bytes: total,
-            })
-        } else {
-            let err = std::io::Error::last_os_error();
-            Err(format!("statvfs failed: {err}"))
-        }
+        super::space_from_statvfs(
+            ret,
+            stat.f_bavail as u64,
+            stat.f_blocks as u64,
+            stat.f_frsize as u64,
+            std::io::Error::last_os_error(),
+        )
     }
 }
 
