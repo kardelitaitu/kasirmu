@@ -1047,3 +1047,15 @@ fn money_ceiling_boundary_accepted_above_refused() {
         .within_ceiling()
     );
 }
+
+#[test]
+fn currency_specta_shape_is_string() {
+    // The manual specta impl delegates to String so generated IPC
+    // bindings carry the ISO code string, not the `[u8; 3]` storage as a number tuple; a derive-shaped
+    // definition would lie about every value crossing IPC.
+    use specta::Type as _;
+    assert_eq!(
+        Currency::definition(&mut specta::Types::default()),
+        String::definition(&mut specta::Types::default())
+    );
+}

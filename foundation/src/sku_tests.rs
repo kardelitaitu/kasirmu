@@ -136,3 +136,15 @@ fn sku_serde_trims_whitespace() {
     let sku: Sku = serde_json::from_str("\"  COFFEE  \"").unwrap();
     assert_eq!(sku.as_str(), "COFFEE");
 }
+
+#[test]
+fn lineid_specta_shape_is_string() {
+    // The manual specta impl delegates to String so generated IPC
+    // bindings carry the transparent UUID string serde writes; a derive-shaped
+    // definition would lie about every value crossing IPC.
+    use specta::Type as _;
+    assert_eq!(
+        LineId::definition(&mut specta::Types::default()),
+        String::definition(&mut specta::Types::default())
+    );
+}

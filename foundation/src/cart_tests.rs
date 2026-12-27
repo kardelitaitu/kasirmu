@@ -1087,3 +1087,15 @@ fn stacked_fixed_discount_caps_at_the_discounted_total_not_the_subtotal() {
     assert_eq!(cart.total().unwrap().minor_units, 0);
     assert_eq!(cart.discount_amount().unwrap().minor_units, 2000);
 }
+
+#[test]
+fn cartid_specta_shape_is_string() {
+    // The manual specta impl delegates to String so generated IPC
+    // bindings carry the UUID string serde writes; a derive-shaped
+    // definition would lie about every value crossing IPC.
+    use specta::Type as _;
+    assert_eq!(
+        CartId::definition(&mut specta::Types::default()),
+        String::definition(&mut specta::Types::default())
+    );
+}
