@@ -851,6 +851,18 @@ fn strict_i64_field(tbl: &mlua::Table, key: &str) -> Option<i64> {
     }
 }
 
+/// Cap on a script-supplied discount `label`, enforced at the
+/// parse site before the string is copied to Rust. The VM memory
+/// cap alone bounds it only at 10 MiB: `string.rep('x', 5000000)`
+/// is a one-line script, yet the label is persisted per sale
+/// (`discount_label`) and carried into history and reports, so a
+/// tiny script would amplify into megabytes of stored output on
+/// every sale. 256 bytes is far beyond any cashier-facing label
+/// (a receipt line); past it the result is half-formed and drops
+/// fail-safe, as for a mistyped label. Bytes, not chars:
+/// allocation and storage are byte-shaped.
+const MAX_DISCOUNT_LABEL_BYTES: usize = 256;
+
 fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
     match val {
         mlua::Value::Table(tbl) => {
@@ -879,7 +891,11 @@ fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
             // `parse_tax_override`.
             let label: Option<String> = match tbl.get::<mlua::Value>("label").ok()? {
                 mlua::Value::Nil => None,
-                mlua::Value::String(s) => Some(s.to_str().ok()?.to_string()),
+                // Length is checked on the raw bytes before any
+                // copy: an over-cap label never allocates host-side.
+                mlua::Value::String(s) if s.as_bytes().len() <= MAX_DISCOUNT_LABEL_BYTES => {
+                    Some(s.to_str().ok()?.to_string())
+                }
                 _ => return None,
             };
             Some(DiscountResult { percent, label })

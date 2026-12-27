@@ -1174,6 +1174,53 @@ fn apply_discount_mistyped_label_treated_as_no_discount() {
     }
 }
 
+/// A script-supplied discount `label` was bounded only by the VM's
+/// 10 MiB memory cap: `string.rep('x', 5000000)` is a one-line
+/// script, yet the label is copied to a Rust `String`, persisted
+/// per sale (`discount_label`), and carried into history/reports —
+/// a tiny script amplifying into megabytes of stored output on
+/// every sale. The parse site must refuse an over-cap label the
+/// same fail-safe way as a mistyped one (whole result drops),
+/// while a label exactly at the cap still prices. The cap counts
+/// bytes, not chars: allocation and storage are byte-shaped, so
+/// 128 two-byte chars fit and 129 do not.
+#[test]
+fn apply_discount_oversized_label_treated_as_no_discount() {
+    for (script_label, why) in [
+        ("string.rep('x', 257)", "257 bytes is over the cap"),
+        (
+            "string.rep('\\195\\169', 129)",
+            "129 two-byte chars = 258 bytes",
+        ),
+        (
+            "string.rep('x', 5000000)",
+            "VM-sized label must not copy out",
+        ),
+    ] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function apply_discount(_) return {{ percent = 10, label = {script_label} }} end"
+        ))
+        .unwrap();
+        let result = lua.apply_discount(&[]).unwrap();
+        assert!(result.is_none(), "{why}: must yield None, got {result:?}");
+    }
+
+    for (script_label, expected_len) in [
+        ("string.rep('x', 256)", 256),
+        ("string.rep('\\195\\169', 128)", 256),
+    ] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function apply_discount(_) return {{ percent = 10, label = {script_label} }} end"
+        ))
+        .unwrap();
+        let result = lua.apply_discount(&[]).unwrap().unwrap();
+        assert_eq!(result.percent, 10);
+        assert_eq!(result.label.unwrap().len(), expected_len);
+    }
+}
+
 /// Same strict-typing contract for `calc_line_tax`, where coercion was
 /// worse: `is_inclusive = "false"` and `is_inclusive = 0` both read as
 /// `true` (Lua truthiness through mlua), flipping the tax divisor to
