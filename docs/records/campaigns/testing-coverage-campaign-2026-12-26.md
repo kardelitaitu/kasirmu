@@ -7615,3 +7615,62 @@ caller is the Save button inside the SettingsPopup, which renders only while an 
 
 Verification for both rounds: UI typecheck at the standing 26 production errors (the count
 caught seven TS4111 index-signature reads on the new call-ledger assertions), ESLint clean.
+
+## Round 140 — the staff drawer's footer actions, profile writes and quota CTA
+
+Date: 2026-12-27. Target: `ui/src/features/staff/components/StaffDetailDrawer.tsx` (1,284 lines),
+picked because the round-136 board ranked it 20 dark statements at 85.65% — and because a
+drawer that can deactivate, delete or impersonate an account had never had those three
+buttons pressed in any suite.
+
+Basis: its only suite `ui/src/__tests__/StaffDetailDrawerCreate.test.tsx` (14 cases).
+Measured before: **203/237 statements = 85.65%**, 46/66 functions, 194/247 branches = 78.54%.
+Measured after (report `/tmp/sdd140c`): **233/237 statements = 98.31%**, **66/66 functions = 100%**,
+212/247 branches = 85.83%, 24 cases, all green. Typecheck at the standing 26 production errors;
+ESLint 0.
+
+### What was dark, and what each case proves
+
+| Region | Why it had never run | Case |
+|---|---|---|
+| Footer action bar (`:725-772`) | the suite only ever passed `onClose`/`onSaved`, so no Power, Delete or Impersonate button was rendered | three cases mount the drawer closed behind an open control with `onToggleActive`/`onDelete`/`onImpersonate`, and each asserts `onClose` runs BEFORE the handler (invocation order) |
+| The three icons (`:93`, `:100`, `:109`) | never rendered | same three cases |
+| Five profile writers (`:1140-1229`) | no case typed into tax id, job title, hire date, address or notes | one edit case types all five and asserts the snake_case payload keys, plus that an edit sends no `monthly_take_home_minor` |
+| Badge taxonomy (`:153-165`) | only `staff`/`manager` members had been rendered | a loop over role-admin, auditor, role-auditor and an unknown role pins badge--warning / --success / --success / --default |
+| Quota CTA (`:694`) | the banner rendered but its button was never pressed | a quota-limit save rejection then a click, asserting the tier argument is 'plus' |
+| No-session save (`:630-632`) | the context mock was a frozen literal token | the WorkspaceContext mock now reads a hoisted mutable token; a create with the token already gone reports the localized failure and writes nothing |
+| No-session option load (`:522`) | same frozen harness | opening an existing member with no token reads no profile and raises no toast |
+| Option-read `.catch(() => [])` (`:527-528`) | both mocks answered `[]` by construction | both option reads reject; the profile still seeds and nothing is toasted |
+| Active-entity filter (`:555`) | the entity list was always empty | an active and an inactive entity are offered; only the active one reaches the select |
+| `baseFormFor(null)` (`:269`) | every case mounted the drawer already open, and the render-phase seed only fires on a prop change | a closed-to-open create mount asserts an empty username and a disabled Save |
+
+### Ceilings (4 statements, proven by the disabled predicate)
+
+`StaffDetailDrawer.tsx:363` (the `required()` error body), `:414` (date-of-birth shape),
+`:610` (missing role) and `:613` (short PIN) are all validation arms whose trigger ALSO disables
+the Save button with the identical expression — `saveDisabled` at `:712-718` repeats
+`!form.username.trim()`, `!form.roleId`, `!form.pin || form.pin.length < 4` and the ADR #47
+narrow-scope pair. A disabled React button never dispatches, so `handleSave` cannot be entered
+with any of them true. The date-of-birth arm is doubly unreachable: `input type=date` normalises
+a non-ISO string to empty, and the required rule then fires first.
+
+### Harness facts worth keeping
+
+1. A frozen `useWorkspace` mock makes every session guard unreachable BY CONSTRUCTION. The
+   suite's mock now reads a hoisted `wsRef.token`, set before render.
+2. The option modules are hoisted spies WITH a default implementation (`vi.fn(() =>
+   Promise.resolve([]))`), because a bare `vi.fn()` answers `undefined` and `Promise.all`'s
+   `.catch` then throws on `undefined.catch` — that mistake turned five pre-existing cases red
+   before it was caught.
+3. The role badge is addressed as `.staff-drawer-hero .badge`; the hero is the only place the
+   taxonomy badge paints, and its class carries the variant (`badge--warning` etc.).
+4. Footer ordering is asserted with `mock.invocationCallOrder`, not call counts: the contract is
+   'close, then hand over', and a future reorder would otherwise pass.
+5. `vi.mock('@/utils/upgrade')` must spread `importOriginal()` and cast it to
+   `Record<string, unknown>` — an `import()` type annotation in the factory trips
+   `consistent-type-imports` as a warning.
+
+Commits: b10a21668 (suite). Nothing pushed.
+
+Next by the round-136 board: TerminalManagementScreen 23 dark (91.95%), SettingsPage 21,
+StaffManagementScreen 17, EdcTerminalsCard 15.

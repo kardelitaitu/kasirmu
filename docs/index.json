@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 7618,
+   "lines": 7677,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16582,9 +16582,10 @@
     "Round 136 — useTabLeases: 89.78% to 100% statements, 60.27% to 98.63% branches, plus a fresh board",
     "Round 137 — EodReportScreen: 91.81% to 97.41% statements, 72.81% to 85.43% branches",
     "Round 138 — nodeTopologyEditorViewport: no suite at all to 99.17% statements",
-    "Round 139 — RoleAuthoringPanel: 90.41% to 98.8% statements, 74.57% to 99.15% branches"
+    "Round 139 — RoleAuthoringPanel: 90.41% to 98.8% statements, 74.57% to 99.15% branches",
+    "Round 140 — the staff drawer's footer actions, profile writes and quota CTA"
    ],
-   "keywords": "amplop bindings cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing quota refund report resume retur return run sinkronisasi specta src stok struk toko v1 v8"
+   "keywords": "amplop bindings cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing refund report resume retur return run sinkronisasi specta src stok struk toko v1 v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
