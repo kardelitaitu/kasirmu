@@ -1089,3 +1089,148 @@ fn handler_refuses_when_the_recipe_table_cannot_be_read() {
         .unwrap();
     assert_eq!(qty, 10, "no stock may move when the recipe read fails");
 }
+
+/// Infrastructure failure must refuse, never settle or skip: if the
+/// product lookup itself cannot be prepared (schema drift, a
+/// half-applied migration), the line is not an unknown SKU — the
+/// unknown-SKU arm skips with `Ok`, so collapsing a prepare failure
+/// into that arm would settle the sale with nothing deducted.
+#[test]
+fn handler_refuses_when_the_product_lookup_cannot_be_prepared() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE products;")
+            .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("an unpreparable product lookup must refuse, not skip");
+    assert!(
+        format!("{err:#}").contains("deduction failed"),
+        "the refusal must surface as a failed deduction, got: {err:#}"
+    );
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "no stock may move when the product lookup cannot run"
+    );
+}
+
+/// Same rule at the deduction write: if the UPDATE cannot even be
+/// prepared (the inventory table is gone), both arms must surface
+/// the infrastructure failure rather than reporting insufficient
+/// stock or settling the sale.
+#[test]
+fn handler_refuses_when_the_deduction_update_cannot_be_prepared() {
+    // Simple-product arm.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE inventory;")
+            .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("an unpreparable deduction must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("deduction failed") && !msg.contains("insufficient stock"),
+        "the refusal must name the infrastructure failure, got: {msg}"
+    );
+
+    // BOM-ingredient arm.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p1', 2);
+             PRAGMA foreign_keys = OFF;
+             DROP TABLE inventory;",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("CAKE", 1))
+        .expect_err("an unpreparable ingredient deduction must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("deduction failed") && !msg.contains("insufficient stock"),
+        "the refusal must name the infrastructure failure, got: {msg}"
+    );
+}
+
+/// A deduction transaction that cannot begin must refuse: the
+/// connection is already inside a transaction (another writer holds
+/// it), so there is no atomic unit to deduct in. Settling anyway
+/// would deduct outside any rollback boundary.
+#[test]
+fn handler_refuses_when_the_transaction_cannot_begin() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch("BEGIN;").unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("a transaction that cannot begin must refuse");
+    assert!(
+        format!("{err:#}").to_lowercase().contains("transaction"),
+        "the refusal must name the transaction failure, got: {err:#}"
+    );
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch("ROLLBACK;").unwrap();
+    }
+    assert_eq!(inventory_qty(&db, "p1"), 10, "no stock may move");
+}
+
+/// Success may only be reported after the deduction commits. A
+/// deferred foreign-key violation planted by a trigger makes the
+/// UPDATE itself succeed and the COMMIT fail — exactly the shape
+/// where swallowing the commit error would report a settled sale
+/// whose deduction then rolled back, silently drifting stock.
+#[test]
+fn handler_refuses_when_the_deduction_cannot_commit() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE commit_fk_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE commit_fk_child (
+                 pid INTEGER REFERENCES commit_fk_parent(id)
+                     DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER plant_deferred_fk_violation
+             AFTER UPDATE ON inventory
+             BEGIN INSERT INTO commit_fk_child VALUES (999); END;",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("a deduction that cannot commit must refuse");
+    assert!(
+        format!("{err:#}").contains("transaction commit failed"),
+        "the refusal must name the commit failure, got: {err:#}"
+    );
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "a refused commit must roll the deduction back"
+    );
+}
