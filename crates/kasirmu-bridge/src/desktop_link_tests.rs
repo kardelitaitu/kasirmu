@@ -1348,7 +1348,7 @@ fn s26b_serve_once(request: &[u8]) -> (Option<LinkCallback>, String) {
         Duration::from_secs(5),
         EXPECTED_STATE,
     );
-    let mut response = String::new();
+    let mut response = String::default();
     let _ = client.read_to_string(&mut response);
     (outcome, response)
 }
@@ -1684,7 +1684,7 @@ fn slice27a_serve_with_no_time_remaining() {
         EXPECTED_STATE,
     );
     assert_eq!(outcome, Some(LinkCallback::Code("abc".into())));
-    let mut response = String::new();
+    let mut response = String::default();
     let _ = client.read_to_string(&mut response);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 
@@ -1709,7 +1709,7 @@ fn slice27a_serve_with_no_time_remaining() {
         started.elapsed() < Duration::from_secs(2),
         "a silent peer must not park the serve thread"
     );
-    let mut response = String::new();
+    let mut response = String::default();
     let _ = client.read_to_string(&mut response);
     assert!(response.starts_with("HTTP/1.1 404"), "{response}");
 }

@@ -13,6 +13,8 @@
 use super::*;
 use chrono::{FixedOffset, TimeZone, Utc};
 
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn schedule(cadence: &str, timezone: &str) -> ReportScheduleConfig {
     ReportScheduleConfig {
         enabled: true,
@@ -529,7 +531,7 @@ async fn filter_undelivered_preserves_order_and_drops_delivered() {
 // burn the period and the corrected config could never send.
 
 async fn queue_worker_pg_pool() -> Option<Pool> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => Some(pool),

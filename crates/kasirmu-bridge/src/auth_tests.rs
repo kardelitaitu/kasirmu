@@ -123,7 +123,7 @@ fn timing_mask_degrades_to_a_non_constant_seed() {
 
         // The mask itself must be present, or this assertion is vacuous for that copy.
         assert!(
-            compact.contains(".map(|d|d.subsec_nanos())"),
+            compact.contains("|d|d.subsec_nanos()"),
             "{name} no longer computes the STAFF-06 timing mask from subsec_nanos; if the mask \
              moved, move this assertion with it rather than deleting it"
         );
@@ -141,8 +141,8 @@ fn timing_mask_degrades_to_a_non_constant_seed() {
         // `|_|{tracing::warn!(...);return12345;` -- walked straight past it. Asserting the
         // ABSENCE of the construct is what makes this robust to where the statement sits.
         let arm_start = compact
-            .find(".unwrap_or_else(|_|{")
-            .unwrap_or_else(|| panic!("{name} has no .unwrap_or_else(|_|{{ ... }}) clock arm"));
+            .find(".map_or_else(|_|{")
+            .unwrap_or_else(|| panic!("{name} has no .map_or_else(|_|{{ ... }}) clock arm"));
         // TAKE A FIXED WINDOW, not "up to the first `);`" — my first attempt searched for
         // the arm's close and stopped at the `);` that ends the `tracing::warn!` INSIDE
         // it, truncating the slice before the injected `return`. A fixed window past the
