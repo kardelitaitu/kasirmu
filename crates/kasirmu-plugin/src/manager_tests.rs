@@ -1999,3 +1999,248 @@ fn legacy_discount_and_tax_first_result_wins_and_nil_falls_through() {
     assert_eq!(tax.rate_bps, 500);
     assert!(!tax.is_inclusive);
 }
+
+#[test]
+fn register_hook_cap_refuses_beyond_per_plugin_limit() {
+    // oz.on caps callbacks at 128 per owner and the discount queue at
+    // 64, because the VM memory limit does not bound Rust-side growth.
+    // oz.register_hook had no cap: a script looping over distinct
+    // (event, func_name) pairs grew the hook registry without bound.
+    // The 129th distinct registration must refuse loudly and store
+    // nothing, a duplicate re-registration at the cap stays an
+    // idempotent no-op, and another plugin is unaffected.
+    let dir = kasirmu_test_support::tempdir();
+    for (name, lua) in [
+        (
+            "a-flood",
+            "for i = 1, 127 do oz.register_hook(\"sale.before_complete\", \"h\" .. i) end\n\
+             oz.register_hook(\"other.event\", \"h128\")\n\
+             local ok, err = pcall(oz.register_hook, \"sale.before_complete\", \"h129\")\n\
+             assert(not ok, \"129th distinct hook must be refused\")\n\
+             assert(string.find(tostring(err), \"limit\", 1, true), \
+                    \"refusal must name the limit, got: \" .. tostring(err))\n\
+             oz.register_hook(\"sale.before_complete\", \"h1\")\n",
+        ),
+        (
+            "b-other",
+            "oz.register_hook(\"sale.before_complete\", \"mine\")\n",
+        ),
+    ] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"script.lua\"]\n\n[permissions]\nrequired_permissions = [\"cart:read\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(plugin_dir.join("script.lua"), lua).unwrap();
+    }
+
+    grant_all_declared(dir.path());
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
+
+    let guard = mgr.hook_names.lock().unwrap();
+    let count_for = |owner: &str| {
+        guard
+            .values()
+            .flat_map(|hooks| hooks.iter())
+            .filter(|hook| hook.plugin_id == owner)
+            .count()
+    };
+    assert_eq!(count_for("a-flood"), 128, "refused hook must not be stored");
+    assert_eq!(count_for("b-other"), 1, "cap is per plugin, not global");
+}
+
+#[test]
+fn fire_event_oversized_args_refuse_before_any_hook_runs() {
+    // Per-plugin arg copies are capped (depth/nodes) because the copy
+    // is Rust-driven allocation the VM limit does not bound. Args past
+    // the cap must refuse the dispatch loudly, naming the hook, and
+    // the hook body must not run with a partial or shared table: a
+    // silently skipped hook would drop a merchant rule, and running
+    // it on the original table would let it contaminate other
+    // plugins. A normal dispatch afterwards still works.
+    let lua = "function h(sale)\n    oz.apply_discount(\"cart\", 7)\nend\n\
+               oz.register_hook(\"sale.before_complete\", \"h\")\n";
+    let (_dir, root) = create_plugin_dir("oversized-args", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+
+    let deep = mgr
+        .runtime
+        .inner()
+        .load("local t = { leaf = 1 } for _ = 1, 12 do t = { child = t } end return t")
+        .eval::<mlua::Value>()
+        .unwrap();
+    let err = mgr
+        .fire_event("sale.before_complete", deep)
+        .expect_err("oversized args must refuse dispatch, not skip or share")
+        .to_string();
+    assert!(
+        err.contains("hook sale.before_complete/oversized-args/h"),
+        "refusal must name event, plugin and hook, got: {err}"
+    );
+    assert!(
+        err.contains("too large"),
+        "refusal must name the copy cap, got: {err}"
+    );
+    assert!(
+        mgr.drain_pending_discounts().is_empty(),
+        "hook body must not run on refused args"
+    );
+
+    mgr.fire_event("sale.before_complete", mlua::Value::Nil)
+        .expect("normal dispatch after a refusal must still work");
+    let discounts = mgr.drain_pending_discounts();
+    assert_eq!(discounts.len(), 1);
+    assert_eq!(discounts[0].percent, 7);
+}
+
+#[test]
+fn legacy_hook_doors_fail_closed_when_plugin_environment_is_missing() {
+    // A loaded plugin whose isolated environment can no longer be
+    // resolved from the VM registry is a merchant rule that cannot be
+    // evaluated — the same class as a raising hook. Silently skipping
+    // it would let validate_order pass checkout unvalidated, and would
+    // silently drop the discount/tax override. Every legacy door must
+    // refuse loudly, naming the plugin.
+    let lua = r#"
+function validate_order(lines, total_minor, currency)
+    return {}
+end
+function apply_discount(lines)
+    return nil
+end
+function calc_line_tax(sku, qty, unit_price_minor, currency)
+    return nil
+end
+"#;
+    let (_dir, root) = create_plugin_dir(
+        "env-missing",
+        lua,
+        &["cart:read", "cart:write", "tax:write"],
+    );
+    let mut mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    // Sanity: with its environment intact the plugin validates cleanly.
+    assert!(
+        mgr.validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+            .unwrap()
+            .is_empty()
+    );
+
+    // Corrupt the registry slot: it now holds a non-table value, so
+    // resolving the plugin environment fails.
+    let bad_key = mgr.runtime.inner().create_registry_value(42).unwrap();
+    mgr.plugins[0].env_key = bad_key;
+
+    let validate_err = mgr
+        .validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+        .expect_err("missing environment must fail validation closed, not pass the order")
+        .to_string();
+    assert!(
+        validate_err.contains("env-missing"),
+        "validate refusal must name the plugin, got: {validate_err}"
+    );
+    let discount_err = mgr
+        .apply_discount(&[line("SKU", 1, 1000, "IDR")])
+        .expect_err("missing environment must surface, not read as no discount")
+        .to_string();
+    assert!(
+        discount_err.contains("env-missing"),
+        "discount refusal must name the plugin, got: {discount_err}"
+    );
+    let tax_err = mgr
+        .calc_line_tax("SKU", 1, 1000, "IDR")
+        .expect_err("missing environment must surface, not fall back to the DB rate")
+        .to_string();
+    assert!(
+        tax_err.contains("env-missing"),
+        "tax refusal must name the plugin, got: {tax_err}"
+    );
+}
+
+#[test]
+fn oz_bindings_refuse_on_poisoned_locks_instead_of_silently_dropping() {
+    // A poisoned manager lock must not turn a binding call into a
+    // silent no-op: a dropped oz.apply_discount loses money the
+    // plugin believes it queued, a dropped oz.register_hook/oz.on
+    // disarms a merchant rule, and a dropped oz.off leaves a callback
+    // firing that the plugin believes it removed. Each binding must
+    // raise, naming the poisoned lock. The manager's own
+    // apply_discount door likewise refuses when it cannot open a
+    // fresh discount scope.
+    fn poison<T: Send + 'static>(lock: &Arc<Mutex<T>>) {
+        let lock = Arc::clone(lock);
+        let handle = std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap();
+            panic!("poison the lock");
+        });
+        assert!(handle.join().is_err());
+    }
+    fn validate_err(mgr: &PluginManager) -> String {
+        mgr.validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+            .expect_err("binding on a poisoned lock must raise, not silently drop")
+            .to_string()
+    }
+
+    // oz.apply_discount + the manager apply_discount door.
+    let lua = "function validate_order(lines, total_minor, currency)\n    oz.apply_discount(\"cart\", 10)\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("poison-discount", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    poison(&mgr.pending_discounts);
+    let door_err = mgr
+        .apply_discount(&[line("SKU", 1, 1000, "IDR")])
+        .expect_err("poisoned discount queue must refuse the pricing door")
+        .to_string();
+    assert!(
+        door_err.contains("poisoned"),
+        "door refusal must name the poisoned lock, got: {door_err}"
+    );
+    let err = validate_err(&mgr);
+    assert!(
+        err.contains("poisoned"),
+        "oz.apply_discount refusal must name the poisoned lock, got: {err}"
+    );
+
+    // oz.register_hook.
+    let lua = "function validate_order(lines, total_minor, currency)\n    oz.register_hook(\"sale.before_complete\", \"validate_order\")\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("poison-hook", lua, &["cart:read"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    poison(&mgr.hook_names);
+    let err = validate_err(&mgr);
+    assert!(
+        err.contains("poisoned"),
+        "oz.register_hook refusal must name the poisoned lock, got: {err}"
+    );
+
+    // oz.on.
+    let lua = "function validate_order(lines, total_minor, currency)\n    oz.on(\"sale.before_complete\", function() end)\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("poison-on", lua, &["cart:read"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    poison(&mgr.bridge);
+    let err = validate_err(&mgr);
+    assert!(
+        err.contains("poisoned"),
+        "oz.on refusal must name the poisoned lock, got: {err}"
+    );
+
+    // oz.off.
+    let lua = "function validate_order(lines, total_minor, currency)\n    oz.off(\"sale.before_complete\")\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("poison-off", lua, &["cart:read"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    poison(&mgr.bridge);
+    let err = validate_err(&mgr);
+    assert!(
+        err.contains("poisoned"),
+        "oz.off refusal must name the poisoned lock, got: {err}"
+    );
+}

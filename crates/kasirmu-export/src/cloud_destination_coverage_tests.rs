@@ -129,7 +129,7 @@ fn full_bundle() -> AnalyticsBundle {
 
 #[test]
 fn bundle_to_ndjson_emits_one_stamped_row_per_report_type() {
-    let rows = bundle_to_ndjson(&full_bundle());
+    let rows = bundle_to_ndjson(&full_bundle()).unwrap();
     let types: Vec<&str> = rows
         .iter()
         .map(|r| r["report_type"].as_str().unwrap())
@@ -169,7 +169,7 @@ fn bundle_to_ndjson_keeps_every_row_of_a_multi_row_report() {
     let mut bundle = full_bundle();
     bundle.daily_revenue.push(bundle.daily_revenue[0].clone());
     bundle.daily_revenue.push(bundle.daily_revenue[0].clone());
-    let rows = bundle_to_ndjson(&bundle);
+    let rows = bundle_to_ndjson(&bundle).unwrap();
     assert_eq!(rows.len(), 12);
     assert_eq!(
         rows.iter()
@@ -428,7 +428,7 @@ fn decode_service_account_key_refuses_each_malformed_shape() {
 
 #[test]
 fn bigquery_payload_wraps_each_row_as_json() {
-    let rows = bundle_to_ndjson(&full_bundle());
+    let rows = bundle_to_ndjson(&full_bundle()).unwrap();
     let payload = bigquery_insert_payload(&rows);
     assert_eq!(payload["kind"], "bigquery#tableDataInsertAllRequest");
     assert_eq!(payload["rows"].as_array().unwrap().len(), rows.len());
@@ -566,7 +566,7 @@ fn snowflake_login_body_and_token_parsing() {
 
 #[test]
 fn snowflake_bindings_are_one_based_in_column_order() {
-    let rows = bundle_to_ndjson(&full_bundle());
+    let rows = bundle_to_ndjson(&full_bundle()).unwrap();
     let bindings = snowflake_bindings(&rows[..2]);
     assert_eq!(bindings.len(), 10);
     assert_eq!(bindings["1"]["value"], "2026-12-26T00:00:00.000Z");
@@ -1074,7 +1074,13 @@ fn snowflake_export_without_a_session_token_inserts_nothing() {
     ))
     .unwrap_err();
     assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
-    assert!(err.to_string().contains("no token"), "got: {err}");
+    // The refusal names the login status and the warehouse's own
+    // message, so the operator sees why authentication failed.
+    assert!(err.to_string().contains("401"), "got: {err}");
+    assert!(
+        err.to_string().contains("Incorrect username or password"),
+        "got: {err}"
+    );
     assert_eq!(http.requests().len(), 1, "login only, no statement");
 }
 
@@ -1099,6 +1105,48 @@ fn snowflake_export_with_a_blank_session_token_inserts_nothing() {
         assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
         assert!(err.to_string().contains("no token"), "got: {err}");
         assert_eq!(http.requests().len(), 1, "login only, no statement");
+    }
+}
+
+#[test]
+fn snowflake_export_refuses_a_non_2xx_login_even_when_the_body_carries_a_token() {
+    // The login HTTP status is the authentication verdict: a refusal
+    // (401/403) or a server/proxy failure (500, a redirect to an SSO
+    // portal) whose body happens to carry a token-shaped field must
+    // not be treated as a session. Proceeding would send INSERTs
+    // bearing a token the warehouse never granted for this login.
+    for status in [302u16, 401, 403, 500] {
+        let http = ScriptedHttp::new(vec![
+            Ok((
+                status,
+                serde_json::json!({
+                    "data": { "token": "sess-not-granted" },
+                    "message": "login refused",
+                }),
+            )),
+            Ok((200, serde_json::json!({}))),
+        ]);
+        let config = snowflake_inner(&sf_config("hunter2"));
+        let err = block_on(CloudExporter::export_to_snowflake_with(
+            &http,
+            &ndjson_rows(3),
+            &config,
+        ))
+        .unwrap_err();
+        assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+        assert!(
+            err.to_string().contains(&status.to_string()),
+            "status {status} must be named, got: {err}"
+        );
+        assert!(
+            !err.to_string().contains("sess-not-granted"),
+            "the ungranted token must not leak into the error, got: {err}"
+        );
+        assert_eq!(
+            http.requests().len(),
+            1,
+            "status {status}: login only, no statement"
+        );
     }
 }
 
@@ -1228,12 +1276,13 @@ type RecordedFormPosts = Vec<(String, Vec<(String, String)>)>;
 /// Scripted [`GcpTokenHttp`]: replays queued bodies and records every
 /// form POST, so the exchange is pinned without Google or a runtime.
 struct ScriptedTokenHttp {
-    responses: std::sync::Mutex<std::collections::VecDeque<Result<serde_json::Value, String>>>,
+    responses:
+        std::sync::Mutex<std::collections::VecDeque<Result<(u16, serde_json::Value), String>>>,
     requests: std::sync::Mutex<RecordedFormPosts>,
 }
 
 impl ScriptedTokenHttp {
-    fn new(responses: Vec<Result<serde_json::Value, String>>) -> Self {
+    fn new(responses: Vec<Result<(u16, serde_json::Value), String>>) -> Self {
         Self {
             responses: std::sync::Mutex::new(responses.into()),
             requests: std::sync::Mutex::new(Vec::new()),
@@ -1279,11 +1328,14 @@ fn service_account_key_json() -> String {
 
 #[test]
 fn gcp_token_exchange_sends_the_assertion_only_to_the_token_endpoint() {
-    let http = ScriptedTokenHttp::new(vec![Ok(serde_json::json!({
-        "access_token": "ya29.fake-token",
-        "expires_in": 3600,
-        "token_type": "Bearer",
-    }))]);
+    let http = ScriptedTokenHttp::new(vec![Ok((
+        200,
+        serde_json::json!({
+            "access_token": "ya29.fake-token",
+            "expires_in": 3600,
+            "token_type": "Bearer",
+        }),
+    ))]);
     let token = block_on(get_gcp_access_token_with(
         &http,
         &service_account_key_json(),
@@ -1357,10 +1409,13 @@ fn gcp_token_exchange_refusals_stay_local_or_name_the_failure() {
 
     // An OAuth error body refuses, naming the code without echoing
     // the body or the assertion that was sent.
-    let http = ScriptedTokenHttp::new(vec![Ok(serde_json::json!({
-        "error": "invalid_grant",
-        "error_description": "MARKER-SECRET-VALUE",
-    }))]);
+    let http = ScriptedTokenHttp::new(vec![Ok((
+        400,
+        serde_json::json!({
+            "error": "invalid_grant",
+            "error_description": "MARKER-SECRET-VALUE",
+        }),
+    ))]);
     let err = block_on(get_gcp_access_token_with(
         &http,
         &service_account_key_json(),
@@ -1372,15 +1427,55 @@ fn gcp_token_exchange_refusals_stay_local_or_name_the_failure() {
     assert!(!err.contains(&assertion), "assertion leaked into error");
 
     // A blank token in a 200 body is still not a token.
-    let http = ScriptedTokenHttp::new(vec![Ok(serde_json::json!({
-        "access_token": "",
-    }))]);
+    let http = ScriptedTokenHttp::new(vec![Ok((
+        200,
+        serde_json::json!({
+            "access_token": "",
+        }),
+    ))]);
     let err = block_on(get_gcp_access_token_with(
         &http,
         &service_account_key_json(),
     ))
     .unwrap_err();
     assert!(err.contains("no access_token"), "got: {err}");
+}
+
+#[test]
+fn gcp_token_exchange_refuses_a_non_2xx_response_even_when_the_body_carries_a_token() {
+    // The token endpoint's HTTP status is the grant verdict: a refusal
+    // (400/401/403) or a server/proxy failure (500, a redirect to an
+    // SSO portal) whose body happens to carry an access_token-shaped
+    // field must not be treated as a grant. Proceeding would send
+    // BigQuery inserts bearing a token Google never granted for this
+    // assertion.
+    for status in [302u16, 400, 401, 403, 500] {
+        let http = ScriptedTokenHttp::new(vec![Ok((
+            status,
+            serde_json::json!({
+                "access_token": "ya29.not-granted",
+                "error": "invalid_grant",
+            }),
+        ))]);
+        let err = block_on(get_gcp_access_token_with(
+            &http,
+            &service_account_key_json(),
+        ))
+        .unwrap_err();
+        assert!(
+            err.contains(&status.to_string()),
+            "status {status} must be named, got: {err}"
+        );
+        assert!(
+            !err.contains("ya29.not-granted"),
+            "the ungranted token must not leak into the error, got: {err}"
+        );
+        assert_eq!(
+            http.requests().len(),
+            1,
+            "status {status}: one exchange POST"
+        );
+    }
 }
 
 #[test]
@@ -1423,4 +1518,118 @@ fn snowflake_debug_output_redacts_the_password() {
     // The redaction holds through the derived Debug of the wrappers.
     let rendered = format!("{:?}", sf_config("hunter2"));
     assert!(!rendered.contains("hunter2"), "got: {rendered}");
+}
+
+#[test]
+fn append_report_rows_refuses_a_row_that_cannot_serialize() {
+    // A row that fails serialization must refuse the export, not
+    // vanish from the NDJSON while the warehouse insert reports
+    // success over the remaining rows.
+    struct UnserializableRow;
+    impl serde::Serialize for UnserializableRow {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("row cannot serialize"))
+        }
+    }
+    let meta = ExportMetadata {
+        exported_at: "2026-12-27T00:00:00.000Z".into(),
+        tenant_id: "tenant-1".into(),
+        store_name: "Toko Uji".into(),
+        version: "0.0.44".into(),
+    };
+    let mut rows = Vec::new();
+    let err = append_report_rows(&mut rows, &meta, "daily_revenue", &[UnserializableRow])
+        .expect_err("an unserializable row must refuse, not vanish");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("daily_revenue"),
+        "the refusal names the report section: {err}"
+    );
+    assert!(rows.is_empty(), "no partial row is stamped");
+
+    // Serializable rows still append, stamped, in order.
+    append_report_rows(&mut rows, &meta, "daily_revenue", &[1, 2]).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["data"], 1);
+    assert_eq!(rows[1]["data"], 2);
+    assert_eq!(rows[0]["report_type"], "daily_revenue");
+}
+
+#[test]
+fn bigquery_rejected_reason_is_sanitised_before_it_is_republished() {
+    // The insertErrors reason comes from the warehouse response body,
+    // which can carry row content; only a short code-shaped reason is
+    // republished in the operator-facing message. Anything else —
+    // empty, overlong, or carrying whitespace/control characters —
+    // is dropped, and the message is the plain rejected count.
+    let cfg = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
+    for reason in [
+        "invalid\nMARKER-SECRET".to_string(),
+        "a".repeat(65),
+        String::new(),
+        "has space".to_string(),
+    ] {
+        let body = serde_json::json!({
+            "insertErrors": [
+                {"index": 0, "errors": [{"reason": reason}]},
+            ]
+        });
+        let result = bigquery_export_result(true, "200 OK", &body, &cfg, 3);
+        assert!(!result.success);
+        assert_eq!(result.rows_exported, 2);
+        assert_eq!(
+            result.message, "BigQuery rejected 1 of 3 rows",
+            "reason {reason:?} must not be republished"
+        );
+    }
+
+    // Boundary: a 64-character code-shaped reason is republished.
+    let reason = "a".repeat(64);
+    let body = serde_json::json!({
+        "insertErrors": [{"index": 0, "errors": [{"reason": reason}]}]
+    });
+    let result = bigquery_export_result(true, "200 OK", &body, &cfg, 3);
+    assert!(
+        result.message.contains(&format!("first error: {reason}")),
+        "got: {}",
+        result.message
+    );
+
+    // Only the FIRST rejected row's reason is the "first error": when
+    // that reason is unusable, a later row's reason must not be
+    // relabelled as the first.
+    let body = serde_json::json!({
+        "insertErrors": [
+            {"index": 0, "errors": [{"reason": "bad reason\nMARKER"}]},
+            {"index": 1, "errors": [{"reason": "stopped"}]},
+        ]
+    });
+    let result = bigquery_export_result(true, "200 OK", &body, &cfg, 3);
+    assert_eq!(result.message, "BigQuery rejected 2 of 3 rows");
+}
+
+#[test]
+fn status_label_names_known_codes_and_falls_back_to_the_number() {
+    assert_eq!(status_label(200), "200 OK");
+    assert_eq!(status_label(503), "503 Service Unavailable");
+    // A status outside the HTTP range (only a scripted transport can
+    // produce one) still renders as its number, never a panic.
+    assert_eq!(status_label(0), "0");
+    assert_eq!(status_label(1000), "1000");
+}
+
+#[test]
+fn gcp_token_non_2xx_without_an_error_code_names_only_the_status() {
+    // A proxy/SSO/server failure body with no OAuth error code: the
+    // refusal names the status and echoes nothing from the body.
+    let http = ScriptedTokenHttp::new(vec![Ok((
+        503,
+        serde_json::json!({ "detail": "MARKER-SECRET-VALUE" }),
+    ))]);
+    let err = block_on(get_gcp_access_token_with(
+        &http,
+        &service_account_key_json(),
+    ))
+    .unwrap_err();
+    assert_eq!(err, "token endpoint returned 503 Service Unavailable");
 }

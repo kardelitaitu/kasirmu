@@ -2431,4 +2431,128 @@ describe('AnalyticsScreen — keyboard shortcuts, palette actions and dismissals
     fireEvent.click(screen.getByRole('button', { name: 'Back to top' }));
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
   });
+
+  // ── The last dark arms on the screen (round 140) ──────────────────
+  it('runs the reset-layout palette action', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search actions…' }), {
+      target: { value: 'reset layout' },
+    });
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(screen.getByText('Layout reset to default')).toBeTruthy();
+  });
+
+  // The palette's own onClose (backdrop press) is a DIFFERENT path from the
+  // screen's Escape handler: it also has to clear the query so a reopen starts
+  // empty.
+  it('closes the palette from its own backdrop', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const backdrop = document.querySelector('.analytics-palette-backdrop') as HTMLElement;
+    expect(backdrop).not.toBeNull();
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole('dialog', { name: 'Quick actions' })).toBeNull();
+
+    // Reopening starts with an empty query, which only holds if onClose cleared it.
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect((screen.getByRole('textbox', { name: 'Search actions…' }) as HTMLInputElement).value).toBe('');
+  });
+
+  it('coalesces scroll frames and cancels a pending one on unmount', () => {
+    const view = renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(7);
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      const main = document.querySelector('.analytics-main') as HTMLElement;
+      fireEvent.scroll(main);
+      // A second scroll inside the same frame must NOT schedule another one.
+      fireEvent.scroll(main);
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      view.unmount();
+      expect(cancelSpy).toHaveBeenCalledWith(7);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('hides the view status and offers the workspace prompt without a session', () => {
+    vi.mocked(useWorkspace).mockReturnValue({ ...useWorkspace(), sessionToken: '' });
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    expect(document.querySelector('.analytics-status')).toBeNull();
+    expect(document.querySelector('.analytics-no-workspace')).not.toBeNull();
+  });
+
+  // The menu anchor is captured once at open time; a viewport that moves the
+  // trigger while the menu is open would leave it floating away from its card.
+  it('repositions an open card menu when its trigger moves', async () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    const trigger = screen.getAllByRole('button', { name: 'Card options' })[0]!;
+    let bottom = 100;
+    trigger.getBoundingClientRect = () => ({
+      bottom, right: 200, top: bottom - 20, left: 150, width: 50, height: 20, x: 150, y: bottom - 20,
+      toJSON: () => ({}),
+    }) as DOMRect;
+    fireEvent.click(trigger);
+    expect((screen.getByRole('menu', { name: 'Card options' }) as HTMLElement).style.top).toBe('104px');
+
+    // The first event after open teaches the ref the current anchor.
+    fireEvent(window, new Event('resize'));
+    expect((screen.getByRole('menu', { name: 'Card options' }) as HTMLElement).style.top).toBe('104px');
+    // Same geometry: the guard must skip the repaint entirely.
+    fireEvent(window, new Event('resize'));
+    expect((screen.getByRole('menu', { name: 'Card options' }) as HTMLElement).style.top).toBe('104px');
+
+    bottom = 160;
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => {
+      expect((screen.getByRole('menu', { name: 'Card options' }) as HTMLElement).style.top).toBe('164px');
+    });
+  });
+
+  it('marks only the card a drag is over and clears it on drag-leave', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    const cards = Array.from(document.querySelectorAll('.analytics-card'));
+    expect(cards.length).toBeGreaterThan(1);
+
+    fireEvent.dragStart(cards[0]!);
+    fireEvent.dragOver(cards[1]!);
+    // A second dragover on the same card must not re-set the marker.
+    fireEvent.dragOver(cards[1]!);
+    expect(document.querySelectorAll('.analytics-card--drop-target').length).toBe(1);
+
+    // Leaving a card that is NOT the target keeps the marker where it is.
+    fireEvent.dragLeave(cards[0]!);
+    expect(document.querySelectorAll('.analytics-card--drop-target').length).toBe(1);
+
+    // Leaving the target clears it.
+    fireEvent.dragLeave(cards[1]!);
+    expect(document.querySelectorAll('.analytics-card--drop-target').length).toBe(0);
+
+    // A drop with no card ever dragged passes '' and still settles the marks.
+    fireEvent.drop(cards[2]!);
+    expect(document.querySelectorAll('.analytics-card--drop-target').length).toBe(0);
+  });
+
+  // Coverage ceiling, measured 2026-12-27 (round 140) — 362/365 statements,
+  // 172/180 branches. The remainder is argued rather than skipped:
+  //   :739  `if (!body || !content) return;` — an expanded card always renders
+  //         both nodes; the only expanded body without .analytics-card-content is
+  //         a card in its error state, which cannot be expanded (the menu item is
+  //         not offered), so the guard is defensive only.
+  //   :788  `if (!trigger) return;` — the scroll/resize listeners are attached only
+  //         while menuCardId is set, and opening the menu always records the
+  //         trigger first; the arm can only be reached by a stale closure.
+  //   :817  `if (!target) return;` — a DOM pointerdown always carries a target.
+  //   :272  the `?? 'en-US'` fallback needs a provider with zero bundles, which
+  //         throws in getString before this helper runs.
+  //   :456  `props.sessionToken ?? ''` — the screen passes `rawToken || ''`, so the
+  //         value is never nullish by the time the grid sees it.
+  //   :928  the same `?? ''` on the heatmap loader's argument.
+  //   :1012 the session-expired banner needs every card loader to reject with the
+  //         session-expiry shape; that state is owned by SessionRecoveryBanner's own
+  //         suite.
+  //   :1112 a backdrop press whose target is not the backdrop itself — the
+  //         backdrop has no children.
 });

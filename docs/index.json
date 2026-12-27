@@ -2894,7 +2894,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 337,
+   "lines": 351,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2915,7 +2915,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "apply because bindings cart cashier configured crates declared dev diskon edc error every fail function install kasirmu key load loaded log lua minor mode name never pajak pos read refused register required script signature tax time v1 write",
+   "keywords": "apply because bindings call callback cart cashier dev diskon edc error event every fail function install kasirmu key load loaded log lua minor mode name never pajak pos read refused register required script signature tax time v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 8831,
+   "lines": 9154,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16614,9 +16614,18 @@
     "Round 154 — LocationPicker: the session guard, stale answers and the auto-pick",
     "Round 155 — StockCountDetail: six lapsed-session guards, the read-only table and a late catalogue failure",
     "Round 156 — AuditLogScreen: the lapsed-session guards, plus a stale citation another lane left red",
-    "Round 157 — the topology canvas keyboard controller: 178/178 statements"
+    "Round 157 — the topology canvas keyboard controller: 178/178 statements",
+    "Round 158 — the cart key handler: empty cart and stale rows",
+    "Round 159 — useRestore: verdicts, byte ranges, and the tab that is not open",
+    "Round 160 — StatutoryNumberingCard: 93/93 statements, and a spinner that never stopped",
+    "Round 161 — three guard layers to 100%: rename, topology export, cart handle",
+    "Round 162 — PriceOverrideModal 90.3% -> 97.8%, and the retail view mode that had no caller",
+    "Round 163 — the topology editor's touch gesture loop (112/113 statements)",
+    "Round 164 — the inventory report to 100%, AnalyticsScreen to 362/365",
+    "Round 165 — NodeTopologyEditor 606/647 -> 636/647 statements, and a Disconnect that undo could not undo",
+    "Round 166 — the API layer's last 30 dark statements, and five modules with no contract file"
    ],
-   "keywords": "amplop bindings cabang case cashier diskon empty envelope features file gudang harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src stok struk tmp toko v1 v8"
+   "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota lanjutkan lokasi opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk target tmp toko typecheck v1 v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

@@ -420,3 +420,119 @@ fn unsafe_script_path_skips_only_that_plugin() {
     assert_eq!(registry.len(), 1);
     assert_eq!(registry.plugins[0].manifest.plugin.name, "good-one");
 }
+
+// ── Script-resolution error arms ──────────────────────────────────
+
+#[test]
+fn resolve_scripts_refuses_uncanonicalisable_plugin_dir() {
+    // The plugin directory vanished (or never existed) between the
+    // registry scan and script resolution: resolution must refuse
+    // loudly, never report "no scripts" for a plugin it cannot see.
+    let dir = kasirmu_test_support::tempdir();
+    let missing = dir.path().join("gone");
+    let err = resolve_plugin_scripts(&missing, &["a.lua".to_string()]).unwrap_err();
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "uncanonicalisable plugin dir must be a manifest refusal, got: {err}"
+    );
+    assert!(
+        err.to_string()
+            .contains("cannot canonicalise plugin directory"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn load_plugins_root_that_is_a_file_errors_instead_of_empty_registry() {
+    // A missing plugins root is an empty registry (pinned above), but a
+    // root that exists and is not a directory is a misconfiguration the
+    // operator must see — silently loading zero plugins would look
+    // exactly like "no plugins installed".
+    let dir = kasirmu_test_support::tempdir();
+    let file_root = dir.path().join("plugins");
+    std::fs::write(&file_root, "not a directory").unwrap();
+    let err = load_plugins(&file_root).unwrap_err();
+    assert!(
+        matches!(err, PluginError::Io(_)),
+        "file-as-plugins-root must surface the read_dir I/O error, got: {err}"
+    );
+}
+
+#[test]
+fn plain_file_in_plugins_root_is_skipped_not_loaded() {
+    let dir = kasirmu_test_support::tempdir();
+    std::fs::write(dir.path().join("README.txt"), "loose file").unwrap();
+    write_plugin(dir.path(), "real-one", &["a.lua"], &[("a.lua", "-- ok")]);
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(registry.len(), 1);
+    assert_eq!(registry.plugins[0].manifest.plugin.name, "real-one");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_script_skips_only_that_plugin() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = kasirmu_test_support::tempdir();
+    write_plugin(dir.path(), "locked", &["a.lua"], &[("a.lua", "-- secret")]);
+    write_plugin(dir.path(), "open-one", &["a.lua"], &[("a.lua", "-- ok")]);
+    let locked_script = dir.path().join("locked/a.lua");
+    std::fs::set_permissions(&locked_script, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Running as root ignores mode bits; only assert when the file is
+    // genuinely unreadable for this process.
+    let genuinely_unreadable = std::fs::File::open(&locked_script).is_err();
+    let registry = load_plugins(dir.path()).unwrap();
+    std::fs::set_permissions(&locked_script, std::fs::Permissions::from_mode(0o644)).unwrap();
+    if genuinely_unreadable {
+        assert_eq!(
+            registry.len(),
+            1,
+            "a script that cannot be opened must skip its plugin, not load it scriptless"
+        );
+        assert_eq!(registry.plugins[0].manifest.plugin.name, "open-one");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_symlink_script_is_tolerated_like_a_missing_script() {
+    // A symlink whose target does not exist resolves to nothing on
+    // disk, so it contributes no code — the same optional-script
+    // tolerance as a plain missing file, and never a read through
+    // the link.
+    let dir = kasirmu_test_support::tempdir();
+    write_plugin(dir.path(), "dangling", &["link.lua"], &[]);
+    std::os::unix::fs::symlink(
+        dir.path().join("dangling/no-such-target.lua"),
+        dir.path().join("dangling/link.lua"),
+    )
+    .unwrap();
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(registry.len(), 1);
+    assert!(registry.plugins[0].scripts.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn in_directory_symlink_script_loads_under_its_canonical_name() {
+    // Documented PLG-02 asymmetry: a symlink that stays inside the
+    // plugin directory is permitted, and the signature-facing
+    // relative path names the canonical target, not the link.
+    let dir = kasirmu_test_support::tempdir();
+    write_plugin(
+        dir.path(),
+        "linked",
+        &["alias.lua"],
+        &[("real/main.lua", "-- real bytes")],
+    );
+    std::os::unix::fs::symlink(
+        dir.path().join("linked/real/main.lua"),
+        dir.path().join("linked/alias.lua"),
+    )
+    .unwrap();
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(registry.len(), 1);
+    let scripts = &registry.plugins[0].scripts;
+    assert_eq!(scripts.len(), 1);
+    assert_eq!(scripts[0].relative_path, "real/main.lua");
+    assert_eq!(scripts[0].contents, b"-- real bytes");
+}

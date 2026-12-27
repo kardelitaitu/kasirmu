@@ -2775,3 +2775,230 @@ fn kasirpkg_import_skips_settings_arm_past_the_distinct_key_cap() {
     assert_eq!(bulk, 0, "no bulk settings row may land past the cap");
     assert_eq!(summary.records_written, 0);
 }
+
+// ── import refusal doors: unreadable package, owner gate edges ─────
+
+#[test]
+fn kasirpkg_import_refuses_a_wrong_password_and_writes_nothing() {
+    // The decrypt door is the package's only authenticity check: a wrong
+    // password must refuse BEFORE any arm writes, naming the decrypt step
+    // rather than a downstream table.
+    let (path, _dir) = package_for(&first_import_payload());
+    let conn = import_target_db();
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), "not-the-password", false)
+        .expect_err("a package must not open under the wrong password");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("decrypting import file"),
+        "the refusal must name the decrypt step, got: {rendered}"
+    );
+    for table in ["categories", "products", "customers", "users"] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "a refused decrypt must write no {table} rows");
+    }
+}
+
+#[test]
+fn kasirpkg_import_refuses_corrupt_package_bytes_and_writes_nothing() {
+    // Garbage bytes (a truncated copy, a text file renamed .kasirpkg) hit
+    // the same door as a wrong password: refuse, write nothing.
+    let (path, _dir) = temp_path("corrupt-bytes");
+    std::fs::write(&path, b"this is not an encrypted kasirpkg package").unwrap();
+    let conn = import_target_db();
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("corrupt package bytes must not import");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("decrypting import file"),
+        "the refusal must name the decrypt step, got: {rendered}"
+    );
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(products, 0, "a corrupt package must write nothing");
+}
+
+#[test]
+fn kasirpkg_import_refuses_a_missing_input_file_by_name() {
+    // A mistyped --input path is refused at the bounded reader, naming the
+    // path the operator gave — not as a decrypt or schema failure.
+    let (_path, dir) = temp_path("missing-input");
+    let missing = dir.path().join("no-such-package.kasirpkg");
+    let conn = import_target_db();
+
+    let err = run_import_kasirpkg(&conn, missing.to_str().unwrap(), PWD, false)
+        .expect_err("a missing package file must not import");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("reading") && rendered.contains("no-such-package.kasirpkg"),
+        "the refusal must name the unreadable input, got: {rendered}"
+    );
+}
+
+#[test]
+fn kasirpkg_import_promoting_an_existing_user_to_owner_needs_the_flag() {
+    // IMPORT-NEW-OWNER-01 covers promotion as well as creation: an existing
+    // cashier moved into the owner-equivalent role by a package is the same
+    // silent privilege grant, so it refuses without --allow-owner-import
+    // and the local role is left exactly as it was.
+    let conn = kasirmu_core::migrations::fresh_db();
+    Store::new(&conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-cashier', 'cashier', 'local-hash', 'Cashier', 'role-staff', 1, '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let mut user = kasirmu_core::User::new("cashier", "", "Cashier", "role-owner");
+    user.id = "user-cashier".into();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![serde_json::to_value(&user).unwrap()]),
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("promoting an existing user to Owner must need the flag");
+    assert!(
+        err.to_string().contains("--allow-owner-import"),
+        "got: {err}"
+    );
+    let (role, active, pin): (String, i64, String) = conn
+        .query_row(
+            "SELECT role_id, is_active, pin_hash FROM users WHERE id='user-cashier'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(role, "role-staff", "the refused promotion changes no role");
+    assert_eq!(active, 1);
+    assert_eq!(pin, "local-hash");
+}
+
+#[test]
+fn kasirpkg_import_unchanged_owner_reimport_needs_no_flag() {
+    // The other side of the gate: re-importing a package that names the
+    // store's existing Owner in the role they already hold grants nothing,
+    // so it stays a routine restore — no flag, and the local credential and
+    // active flag survive the upsert untouched.
+    let conn = kasirmu_core::migrations::fresh_db();
+    Store::new(&conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'local-hash', 'Owner', 'role-owner', 1, '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let mut user = kasirmu_core::User::new("owner", "", "Owner Renamed", "role-owner");
+    user.id = "user-owner".into();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![serde_json::to_value(&user).unwrap()]),
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+
+    let summary = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("an unchanged Owner re-import is a routine restore");
+    assert_eq!(summary.records_written, 1);
+    let (role, active, pin, display): (String, i64, String, String) = conn
+        .query_row(
+            "SELECT role_id, is_active, pin_hash, display_name FROM users WHERE id='user-owner'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(role, "role-owner");
+    assert_eq!(active, 1, "re-import must not deactivate the Owner");
+    assert_eq!(pin, "local-hash", "re-import must not touch the verifier");
+    assert_eq!(
+        display, "Owner Renamed",
+        "the ordinary update arm still runs"
+    );
+}
+
+#[test]
+fn kasirpkg_import_skips_malformed_settings_rows_but_lands_the_rest() {
+    // A hand-edited settings arm can carry rows that are not {key, value}
+    // string pairs. Those rows are skipped (counted as skipped, never as
+    // written) while the well-formed ordinary row still lands — one bad
+    // row must not abort the whole restore, nor be silently counted.
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: Some(vec![
+            serde_json::json!({ "key": keys::STORE_NAME, "value": "Packaged Store" }),
+            serde_json::json!({ "key": "future.note" }),
+            serde_json::json!({ "value": "orphan value" }),
+            serde_json::json!({ "key": "future.count", "value": 42 }),
+            serde_json::json!("not-even-an-object"),
+        ]),
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = kasirmu_core::migrations::fresh_db();
+
+    let summary = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        setting_bytes(&conn, keys::STORE_NAME),
+        Some(b"Packaged Store".to_vec()),
+        "the well-formed row must still land"
+    );
+    assert_eq!(setting_bytes(&conn, "future.note"), None);
+    assert_eq!(setting_bytes(&conn, "future.count"), None);
+    assert_eq!(
+        summary.records_written, 1,
+        "malformed rows are skipped, never counted as written"
+    );
+}
+
+#[test]
+fn kasirpkg_import_settings_write_failure_is_not_counted_as_written() {
+    // CLI-A: an admitted settings row whose write the database rejects is
+    // a FAILED row — distinct from a policy refusal and from a landed row.
+    // The import still commits the rest, but the failed row must not be
+    // counted in records_written (the operator is told it is missing).
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_future_note BEFORE INSERT ON settings
+         WHEN NEW.key = 'future.note'
+         BEGIN SELECT RAISE(ABORT, 'injected settings write failure'); END;",
+    )
+    .unwrap();
+    let (path, _dir) = legacy_package(&[
+        (keys::STORE_NAME, "Packaged Store"),
+        ("future.note", "must not land"),
+    ]);
+
+    let summary = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("one failed settings row does not abort the committed import");
+
+    assert_eq!(
+        setting_bytes(&conn, keys::STORE_NAME),
+        Some(b"Packaged Store".to_vec()),
+        "the ordinary row still lands and commits"
+    );
+    assert_eq!(
+        setting_bytes(&conn, "future.note"),
+        None,
+        "the rejected row is missing, as the post-commit note says"
+    );
+    assert_eq!(
+        summary.records_written, 1,
+        "a failed settings write is never counted as written"
+    );
+}

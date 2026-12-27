@@ -28,6 +28,8 @@ import {
   listPurchaseOrdersScoped,
   updatePoStatusScoped,
   receivePurchaseOrderScoped,
+  getPurchaseOrder,
+  updatePoStatus,
   receivePurchaseOrderWithLinesScoped,
 } from '@/api/purchasing';
 
@@ -122,5 +124,26 @@ describe('purchasing.ts API contract', () => {
   it('propagates errors', async () => {
     mockInvoke.mockRejectedValue(new Error('supplier not found'));
     await expect(listSuppliers('tok-1')).rejects.toThrow('supplier not found');
+  });
+
+  it('getPurchaseOrder asks for one order and can answer null', async () => {
+    mockInvoke.mockResolvedValue(null);
+    const order = await getPurchaseOrder('tok_po', 'po-1');
+    expect(mockInvoke).toHaveBeenCalledWith('get_purchase_order_scoped', {
+      sessionToken: 'tok_po',
+      id: 'po-1',
+    });
+    // null is the honest 'no such order' answer, not a throw.
+    expect(order).toBeNull();
+  });
+
+  it('updatePoStatus sends the status inside an args object', async () => {
+    const args = { id: 'po-1', status: 'approved' };
+    mockInvoke.mockResolvedValue({ id: 'po-1', status: 'approved' });
+    await updatePoStatus('tok_po', args);
+    expect(mockInvoke).toHaveBeenCalledWith('update_po_status_scoped', {
+      sessionToken: 'tok_po',
+      args,
+    });
   });
 });

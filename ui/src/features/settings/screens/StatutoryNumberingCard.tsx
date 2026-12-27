@@ -96,8 +96,13 @@ export function StatutoryNumberingCard() {
       try {
         const rows = await listLegalEntitiesScoped(sessionToken);
         if (cancelled) return;
-        setEntities(asArray<typeof rows[number]>(rows));
-        setEntityId(rows[0]?.id ?? null);
+        const list = asArray<typeof rows[number]>(rows);
+        setEntities(list);
+        setEntityId(list[0]?.id ?? null);
+        // A successful read that found NO entity never reaches readPair, which is
+        // the only place the success path clears `loading` — so the card used to
+        // spin forever instead of saying there is nothing to number yet.
+        if (!list[0]) setLoading(false);
         // W5-C: the whole configured surface — every entity's series with
         // its live counter — so the card finally SHOWS what exists instead
         // of only the one pair being edited.

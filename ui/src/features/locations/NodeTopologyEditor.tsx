@@ -1968,12 +1968,20 @@ export default function NodeTopologyEditor({
       // inline length comparison this replaced.
       const { wires: remaining, changed } = disconnectNode(prev, nodeId);
       if (changed) {
-        pushHistory();
+        // Snapshot the PRE-removal wires explicitly. A bare pushHistory()
+        // inside an updater reads `wiresRef.current`, which React has
+        // already advanced to the next render's value by the time this
+        // updater runs — measured 2026-12-27: the entry held the graph
+        // AFTER the cut, so Ctrl+Z consumed a history slot and restored
+        // nothing (the removed wiring was unrecoverable). `prev` is the
+        // state this edit is applied to, which is exactly what undo must
+        // return to.
+        pushHistory({ nodes: nodesRef.current, wires: prev });
         return remaining;
       }
       return prev;
     });
-  }, [pushHistory, setWires]);
+  }, [nodesRef, pushHistory, setWires]);
 
   const handleDeleteRequest = () => {
     if (selectedNodeIds.size > 0) {

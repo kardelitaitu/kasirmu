@@ -1104,3 +1104,102 @@ fn from_bytes_over_archive_cap_is_refused_before_parsing() {
         "refusal must name the archive cap, got: {err}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn extract_to_refuses_to_write_through_preexisting_symlinks() {
+    // PLG-01 containment is checked on the lexical target path, but
+    // the destination may already contain symlinks (a prior install,
+    // a planted link): writing `link/evil.lua` where `link` points
+    // outside dest, or `evil.lua` where that name is itself a symlink
+    // to an outside file, must refuse instead of following the link
+    // and writing outside the destination.
+    let manifest = br#"{"id": "linked", "name": "Linked", "version": "1.0.0"}"#;
+
+    // Directory symlink inside dest pointing outside.
+    let outside = kasirmu_test_support::tempdir();
+    let dest = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(outside.path(), dest.path().join("link")).unwrap();
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("link/evil.lua", b"-- escaped"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let result = archive.extract_to(dest.path());
+    assert!(
+        result.is_err(),
+        "extract through a directory symlink escaping dest must refuse"
+    );
+    assert!(
+        !outside.path().join("evil.lua").exists(),
+        "no bytes may land outside the destination"
+    );
+
+    // File symlink inside dest pointing at an outside file.
+    let outside_file = outside.path().join("victim.lua");
+    std::fs::write(&outside_file, "-- original").unwrap();
+    let dest2 = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(&outside_file, dest2.path().join("evil.lua")).unwrap();
+    let bytes = build_kasirpkg(&[("manifest.json", manifest), ("evil.lua", b"-- overwritten")]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let result = archive.extract_to(dest2.path());
+    assert!(
+        result.is_err(),
+        "extract onto a file symlink escaping dest must refuse"
+    );
+    assert_eq!(
+        std::fs::read(&outside_file).unwrap(),
+        b"-- original",
+        "the outside file must be untouched"
+    );
+}
+
+#[test]
+fn extract_scripts_and_migrations_flattens_nested_entry_paths() {
+    // Entries may live in subdirectories inside the archive; the
+    // scripts/migrations door flattens them into dest/scripts and
+    // dest/migrations by filename (the entry name stored at parse
+    // time is the last component).
+    let manifest = br#"{"id": "nested", "name": "Nested", "version": "1.0.0"}"#;
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("hooks/on_sale.lua", b"-- nested script"),
+        ("db/001_create.sql", b"CREATE TABLE t (id);"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "nested.kasirpkg").unwrap();
+    let dest = kasirmu_test_support::tempdir();
+    archive
+        .extract_scripts_and_migrations(dest.path())
+        .expect("nested script/migration entries must extract");
+    assert_eq!(
+        std::fs::read(dest.path().join("scripts/on_sale.lua")).unwrap(),
+        b"-- nested script"
+    );
+    assert_eq!(
+        std::fs::read(dest.path().join("migrations/001_create.sql")).unwrap(),
+        b"CREATE TABLE t (id);"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn extract_scripts_and_migrations_refuses_symlinked_output_dir() {
+    // Same PLG-01 boundary as extract_to: a pre-existing dest/scripts
+    // symlink pointing outside dest must not receive the extracted
+    // bytes.
+    let manifest = br#"{"id": "linked", "name": "Linked", "version": "1.0.0"}"#;
+    let bytes = build_kasirpkg(&[("manifest.json", manifest), ("a.lua", b"-- escaped")]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let outside = kasirmu_test_support::tempdir();
+    let dest = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(outside.path(), dest.path().join("scripts")).unwrap();
+    let result = archive.extract_scripts_and_migrations(dest.path());
+    assert!(
+        result.is_err(),
+        "extract through a symlinked scripts dir must refuse"
+    );
+    assert!(
+        !outside.path().join("a.lua").exists(),
+        "no bytes may land outside the destination"
+    );
+}

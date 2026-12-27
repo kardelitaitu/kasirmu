@@ -8828,3 +8828,326 @@ Cases: the relationship picker owns the keyboard (Escape cancels it; Delete and 
 ALIGNMENT-SNAP CASE (worth reading in the suite): with 240px nodes, a fine Shift+ArrowDown from y=3 puts A's bottom edge 7px above B's top (outside the 6px band) before the press and 6px away after it — an ENTRY. The case asserts the published guide ({ x: 0, y: 250 }) and that the committed y is 10, i.e. flush against B, not the raw 4. That entry-only correction is the rule that stops a snap eating every later nudge, and no existing suite reached it.
 
 REMAINING 7 branch arms are optional-chaining twins inside the guard expressions. VERIFICATION: 495 tests green across the seven suites; guard group 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 158 — the cart key handler: empty cart and stale rows
+
+TARGET ui/src/features/sales/hooks/useCartKeyboardNav.ts (143 lines), own suite (7 cases, /tmp/ckn2): 51/57 statements, 7/7 functions, 33/40 branches. RESULT (9 tests, /tmp/ckn3): 56/57 statements = 98.25%, 7/7 functions, 38/40 branches; the one dark statement is a proven ceiling.
+
+TWO CASES appended to src/features/sales/hooks/useCartKeyboardNav.test.tsx, commit 84571bb12:
+
+- an EMPTY cart: ArrowDown/ArrowUp must not consume the key (no preventDefault) and must not invent a focus target — the browser keeps its own behaviour;
+- a row that names a line no longer in the cart (a panel can lag one commit behind): +, =, -, _, Delete and Backspace on that stale `data-line-id` must do nothing and must NOT be consumed, because acting on the stale id would adjust or delete whatever `lines[0]` happens to be. Positive control first, per this suite's own convention: the same keys on a live row do act, which is what makes the negative half mean something.
+
+CEILING (1 statement): useCartKeyboardNav.ts:59 focusLineByIndex's `if (lines.length === 0) return;` — the function is not exported and every call site (the two arrow arms) already returns on an empty list, so nothing can reach it with zero lines.
+
+VERIFICATION: 9/9 suite; errorPolicyCompliance + screenExtraction 330/330; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 159 — useRestore: verdicts, byte ranges, and the tab that is not open
+
+TARGET ui/src/features/settings/hooks/useRestore.ts (273 lines), own suite (3 cases, /tmp/c4): 54/71 statements, 16/20 functions, 20/39 branches. RESULT (11 tests, /tmp/ur3): 71/71 statements = 100%, 20/20 functions, 34/39 branches. Commit eef71b02b.
+
+THE POINT OF THE FILE: `restore_prepare` makes the operator TYPE the store name the CANDIDATE carries, and the bridge deliberately never echoes it back, so the hook must never seed, suggest or leak that name. Around that barrier sit a verdict mapper, a byte formatter and three reads whose failures mean 'unknown', not 'nothing'.
+
+Cases added: verdictId's four arms plus the honest default (an unknown verdict is not restorable, so it understates usability as the corrupt copy); formatBytes across B, KB and MB; a CLOSED tab issuing no reads (loading stays true by design — the section renders its own state); an EMPTY session reporting isAvailable false and issuing nothing; an answer landing after unmount dropped by the cancelled guard; a refused generation read toasting while the status answer still lands (`allSettled`, so one failure must not blank the other) and leaving `candidates` UNDEFINED — the three-state shape that separates 'the read failed' from 'there are no generations'; cancelConfirm clearing the typed name (a reopen must never inherit it); submit refusing with no candidate and with a whitespace-only name (no IPC at all), keeping the dialog open; and a successful submit sending the name TRIMMED, closing the dialog and refreshing the banner.
+
+VERIFICATION: 11/11; errorPolicyCompliance + screenExtraction + featureCommentPaths + DataManagementScreen 345/345; typecheck 26; ESLint 0.
+
+## Round 160 — StatutoryNumberingCard: 93/93 statements, and a spinner that never stopped
+
+TARGET ui/src/features/settings/screens/StatutoryNumberingCard.tsx (411 lines), own suite (9 cases, /tmp/c4): 79/90 statements, 18/20 functions, 33/46 branches. RESULT (17 tests, /tmp/sn6): 93/93 statements = 100%, 20/20 functions, 42/48 branches; commit 92049d721 (fix + suite together).
+
+DEFECT FIXED: `loading` is cleared only inside `readPair`, which runs when an entity exists. A successful entity read that returns NO rows therefore never cleared it, and the card spun on 'Loading…' forever instead of rendering its own 'No legal entity to number documents for yet.' state — on a fresh org the operator sees an endless spinner where the app has a clear, true sentence. Repair: the entity read now normalises the rows ONCE, sets entities/entityId from that list, and calls setLoading(false) when the list is empty. The new case failed on the old code (it could not find the empty-state sentence) and passes on the repair.
+
+WHY DARK: the suite's WorkspaceContext mock was a frozen token, so the no-session arm, the failed-entity read, the empty-entity state, the entity switch, the period switch and the unmount guard could not run. The mock now reads a hoisted token store through useSyncExternalStore (with a real subscribe set, so a lapse re-renders the card — an earlier draft returned a no-op unsubscribe and the click handler kept its pre-lapse closure, which is why the gone-session case first 'failed' by writing).
+
+Other cases: no session issues no reads and keeps its loading card; a refused entity read paints 'Could not read the number series.' with the backend text kept out (ERR-05); an empty entity list shows the empty state and never reads a pair; switching the Legal entity select reads the NEW entity's series; picking 'yearly' reaches the upsert payload; a refused pair read paints the same localized error; and a gone-session Save writes nothing (after a flushed re-render — the handler must be rebuilt with the empty token before the click, which is the same closure trap that the reactive mock exposes).
+
+VERIFICATION: 17/17; guards 345/345 as above; typecheck 26; ESLint 0.
+
+## Round 161 — three guard layers to 100%: rename, topology export, cart handle
+
+Selection came from a fresh board rather than the stale one (the round-137 ranking had to be rebuilt after three of its top hits measured complete on their own suites). Three files, each chosen because its dark statements were REFUSALS the UI never triggers in a happy path:
+
+| File | Before (union of its suites) | After | Commit |
+|---|---|---|---|
+| ui/src/features/locations/nodeTopologyEditorRename.ts | 134/143 stmts, 24/24 fn, 64/75 br | **143/143, 24/24, 75/75** | 6429d3584 |
+| ui/src/features/locations/topologyExport.ts | 97/104 stmts, 14/14 fn, 86/90 br | **104/104, 14/14, 90/90** | 6429d3584 |
+| ui/src/features/sales/hooks/usePosCartActions.ts | 107/116 stmts, 18/21 fn, 50/57 br | **116/116, 21/21, 57/57** | 6429d3584 |
+
+NEW ui/src/__tests__/topologyRenameGuards.test.tsx (14 cases) drives the two rename hooks directly. Why a dedicated suite: all six editor suites reach rename through the canvas, so they can only produce what a CLICK produces, and every arm below answers a question the canvas cannot ask. Node half: a start for an id no longer on the canvas; persist for a node that disappeared between focus and blur; persist with NO parent handler at all (a warehouse routes through onRenameWorkspace, so the missing-handler arm needs both callbacks absent); a refused persist with no focus-time baseline restoring the node's own name (the `?? n.name` arm); the accepted name becoming the new baseline so a second identical blur writes nothing; an unchanged commit closing silently WITHOUT stealing focus back on a blur; the same unchanged commit on a KEYBOARD close handing focus to the card; and Escape clearing the draft.
+Wire half: a new label as exactly one undo entry with focus returned to .wire-hitbox on a keyboard close; an emptied draft DELETING the label key (the label is optional, so an empty string must not be stored); an unchanged draft closing with no undo entry; a commit arriving after a cancel being refused; and a start on a vanished wire opening an empty draft whose blank commit closes silently. The absent-label case (a wire with NO label property) is separate from the empty-string case and is what covers `wire.label ?? ''`.
+
+topologyExport gained nine cases in its own suite. Strict-envelope refusals: metadata that is not a plain object (a string and an array), plus a null NODE entry and a null WIRE entry — each guard a different dereference, and `.id` on null throws before the validator can answer. Storage failures, one arm per call: saveTemplate reporting null when storage refuses the write (and the template genuinely absent afterwards); loadTemplate answering null when the read throws; listTemplates answering [] when the enumeration's length getter throws (then recovering); migrateLocalTemplates leaving a template in place with the backend untouched when its local READ throws, when `getItem` answers null for a key the listing just returned, and skipping a null slot while enumerating (`key(i)` answering nothing).
+
+usePosCartActions gained nine cases in its existing guards suite (its global beforeEach resets the api mocks). The cart handle: a second ensureCart returning the SAME cart without a second start_sale (a second sale would split the till); an already-overridden deduction location remembering itself so the badge does not invite a duplicate override; a lookup with no name degrading to the location ID; and a failed open toasting pos-toast-cart-create-failed, returning null, and RETRYING on the next call rather than latching the failure. Also the badge opening the FastPIN overlay, an override confirm with no selected line doing nothing, undo with an empty pill, and a populated pill clearing through the exit fade (asserting by line id after advancing the 200 ms fade). The last two cases cover the optional-argument coalescer: meta in the THIRD position, meta in the SECOND with quantity defaulting to 1, and an explicit null second argument falling through to the third instead of reaching addProduct as a null meta.
+
+VERIFICATION: 14 new + 32 export + 38 cart tests green; guard group (errorPolicyCompliance, featureCommentPaths, screenExtraction, mockFactorySurface) 363/363; UI typecheck exactly 26; ESLint 0. One self-inflicted typecheck slip (an unused helper left in the new suite) moved the count to 27 and was removed before the commit — the COUNT is the gate.
+
+## Round 162 — PriceOverrideModal 90.3% -> 97.8%, and the retail view mode that had no caller
+
+| File | Before (union of its suites) | After | Commit |
+|---|---|---|---|
+| ui/src/features/sales/PriceOverrideModal.tsx | 121/134 stmts, 30/32 fn, 69/84 br | **131/134, 32/32, 80/84** | fea17d873 |
+| ui/src/features/retail/hooks/useRetailColumnPrefs.ts | 71/77 stmts, 20/23 fn, 37/42 br | **77/77, 23/23, 41/42** | fea17d873 |
+
+NEW ui/src/__tests__/priceOverrideModalResilience.test.tsx (10 cases). The five suites beside it drive the price step, the username step and the happy PIN; what none of them did was BOUND the pad or LOOK at a failure:
+- the pad stops accepting digits at PIN_MAX_LENGTH (a ninth press must not widen the PIN) and every key of the bottom row reaches handlePinDigit;
+- two Enter keydowns dispatched in ONE act() submit exactly once — the window the hook's own comment says it fixed with a ref, because React batching still reads loading === false on the second call;
+- a digit replayed while the verification is in flight is ignored (the pad area stays mounted and its keydown handler is the gate);
+- a SHORT Enter spends no attempt (each rejection costs a rate-limit slot);
+- a failed verification shows the LOCALIZED copy, never the backend text, clears the pad and does not confirm;
+- Back returns from the username step to the price step;
+- a username form submitted with only spaces does not advance (Enter submits a form even when the disabled submit button would refuse a click);
+- text the money field cannot parse ('1.2.3') disables Next instead of falling back to the previous amount;
+- unmounting during the exit fade cancels the pending onClose.
+
+Documented ceiling (in the suite): :99 attemptVerify's min-length return (Confirm disabled below the minimum, Enter tests the same threshold), :153-155 handlePriceConfirm's zero branch (Next disabled on the identical predicate), :233 handleGoBack's price-step arm (Back is not rendered there), and :369 the username step's error slot (error is only ever set on the PIN step and Back clears it).
+
+useRetailColumnPrefs gained seven cases in its own suite. setViewMode had NO caller in any suite, so the grid/text mode was persisted, written locally and asserted nowhere. Also covered: a locally chosen grid mode restored BEFORE the server answers (the lazy initialiser is the instant-restore source); the server adopting 'grid' when it actually carries one; an unknown server value KEEPING the operator's local choice (the 'absent key is not an answer' contract from the hook's own header); server column lists that hold no legal id, and a JSON field that is not a list at all, both falling back to defaults; and a REFUSED server write swallowed while localStorage keeps the change.
+
+HARNESS FIX that was a real defect in the suite: its afterEach called restoreAllMocks, but a previous case had installed mockResolvedValue on the module mock, which restoreAllMocks does NOT undo — every later case silently adopted the earlier store's answer. The beforeEach now re-arms the default reader explicitly.
+
+VERIFICATION: 10 + 28 tests green; guard group 401/401 with both suites; UI typecheck exactly 26; ESLint 0. Ceiling recorded for the one dark branch arm (persist's `value ?? ''`: every caller passes a string).
+
+## Round 163 — the topology editor's touch gesture loop (112/113 statements)
+
+Target: `ui/src/features/locations/nodeTopologyEditorTouch.ts` (322 lines). It owns the
+tablet gesture loop inside the topology editor — the arm/tap/pan/drag fork, the pinch
+transform, and the three document listeners it installs once a gesture begins — and it
+had no suite of its own. Measured against its own mounting (the six editor suites)
+the file sat at 107/113 statements and 47/64 branches; every editor suite drives touch
+through the canvas, so only the happy order had ever run.
+
+New suite: `ui/src/__tests__/topologyTouchGestureLoop.test.tsx` (19 cases, 386 lines).
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 107/113 | 112/113 |
+| functions | 10/10 | 10/10 |
+| branches | 47/64 | 62/64 |
+
+Arms closed: a mouse pointerdown arming nothing (and a later mouse move inert); a touch
+on an unselected card selecting it, dropping the staged wire, dismissing the picker,
+clearing the context menu, marking `userInteracted` and preventing the default (the
+fireEvent return value IS the observable); an already-selected card keeping its whole
+group and opting out of `selectOnly`; a control inside a card arming a PAN rather than a
+drag; a card with no node id arming nothing; a sub-threshold background touch reading as
+a tap and clearing the selection only on release, while a tap on a card never clears it;
+pan from the down-time baseline (`startX - pan.x`) with the cursor restored on release;
+drag from the 8px threshold with `applyDragMove` per move and `finalizeNodeDrag` once;
+a second finger committing an in-flight drag and then pinching about the original
+midpoint; a lift after a pinch disarming while the survivors keep the listeners; a
+second finger landing BEFORE the threshold not re-committing; a pointercancel behaving
+exactly like a release; mouse move/up/cancel ignored while listeners are armed; a stray
+move for an unrecorded pointer id (measured: the loop tracks one armed GESTURE, not one
+pointer, so a stray id steers the pan — recorded as behaviour, not blessed); a stray
+lift keeping a drag alive; a third finger ignored without restarting the pinch baseline;
+and a stray lift during a pinch disarming the gesture while its listeners stay until the
+real fingers come up.
+
+Ceilings (2, argued in the suite footer): `:155` (`size < 2` inside the pinch move) — a
+pointer is only deleted in `handleTouchPointerUp`, and that branch disarms the gesture
+whenever a finger remains after a pinch, so the move can never see `pinch` with fewer
+than two points; `:191` (the `else if (g.mode === 'pan')` false arm) — reaching it means
+the drag branch was false, and mode `none` either returns earlier or converts to a drag
+or a pan when the threshold is crossed.
+
+Verification: 19/19 suite; 947/947 with the six editor suites and the four guard suites;
+UI typecheck exactly 26 production errors (the count is the gate — it caught an unused
+`act` import and two unused state setters before the commit); ESLint 0.
+
+Commit: 226b7a093.
+
+## Round 164 — the inventory report to 100%, AnalyticsScreen to 362/365
+
+Both targets came off the round-136 board and were measured against their OWN suites
+first: the board's percentages are unions across every suite that mounts a file.
+
+### InventoryReportScreen.tsx
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 50/56 | 56/56 |
+| functions | 13/14 | 14/14 |
+| branches | 31/41 | 40/41 |
+
+Five cases went into its only suite. The §B subscription lock, which the suite could
+not reach because the global harness gate always answers `locked: false`, now mounts
+once with `{ locked: true, state: 'expired' }` and pins that the locked render spends no
+IPC. The stale-read guards were the other find: a pre-existing case named 'ignores a slow
+response for an earlier threshold' could never reach them — its second resolver had
+already settled, so both answers landed in order and the assertions passed vacuously
+(the statement map showed all three `return`s at zero while the case was green). The
+replacement keeps every read pending and settles a stale success, a stale failure and
+the current read separately. Also closed: the print failure tail (a rejected
+`printSalesReceipt` used to escape the promise chain and reach the cashier as
+"Unexpected error" — now it warns, toasts the localized printer copy and keeps the raw
+plugin text out), printing an EMPTY report in the house currency, a row whose currency is
+null falling back to the sheet currency, and a zero-priced row exporting 0.0% rather
+than NaN%.
+
+Ceiling (1 branch): `const sessionToken = rawToken || ''` — a falsy raw token needs a
+mount outside the authenticated shell.
+
+### AnalyticsScreen.tsx
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 343/365 | 362/365 |
+| functions | 91/95 | 95/95 |
+| branches | 156/180 | 172/180 |
+
+Six cases in the file's keyboard/palette describe: the `reset-layout` palette action
+(the one switch arm the round 10 close-out left behind), the palette's own onClose via
+its backdrop (a different path from the screen's Escape handler, and it must clear the
+query so a reopen starts empty), the scroll-frame coalescer plus its unmount cancel
+(a second scroll inside one frame must not schedule another; a pending frame must be
+cancelled), the no-session render (view status hidden, workspace prompt up), an open card
+menu repositioning when its trigger moves (including the same-geometry guard that skips
+the repaint), and the drag arms (a repeated dragover must not re-set the marker, a
+drag-leave on a card that is not the target must keep it, and a drop with nothing
+dragged settles the marks).
+
+Ceilings (3 statements, 8 branch arms, all argued in the suite): `:739` the expanded-body
+guard (an expanded card always renders both nodes), `:788` the reposition trigger guard
+(listeners exist only while a menu with a recorded trigger is open), `:817` a pointerdown
+without a target, `:272` the bundle-less locale fallback, `:456`/`:928` the `?? ''` on a
+session token the screen already normalises, `:1012` the session-expired banner (owned by
+that component's own suite), and `:1112` a backdrop press whose target is a child (the
+backdrop has none).
+
+Verification: 29/29 and 124/124; 488/488 together with the three guard suites; UI
+typecheck exactly 26 production errors; ESLint 0.
+
+Commit: 7e5ffa4aa.
+
+## Round 165 — NodeTopologyEditor 606/647 -> 636/647 statements, and a Disconnect that undo could not undo
+
+Target: ui/src/features/locations/NodeTopologyEditor.tsx (2,500+ lines, 647
+statements). Measured over the 17 nodeTopology* suites (923 tests), because
+the file has no single suite of its own: statements 606/647, functions
+153/162, branches 286/344.
+
+Sixteen cases appended to ui/src/__tests__/nodeTopologyEditorCore.test.tsx in a
+new top-level describe. The arms were all triggers no editor suite had ever
+produced:
+
+- ADR #46 §5 restore seed: a restoreSeed prop replaces the canvas, keeps the
+  pre-restore graph as the dirty baseline (the draft reads Unsaved changes)
+  and leaves the history empty (the rack's Undo control is not rendered at
+  all while canUndo is false).
+- four of the eight align modes: vertical centres, bottoms, right edges and
+  the horizontal distributer (which returns each card unchanged for a pair),
+  plus the vertical distributer's pair arm.
+- the Space pan arming pair: a non-Space keydown must not arm, a Space keydown
+  on the document arms .canvas-space-pan, a non-Space keyup leaves it armed
+  and the Space keyup disarms; a Space keydown whose target is a rack button
+  is refused by isTypingOrControl.
+- an empty redo stack reached from the keyboard (Ctrl+Y and Ctrl+Shift+Z both
+  call popRedo directly, so its own guard is the only thing standing there).
+- the disconnect pair: a wired card loses its wires and pushes exactly one
+  history entry; a second press on the now wire-less card pushes none (the
+  rack's Undo control is gone after a single undo).
+- the tool rack's own close control, the live marquee rectangle swallowing its
+  own press, and the apply confirmation's Cancel.
+
+RESULT: statements 636/647 = 98.30%, functions 161/162, branches 300/344 =
+87.21%. 937 tests green across the 17 suites; UI typecheck at the standing 26
+production errors; ESLint exit 0; guard group (errorPolicyCompliance,
+featureCommentPaths, screenExtraction, mockFactorySurface) 363/363.
+
+### The defect: Disconnect was not undoable
+
+handleDisconnectNode pushed history from INSIDE the setWires updater:
+
+    setWires((prev) => { const { wires: remaining, changed } = disconnectNode(prev, nodeId);
+      if (changed) { pushHistory(); return remaining; } return prev; });
+
+pushHistory snapshots nodesRef.current / wiresRef.current, and this component
+mirrors state into those refs during render (NodeTopologyEditor.tsx:659). By
+the time the updater runs, the ref has already advanced to the post-removal
+graph, so the entry recorded the graph AFTER the cut. Measured, single
+disconnect then undo: wires 2 -> 1 -> 1, and the Undo control disappeared, so
+Ctrl+Z consumed a history slot and restored nothing — the removed wiring was
+unrecoverable and the next Ctrl+Z skipped to an older state.
+
+Repair: push the state the edit is applied to, explicitly —
+pushHistory({ nodes: nodesRef.current, wires: prev }) — and list nodesRef in
+the callback's deps. The case that proves it asserts wires 2 -> 1 after the
+cut, 1 after the refused second press, and 2 again after one undo with the
+Undo control gone; it failed on the old code with 'expected 1 to be 2'.
+
+### Ceilings (11 statements, each argued)
+
+:615 getCanvas (the relationship picker's position clamp — topologySemantics
+has one row per pair, so the multi-option picker never opens); :684 isDirty's
+no-snapshot arm (the load effect commits before any render reads it); :974 the
+non-finite svgBounds guard (needs a NaN coordinate, which no path can write);
+:1253 auto-layout with zero placed nodes; :1400/:1405 the align guard and its
+inner filter (the toolbar only renders with 2+ selected); :1433 the mode
+switch's default (the eight toolbar buttons cover the union); :1507 the picker
+cancel for a vanished target; :2007/:2022/:2023 the wire preview's fallbacks
+for a source or hovered target that left the canvas mid-connect.
+
+## Round 166 — the API layer's last 30 dark statements, and five modules with no contract file
+
+Method: the api area was measured from the round-141 board and every module
+still carrying a dark statement was listed (34 across 20 files). Ten modules
+held 30 of them, and five of those modules had NO contract suite at all —
+qris-listener, receipt-format, payment-gateways, lanPeers, qris-auto — so their
+doors had only ever been reached through screens or not at all.
+
+New file ui/src/__tests__/api-misc-doors-contract.test.ts (node environment,
+12 cases) pins those five modules: the QRIS listener open/status/simulate
+doors, the receipt-format read (scoped and explicitly unscoped) plus both
+whole-record writes, the payment-gateway list/set/delete doors, the LAN peer
+approve/reject pins, and the QRIS auto charge/status pair. Its header records
+why one file covers five modules (none had a contract file and each has fewer
+than four doors) and that a module growing past that should get its own.
+
+Cases were then appended to the five existing contract suites for the doors
+their own file already owned but never called:
+
+| module | before | after | doors opened |
+|---|---|---|---|
+| qris-listener.ts | 1/3 | 3/3 | open settings, simulate notification |
+| receipt-format.ts | 3/6 | 6/6 | get (scoped + null scopes), set layout, set content |
+| payment-gateways.ts | 5/8 | 8/8 | get, list, set, delete |
+| lanPeers.ts | 4/6 | 6/6 | list pending, approve, reject |
+| qris-auto.ts | 3/4 | 4/4 | charge (qr_issued, not paid), status |
+| audit.ts | 10/12 | 12/12 | listSecurityEventsScoped, exportSecurityEventsScoped |
+| inventoryCounts.ts | 19/23 | 23/23 | getCountLines, updateStockCountStatus, listStockAdjustments |
+| workspaces.ts | 17/20 | 20/20 | create/update/archive instance, list-for-store, picker screens, suspend/recover |
+| locations.ts | 17/19 | 19/19 | get/set ticket prefix |
+| purchasing.ts | 24/26 | 26/26 | getPurchaseOrder, updatePoStatus |
+
+Statements 30 gained; all ten modules now report 100% statements and 100%
+functions on their own suites. workspaces.ts keeps four branch arms at
+line 240 (the built-in DEFAULT_WORKSPACE_TYPES list's filter arms) and the
+`storeId ?? null` alternate at :289, none of which a wrapper contract can
+force.
+
+Wire facts worth keeping (each is a way a wrapper can be silently wrong):
+
+- setPaymentGatewayConfigScoped sends `{ args, sessionToken }` — the generated
+  parameter order is (args, sessionToken), the reverse of the wrapper's
+  (sessionToken, args), and both are objects so a swap still typechecks.
+- qrisAutoStatusScoped wraps the id: the wire object is `{ sessionToken, args:
+  { orderId } }`, not `{ sessionToken, orderId }`.
+- getReceiptFormatScoped must cross `terminalId: null, workspaceId: null`
+  explicitly for an unscoped read; omitting the keys is a different request.
+- updateWorkspaceInstanceScoped flattens UpdateInstanceFields and sends
+  `description: null, colour: null` when they are absent — a null clears the
+  stored value where an absent key would keep it.
+- listWorkspaceScreens (the pre-session one) carries a PICKER TICKET as
+  `ticket`, never a session token; its scoped twin is a different command.
+- suspend/recover workspace instances default `storeId` to an explicit null.
+
+Also confirmed by the audit suite's strict tuple helper: its loggedInvoke mock
+does NOT trim the trailing InvokeOptions argument, so those two newer cases
+pin three elements (`undefined` last) where the trim-based suites pin two.
+
+Verification: 75 tests green across the six files; UI typecheck at exactly the
+26 production errors (three TS2359/TS2352 slips on the generated arg types were
+fixed before commit — ReceiptLayoutArgs is mm-suffixed, QrisAutoChargeArgs keys
+on saleId, CreateInstanceRequest needs id/type_key/store_id); ESLint exit 0.
