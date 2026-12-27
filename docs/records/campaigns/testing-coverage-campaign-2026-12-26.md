@@ -7674,3 +7674,48 @@ Commits: b10a21668 (suite). Nothing pushed.
 
 Next by the round-136 board: TerminalManagementScreen 23 dark (91.95%), SettingsPage 21,
 StaffManagementScreen 17, EdcTerminalsCard 15.
+
+## Round 141 — the staff screen's write windows and the Premium banner CTA
+
+Date: 2026-12-27. Target: `ui/src/features/staff/StaffManagementScreen.tsx` (1,071 lines), the
+largest remaining file on the round-136 board with a dark STATEMENT that a user action could
+reach (17 at 91.24%).
+
+Basis: its own suite `ui/src/__tests__/StaffManagementScreen.test.tsx` (76 cases).
+Before: **177/194 statements = 91.24%**, 33/35 functions, 90/105 branches.
+After (report `/tmp/sm141b`, 79 cases green, report `/tmp/tm141` for the before side):
+**179/194 statements = 92.27%**, 34/35 functions, 91/105 branches. Typecheck 26; ESLint 0.
+
+Only three cases were added, because two of the dark arms turned out to be unreachable and
+two others are the tail of an existing guard already exercised:
+
+| Case | What it pins |
+|---|---|
+| Confirm dispatched twice in one tick | `deactivatingRef` is what stops the second write — both clicks land before React commits `loading`, so the ref, not the disabled attribute, is the guard. Asserts exactly one `update_staff_scoped`. |
+| Escape lands mid-write | `cancelDeactivate` refuses to dismiss while the write is in flight (`deactivating`), so the operator is never left with a closed dialog and a spinner-less unknown result. The dialog closes once the write settles. |
+| The Pro banner CTA | `atProStaffCap` at 16/20 sells Premium: the destination is asserted on `window.open` with `/pricing/#premium`, because the banner copy is tier-agnostic and only the anchor states what is being bought. |
+
+### Ceilings proven this round
+
+`StaffManagementScreen.tsx:377-378` (`performActivate`'s no-session toast) and `:422-423`
+(`handleImpersonate`'s) cannot be reached from a mounted row. `load()` runs on every
+`sessionToken` change (`:244` dependency list) and, on a null token, paints the session alert
+and CLEARS `staff` (`:196-203`), so the moment the token is gone there is no row whose footer
+could dispatch either handler. The earlier attempt asserted this reachability assumption and
+failed with 'Unable to find an element by: [data-testid=staff-edit-staff-2]' — which is the
+proof, not an accident.
+
+Also still dark and NOT explained away: `:433`/`:438`/`:443` (the impersonation success toast,
+its argument object and the failure toast), `:103`/`:107`/`:108` (the Back exit animation: the
+immediate reduced-motion call at `:107` and the timer body at `:108`), `:456`, `:476`, `:501`,
+`:520`, `:525`, `:560`, `:587` and the two JSX writers at `:816`/`:829`. They are the next
+round's work, not claimed as covered.
+
+### Harness fact
+
+Do NOT mock `@/utils/upgrade` wholesale in this suite. The two pre-existing CTA cases assert the
+URL through a `window.open` spy, and a module mock replaced the real `openUpgradePricing`, so
+both went red ('expected spy to be called with .../pricing/#plus'). The convention here is the
+`window.open` spy; it also proves the `openExternalUrl` fallback rather than the call.
+
+Commits: 49a8c38bd (suite). Nothing pushed.
