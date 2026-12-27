@@ -467,11 +467,17 @@ describe('SettingsPage admin shell — flat IA', () => {
     // cards; with the mocked IPC (no location configured) each renders its
     // own empty/error state, which is the element that proves it mounted.
     const migrated: Record<string, string[]> = {
+      // The numbering card lands on its EMPTY state, not its error state: the
+      // shared IPC mock answers every unknown command with undefined, so the
+      // legal-entity read returns no rows. 92049d721 made that state reachable
+      // (the card used to spin on "Loading…" forever when an org had no entity),
+      // so the marker is the empty copy — an error here would mean the read
+      // rejected, which is a different claim.
       'business-defaults': [
         'regional-settings-empty',
         'localpay-empty',
         'rcptfmt-empty',
-        'fiscalnum-error',
+        'fiscalnum-empty',
       ],
       'sync-conflicts': ['sync-conflict-review'],
       // Migrated 2026-09-21: the screen composes the real LicenseSettings
