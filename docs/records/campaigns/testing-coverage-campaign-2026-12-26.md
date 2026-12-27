@@ -12091,3 +12091,153 @@ hook a real `useState` setter. The same shape hid the KDS palette reset in round
 Commits: the suite, this record, the ratchet. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 229 — the held-cart hook, and the payload nobody had typed (2026-12-27, UI)
+
+### Why this file
+
+`usePosHeldCarts` (620 lines) had no suite of its own. Every case it had ever seen
+arrived through `PosScreen`'s tests, which drive it with one well-formed shape in each
+direction — so the statements were covered (130/134 lines, 138/141 statements) and 30 of
+its 204 branch arms were not. Three of those dark statements were the hook's SILENT
+returns, and the rest of the dark tail was the resume validator: the block that parses
+`cart_data` back out of SQLite.
+
+That validator is not decoration. Its own comment says why: `cart_data` is untrusted
+JSON, `usePosState.subtotal` multiplies `unit_price.minor_units * qty` with no guard,
+so a non-numeric value turns the whole cart into NaN minor units and the pay screen
+reads NaN. Nothing had ever handed it a non-numeric value.
+
+### What the suite is
+
+New `ui/src/features/sales/hooks/usePosHeldCarts.branches.test.tsx` — 30 cases, the hook
+driven directly with `renderHook`. Only the IPC module, the lease registry, the
+workspace scope and the exit-animation timer are mocked; the localization ref is a plain
+`getString` so every assertion reads the FTL id rather than a rendered sentence.
+
+HOLD — the guards that decide whether a tab is written at all:
+- empty cart with a null subtotal returns with NO toast (the Hold button is disabled in
+  that state, so a toast would be noise on a race the screen already covers);
+- a takeaway omits `tableNumber` and `guestCount` from the payload entirely while
+  keeping `orderType` — the DINE-IN ONLY rule, payload side;
+- `dispatchOnTabSave: false` keeps lines exactly as they are (a line with
+  `dispatchedQty: 1` travels through untouched), and a never-dispatched line carries no
+  `dispatchedQty` key at all;
+- coursing, modifiers and the line note survive the hold;
+- no open shift → the localized warning and no write;
+- two presses inside one round-trip produce ONE hold (the `openingBillRef` guard that
+  replaced the state boolean which only disabled a DOM button);
+- updating a resumed tab deletes the row it replaces BEFORE the new hold
+  (`invocationCallOrder`), stamps every unit as dispatched, and takes the parked total
+  from `payableTotalRef` (12345) rather than the pre-discount subtotal (10000);
+- a refused hold toasts and leaves the cart and the guard alone.
+
+LISTING — the read that guards the whole tab list:
+- no session token spends no round-trip (and the guard is exercised through the returned
+  `loadOpenBills`, not just the mount effect);
+- `invalidSession`, `permissionDenied` and the two `permission denied` message shapes
+  are swallowed silently, while any other failure toasts once;
+- a raw-string rejection is still classified (its message survives, so it is NOT mistaken
+  for a typed refusal) and a `null` rejection still toasts;
+- an `insufficientStorage` AppError has no `message` key at all, which is the one route
+  into the `'message' in appError` false arm;
+- a subscription that resolves AFTER unmount is dropped instead of leaking;
+- both wires into the reload — the Tauri `tabs:changed` callback and the window
+  `kasirmu:tabs:changed` event — are asserted separately;
+- a non-restaurant workspace never asks.
+
+RESUMING — the validator:
+- a tab written before `lines` existed is restored without touching the cart, while its
+  discount, table, PAX, tip and customer name still apply;
+- a MALFORMED payload is sanitised: `qty: 'two'` becomes 1, a non-object `unit_price`
+  becomes 0 minor units in the fallback currency, `2.6` rounds to 3, and a bad
+  `minor_units`/empty currency falls back — never NaN;
+- a row deleted between render and tap returns false without clearing the cart;
+- coursing and modifiers restore;
+- a legacy `guestCount` on a takeaway is NOT restored (the payload's own order type
+  decides, because the state is about to be overwritten), an unrecognised `orderType`
+  is refused rather than forced into the union, and `'Table 5'` is not extracted as a
+  customer name while `'Table 5 (Budi)'` is;
+- a foreign lease is never stolen: the tab opens, `claimLease` is skipped, and the
+  warning names 'Bar 2' — or 'another terminal' when the broadcast carried no name;
+- the deduction location is SET-OR-CLEAR (restored from the row, cleared to null when the
+  tab carries none, so a stale stock location never arms the next sale);
+- resuming a SECOND tab over a non-empty cart of a first refuses with a toast.
+
+### Evidence
+
+Targeted v8 report (`/Volumes/External/kasirmu-tmp/held205`):
+
+| metric | before (round 228 pair) | after |
+|---|---|---|
+| lines | 130/134 (97.01) | 134/134 (100.00) |
+| statements | 138/141 (97.87) | 141/141 (100.00) |
+| branch arms | 174/204 (85.29) | 200/204 (98.03) |
+| functions | 16/19 | 18/19 |
+
+26 arms and 3 statements (:160, :246, :538) flipped.
+
+### The four arms that are dead, and why
+
+- `:284` and `:291` — `(tableNumber ?? '')` and `(guestCount ?? '')`. Both are
+  destructured WITH defaults (`tableNumber = ''`, `guestCount = ''`), so the nullish
+  side can never be seen. The fallback is unreachable by construction.
+- `:312` — `typeof serviceChargeEnabled === 'boolean'` can only be false if the param
+  is not a boolean, and its default is `false`.
+- `:318` — `...(orderType ? { orderType } : {})` can only omit the key for a falsy
+  order type, and its default is `'dine_in'`.
+
+A fifth dark function, the DOM listener arrow at `:193`, is a v8 ATTRIBUTION artifact of
+the same class as rounds 197/211/219: its body (`:195`) records one hit while the arrow
+itself records zero, which cannot happen sequentially.
+
+### Pair and ratchet
+
+Both runs green, identical denominators: 1,015 files, 16,689 passed | 3 skipped | 1 todo
+(16,693). Run A 23:29:39 -> 23:32:00, run B -> 23:34:10.
+
+| | run A | run B |
+|---|---|---|
+| lines | 36,696/37,054 (99.03) | 36,696/37,054 (99.03) |
+| statements | 41,471/42,324 (97.98) | 41,471/42,324 (97.98) |
+| functions | 11,056/11,245 (98.31) | 11,056/11,245 (98.31) |
+| branches | 26,734/29,424 (90.85) | 26,737/29,424 (90.86) |
+
+Raises confirmed by BOTH runs:
+
+| floor | before | after | measured |
+|---|---|---|---|
+| aggregate ui branches | 88.7 | 88.8 | 90.85 |
+| features/sales lines | 95.9 | 96.0 | 98.01 |
+| features/sales branches | 86.4 | 87.0 | 89.00 |
+
+`--suggest` after the ratchet is silent on run A. Run B alone proposes two more
+(features/tables branches 81.9, utils branches 91.9) and both are the standing jitter
+pair this campaign keeps rejecting: utils/logged-invoke.ts is the file whose branch count
+flips between runs (rounds 198, 204 and this one), and features/tables flipped in round 203.
+Neither is a gap, so neither earns a floor.
+
+### The first pair was red, and it was this file's fault
+
+Run A of the first pair failed ONE test out of 16,693:
+`zeroMoneyCurrencyLiteral.test.ts` — `features/sales/hooks/usePosHeldCarts.branches.test.tsx:
+builds a zero Money with a hardcoded currency code`. The assertion
+`expect(lines[0].unit_price).toEqual({ minor_units: 0, currency: 'IDR' })` is exactly the
+shape the round-73 walker hunts (a zero with a literal currency code). The fix asserts the
+two fields separately, which also makes the intent clearer: the HOOK chose the fallback
+currency, the test only reads it back.
+### Lessons
+
+1. A hook that PARSES a persisted payload is where arms go to hide: its statements run
+   on every happy path, so coverage by percentage looks fine while every malformed-input
+   branch is untouched.
+2. A defaulted parameter makes the nullish fallback beside it dead. Before writing a test
+   for `(x ?? fallback)`, check whether `x` is destructured with a default.
+3. When a shared validator is asserted from the consumer's suites, its refusals are never
+   exercised — grep for the parse site and drive it directly.
+4. A new suite is graded by every repo-wide WALKER as well as by its own cases: the
+   zero-money literal walker, the bare-placeholder scan and the data-testid scan all read
+   test files too. Run them in the same breath as the suite.
+
+
+Open objectives: keep improving test coverage.
