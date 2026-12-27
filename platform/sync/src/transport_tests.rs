@@ -1714,3 +1714,59 @@ async fn pull_and_snapshot_map_auth_and_plan_verdicts() {
         );
     }
 }
+
+// ── Snapshot baseline booleans are required, never defaulted ─────
+
+#[test]
+fn snapshot_product_without_track_serial_or_is_active_refuses() {
+    // Both are baseline columns (`20260813_init.sql:450,457`) and both
+    // producers always emit them, so absence is a drifted payload, not a
+    // legacy one. Defaulting invented plausible values the import then
+    // overwrites with: `is_active = true` resurrects a retired product
+    // as sellable, `track_serial = false` silently drops serial
+    // tracking. Same ruling as SnapshotTaxRate::is_default/is_inclusive.
+    for (label, json) in [
+        (
+            "missing track_serial",
+            r#"{"id":"p-1","sku":"SKU-1","name":"Widget","price_minor":100,
+                "currency":"IDR","is_active":false}"#,
+        ),
+        (
+            "missing is_active",
+            r#"{"id":"p-1","sku":"SKU-1","name":"Widget","price_minor":100,
+                "currency":"IDR","track_serial":true}"#,
+        ),
+    ] {
+        assert!(
+            serde_json::from_str::<SnapshotProduct>(json).is_err(),
+            "{label} must refuse instead of defaulting"
+        );
+    }
+    // Explicit values still parse verbatim — refusal is about absence.
+    let product: SnapshotProduct = serde_json::from_str(
+        r#"{"id":"p-1","sku":"SKU-1","name":"Widget","price_minor":100,
+            "currency":"IDR","track_serial":true,"is_active":false}"#,
+    )
+    .unwrap();
+    assert!(product.track_serial);
+    assert!(!product.is_active);
+}
+
+#[test]
+fn snapshot_user_without_is_active_refuses() {
+    // Baseline column (`20260813_init.sql:978`), always emitted by both
+    // producers. Defaulting to `false` locks an active operator out on
+    // import, which overwrites the stored flag.
+    let json = r#"{"id":"u-1","username":"alice","display_name":"Alice",
+                   "role_id":"role-staff"}"#;
+    assert!(
+        serde_json::from_str::<SnapshotUser>(json).is_err(),
+        "missing is_active must refuse instead of defaulting to inactive"
+    );
+    let user: SnapshotUser = serde_json::from_str(
+        r#"{"id":"u-1","username":"alice","display_name":"Alice",
+            "role_id":"role-staff","is_active":true}"#,
+    )
+    .unwrap();
+    assert!(user.is_active);
+}

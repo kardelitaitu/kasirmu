@@ -1467,13 +1467,15 @@ fn import_snapshot_out_of_schema_fields_ignored() {
     // boundary (unknown fields are ignored, matching the DTO derives).
     let wire = serde_json::json!({
         "version": 1,
-        "products": [{"id":"p-extra","sku":"EXTRA-FIELDS","name":"Has Extra","price_minor":100,"currency":"USD","future_field":"kept"}],
+        // Same producer-shape note as tax_rates below: `track_serial` and
+        // `is_active` are required baseline columns, always travelled.
+        "products": [{"id":"p-extra","sku":"EXTRA-FIELDS","name":"Has Extra","price_minor":100,"currency":"USD","track_serial":false,"is_active":true,"future_field":"kept"}],
         // `future_flag` is this test's subject (unknown keys must be tolerated).
         // The two flags are required and always travelled -- baseline columns,
         // `20260813_init.sql:885,888` -- so omitting them would test a shape no
         // server produced rather than the unknown-key tolerance under test.
         "tax_rates": [{"id":"tax-extra","name":"Extra Tax","rate_bps":500,"is_default":false,"is_inclusive":false,"future_flag":true}],
-        "users": [{"id":"u-extra","username":"extra-user","display_name":"Extra User","role_id":"role-1","metadata":"ignored"}]
+        "users": [{"id":"u-extra","username":"extra-user","display_name":"Extra User","role_id":"role-1","is_active":true,"metadata":"ignored"}]
     });
     let _rt: transport::SyncSnapshotResponse =
         serde_json::from_value(wire).expect("unknown fields are tolerated");
