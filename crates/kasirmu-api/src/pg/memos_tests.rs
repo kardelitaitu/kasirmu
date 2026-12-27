@@ -302,3 +302,175 @@ async fn pg_memos_location_targeting_ordering_and_active_filter() {
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// The recipient merge is monotonic in the middle rank too, not only at
+/// acknowledged: a desktop push carrying `delivered` advances the row,
+/// a later stale `pending` push must not downgrade it (or erase
+/// `delivered_at`), an equal-rank push is the desktop's tie-break, and
+/// acking a delivered row preserves the original delivery instant.
+/// Recipient existence still reconciles by omission: dropping a
+/// terminal from the snapshot deletes its row, so it lists nothing and
+/// its ack is NotFound, while the kept terminal is untouched.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_memos_delivered_merge_ack_preserves_and_recipient_reconcile() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) =
+        crate::pg::tests::throwaway_test_pool(&url, "oz_pgmemos_deliv").await
+    else {
+        eprintln!("PG memos delivered test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-memo-deliv-{}", uuid::Uuid::now_v7());
+    let term_one = format!("term-one-{}", uuid::Uuid::now_v7());
+    let term_two = format!("term-two-{}", uuid::Uuid::now_v7());
+    {
+        let client = pool.get().await.expect("client");
+        for terminal in [&term_one, &term_two] {
+            client
+                .execute(
+                    "INSERT INTO terminals (id, name, device_id, tenant_id) \
+                     VALUES ($1, $2, $3, $4)",
+                    &[
+                        terminal,
+                        &"Receiving Terminal",
+                        &format!("dev-{terminal}"),
+                        &tenant,
+                    ],
+                )
+                .await
+                .expect("seed terminal");
+        }
+    }
+    let memo_id = format!("memo-deliv-{}", uuid::Uuid::now_v7());
+    let recipient = |terminal: &str, status: &str| MemoRecipientSyncRow {
+        id: format!("recipient-{terminal}"),
+        terminal_id: terminal.into(),
+        delivery_status: status.into(),
+        delivered_at: None,
+        acknowledged_at: None,
+        acknowledged_by: None,
+    };
+    let mut memo = memo_row(&memo_id, "Heads up", &term_one);
+    memo.recipients = vec![
+        recipient(&term_one, "pending"),
+        recipient(&term_two, "pending"),
+    ];
+    let now = "2026-09-07T08:00:00.000Z";
+    let delivered_at_of = |pool: Pool, terminal: String| {
+        let memo_id = memo_id.clone();
+        async move {
+            let client = pool.get().await.expect("client");
+            let row = client
+                .query_one(
+                    "SELECT delivery_status, delivered_at, acknowledged_by \
+                     FROM memo_recipients WHERE memo_id = $1 AND terminal_id = $2",
+                    &[&memo_id, &terminal],
+                )
+                .await
+                .expect("recipient row");
+            (
+                row.get::<_, String>(0),
+                row.get::<_, Option<String>>(1),
+                row.get::<_, Option<String>>(2),
+            )
+        }
+    };
+
+    sync_memos(&pool, &tenant, std::slice::from_ref(&memo))
+        .await
+        .expect("pending push");
+
+    // Desktop learns delivery and pushes it; then its own stale pending
+    // snapshot must not downgrade the cloud row.
+    let mut delivered = memo.clone();
+    delivered.recipients[0].delivery_status = "delivered".into();
+    delivered.recipients[0].delivered_at = Some("2026-09-07T07:10:00.000Z".into());
+    sync_memos(&pool, &tenant, std::slice::from_ref(&delivered))
+        .await
+        .expect("delivered push");
+    sync_memos(&pool, &tenant, std::slice::from_ref(&memo))
+        .await
+        .expect("stale pending push");
+    let (status, delivered_at, _) = delivered_at_of(pool.clone(), term_one.clone()).await;
+    assert_eq!(status, "delivered", "stale pending must not downgrade");
+    assert_eq!(delivered_at.as_deref(), Some("2026-09-07T07:10:00.000Z"));
+
+    // Equal rank: the desktop is the authoring authority and wins ties.
+    delivered.recipients[0].delivered_at = Some("2026-09-07T07:12:00.000Z".into());
+    sync_memos(&pool, &tenant, std::slice::from_ref(&delivered))
+        .await
+        .expect("equal-rank push");
+    let (_, delivered_at, _) = delivered_at_of(pool.clone(), term_one.clone()).await;
+    assert_eq!(
+        delivered_at.as_deref(),
+        Some("2026-09-07T07:12:00.000Z"),
+        "desktop wins an equal-rank tie"
+    );
+
+    // Ack from delivered preserves the delivery instant.
+    let acked = ack_memo(&pool, &tenant, &memo_id, &term_one, Some("user-staff"))
+        .await
+        .expect("ack delivered");
+    assert!(acked.changed);
+    let (status, delivered_at, acked_by) = delivered_at_of(pool.clone(), term_one.clone()).await;
+    assert_eq!(status, "acknowledged");
+    assert_eq!(
+        delivered_at.as_deref(),
+        Some("2026-09-07T07:12:00.000Z"),
+        "ack must not restamp delivered_at"
+    );
+    assert_eq!(acked_by.as_deref(), Some("user-staff"));
+
+    // An incoming acknowledged row advances the other terminal, while a
+    // stale pending row for term_one still cannot downgrade its ack.
+    let mut ack_snapshot = memo.clone();
+    ack_snapshot.recipients[1].delivery_status = "acknowledged".into();
+    ack_snapshot.recipients[1].delivered_at = Some("2026-09-07T07:15:00.000Z".into());
+    ack_snapshot.recipients[1].acknowledged_at = Some("2026-09-07T07:16:00.000Z".into());
+    ack_snapshot.recipients[1].acknowledged_by = Some("user-other".into());
+    sync_memos(&pool, &tenant, std::slice::from_ref(&ack_snapshot))
+        .await
+        .expect("acknowledged push");
+    let active_two = list_active_memos_for_terminal(&pool, &tenant, &term_two, now)
+        .await
+        .expect("term_two read");
+    assert_eq!(active_two.len(), 1);
+    assert_eq!(active_two[0].delivery_status, "acknowledged");
+    let (status, _, acked_by) = delivered_at_of(pool.clone(), term_one.clone()).await;
+    assert_eq!(status, "acknowledged", "stale pending cannot downgrade ack");
+    assert_eq!(acked_by.as_deref(), Some("user-staff"));
+
+    // Existence reconcile: term_one dropped from the snapshot loses its
+    // recipient row entirely; term_two keeps serving.
+    ack_snapshot
+        .recipients
+        .retain(|r| r.terminal_id == term_two);
+    sync_memos(&pool, &tenant, std::slice::from_ref(&ack_snapshot))
+        .await
+        .expect("recipient-omission push");
+    assert!(
+        list_active_memos_for_terminal(&pool, &tenant, &term_one, now)
+            .await
+            .expect("term_one read after omission")
+            .is_empty(),
+        "omitted recipient must list nothing"
+    );
+    assert!(matches!(
+        ack_memo(&pool, &tenant, &memo_id, &term_one, None).await,
+        Err(PgError::NotFound)
+    ));
+    assert_eq!(
+        list_active_memos_for_terminal(&pool, &tenant, &term_two, now)
+            .await
+            .expect("term_two read after omission")
+            .len(),
+        1
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
