@@ -3789,3 +3789,72 @@ async fn daemon_start_with_sink_reports_spawn_and_already_running() {
     assert!(daemon.stop().await, "stop must confirm the run loop exited");
     assert!(!daemon.is_running().await);
 }
+
+/// Every pg_sync config read that cannot be READ must refuse the
+/// cycle by name and attempt no transport — not just the host (pinned
+/// above). The password arm was the exception: an unreadable /
+/// undecryptable `pg_sync.password` was logged and then presented to
+/// PostgreSQL as an EMPTY password, so an integrity failure became a
+/// blank-credential connect attempt (which a trust-authenticated or
+/// passwordless role would accept) instead of the refusal every
+/// neighbouring read already makes. A malformed `require_tls` or
+/// `license.tenant_id` likewise must never degrade to plaintext or
+/// the "default" tenant. Trigger per key: a stored value that is not
+/// valid UTF-8, so the settings read itself fails.
+#[tokio::test]
+async fn harness_pg_unreadable_config_setting_refuses_cycle_by_name() {
+    for key in [
+        "pg_sync.port",
+        "pg_sync.dbname",
+        "pg_sync.user",
+        "pg_sync.password",
+        "pg_sync.require_tls",
+        "license.tenant_id",
+    ] {
+        let db = setup_db();
+        seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+        {
+            let conn = db.lock().await;
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, CAST(x'80ff' AS TEXT)) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [key],
+            )
+            .unwrap();
+        }
+        let (transport, script) = PgTransport::scripted(
+            "tenant-a",
+            vec![PushOutcome::Accepted],
+            vec![Ok(PullResponse {
+                items: vec![],
+                next_cursor: None,
+            })],
+        );
+        let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+        run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+        assert!(
+            script.pushed_ids().is_empty(),
+            "{key}: no push attempted on an unreadable config"
+        );
+        assert!(
+            script.pull_calls().is_empty(),
+            "{key}: no pull attempted on an unreadable config"
+        );
+        assert_eq!(
+            script.snapshot_calls(),
+            0,
+            "{key}: no snapshot attempted on an unreadable config"
+        );
+        let s = status.read().await;
+        let err = s
+            .last_error
+            .as_deref()
+            .unwrap_or_else(|| panic!("{key}: unreadable setting must surface as the cycle error"));
+        assert!(
+            err.contains(key),
+            "{key}: the error must name the unreadable setting, got: {err}"
+        );
+    }
+}
