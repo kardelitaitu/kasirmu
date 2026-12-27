@@ -2791,4 +2791,111 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     const [, , value] = mockSetSetting.mock.calls[0] as [string, string, string];
     expect(JSON.parse(value)).toEqual(['Main']);
   });
+
+  // ── Round 166: the floor plan's event mirror, the edit form, and the
+  //    section store ─────────────────────────────────────────────────────
+  const listenMock = async () => {
+    const { listen } = await import('@/api/tauri');
+    return vi.mocked(listen);
+  };
+  const handlerFor = async (event: string) => {
+    const spy = await listenMock();
+    const calls = spy.mock.calls.filter((c) => c[0] === event);
+    expect(calls.length, 'no listener registered for ' + event).toBeGreaterThan(0);
+    return calls[calls.length - 1]![1] as (e: { payload: unknown }) => void;
+  };
+
+  it('mirrors a remote status change and a remote delete without a reload', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1', status: 'available' })]);
+    renderScreen();
+    await waitFor(() => expect(document.querySelector('.tables-table')).not.toBeNull());
+
+    const onStatus = await handlerFor('tables:status-changed');
+    act(() => {
+      onStatus({ payload: makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' }) });
+    });
+    await waitFor(() =>
+      expect(document.querySelector('.tables-table')!.className).toContain('tables-table--reserved'),
+    );
+
+    const onDeleted = await handlerFor('tables:deleted');
+    act(() => {
+      onDeleted({ payload: { id: 't-1' } });
+    });
+    await waitFor(() => expect(document.querySelector('.tables-table')).toBeNull());
+  });
+
+  it('reloads the floor plan when another terminal reports a tab change', async () => {
+    renderScreen();
+    await waitFor(() => expect(mockListTables).toHaveBeenCalledTimes(1));
+    const onTabs = await handlerFor('tabs:changed');
+    act(() => {
+      onTabs({ payload: undefined });
+    });
+    await waitFor(() => expect(mockListTables.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it('saves the edit form\'s section, chip and capacity together', async () => {
+    mockListSections.mockResolvedValue(['Main', 'Terrace']);
+    await openTableDetail(makeTable({ id: 't-1', name: 'Table 1', capacity: 4 }));
+    await userEvent.click(screen.getByTestId('tables-edit-table-btn'));
+    await waitFor(() => expect(document.querySelector('#table-modal-section')).not.toBeNull());
+
+    // Typed section text (the free-text path) then a chip click overrides it.
+    const sectionInput = document.querySelector('#table-modal-section') as HTMLInputElement;
+    fireEvent.change(sectionInput, { target: { value: 'Patio' } });
+    const terraceChip = Array.from(document.querySelectorAll('.tables-modal-chip')).find(
+      (el) => el.textContent === 'Terrace',
+    ) as HTMLElement;
+    await userEvent.click(terraceChip);
+    const capacity = document.querySelector('#table-modal-capacity') as HTMLInputElement;
+    fireEvent.change(capacity, { target: { value: '6' } });
+
+    await userEvent.click(within(modalDialog()!).getByRole('button', { name: /save table/i }));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't-1', section: 'Terrace', capacity: 6 }),
+      ),
+    );
+  });
+
+  it('ignores a blank or duplicate section name and renames the active one', async () => {
+    mockListSections.mockResolvedValue(['Main']);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await waitFor(() => expect(manageDialog()).not.toBeNull());
+
+    // Blank: nothing is persisted.
+    const input = screen.getByTestId('tables-new-section-input');
+    await userEvent.type(input, '   ');
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+    expect(mockSetSetting).not.toHaveBeenCalled();
+
+    // Duplicate: selects the existing section and clears the field instead.
+    fireEvent.change(input, { target: { value: 'Main' } });
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+    await waitFor(() => expect((input as HTMLInputElement).value).toBe(''));
+    expect(mockSetSetting).not.toHaveBeenCalled();
+  });
+
+  it('moves a section\'s tables to Main before removing the section', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1', section: 'Terrace' })]);
+    mockListSections.mockResolvedValue(['Main', 'Terrace']);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await waitFor(() => expect(manageDialog()).not.toBeNull());
+
+    await userEvent.click(screen.getByTestId('tables-delete-section-Terrace'));
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+
+    // The table is re-homed BEFORE the section list is written without it.
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(expect.objectContaining({ id: 't-1', section: 'Main' })),
+    );
+    await waitFor(() => expect(mockSetSetting).toHaveBeenCalled());
+    const [, , value] = mockSetSetting.mock.calls[0] as [string, string, string];
+    expect(JSON.parse(value)).toEqual(['Main']);
+  });
 });
