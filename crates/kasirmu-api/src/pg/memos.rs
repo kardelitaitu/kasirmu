@@ -126,8 +126,17 @@ pub async fn sync_memos(
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     for m in memos {
-        tx.execute(
-            "INSERT INTO memos (id, tenant_id, author_user_id, author_role, title, body,
+        // The primary key is global but a memo id is only minted inside
+        // one tenant's desktop, so the conflict update is guarded on
+        // tenant ownership: a snapshot carrying ANOTHER tenant's memo id
+        // updates zero rows and refuses as a conflict instead of
+        // overwriting the victim's content (the row would otherwise
+        // keep the victim's tenant_id and serve the pusher's title to
+        // the victim's terminals). The whole push rolls back with the
+        // transaction drop, so no partial snapshot lands either.
+        let upserted = tx
+            .execute(
+                "INSERT INTO memos (id, tenant_id, author_user_id, author_role, title, body,
                                 status, duration, revision, published_at, expires_at,
                                 stopped_at, stopped_by, archived_at, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
@@ -144,34 +153,41 @@ pub async fn sync_memos(
                 stopped_at = EXCLUDED.stopped_at,
                 stopped_by = EXCLUDED.stopped_by,
                 archived_at = EXCLUDED.archived_at,
-                updated_at = EXCLUDED.updated_at",
-            &[
-                &m.id,
-                &tenant_id,
-                &m.author_user_id,
-                &m.author_role,
-                &m.title,
-                &m.body,
-                &m.status,
-                &m.duration,
-                &m.revision,
-                &m.published_at,
-                &m.expires_at,
-                &m.stopped_at,
-                &m.stopped_by,
-                &m.archived_at,
-                &m.created_at,
-                &m.updated_at,
-            ],
-        )
-        .await
-        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+                updated_at = EXCLUDED.updated_at
+             WHERE memos.tenant_id = EXCLUDED.tenant_id",
+                &[
+                    &m.id,
+                    &tenant_id,
+                    &m.author_user_id,
+                    &m.author_role,
+                    &m.title,
+                    &m.body,
+                    &m.status,
+                    &m.duration,
+                    &m.revision,
+                    &m.published_at,
+                    &m.expires_at,
+                    &m.stopped_at,
+                    &m.stopped_by,
+                    &m.archived_at,
+                    &m.created_at,
+                    &m.updated_at,
+                ],
+            )
+            .await
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+        if upserted == 0 {
+            return Err(PgError::Conflict);
+        }
 
         // Targeting is small and derived: replace the set wholesale so a
         // desktop-side change can never leave a stale row behind.
-        tx.execute("DELETE FROM memo_locations WHERE memo_id = $1", &[&m.id])
-            .await
-            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+        tx.execute(
+            "DELETE FROM memo_locations WHERE memo_id = $1 AND tenant_id = $2",
+            &[&m.id, &tenant_id],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         if !m.location_ids.is_empty() {
             let locs: Vec<&str> = m.location_ids.iter().map(String::as_str).collect();
             tx.execute(
@@ -200,8 +216,8 @@ pub async fn sync_memos(
                                         WHEN 'pending' THEN 0
                                         WHEN 'delivered' THEN 1
                                         ELSE 2 END AS rank
-                     FROM memo_recipients WHERE memo_id = $1",
-                    &[&m.id],
+                     FROM memo_recipients WHERE memo_id = $1 AND tenant_id = $2",
+                    &[&m.id, &tenant_id],
                 )
                 .await
                 .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
@@ -248,7 +264,8 @@ pub async fn sync_memos(
                     delivered_at = EXCLUDED.delivered_at,
                     acknowledged_at = EXCLUDED.acknowledged_at,
                     acknowledged_by = EXCLUDED.acknowledged_by,
-                    id = EXCLUDED.id",
+                    id = EXCLUDED.id
+                 WHERE memo_recipients.tenant_id = EXCLUDED.tenant_id",
                 &[
                     &m.id,
                     &tenant_id,
@@ -268,8 +285,9 @@ pub async fn sync_memos(
         // rows cascade, or a backup restore rewound the desktop).
         let terminals: Vec<String> = m.recipients.iter().map(|r| r.terminal_id.clone()).collect();
         tx.execute(
-            "DELETE FROM memo_recipients WHERE memo_id = $1 AND NOT (terminal_id = ANY($2))",
-            &[&m.id, &terminals],
+            "DELETE FROM memo_recipients WHERE memo_id = $1 AND tenant_id = $3 \
+               AND NOT (terminal_id = ANY($2))",
+            &[&m.id, &terminals, &tenant_id],
         )
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
@@ -496,7 +514,7 @@ pub async fn list_active_memos_for_terminal(
                     (SELECT string_agg(ml.location_id, ',')
                      FROM memo_locations ml WHERE ml.memo_id = m.id) AS location_ids_csv
              FROM memos m
-             JOIN memo_recipients r ON r.memo_id = m.id
+             JOIN memo_recipients r ON r.memo_id = m.id AND r.tenant_id = $1
              WHERE m.tenant_id = $1 AND r.terminal_id = $2
                AND m.status = 'published'
                AND (m.expires_at IS NULL OR m.expires_at > $3)
@@ -533,3 +551,7 @@ pub async fn list_active_memos_for_terminal(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "memos_tests.rs"]
+mod tests;
