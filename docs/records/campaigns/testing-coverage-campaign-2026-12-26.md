@@ -10395,3 +10395,42 @@ were gone, so that step now runs first, while the panel is still in its loaded s
 Commit this round: 5adcca106 (2 cases, 131 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 192 — the reservation guards, the section-load arms, and a correction (2026-12-27, UI)
+
+`TableManagementScreen.tsx`, same one-suite measurement: **901 -> 910 of 989 statements**
+(91.1% -> 92.0%), **89 -> 79 dark lines**, 108 tests green (104 before), zero regressions.
+
+- **Reservation confirm (:1056)**: the reserve modal is the only way into
+  `handleConfirmReservation`, so the case opens it from an available table's detail panel,
+  types a guest name (the Confirm button is disabled while the name is blank, so an empty
+  submit proves nothing), drops the token and submits — one warning toast, and
+  `holdCartScoped` never called.
+- **Seat guests (:1137)**: a `reserved` table plus an open bill whose label reads
+  `'Table 1 Res: Budi (12:30) [4p]'` mounts the reservation card, and after the token drops
+  `tables-seat-guests-btn` refuses. **The label must carry the table name as well as
+  `Res:`** — `matchesTableBill` (ui/src/features/sales/utils/tableLabel.ts) matches on the
+  table token, so a label of only `'Res: Budi …'` never binds to the table and the card
+  never renders (measured: `Unable to find an element by: [data-testid="tables-reservation-card"]`).
+- **Section-load arms (:317-:337)**: a rejected `listSectionsScoped` plus a
+  `restaurant.table_sections` value of `'{"bad"'` leave the chips at `Main` alone, and a
+  stored list of `["Terrace", "", 5, "Patio"]` keeps exactly the two strings — the parse
+  catch and the string filter both run.
+
+**Correction to round 190.** That record says a whitespace-only section name is ignored
+because the add is asserted not to persist anything. It passed vacuously: the Add Section
+button is `disabled={!newSectionInput.trim()}` (:2473), so a spaces-only name never submits,
+the `if (!trimmed || !sessionToken) return;` guard at :1549 stays dark, and the untouched
+`setSetting` proved nothing. The duplicate arm in the same record is genuinely covered. This
+is the same shape as the RestaurantMenu stepper guards recorded in round 187: a control the
+UI disables exactly at the boundary, with a handler guard behind it that no operator can
+reach — recorded, not chased with an artificial Enter-submit.
+
+**Still dark (79):** the bodies behind the token guards (the real move/merge/reserve work),
+the event-listener `cancelled` and `.catch` arms (:387, :410, :424, :438), the arrange
+no-target guards (:1424-:1426, :1451-:1453) and the reservation/move/merge `<select>` onChange
+handlers (:2774, :2878, :2986).
+
+Commit this round: eb096af8a (4 cases, 72 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
