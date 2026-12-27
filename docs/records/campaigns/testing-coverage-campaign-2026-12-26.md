@@ -8908,3 +8908,52 @@ useRetailColumnPrefs gained seven cases in its own suite. setViewMode had NO cal
 HARNESS FIX that was a real defect in the suite: its afterEach called restoreAllMocks, but a previous case had installed mockResolvedValue on the module mock, which restoreAllMocks does NOT undo — every later case silently adopted the earlier store's answer. The beforeEach now re-arms the default reader explicitly.
 
 VERIFICATION: 10 + 28 tests green; guard group 401/401 with both suites; UI typecheck exactly 26; ESLint 0. Ceiling recorded for the one dark branch arm (persist's `value ?? ''`: every caller passes a string).
+
+## Round 163 — the topology editor's touch gesture loop (112/113 statements)
+
+Target: `ui/src/features/locations/nodeTopologyEditorTouch.ts` (322 lines). It owns the
+tablet gesture loop inside the topology editor — the arm/tap/pan/drag fork, the pinch
+transform, and the three document listeners it installs once a gesture begins — and it
+had no suite of its own. Measured against its own mounting (the six editor suites)
+the file sat at 107/113 statements and 47/64 branches; every editor suite drives touch
+through the canvas, so only the happy order had ever run.
+
+New suite: `ui/src/__tests__/topologyTouchGestureLoop.test.tsx` (19 cases, 386 lines).
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 107/113 | 112/113 |
+| functions | 10/10 | 10/10 |
+| branches | 47/64 | 62/64 |
+
+Arms closed: a mouse pointerdown arming nothing (and a later mouse move inert); a touch
+on an unselected card selecting it, dropping the staged wire, dismissing the picker,
+clearing the context menu, marking `userInteracted` and preventing the default (the
+fireEvent return value IS the observable); an already-selected card keeping its whole
+group and opting out of `selectOnly`; a control inside a card arming a PAN rather than a
+drag; a card with no node id arming nothing; a sub-threshold background touch reading as
+a tap and clearing the selection only on release, while a tap on a card never clears it;
+pan from the down-time baseline (`startX - pan.x`) with the cursor restored on release;
+drag from the 8px threshold with `applyDragMove` per move and `finalizeNodeDrag` once;
+a second finger committing an in-flight drag and then pinching about the original
+midpoint; a lift after a pinch disarming while the survivors keep the listeners; a
+second finger landing BEFORE the threshold not re-committing; a pointercancel behaving
+exactly like a release; mouse move/up/cancel ignored while listeners are armed; a stray
+move for an unrecorded pointer id (measured: the loop tracks one armed GESTURE, not one
+pointer, so a stray id steers the pan — recorded as behaviour, not blessed); a stray
+lift keeping a drag alive; a third finger ignored without restarting the pinch baseline;
+and a stray lift during a pinch disarming the gesture while its listeners stay until the
+real fingers come up.
+
+Ceilings (2, argued in the suite footer): `:155` (`size < 2` inside the pinch move) — a
+pointer is only deleted in `handleTouchPointerUp`, and that branch disarms the gesture
+whenever a finger remains after a pinch, so the move can never see `pinch` with fewer
+than two points; `:191` (the `else if (g.mode === 'pan')` false arm) — reaching it means
+the drag branch was false, and mode `none` either returns earlier or converts to a drag
+or a pan when the threshold is crossed.
+
+Verification: 19/19 suite; 947/947 with the six editor suites and the four guard suites;
+UI typecheck exactly 26 production errors (the count is the gate — it caught an unused
+`act` import and two unused state setters before the commit); ESLint 0.
+
+Commit: 226b7a093.
