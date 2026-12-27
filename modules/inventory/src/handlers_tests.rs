@@ -1294,3 +1294,72 @@ fn handler_refuses_a_blank_sale_line_sku() {
         "the valid line must roll back with the refused blank line"
     );
 }
+
+/// A padded or control-bearing SKU is the same incoherent identity
+/// one step on from blank: `Sku` trims on construction and no
+/// producer pads or embeds a control in an identity it minted, so
+/// `" COFFEE "` / `"COF\tFEE"` can never exact-match the stored
+/// `COFFEE` row. Before this guard such a line took the unknown-SKU
+/// arm and settled with nothing deducted — silent stock drift for a
+/// product that plainly exists. It must refuse (never trim into the
+/// row it almost names), naming the SKU, and roll the whole
+/// deduction back, including a valid line deducted before it.
+/// Interior plain space is deliberately NOT refused: `Sku` permits
+/// it, so a stored SKU carrying one can exact-match and deduct.
+#[test]
+fn handler_refuses_a_padded_or_control_bearing_sale_line_sku() {
+    for bad_sku in [
+        " COFFEE",
+        "COFFEE ",
+        " COFFEE ",
+        "\tCOFFEE",
+        "COF\tFEE",
+        "COF\u{7}FEE",
+    ] {
+        let db = fresh_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_product(&conn); // COFFEE p1, qty 10
+        }
+        let handler = InventoryStockHandler::new(db.clone());
+        let err = handler
+            .handle(&sale_event(bad_sku, 2))
+            .expect_err("a padded/control sale line SKU must refuse, not skip");
+        assert!(
+            format!("{err:#}").contains("sku"),
+            "the refusal must name the garbled SKU field for {bad_sku:?}, got: {err:#}"
+        );
+        assert_eq!(
+            inventory_qty(&db, "p1"),
+            10,
+            "a refused sale for {bad_sku:?} must not move stock"
+        );
+    }
+
+    // A garbled line after a valid one refuses the whole deduction:
+    // the valid line's decrement rolls back with it.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut event = sale_event("COFFEE", 3);
+    event
+        .line_items
+        .push(kasirmu_core::events::SaleCompletedLine {
+            sku: " COFFEE ".into(),
+            qty: 1,
+            unit_price_minor: 350,
+            tax_minor: 0,
+            tax_rate_id: None,
+        });
+    handler
+        .handle(&event)
+        .expect_err("a padded line must refuse the whole deduction");
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "the valid line must roll back with the refused padded line"
+    );
+}

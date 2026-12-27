@@ -86,6 +86,23 @@ impl InventoryStockHandler {
             ));
         }
 
+        // A padded or control-bearing SKU is the same incoherent
+        // identity one step on: `Sku` trims on construction and no
+        // producer pads or embeds a control in an identity it
+        // minted, so such a spelling can never exact-match the
+        // stored row and would take the unknown-SKU skip below,
+        // settling the deduction with nothing deducted for a
+        // product that exists. Refuse rather than trim it into the
+        // row it almost names. Interior plain space stays allowed:
+        // `Sku` permits it, so a stored SKU carrying one can
+        // exact-match and deduct.
+        if sku.trim() != sku || sku.chars().any(char::is_control) {
+            return Err(InventoryError::validation(
+                "sku",
+                "sale line SKU must not be whitespace-padded or contain control characters",
+            ));
+        }
+
         // A non-positive quantity is not a sale line: deducting it
         // would ADD stock (qty - (-n)) or silently succeed as a
         // no-op. Refuse before any lookup so the whole deduction
