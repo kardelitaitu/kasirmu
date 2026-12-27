@@ -145,6 +145,30 @@ describe('semantic topology contract', () => {
     expect(validateTopologyGraph(normalized)).toEqual([]);
   });
 
+  it('normalizes legacy Store → Warehouse geometry into an ownership scope wire', () => {
+    // The third legacy identity pair. Store → Workspace and Workspace →
+    // Warehouse both had cases; the Store → Warehouse pair (a branch owning a
+    // Stock Room with no semantic fields stored yet) did not, so the
+    // :368-375 inference was never exercised and the warehouse scope only ever
+    // arrived already semantic (warehouseScopeWire / the graph() helper).
+    const normalized = graph(
+      [branch(), warehouse('wh-1')],
+      [{ id: 'wire-legacy-wh', fromNodeId: 'branch-1', toNodeId: 'wh-1', fromPort: 'right', toPort: 'left', direction: 'one-way' }],
+      { addWarehouseScope: false },
+    );
+
+    expect(normalized.wires).toHaveLength(1);
+    expect(normalized.wires[0]).toMatchObject({
+      fromPortId: 'location-out',
+      toPortId: 'location-in',
+      relationshipType: 'location',
+      legacyInferred: true,
+    });
+    // And the inferred scope satisfies the warehouse's primary-input requirement
+    // on its own — that is the whole reason the pair exists.
+    expect(validateTopologyGraph(normalized)).toEqual([]);
+  });
+
   it('rejects ambiguous legacy workspace-to-workspace wires with a repairable error', () => {
     const normalized = graph(
       [branch(), workspace('ws-1'), workspace('ws-2')],

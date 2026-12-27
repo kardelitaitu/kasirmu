@@ -1616,7 +1616,7 @@
     "preceded_by": "the pair this round replaced was measured 2026-12-27 at HEAD 89463a3 (98.81/97.71/98.03/90.39); this pair is +0.09 lines, +0.13 statements, +0.12 functions, +0.14 branches, from the round 207-214 slices (build-id, expo, tables, pointer seam, shortfall invoice, retail swipe, analytics chrome, inventory wrappers, open-bills plumbing, reports gate)"
   },
   "ui_floors": {
-    "lines": 96.9,
+    "lines": 97.0,
     "statements": 95.9,
     "functions": 96.2,
     "branches": 88.6
@@ -1633,7 +1633,7 @@
     "features/customers": { "prefixes": ["features/customers"], "lines": 97.1, "statements": 95.5, "functions": 98.0, "branches": 90.8 },
     "features/inventory": { "prefixes": ["features/inventory"], "lines": 97.2, "statements": 97.0, "functions": 98.0, "branches": 90.6 },
     "features/kds": { "prefixes": ["features/kds"], "lines": 97.3, "statements": 96.5, "functions": 96.5, "branches": 91.2 },
-    "features/locations": { "prefixes": ["features/locations"], "lines": 97.2, "statements": 96.3, "functions": 96.2, "branches": 90.9 },
+    "features/locations": { "prefixes": ["features/locations"], "lines": 97.4, "statements": 96.4, "functions": 96.6, "branches": 90.9 },
     "features/memo": { "prefixes": ["features/memo"], "lines": 97.3, "statements": 96.7, "functions": 95.6, "branches": 94.9 },
     "features/products": { "prefixes": ["features/products"], "lines": 98.0, "statements": 97.5, "functions": 98.0, "branches": 90.1 },
     "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 84.8 },

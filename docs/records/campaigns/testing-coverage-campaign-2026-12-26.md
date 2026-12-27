@@ -11819,3 +11819,70 @@ sitting in the test file.
 Commits: the three suites, this record, the ratchet. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 225 — the canvas guards, and a branch that could never run (2026-12-27, UI)
+
+The ranking's pure-logic tail had one more reachable refusal, then a family the component
+suites reach by class but never by event: the mousedown guards every floating piece over the
+topology canvas carries.
+
+**Store → Warehouse legacy inference** — `topologyContract.ts:368-375`. Store → Workspace
+(`:340`) and Workspace → Warehouse (`:377`) both had legacy-geometry cases; the third
+identity pair, a branch owning a Stock Room with no semantic fields stored yet, did not, so
+the inference was never exercised and warehouse scope only ever arrived already semantic
+(through `warehouseScopeWire` or the `graph()` helper). The new case builds one geometry-only
+wire and asserts `location-out`/`location-in`/`location`/`legacyInferred: true` **and** that
+the inferred scope alone satisfies the warehouse's primary-input requirement
+(`validateTopologyGraph` clean) — the second assertion is the reason the pair exists in
+`inferredWire` at all.
+
+**The mousedown guards.** `topologyStatusStrip.tsx` — the validation banner, the
+tier-capacity notice and the unsaved-changes chip — and `topologyValidationWidget.tsx`'s
+issues button and open panel all call `stopPropagation` on mousedown so a click on them
+cannot fall through to the canvas and start a marquee or pan. Six lines, no test: the editor
+suite reaches the pieces by class but never fires a mousedown at them, and the widget suite
+(20 cases) never did either. A new `topologyStatusStrip.test.tsx` (4 cases) mounts each piece
+and asserts a body-level mousedown spy never fires; the widget suite gained the same
+assertion for button + panel, plus the static graph-issue row's dismiss — the only row shape
+with no `wireId`, so the jumpable arm always shadowed it. `:180` is now asserted by
+`onDismissGraphIssue('topology-validation-missing-location-input')`.
+
+The spy is on `document.body`, not on a synthetic React parent: React's own bubble phase ends
+at the root container, so a parent component's `onMouseDown` would be a no-op assertion. The
+canvas listener in production sits above the React root, which is exactly what a body listener
+approximates (`jsx-a11y/no-static-element-interactions` also refuses the wrapper-div form).
+
+**Recorded dead, not written: `SettingsContext.tsx:566-574`.** The `loadScoped` version
+branch looked like an ordinary untested scope — four dark lines (`tasks.push`, the `stale()`
+and `!v` guards, the `appVersion` write) and 44 passing tests that never entered it. It is
+unreachable. `keysToScopes` (`:158-174`) is the only producer of the scope set, and its only
+route to `'version'` is the unknown-key fallback, which returns **all seven** scopes; then
+`:479-480` (`scopes.size >= 6` → `await loadAll()`) swallows it before the branch is read.
+`loadAll` loads the version itself at the results level (`:361` `getVersionScoped` in the
+`allSettled` tuple, applied in its own block), which is where the suite's
+`appVersion === '0.0.19'` assertion comes from. Measured proof: a targeted v8 run of the
+44-case suite shows the enclosing `if` statement at 15 hits and every inner statement at 0.
+This is the third dead-arm class: a scope branch whose only producer is a fuller-refetch path
+that a guard higher up owns.
+
+**Pair** — `/Volumes/External/kasirmu-tmp/uicov201/{a,b}`, the same tree as round 200 plus the
+three suites: 1,012 files, 16,630 passed | 3 skipped | 1 todo, both exit 0. Lines
+36,689/37,054 = 99.01 on both runs; statements 41,459/42,324 = 97.95 on both; functions
+11,051/11,245 = 98.27 on both; branches 26,664 vs 26,665 of 29,424 = 90.61 / 90.62 (one flip).
+The pair ran the suites before their final type annotations landed; the annotation-only diff
+was verified afterwards by re-running the three suites green (100 tests) and a targeted v8 run
+showing the same six lines at 1 hit each.
+
+**Ratchet — four raises, confirmed by both runs:** aggregate `ui` lines 96.9→97.0;
+`features/locations` lines 97.2→97.4, statements 96.3→96.4, functions 96.2→96.6. Rejected as
+jitter: `utils` branches 91.7→91.9 (A only — the same proposal the pair rejected in round 199).
+
+**Lesson.** A dark branch can be dark because it is *unreachable*, and the proof is a
+measurement on the enclosing statement, not an attempt to write a test for it: here the `if`
+had 15 hits while every arm inside it had 0, which says "guard always false", not "suite
+missing a case". `--suggest` alone would have sent the next round hunting a scope the loader
+never asks for.
+
+Commits: the three suites, this record, the ratchet. Nothing pushed.
+
+Open objectives: keep improving test coverage.
