@@ -14,6 +14,17 @@ fn panic_hook_test_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The crash entry carrying the marker, ignoring entries from other
+/// tests panicking concurrently in the same process while the hook
+/// points at this test's directory.
+fn crash_entry_for(content: &str, marker: &str) -> CrashReport {
+    let line = content
+        .lines()
+        .find(|line| line.contains(marker))
+        .unwrap_or_else(|| panic!("no crash entry carrying {marker:?} in: {content}"));
+    serde_json::from_str(line).unwrap()
+}
+
 #[test]
 fn test_sanitize_log_text_redacts_tokens_and_passwords() {
     let raw = r#"
@@ -1197,7 +1208,8 @@ fn off15_crash_report_tolerates_crash_file_being_a_directory() {
 /// thread, and re-installing with a new directory retargets later
 /// panics without stacking a second hook. Nextest runs each test in
 /// its own process, so the process-global hook cannot leak into a
-/// neighbouring test; the hook is still removed before returning.
+/// neighbouring test; the shared-process runner is handled by
+/// PANIC_HOOK_TEST_LOCK plus marker-filtered entries.
 #[test]
 fn off15_panic_hook_records_sanitized_crash_and_retargets() {
     let _hook_guard = panic_hook_test_guard();
@@ -1218,7 +1230,7 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
         !content.contains("panicsecret"),
         "panic secret leaked: {content}"
     );
-    let decoded: CrashReport = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+    let decoded = crash_entry_for(&content, "off15 boom");
     assert_eq!(decoded.kind, "panic");
     assert!(
         decoded.message.contains("off15-panicker"),
@@ -1237,13 +1249,18 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
     let second_content = std::fs::read_to_string(second.join("crash_telemetry.log"))
         .expect("retargeted hook must write to the new directory");
     assert!(second_content.contains("off15 second boom"));
+    let first_content = std::fs::read_to_string(first.join("crash_telemetry.log")).unwrap();
     assert_eq!(
-        std::fs::read_to_string(first.join("crash_telemetry.log"))
-            .unwrap()
+        first_content
             .lines()
+            .filter(|line| line.contains("off15 boom"))
             .count(),
         1,
         "re-install must not stack a second hook"
+    );
+    assert!(
+        !first_content.contains("off15 second boom"),
+        "retargeted panic must not land in the first directory"
     );
 
     // A `String` payload (the `panic!("{}", ..)` shape) is recorded
@@ -1258,8 +1275,7 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
         !second_content.contains("off15stringsecret"),
         "string-payload secret leaked: {second_content}"
     );
-    let decoded: CrashReport =
-        serde_json::from_str(second_content.lines().nth(1).unwrap()).unwrap();
+    let decoded = crash_entry_for(&second_content, "off15 string boom");
     assert!(
         decoded
             .message
@@ -1757,7 +1773,7 @@ fn s35a_panic_hook_retargets_after_the_log_dir_lock_is_poisoned() {
 
     let content = std::fs::read_to_string(dir.join("crash_telemetry.log"))
         .expect("a poisoned lock must not lose the crash entry");
-    let decoded: CrashReport = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+    let decoded = crash_entry_for(&content, "s35a boom after poison");
     assert_eq!(decoded.kind, "panic");
     assert!(
         decoded.message.contains("s35a boom after poison"),
