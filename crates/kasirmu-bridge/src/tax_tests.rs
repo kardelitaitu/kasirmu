@@ -1490,3 +1490,49 @@ async fn s34a_update_with_both_scope_ids_refuses_and_preserves_the_rate() {
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].name.as_str(), rows[0].rate_bps), ("Seed", 1100));
 }
+
+// ── slice 35e: scoped-update refusal propagation ─────────────────────
+
+/// A tier-scoped UPDATE that the core refuses (an inverted validity
+/// window, or a rate id that does not exist) faults as Core through
+/// the bridge door and leaves the stored rate untouched — the
+/// scoped arm must not swallow the refusal into an Ok DTO carrying
+/// the requested (unwritten) values.
+#[test]
+fn s35e_scoped_update_refusals_fault_and_preserve_the_rate() {
+    let conn = temp_conn();
+    let seed = run_create_tax_rate(&conn, &slice13_create_args("Seed", 1100)).unwrap();
+
+    // Inverted window on the scoped arm.
+    let mut inverted = slice13_update_args(&seed.id, "Inverted", 1200);
+    inverted.effective_from = Some("2027-01-01".into());
+    inverted.effective_to = Some("2026-01-01".into());
+    let err = run_update_tax_rate(&conn, &inverted)
+        .expect_err("an inverted window must refuse the scoped update");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "inverted-window refusal must fault as Core: {err:?}"
+    );
+
+    // Window args route a missing id to the scoped arm too: not-found
+    // there is a Core fault, not a fabricated row.
+    let mut missing = slice13_update_args("s35e-no-such-rate", "Ghost", 100);
+    missing.effective_from = Some("2026-01-01".into());
+    let err = run_update_tax_rate(&conn, &missing)
+        .expect_err("a missing rate must refuse the scoped update");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "missing-rate refusal must fault as Core: {err:?}"
+    );
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no ghost rate was written");
+    assert_eq!((rows[0].name.as_str(), rows[0].rate_bps), ("Seed", 1100));
+    assert!(
+        rows[0]
+            .window
+            .as_ref()
+            .is_some_and(|w| w.effective_from.is_none() && w.effective_to.is_none()),
+        "the refused window was not stored"
+    );
+}

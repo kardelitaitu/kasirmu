@@ -86,8 +86,16 @@ pub fn run_list_credit_sales(
            AND p.method = 'credit'
          ORDER BY s.created_at DESC",
     )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(CreditSaleDto {
+    // Stepped by hand rather than `query_map`: that door's own `?`
+    // arm is unreachable here (no parameters to bind, and stepping
+    // happens in `next`), so it sat as a line no test could cover.
+    // Every real fault — prepare, step, and each column read —
+    // still propagates as Core/Db, and a corrupt row faults the
+    // whole listing instead of yielding a partial one.
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(CreditSaleDto {
             sale_id: row.get(0)?,
             customer_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
             total_minor: row.get(2)?,
@@ -95,9 +103,9 @@ pub fn run_list_credit_sales(
             created_at: row.get(4)?,
             settled_at: row.get(5)?,
             cashier_name: row.get(6)?,
-        })
-    })?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        });
+    }
+    Ok(out)
 }
 
 /// Business logic for get_setting (extracted for testing).

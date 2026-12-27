@@ -456,10 +456,15 @@ pub async fn provision_device(
     }
     let result = kasirmu_core::db::provisioning::provision_device(&db, &args.into())?;
 
+    // Hoisted out of the macro: a field expression inside `info!` is
+    // only evaluated when a subscriber is listening, so the mode
+    // call sat on a line no test could cover without one (the
+    // settings egress warn is the same shape).
+    let mode = result.record.mode.as_str();
     tracing::info!(
         terminal_id = %result.record.terminal_id,
         created = result.created,
-        mode = %result.record.mode.as_str(),
+        mode = %mode,
         "terminal provisioned"
     );
 
