@@ -7918,3 +7918,33 @@ Verification: 45/45 in the suite; 387/387 across it and the guard group
 (errorPolicyCompliance, screenExtraction, featureCommentPaths, focusVisibleCompliance,
 userActionTokenGuardReports); UI typecheck at the standing 26 production errors; ESLint
 exit 0.
+## Round 147 — SyncSection: both clocks and the failure toasts
+
+Date: 2026-12-27. Commit (suite) for ui/src/__tests__/SyncSection.test.tsx.
+
+| file | statements | functions | branches | cases |
+|---|---|---|---|---|
+| ui/src/features/settings/sections/SyncSection.tsx | 109/120 (90.83%) -> 119/120 (99.17%) | 16/18 -> 18/18 | 97/130 -> 113/130 | 45 -> 55 |
+
+Basis: the module's own suite ui/src/__tests__/SyncSection.test.tsx, before
+/tmp/board114 (full-run map) and after /tmp/sync147c. Ten cases appended.
+
+Arms closed: formatTokenExpiry's unparsable-stamp fallback (the raw ISO is printed and the
+tone is warn) and both of its sub-day rungs (minutes and hours); formatRelativeTime's
+just-now and days-ago arms plus its NaN guard (the queue panel falls back to Never synced /
+Queue empty); the API key input's writer and dirty mark; the eye toggle's updater; the
+pull's error ANSWER (resolving with an error field is not success), the pull's throw arm
+(zeroed counts plus the localized copy), the pull success toast's named counts, and
+syncRun's non-plan error answer.
+
+Two harness facts: the expiry and queue-clock panels only render for a CONFIGURED sync, so
+the clock cases have to pass the file's SYNCED fixture rather than the default; and a
+minute boundary can be crossed between the test's Date.now() and the component's, so the
+sub-hour case uses +45 minutes and accepts 44 or 45.
+
+Residual: one statement, SyncSection.tsx:180 col 8 (the multi-line success-toast object
+literal in runPull). It reports zero hits while the case that asserts its exact localized
+text passes, so this is the V8 attribution caveat, not a gap.
+
+Verification: 55/55 in the suite; UI typecheck at the standing 26 production errors; ESLint
+exit 0.
