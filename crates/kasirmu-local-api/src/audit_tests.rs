@@ -537,3 +537,44 @@ async fn a_parked_event_is_published_by_its_own_sink_only() {
     assert_eq!(sink_a.failure_count(), 0, "no loss on A's side");
     assert_eq!(sink_b.failure_count(), 0, "no loss on B's side");
 }
+
+/// THE PIN: parking is BOUNDED. A runtime-less caller facing a full
+/// writer queue parks up to `AUDIT_CHANNEL_CAPACITY` events; the next
+/// one is a COUNTED loss (failure counter + ERROR log), never silent
+/// unbounded growth and never a silent drop. The boundary is exact:
+/// the last slot still parks.
+#[test]
+fn parking_overflow_is_a_counted_loss_at_the_exact_boundary() {
+    let (sink, _rx_held) = sink_with_held_receiver("park-overflow");
+    {
+        let mut q = unpoisoned_lock(&sink.pending);
+        for _ in 0..AUDIT_CHANNEL_CAPACITY - 1 {
+            q.push_back(AuditMsg::Row(AuditRow(entry_tagged("PARK-FILLER"))));
+        }
+    }
+    // Last slot: parks, no failure.
+    sink.await_room(AuditMsg::Row(AuditRow(entry_tagged("PARK-LAST"))));
+    assert_eq!(sink.failure_count(), 0, "the last parking slot must park");
+    assert_eq!(
+        unpoisoned_lock(&sink.pending).len(),
+        AUDIT_CHANNEL_CAPACITY,
+        "the queue is now exactly full"
+    );
+    // One past capacity: counted loss, queue unchanged, event not parked.
+    sink.await_room(AuditMsg::Row(AuditRow(entry_tagged("PARK-OVERFLOW"))));
+    assert_eq!(
+        sink.failure_count(),
+        1,
+        "an event that cannot park must be counted, not dropped silently"
+    );
+    let q = unpoisoned_lock(&sink.pending);
+    assert_eq!(
+        q.len(),
+        AUDIT_CHANNEL_CAPACITY,
+        "overflow must not grow the queue"
+    );
+    assert!(
+        !q.iter().any(|m| tag_of(m) == Some("PARK-OVERFLOW")),
+        "the overflowed event is the counted loss, not a parked event"
+    );
+}
