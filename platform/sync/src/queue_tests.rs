@@ -8351,3 +8351,56 @@ fn apply_remote_legacy_product_deleted_removes_and_tolerates_absent() {
         )
         .unwrap();
 }
+
+/// Legacy parity: `payment.recorded` through the non-atomic mirror
+/// inserts one tender row, recognises a redelivery under the same
+/// idempotency key (even carrying a different row id) as already
+/// applied, and consumes a payment whose sale this terminal never had
+/// without fabricating a sale or a payment row to make it fit.
+#[test]
+fn apply_remote_legacy_payment_inserts_once_and_absent_sale_is_noop() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-legacy-pay", "completed");
+
+    let payload = r#"{"id":"pay-legacy-1","sale_id":"sale-legacy-pay","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z","idempotency_key":"idem-legacy-1"}"#;
+    queue
+        .apply_remote(&store, &OfflineQueueItem::new("payment.recorded", payload))
+        .unwrap();
+    assert_eq!(payments_row_count(&store), 1);
+
+    // Same key, different row id: the key is the stronger identity.
+    let replay_payload = r#"{"id":"pay-legacy-2","sale_id":"sale-legacy-pay","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z","idempotency_key":"idem-legacy-1"}"#;
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("payment.recorded", replay_payload),
+        )
+        .unwrap();
+    assert_eq!(
+        payments_row_count(&store),
+        1,
+        "a replayed tender must not insert a second payments row"
+    );
+
+    // Absent sale: consumed, nothing fabricated.
+    let orphan = r#"{"id":"pay-legacy-orphan","sale_id":"sale-not-here","method":"CASH","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z"}"#;
+    queue
+        .apply_remote(&store, &OfflineQueueItem::new("payment.recorded", orphan))
+        .unwrap();
+    assert_eq!(payments_row_count(&store), 1);
+    assert_eq!(sales_row_count(&store), 1, "only the seeded sale exists");
+
+    // A garbled payload refuses instead of inserting anything.
+    assert!(
+        queue
+            .apply_remote(
+                &store,
+                &OfflineQueueItem::new("payment.recorded", "not json"),
+            )
+            .is_err(),
+        "a garbled payment payload must refuse"
+    );
+    assert_eq!(payments_row_count(&store), 1);
+}
