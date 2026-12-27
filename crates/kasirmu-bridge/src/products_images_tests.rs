@@ -1708,7 +1708,8 @@ async fn slice29a_read_bounded_source_grown_and_faulty() {
     // refused from the bounded read, with the grown size named —
     // never buffered whole and never handed to the sniffer.
     let grown = std::io::Cursor::new(vec![0x89u8; (MAX_INPUT_BYTES as usize) + 1]);
-    let err = read_bounded_source(grown, 10)
+    let mut grown = grown;
+    let err = read_bounded_source(&mut grown, 10)
         .await
         .expect_err("a grown source must refuse");
     assert!(
@@ -1718,16 +1719,16 @@ async fn slice29a_read_bounded_source_grown_and_faulty() {
     );
     // Exactly at the cap reads whole; empty reads empty (the
     // sniffer owns that refusal, not the reader).
-    let at_cap = std::io::Cursor::new(vec![7u8; MAX_INPUT_BYTES as usize]);
+    let mut at_cap = std::io::Cursor::new(vec![7u8; MAX_INPUT_BYTES as usize]);
     assert_eq!(
-        read_bounded_source(at_cap, MAX_INPUT_BYTES)
+        read_bounded_source(&mut at_cap, MAX_INPUT_BYTES)
             .await
             .unwrap()
             .len(),
         MAX_INPUT_BYTES as usize
     );
     assert!(
-        read_bounded_source(std::io::Cursor::new(Vec::new()), 0)
+        read_bounded_source(&mut std::io::Cursor::new(Vec::new()), 0)
             .await
             .unwrap()
             .is_empty()
@@ -1735,7 +1736,7 @@ async fn slice29a_read_bounded_source_grown_and_faulty() {
     // A fault after a partial read refuses as a read failure; the
     // partial bytes are never treated as the image.
     let err = read_bounded_source(
-        S29aFaultyReader {
+        &mut S29aFaultyReader {
             prefix: Some(vec![0x89u8; 8]),
         },
         10,
@@ -1747,7 +1748,7 @@ async fn slice29a_read_bounded_source_grown_and_faulty() {
         "{err:?}"
     );
     // A fault on the first read refuses the same way.
-    let err = read_bounded_source(S29aFaultyReader { prefix: None }, 0)
+    let err = read_bounded_source(&mut S29aFaultyReader { prefix: None }, 0)
         .await
         .expect_err("an immediate read fault must refuse");
     assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
@@ -1794,14 +1795,29 @@ impl tokio::io::AsyncWrite for S29aScriptedWriter {
     }
 }
 
+impl TempSink for S29aScriptedWriter {
+    fn sync_boxed(
+        self: Box<Self>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>> {
+        let fail = self.fail_at == "sync";
+        Box::pin(async move {
+            if fail {
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
 #[tokio::test]
 async fn slice29a_commit_temp_image_stage_failures_clean_up() {
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s29a-commit");
     let bytes = b"webp-bytes";
-    for (stage, sync_fails, named) in [
-        ("write", false, "writing temp file"),
-        ("flush", false, "flushing temp file"),
-        ("none", true, "syncing temp file"),
+    for (stage, named) in [
+        ("write", "writing temp file"),
+        ("flush", "flushing temp file"),
+        ("sync", "syncing temp file"),
     ] {
         let temp = scratch.path().join(format!(".tmp-{stage}"));
         std::fs::write(&temp, b"debris").unwrap();
@@ -1810,15 +1826,9 @@ async fn slice29a_commit_temp_image_stage_failures_clean_up() {
             fail_at: stage,
             written: Vec::new(),
         };
-        let err = commit_temp_image(writer, &temp, &dest, bytes, move |_w| async move {
-            if sync_fails {
-                Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
-            } else {
-                Ok(())
-            }
-        })
-        .await
-        .expect_err("a stage failure must refuse the commit");
+        let err = commit_temp_image(Box::new(writer), &temp, &dest, bytes)
+            .await
+            .expect_err("a stage failure must refuse the commit");
         assert!(
             matches!(&err, BridgeError::Internal(m) if m.contains(named)),
             "{stage}: {err:?}"
@@ -1836,14 +1846,13 @@ async fn slice29a_commit_temp_image_stage_failures_clean_up() {
     let dest_dir = scratch.path().join("dest-dir.webp");
     std::fs::create_dir_all(&dest_dir).unwrap();
     let err = commit_temp_image(
-        S29aScriptedWriter {
+        Box::new(S29aScriptedWriter {
             fail_at: "none",
             written: Vec::new(),
-        },
+        }),
         &temp,
         &dest_dir,
         bytes,
-        |_w| async { Ok(()) },
     )
     .await
     .expect_err("renaming onto a directory must refuse");
@@ -1864,11 +1873,9 @@ async fn slice29a_commit_temp_image_stage_failures_clean_up() {
         .open(&temp)
         .await
         .unwrap();
-    commit_temp_image(file, &temp, &dest, bytes, |file| async move {
-        file.sync_all().await
-    })
-    .await
-    .expect("the real commit lands");
+    commit_temp_image(Box::new(file), &temp, &dest, bytes)
+        .await
+        .expect("the real commit lands");
     assert_eq!(std::fs::read(&dest).unwrap(), bytes);
     assert!(!temp.exists());
 
@@ -1902,4 +1909,270 @@ fn slice29a_encode_webp_adaptive_encoder_refusal_and_cap() {
     let webp = encode_webp_adaptive(&rgb).expect("rgb encodes");
     assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
     assert!(webp.len() <= SIZE_HARD_REJECT);
+}
+
+// ── Slice 32b: post-open, store-commit and format-guess fault arms ──
+//
+// The slice-31 measurement left five refusal arms in this file:
+// the opened-handle metadata fault, the post-open re-validation
+// and bounded-read propagations (all races against a real file),
+// the temp-commit propagation after the destination check passed
+// (a write/rename fault no real directory produces on demand),
+// and the format-guess closure (an in-memory cursor cannot
+// fault). Each now sits behind a named seam — `read_opened_source`,
+// `store_webp_bytes` with its fn-pointer temp opener, and
+// `read_image_dimensions` — and the tests below drive the fault
+// through the seam, asserting the refusal and that nothing is
+// claimed stored.
+
+#[tokio::test]
+async fn slice32b_read_opened_source_refuses_swapped_grown_and_faulty_handles() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s32b-opened");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let file_meta = std::fs::metadata(&source).unwrap();
+
+    // Control: a regular handle within the cap reads whole.
+    let bytes = read_opened_source(
+        &mut std::io::Cursor::new(tiny_png_bytes()),
+        Ok(file_meta.clone()),
+        &source,
+    )
+    .await
+    .expect("a regular opened handle reads");
+    assert_eq!(bytes, tiny_png_bytes());
+
+    // The handle metadata read itself faults: refuse as a read
+    // failure, and the reader is never consumed as the image.
+    let err = read_opened_source(
+        &mut std::io::Cursor::new(tiny_png_bytes()),
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        &source,
+    )
+    .await
+    .expect_err("a faulted handle metadata read must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("reading source file")),
+        "{err:?}"
+    );
+
+    // The path was swapped for a directory between the pre-open
+    // check and the open: the opened handle is not a regular
+    // file, however valid the bytes behind it look.
+    let dir_meta = std::fs::metadata(scratch.path()).unwrap();
+    let err = read_opened_source(
+        &mut std::io::Cursor::new(tiny_png_bytes()),
+        Ok(dir_meta),
+        &source,
+    )
+    .await
+    .expect_err("a swapped-in directory handle must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("regular file")),
+        "{err:?}"
+    );
+
+    // The path was swapped for an oversize file: refused from
+    // the opened metadata, before the bounded read.
+    let sparse = scratch.path().join("sparse.png");
+    {
+        let file = std::fs::File::create(&sparse).unwrap();
+        file.set_len(MAX_INPUT_BYTES + 1).unwrap();
+    }
+    let sparse_meta = std::fs::metadata(&sparse).unwrap();
+    let err = read_opened_source(
+        &mut std::io::Cursor::new(tiny_png_bytes()),
+        Ok(sparse_meta),
+        &source,
+    )
+    .await
+    .expect_err("a swapped-in oversize handle must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("exceeds")),
+        "{err:?}"
+    );
+
+    // The handle grew past the cap after its metadata was read:
+    // the bounded read refuses with the grown size, never
+    // buffering the whole source for the sniffer.
+    let err = read_opened_source(
+        &mut std::io::Cursor::new(vec![0x89u8; (MAX_INPUT_BYTES as usize) + 1]),
+        Ok(file_meta.clone()),
+        &source,
+    )
+    .await
+    .expect_err("a grown opened handle must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("exceeds")),
+        "{err:?}"
+    );
+
+    // A read fault mid-stream: the partial bytes are never
+    // treated as the image.
+    let err = read_opened_source(
+        &mut S29aFaultyReader {
+            prefix: Some(vec![0x89u8; 8]),
+        },
+        Ok(file_meta),
+        &source,
+    )
+    .await
+    .expect_err("a mid-read fault on the opened handle must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("reading source file")),
+        "{err:?}"
+    );
+}
+
+/// A temp opener that creates the temp file, then turns the
+/// store directory read-only: the write, flush and sync land,
+/// but the rename faults — the commit-stage failure a
+/// permission or mount change between the destination check
+/// and the rename produces in production. (There is no
+/// `/dev/full` on macOS to fault the write itself.)
+#[cfg(unix)]
+fn s32b_open_then_lock_parent(
+    temp_path: &Path,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send>> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp_path = temp_path.to_owned();
+    Box::pin(async move {
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .await?;
+        if let Some(parent) = temp_path.parent() {
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o555))?;
+        }
+        Ok(file)
+    })
+}
+
+/// A temp opener that refuses outright.
+fn s32b_open_refused(
+    _temp_path: &Path,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send>> {
+    Box::pin(async { Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)) })
+}
+
+#[tokio::test]
+async fn slice32b_store_webp_bytes_commit_fault_claims_nothing_stored() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s32b-store");
+    let parent = scratch.path().join("images");
+    std::fs::create_dir_all(&parent).unwrap();
+    let hash = "0123456789abcdef";
+    let dest = parent.join(format!("{hash}.webp"));
+
+    // Control: the production opener stores the exact bytes,
+    // and a second store is the dedupe hit that leaves them.
+    store_webp_bytes(&parent, &dest, hash, b"webp-bytes", open_temp_file)
+        .await
+        .expect("the store lands");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"webp-bytes");
+    store_webp_bytes(&parent, &dest, hash, b"other-bytes", s32b_open_refused)
+        .await
+        .expect("a dedupe hit never opens a temp file");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"webp-bytes");
+    std::fs::remove_file(&dest).unwrap();
+
+    // A refused temp creation faults as Internal naming the
+    // stage, strands nothing, and claims nothing stored.
+    let err = store_webp_bytes(&parent, &dest, hash, b"webp-bytes", s32b_open_refused)
+        .await
+        .expect_err("a refused temp creation must refuse the store");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("creating temp file")),
+        "{err:?}"
+    );
+    assert!(!dest.exists(), "nothing is claimed stored");
+    assert_eq!(
+        std::fs::read_dir(&parent).unwrap().count(),
+        0,
+        "a refused temp creation strands nothing"
+    );
+
+    // The commit itself faults (the rename is refused after
+    // the temp write landed): the store refuses as Internal
+    // naming the rename stage instead of handing back a hash
+    // for bytes that are not stored.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let err = store_webp_bytes(
+            &parent,
+            &dest,
+            hash,
+            b"webp-bytes",
+            s32b_open_then_lock_parent,
+        )
+        .await
+        .expect_err("a faulted commit must refuse the store");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("renaming image file")),
+            "{err:?}"
+        );
+        assert!(!dest.exists(), "a faulted commit stores nothing");
+        // The temp cleanup was refused by the same read-only
+        // directory, so exactly the one temp file remains for
+        // the operator; remove it and the store is clean.
+        let stranded: Vec<_> = std::fs::read_dir(&parent)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(
+            stranded.len(),
+            1,
+            "only the temp file remains: {stranded:?}"
+        );
+        std::fs::remove_file(&stranded[0]).unwrap();
+    }
+}
+
+/// A reader whose every read faults, for the format guess.
+struct S32bFaultyReader;
+
+impl std::io::Read for S32bFaultyReader {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof))
+    }
+}
+
+impl std::io::BufRead for S32bFaultyReader {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof))
+    }
+
+    fn consume(&mut self, _amt: usize) {}
+}
+
+impl std::io::Seek for S32bFaultyReader {
+    fn seek(&mut self, _pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn slice32b_read_image_dimensions_format_and_dimension_faults() {
+    // Control: a real header yields its declared dimensions.
+    assert_eq!(
+        read_image_dimensions(&mut std::io::Cursor::new(tiny_png_bytes())).unwrap(),
+        (64, 64)
+    );
+    // A faulting reader refuses at the format guess, as Invalid
+    // naming that stage — never a panic, never a guessed size.
+    let err = read_image_dimensions(&mut S32bFaultyReader)
+        .expect_err("a faulting reader must refuse at the format guess");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("reading image format")),
+        "{err:?}"
+    );
+    // Bytes with no recognisable header refuse at the dimension
+    // read, the next stage, with its own phrasing.
+    let err = read_image_dimensions(&mut std::io::Cursor::new(vec![0u8; 512]))
+        .expect_err("garbage bytes must refuse at the dimension read");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("reading image dimensions")),
+        "{err:?}"
+    );
 }

@@ -2328,3 +2328,322 @@ async fn s25a_product_dtos_carry_image_assignments() {
         assert_eq!(images[1].position, 1);
     }
 }
+
+// ── Slice 32b: adjust-stock fault doors ─────────────────────────────
+//
+// The slice-31 measurement left the whole refusal half of
+// `adjust_stock_scoped` uncovered: only the happy path landed.
+// Every arm below asserts the same invariant from the operator's
+// side — a refused adjustment changes no quantity and writes no
+// stock movement, and the store stays usable for the corrected
+// retry.
+
+/// Seed the session store with one adjustable product holding 10
+/// at the canonical location (the `adjusting_stock...` shape).
+fn s32b_seed_adjustable(bridge: &TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at, price_updated_at)
+            VALUES ('p-s32b', 'SKU-S32B', 'Adjustable', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty) VALUES ('p-s32b', 10);
+         INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+            VALUES ('p-s32b', '01926b3a-0000-7000-8000-000000000001', 10, '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+}
+
+/// `(summary qty, movement count)` read through the pooled store
+/// connection.
+fn s32b_stock_state(bridge: &TestBridge) -> (i64, i64) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    let qty = db
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'p-s32b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let movements = db
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = 'p-s32b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (qty, movements)
+}
+
+fn s32b_adjust_args(sku: &str, delta: i64, reason: &str) -> AdjustStockArgs {
+    AdjustStockArgs {
+        sku: sku.into(),
+        delta,
+        reason: reason.into(),
+    }
+}
+
+#[tokio::test]
+async fn slice32b_adjust_stock_gates_validation_and_core_refusals_change_nothing() {
+    let bridge = TestBridge::new();
+    let adjust = bridge.token_granting(permissions::INVENTORY_ADJUST).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    s32b_seed_adjustable(&bridge);
+    let ctx = bridge.ctx();
+    let valid = s32b_adjust_args("SKU-S32B", 5, "count");
+
+    // Session and permission gates refuse before any write: a
+    // bogus token is InvalidSession, a read-only token is
+    // PermissionDenied — inventory:adjust is the exact gate.
+    assert!(matches!(
+        adjust_stock_scoped(&ctx, "bogus", &valid).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        adjust_stock_scoped(&ctx, &read, &valid).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    // Field validation: blank sku, blank reason and a zero
+    // delta each refuse as Invalid naming the field.
+    for (label, args, needle) in [
+        ("blank sku", s32b_adjust_args("  ", 5, "count"), "sku"),
+        (
+            "blank reason",
+            s32b_adjust_args("SKU-S32B", 5, " \t"),
+            "reason",
+        ),
+        (
+            "zero delta",
+            s32b_adjust_args("SKU-S32B", 0, "count"),
+            "delta",
+        ),
+    ] {
+        let err = adjust_stock_scoped(&ctx, &adjust, &args)
+            .await
+            .expect_err("invalid adjustment must refuse");
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains(needle)),
+            "{label}: {err:?}"
+        );
+    }
+
+    // Core refusals propagate with their typed kind: an unknown
+    // SKU is NotFound, an over-deduction is the typed shortfall
+    // — neither degrades into a silent no-op or a negative qty.
+    let err = adjust_stock_scoped(
+        &ctx,
+        &adjust,
+        &s32b_adjust_args("SKU-S32B-GHOST", 5, "count"),
+    )
+    .await
+    .expect_err("an unknown SKU must refuse");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    let err = adjust_stock_scoped(&ctx, &adjust, &s32b_adjust_args("SKU-S32B", -11, "count"))
+        .await
+        .expect_err("an over-deduction must refuse");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::InsufficientStockAtLocation,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+
+    assert_eq!(
+        s32b_stock_state(&bridge),
+        (10, 0),
+        "every refused adjustment left qty and movements untouched"
+    );
+
+    // Control: the same door lands once the arguments are valid.
+    assert_eq!(
+        adjust_stock_scoped(&ctx, &adjust, &valid).await.unwrap(),
+        15
+    );
+    assert_eq!(s32b_stock_state(&bridge), (15, 1));
+}
+
+#[tokio::test]
+async fn slice32b_adjust_stock_poisoned_and_unopenable_store_refuse() {
+    // Poisoned store lock: Internal naming the lock, nothing
+    // written behind the fault.
+    let bridge = TestBridge::new();
+    let adjust = bridge.token_granting(permissions::INVENTORY_ADJUST).await;
+    s32b_seed_adjustable(&bridge);
+    let ctx = bridge.ctx();
+    s25a_poison_store(&bridge, "store-pin");
+    s25a_assert_internal(
+        adjust_stock_scoped(&ctx, &adjust, &s32b_adjust_args("SKU-S32B", 5, "count")).await,
+        "store db lock",
+        "adjust stock (poisoned)",
+    );
+    let path = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    let qty: i64 = db
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'p-s32b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let movements: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = 'p-s32b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((qty, movements), (10, 0), "a poisoned lock writes nothing");
+    drop(db);
+
+    // Unopenable store (a directory squatting at the store
+    // file): Internal naming the open, and the restored store
+    // still holds the pre-fault quantity for the retry.
+    let bridge = TestBridge::new();
+    let adjust = bridge.token_granting(permissions::INVENTORY_ADJUST).await;
+    s32b_seed_adjustable(&bridge);
+    let ctx = bridge.ctx();
+    let manager = bridge.db_manager();
+    let path = manager.checked_store_db_path("store-pin").unwrap();
+    manager.close_store("store-pin");
+    std::fs::rename(&path, path.with_extension("s32b-away")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    // Prefix, not contains: the downstream open error itself
+    // mentions opening the store, so only the door's own stage
+    // prefix proves this closure named the fault.
+    match adjust_stock_scoped(&ctx, &adjust, &s32b_adjust_args("SKU-S32B", 5, "count")).await {
+        Err(BridgeError::Internal(msg)) => {
+            assert!(msg.starts_with("opening store db: "), "{msg}")
+        }
+        other => panic!("adjust stock (unopenable): expected Internal, got {other:?}"),
+    }
+    manager.close_store("store-pin");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(path.with_extension("s32b-away"), &path).unwrap();
+    assert_eq!(
+        s32b_stock_state(&bridge),
+        (10, 0),
+        "a refused open writes nothing"
+    );
+    assert_eq!(
+        adjust_stock_scoped(&ctx, &adjust, &s32b_adjust_args("SKU-S32B", 5, "count"))
+            .await
+            .unwrap(),
+        15,
+        "the restored store accepts the corrected retry"
+    );
+}
+
+#[tokio::test]
+async fn slice32b_adjust_stock_transaction_faults_roll_back_and_store_stays_usable() {
+    let bridge = TestBridge::new();
+    let adjust = bridge.token_granting(permissions::INVENTORY_ADJUST).await;
+    s32b_seed_adjustable(&bridge);
+    let ctx = bridge.ctx();
+    let valid = s32b_adjust_args("SKU-S32B", 5, "count");
+
+    // A transaction leaked onto the pooled connection: starting
+    // the adjustment's transaction faults as Internal naming
+    // the stage, and nothing is written inside the leaked
+    // transaction either.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("BEGIN").unwrap();
+    }
+    s25a_assert_internal(
+        adjust_stock_scoped(&ctx, &adjust, &valid).await,
+        "starting tx",
+        "adjust stock (leaked tx)",
+    );
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("ROLLBACK").unwrap();
+    }
+    assert_eq!(s32b_stock_state(&bridge), (10, 0));
+
+    // A mid-write fault after the movement row lands (the
+    // summary upsert aborts): the whole transaction rolls
+    // back, so no orphan movement survives a refused
+    // adjustment.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s32b_summary_block BEFORE UPDATE ON stock_summary
+             BEGIN SELECT RAISE(ABORT, 's32b summary blocked'); END;",
+        )
+        .unwrap();
+    }
+    let err = adjust_stock_scoped(&ctx, &adjust, &valid)
+        .await
+        .expect_err("a mid-write fault must refuse the adjustment");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TRIGGER s32b_summary_block").unwrap();
+    }
+    assert_eq!(
+        s32b_stock_state(&bridge),
+        (10, 0),
+        "the movement rolled back with the refused adjustment"
+    );
+
+    // Every write succeeds and the COMMIT faults (a deferred
+    // foreign key tripped by the movement insert): Internal
+    // naming the commit, the quantity and movement roll back,
+    // and the pooled connection is not left inside the failed
+    // transaction.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE s32b_commit_fk (
+                 k TEXT REFERENCES products(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER s32b_commit_ins AFTER INSERT ON stock_movements
+             BEGIN INSERT INTO s32b_commit_fk VALUES ('s32b-ghost'); END;",
+        )
+        .unwrap();
+    }
+    s25a_assert_internal(
+        adjust_stock_scoped(&ctx, &adjust, &valid).await,
+        "commit tx",
+        "adjust stock (commit fault)",
+    );
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TRIGGER s32b_commit_ins; DROP TABLE s32b_commit_fk;")
+            .unwrap();
+    }
+    assert_eq!(
+        s32b_stock_state(&bridge),
+        (10, 0),
+        "a failed commit leaves no quantity change and no movement"
+    );
+    assert_eq!(
+        adjust_stock_scoped(&ctx, &adjust, &valid).await.unwrap(),
+        15,
+        "the store stays usable after every transaction fault"
+    );
+    assert_eq!(s32b_stock_state(&bridge), (15, 1));
+}
