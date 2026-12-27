@@ -6451,3 +6451,18 @@ The first full workspace coverage run (15,115 tests, CI command reproduced verba
     PG integration test skipped: Migration error: operator does not exist: boolean = integer (SQLSTATE 42883)
 
 nextest cancels on first failure, so 9,225 tests never ran and no coverage-probe.json was written - the gate stayed gradeable-in-principle only. The cause is not this branch: the shared dev database predates the flag-type change and still holds `tax_rates.is_default boolean`, while the generated schema declares BIGINT and compares it to 1 in three partial indexes. Applying the schema to a FRESH database in the same container succeeds, and the same test then passes; the full run was relaunched against that fresh database (`oz_cov_probe`). Recorded as finding PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 in docs/records/findings/audit-open-findings.md, because an existing deployment provisioned before the flip would fail to boot the same way and CI cannot see it (the coverage-floors job always starts a fresh Postgres service).
+
+### Second finding, and the repair that unblocks the suite
+
+With the fresh database in place the next run got further (6,428 tests) and stopped on a different cloud test:
+
+    TRY 3 FAIL kasirmu-cloud::bin/kasirmu-cloud db::tests::pg_integration_rls_posture_matches_the_live_server
+    assertion `left == right` failed
+      left: IncompletePolicySet { present: 31, actual: 31, expected: 32 }
+     right: BypassedByOwnerRole { total: 31 }
+
+That control builds an in-process RlsFacts with five hardcoded 31s; commit bfd5604fe added image_refs to EXPECTED_RLS_TABLES (now 32) the day before and did not touch the fixture, so from_facts answered IncompletePolicySet on every host and every Postgres. The failure is deterministic and independent of the database, which means HEAD's workspace suite had been red since 2026-12-26 14:22 - and because llvm-cov aborts on any failing test, that is the second, independent reason no coverage-probe.json existed. Repaired in 97347dc64 by deriving the count from EXPECTED_RLS_TABLES.len(); the cloud crate is now 825/825 green against a fresh database. Recorded as WS-SUITE-RED-RLS-NEGATIVE-CONTROL-01.
+
+### Why the probe is run from a HEAD snapshot, not the live tree
+
+A full workspace nextest with --no-fail-fast (15,116 tests, no instrumentation) then ran against the live checkout: 15,115 passed, 1 failed, and the single failure was in another lane's UNCOMMITTED edits to platform/sync (git --no-optional-locks status shows queue.rs, queue/legacy_apply.rs and queue_payload_tests.rs modified while the run was in flight; the same test passes against the settled working tree a minute later). That settles the protocol question for this gate: the coverage probe must be built from a git archive of HEAD, exactly as the UI pairs are, because a live-tree probe measures whatever another lane is halfway through writing. The snapshot probe (separate CARGO_TARGET_DIR, fresh database oz_cov_head) was started at the end of this round and is expected to be the first workspace coverage-probe.json this repo has ever produced.

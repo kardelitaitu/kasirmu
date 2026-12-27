@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 16 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=16 h2-partial=25 h2-closed=565 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 16 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=16 h2-partial=25 h2-closed=566 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -18287,6 +18287,22 @@ difference, i.e. the same clock, and the zone replay caught it as vacuous.
 **Follow-ups.** The retail close modal still has no double-submit latch of its own beyond the closingShift state it shares with the POS copy (the round-82/83 lesson: state lands a render late); its counted-cash input is still `type=number` (the KASBON-AMOUNT-GROUPING-01 residual class) and takes minor-ish plain digits; a shift closed BEFORE this fix keeps no stored breakdown beyond expectedCashMinor.
 
 **Addendum (2026-12-25, round 125):** the first follow-up above said the retail close handler relies on React state for re-entry. MEASURED WRONG: ui/src/features/retail/RetailPosScreen.tsx:1250-1252 already takes `if (closingShiftRef.current) return; closingShiftRef.current = true;` before the first await and releases it in the handler's finally, the same shape `handleOpenShift` uses with `openingShiftRef`. The latch is a synchronous ref, so a double tap cannot dispatch two `closeShiftScoped` calls. What remains open from this entry is only the input UNIT (counted cash is a `type=number` field taking plain digits, the KASBON-AMOUNT-GROUPING-01 residual class) and the fact that a shift closed before this fix keeps only `expectedCashMinor` persisted, not the five-term breakdown.
+
+## WS-SUITE-RED-RLS-NEGATIVE-CONTROL-01 - a hardcoded table count turned the workspace suite red for a day (FIXED 2026-12-27 round 114, testing lane, 97347dc64)
+
+**Defect.** `apps/cloud-server/src/db_tests.rs` builds an in-process negative control for `RlsPosture::from_facts` from five literal `31`s (protected/expected/policy/enabled/granted), then asserts `owner_verdict == BypassedByOwnerRole { total: 31 }`. Commit bfd5604fe ("keep the runtime RLS set and cutover grants in step with image_refs", 2026-12-26 14:22) added `image_refs` to `EXPECTED_RLS_TABLES`, making it 32, and did not touch the fixture. `from_facts` then saw `expected_tables_present = 31` against `expected = 32` and answered `IncompletePolicySet { present: 31, actual: 31, expected: 32 }`, so the assertion failed:
+
+    assertion `left == right` failed
+      left: IncompletePolicySet { present: 31, actual: 31, expected: 32 }
+     right: BypassedByOwnerRole { total: 31 }
+
+**Blast radius.** The control does not read the database, so the failure is DETERMINISTIC - it reddened the whole `kasirmu-cloud` binary on every host and every Postgres, and therefore HEAD's workspace suite since 2026-12-26 14:22. Because coverage is coupled to suite greenness (`cargo llvm-cov` aborts on any failing test), it also blocked the repo's own coverage-floors gate: the CI job and the local probe both stop at the first failing test and cancel the rest (`nextest` ran 6,428 of 15,116 before giving up), so no workspace `coverage-probe.json` could ever be produced.
+
+**Repair.** The count is now derived from the set the verdict reads: `let n = EXPECTED_RLS_TABLES.len() as u32;` feeds all five fields and all four assertions. The negative control keeps its purpose (each verdict must vary with the facts) and can no longer drift when the set grows. Verified: `cargo nextest run -p kasirmu-cloud --all-features` is 825/825 green against a fresh database.
+
+**Why it was not caught.** The control lives in a `pg-tests`-gated integration test whose failure the local agents only see when they run the workspace suite, and `dev-ci.yml` has no job that runs the cloud binary's integration tests on a fresh Postgres with `--all-features` (the coverage-floors job is the one that does, and it had never produced a report). The unit-level `db_rls_tests.rs` was already correct because it derives from `EXPECTED_RLS_TABLES.len()` - the two files disagreed and only one was exercised.
+
+**Follow-up (owner: whoever next adds a table).** Adding a table to `EXPECTED_RLS_TABLES` now needs no fixture edit; adding a POLICY variant still does, because the strict-count query pins exactly one policy per table.
 
 ## PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)
 
