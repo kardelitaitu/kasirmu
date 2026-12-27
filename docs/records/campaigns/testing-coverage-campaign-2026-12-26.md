@@ -11886,3 +11886,69 @@ never asks for.
 Commits: the three suites, this record, the ratchet. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 226 — a topbar with no suite, and the heatmap states nobody drew (2026-12-27, UI)
+
+Two small components sat in the ranking for the same reason: every case in their host
+suites rendered the happy path, and the extraction/state branches were never fired.
+
+**SettingsTopbar — three behaviours, no suite at all.** The component was extracted from
+`SettingsPage.tsx` verbatim and the page suite only ever asserted the search INPUT, so
+`:98` (the custom `onContextMenu` that opens the copy/paste menu), `:142` (the back
+button's `goToWorkspacePicker`) and `:185` (the clear button's `onSearchChange('')`) were
+dark. Each has a failure mode a rendering assertion cannot see: the page root suppresses the
+native context menu for the whole subtree, so without `:98` the search field has NO
+copy/paste menu; the back button is the only route from Settings to the workspace picker;
+the clear button is the only reset for a filter that hides nav items. The new
+`SettingsTopbar.test.tsx` (4 cases) proves the menu opens **and** that the event was
+prevented (`fireEvent.contextMenu` returns false), clicks back, and clicks clear — plus the
+negative: no clear button on an empty query.
+
+**AnalyticsHeatmap — the states that are not a grid.** Every heatmap case in the analytics
+suite renders a successful, populated grid, so `:235-239` (the defensive weekday strip for
+`daily`/`custom` buckets), `:254` (the failed-read card) and the empty card were dark. The
+new `AnalyticsHeatmap.test.tsx` (4 cases) renders loading (28 skeleton blocks, no grid),
+error (a role=alert carrying the localized "Couldn't load this chart…" line), empty (a
+role=status saying "No sales recorded in this range." once instead of a flat zero grid) and
+a `daily` bucket (seven weekday cells + seven labels). An empty grid of zero cells reads as
+"you sold nothing every day"; that is the defect the empty card exists to prevent.
+
+**Recorded dead, not written — the StaffDetailDrawer's last three refusals.**
+`:414` (malformed `dateOfBirth`), `:610` (no role) and `:613` (PIN shorter than 4) are all
+behind the same button: `saveDisabled` (`:703-718`) already requires `form.roleId`, requires
+`pin.length >= 4` in create mode, and the DOB field is `type="date"` (`:1027`), whose value is
+either empty or ISO — a non-empty non-ISO string cannot come out of that input. The guards
+defend against a form object hydrated from stale state, not against the operator.
+
+**Recorded dead — the bare-placeholder scanner's report lines.** `barePlaceholderScan.ts`
+`:130/:412/:480-481/:561/:617-618` are the `hits.push` arms of the five repo-wide scans.
+They run only when a violation EXISTS, and the repo is clean by construction: a violating
+locale bundle cannot be committed (the i18n gate runs the same scan). These are guard
+reports, not missing cases; the per-file helpers they sit on are already covered directly.
+
+**Suspected artifact, not a gap — `VoidOrdersScreen.tsx:175/:201`.** Twenty-one tests resolve
+a populated `sales` list and a `sampleDetail`, so both writes execute; the targeted v8 report
+nonetheless shows the ternary at `:172` with 21 hits, `:179` (`finally`) with 20, and the two
+writes at `0` — a sequential impossibility of the same class recorded in rounds 197, 211 and
+219. The behaviour is already asserted through the rendered rows; the counters are not
+trustworthy for those two lines.
+
+**Pair** — `/Volumes/External/kasirmu-tmp/uicov202/{a,b}`, same tree as round 201 plus the two
+suites: 1,014 files, 16,638 passed | 3 skipped | 1 todo, both exit 0. Lines 36,695/37,054 =
+99.03 on both; statements 41,465 vs 41,466 of 42,324 = 97.97 both; functions 11,055/11,245 =
+98.31 both; branches 26,668 vs 26,670 of 29,424 = 90.63 / 90.64.
+
+**Ratchet — eight raises, confirmed by both runs:** aggregate `ui` functions 96.2→96.3;
+`features/analytics` lines 97.3→97.4, statements 95.4→95.6, functions 96.0→96.2, branches
+87.1→87.3; `features/settings` lines 97.0→97.1, statements 96.3→96.4, functions 96.2→96.6.
+Rejected as jitter: `features/kds` branches 91.3 and `features/restaurant` branches 87.4
+(B only — both are the per-file interleaving that has flipped in earlier pairs).
+
+**Lesson.** An extracted component is a coverage hole with a suite that looks like it covers
+it: the page suite asserts the markup the extraction preserved and never fires the handlers
+the extraction moved IN. When a file's header says "moved IN here rather than threaded", the
+things it lists are the test list.
+
+Commits: the two suites, this record, the ratchet. Nothing pushed.
+
+Open objectives: keep improving test coverage.

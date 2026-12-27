@@ -1618,7 +1618,7 @@
   "ui_floors": {
     "lines": 97.0,
     "statements": 95.9,
-    "functions": 96.2,
+    "functions": 96.3,
     "branches": 88.6
   },
   "ui_area_floors": {
@@ -1626,7 +1626,7 @@
     "app": { "prefixes": ["app"], "lines": 97.3, "statements": 96.6, "functions": 95.0, "branches": 90.5 },
     "components": { "prefixes": ["components"], "lines": 97.2, "statements": 96.3, "functions": 96.3, "branches": 92.0 },
     "contexts": { "prefixes": ["contexts"], "lines": 96.8, "statements": 95.3, "functions": 94.5, "branches": 89.2 },
-    "features/analytics": { "prefixes": ["features/analytics"], "lines": 97.3, "statements": 95.4, "functions": 96.0, "branches": 87.1 },
+    "features/analytics": { "prefixes": ["features/analytics"], "lines": 97.4, "statements": 95.6, "functions": 96.2, "branches": 87.3 },
     "features/audit": { "prefixes": ["features/audit"], "lines": 97.2, "statements": 97.2, "functions": 98.0, "branches": 94.0 },
     "features/auth": { "prefixes": ["features/auth"], "lines": 97.4, "statements": 96.5, "functions": 97.3, "branches": 89.2 },
     "features/categories": { "prefixes": ["features/categories"], "lines": 96.2, "statements": 95.2, "functions": 98.0, "branches": 89.7 },
@@ -1641,7 +1641,7 @@
     "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.2, "statements": 96.2, "functions": 96.5, "branches": 87.3 },
     "features/retail": { "prefixes": ["features/retail"], "lines": 95.6, "statements": 93.0, "functions": 91.4, "branches": 86.0 },
     "features/sales": { "prefixes": ["features/sales"], "lines": 95.9, "statements": 94.6, "functions": 94.1, "branches": 86.0 },
-    "features/settings": { "prefixes": ["features/settings"], "lines": 97.0, "statements": 96.3, "functions": 96.2, "branches": 89.5 },
+    "features/settings": { "prefixes": ["features/settings"], "lines": 97.1, "statements": 96.4, "functions": 96.6, "branches": 89.5 },
     "features/setup": { "prefixes": ["features/setup"], "lines": 97.5, "statements": 97.1, "functions": 96.5, "branches": 92.0 },
     "features/shifts": { "prefixes": ["features/shifts"], "lines": 96.1, "statements": 94.6, "functions": 98.0, "branches": 83.2 },
     "features/staff": { "prefixes": ["features/staff"], "lines": 96.7, "statements": 96.4, "functions": 97.5, "branches": 94.7 },
