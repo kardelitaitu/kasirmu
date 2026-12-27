@@ -249,6 +249,38 @@ fn first_seen_set_is_capped_and_evicts_oldest() {
 }
 
 #[test]
+fn poisoned_seen_lock_still_reports_the_sighting() {
+    // The observer only reports a first-seen unpinned key for the
+    // pending list; it never approves or pins anything. If the
+    // first-seen set's lock is poisoned, reporting again is the safe
+    // direction (persistence dedups the pending row), while staying
+    // silent would lose the enrolment evidence entirely.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observer = {
+        let calls = Arc::clone(&calls);
+        LanPeerEnrolmentObserver::new(Arc::new(move |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+        }))
+    };
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = observer.seen.lock().unwrap();
+        panic!("poison the first-seen lock");
+    }));
+    assert!(poisoned.is_err());
+    assert!(observer.seen.is_poisoned(), "the lock must be poisoned");
+
+    assert!(
+        observer.observe(&[3u8; 32], "192.168.1.61:1"),
+        "a poisoned lock must not swallow the sighting report"
+    );
+    assert!(
+        observer.observe(&[3u8; 32], "192.168.1.61:2"),
+        "with dedup unavailable the sighting is reported again, not dropped"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn observer_survives_a_panicking_callback() {
     let observer = LanPeerEnrolmentObserver::new(Arc::new(|_, _| panic!("boom")));
     // A broken enrolment sink must not take the peer connection down.
