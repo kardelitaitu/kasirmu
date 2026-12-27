@@ -2783,3 +2783,153 @@ async fn http_harness_garbled_minted_token_keeps_the_stored_key() {
         );
     }
 }
+
+/// Pull-side 401 whose refresh mint is refused: the failure must
+/// surface as a refresh failure (not the deferred-recovery message
+/// a successful mint earns), the durable anchor and the stored key
+/// must stay exactly as they were, and the next cycle must attempt
+/// the mint again rather than wedging silently on the stale key.
+#[tokio::test]
+async fn http_harness_pull_auth_expired_refresh_failure_retains_anchor_and_key() {
+    use crate::transport::SyncTransport;
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    mock.token_reject
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let db = auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+            .unwrap();
+    }
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![
+            Err(crate::SyncError::AuthExpired),
+            Err(crate::SyncError::AuthExpired),
+        ],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the pull 401 attempts exactly one refresh mint"
+    );
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 0);
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("pull rejected (401) and token refresh failed")),
+            "a refused mint surfaces as a refresh failure, not deferred recovery: {:?}",
+            s.last_error
+        );
+    }
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        assert_eq!(store.get_stock("prod-coffee").unwrap(), 50);
+        assert_eq!(
+            store.get_sync_pull_state().unwrap().since.as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "a pull rejected with a failed refresh must not move the anchor"
+        );
+        assert_eq!(
+            Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+            Some("stale-test-key"),
+            "a refused mint must not overwrite the stored key"
+        );
+    }
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    assert_eq!(
+        script.pull_calls().len(),
+        2,
+        "the next cycle pulls again from the retained anchor"
+    );
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the next cycle retries the mint instead of wedging on the stale key"
+    );
+}
+
+/// Snapshot-side 401 whose refresh mint is refused: recovery must
+/// stop before any retry fetch, import nothing, keep the stale
+/// anchor and stored key, and say the refresh failed — retrying
+/// with the stale key, or moving the anchor, would claim the
+/// pruned gap was repaired when it was not.
+#[tokio::test]
+async fn http_harness_snapshot_auth_expired_refresh_failure_imports_nothing() {
+    use crate::transport::SyncTransport;
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    mock.token_reject
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let db = auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2025-12-01T00:00:00.000Z"), None)
+            .unwrap();
+    }
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Err(crate::SyncError::AuthExpired));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "snapshot attempted once");
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint for the expired snapshot fetch"
+    );
+    assert!(
+        mock.snapshot_auth.lock().unwrap().is_empty(),
+        "no retry snapshot may ride the stale key after a refused mint"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    assert!(
+        s.last_error.as_deref().is_some_and(|e| {
+            e.contains("snapshot recovery fetch failed: 401 and token refresh failed")
+        }),
+        "the refresh failure surfaces as the recovery error: {:?}",
+        s.last_error
+    );
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2025-12-01T00:00:00.000Z"),
+        "nothing was imported, so the stale anchor must not move"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("stale-test-key"),
+        "a refused mint must not overwrite the stored key"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "a failed refresh imports nothing");
+}

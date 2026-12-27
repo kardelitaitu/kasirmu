@@ -1632,3 +1632,85 @@ async fn pull_and_snapshot_map_terminal_plan_and_upgrade_verdicts() {
         "a snapshot 426 must surface as UpgradeRequired with the floor, got: {err:?}"
     );
 }
+
+/// The pull and snapshot legs carry the same 401 classification as
+/// push (token_expired refreshes, invalid_token is a config problem
+/// a refresh must not mask), and pull carries the terminal 403
+/// plan gate — but only the push arms were pinned at the wire. A
+/// regression collapsing any of these legs to a generic Transport
+/// error would either wedge the daemon on an expired key forever,
+/// mint over a broken credential, or retry a plan-gated tenant
+/// every cycle instead of surfacing the paused state.
+#[tokio::test]
+async fn pull_and_snapshot_map_auth_and_plan_verdicts() {
+    use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+
+    // (path, is_post, status, error code, expected classification)
+    let cases: &[(&str, bool, StatusCode, &str, &str)] = &[
+        (
+            "/api/sync/pull",
+            true,
+            StatusCode::UNAUTHORIZED,
+            "token_expired",
+            "auth_expired",
+        ),
+        (
+            "/api/sync/pull",
+            true,
+            StatusCode::UNAUTHORIZED,
+            "invalid_token",
+            "auth_invalid",
+        ),
+        (
+            "/api/sync/pull",
+            true,
+            StatusCode::FORBIDDEN,
+            "plan_required",
+            "plan_required",
+        ),
+        (
+            "/api/sync/snapshot",
+            false,
+            StatusCode::UNAUTHORIZED,
+            "token_expired",
+            "auth_expired",
+        ),
+        (
+            "/api/sync/snapshot",
+            false,
+            StatusCode::UNAUTHORIZED,
+            "invalid_token",
+            "auth_invalid",
+        ),
+    ];
+
+    for (path, is_post, status, code, expected) in cases {
+        let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (status, code) = (*status, *code);
+        let handler = move || async move {
+            (status, Json(serde_json::json!({ "error": code }))).into_response()
+        };
+        let app = if *is_post {
+            Router::new().route(path, post(handler))
+        } else {
+            Router::new().route(path, axum::routing::get(handler))
+        };
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+        let err = if *is_post {
+            transport.pull_updates(None, None).await.unwrap_err()
+        } else {
+            transport.fetch_snapshot().await.unwrap_err()
+        };
+        let matches_expected = match *expected {
+            "auth_expired" => matches!(err, SyncError::AuthExpired),
+            "auth_invalid" => matches!(err, SyncError::AuthInvalid),
+            _ => matches!(err, SyncError::PlanRequired),
+        };
+        assert!(
+            matches_expected,
+            "{path} answering {status} {code} must surface as {expected}, got: {err:?}"
+        );
+    }
+}
