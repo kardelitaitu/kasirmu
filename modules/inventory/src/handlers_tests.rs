@@ -976,3 +976,16 @@ fn handler_surfaces_a_deduction_write_failure_rather_than_calling_it_insufficien
     assert_eq!(inventory_qty(&db, "p1"), 10);
     assert_eq!(inventory_qty(&db, "p2"), 5);
 }
+
+/// The handler is constructed nowhere in production, so it must
+/// keep classifying itself as an internal helper rather than
+/// claiming a cross-module seam category it does not exercise
+/// (scripts/handler-classification.json records the same fact).
+#[test]
+fn stock_handler_classifies_itself_as_an_internal_helper() {
+    let handler = InventoryStockHandler::new(fresh_db());
+    assert!(matches!(
+        handler.handler_type(),
+        HandlerType::InternalHelper
+    ));
+}
