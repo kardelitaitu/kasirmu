@@ -3002,3 +3002,21 @@ fn kasirpkg_import_settings_write_failure_is_not_counted_as_written() {
         "a failed settings write is never counted as written"
     );
 }
+
+#[test]
+fn kasirpkg_currency_to_utf8_refuses_non_utf8_bytes_by_sku() {
+    // RUST-07: a package product whose currency bytes are not UTF-8 must
+    // surface as a recoverable error naming the sku — never a panic and
+    // never a silently substituted currency. The valid arm returns the
+    // code unchanged.
+    let mut product = product_fixture("PRD-CUR", "Coffee", 1_000, None);
+    assert_eq!(currency_to_utf8(&product).unwrap(), "USD");
+
+    product.price.currency.0 = [0xFF, b'U', b'S'];
+    let err = currency_to_utf8(&product).expect_err("non-UTF-8 currency bytes must refuse");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("PRD-CUR") && rendered.contains("non-UTF-8"),
+        "the refusal must name the product and the defect, got: {rendered}"
+    );
+}
