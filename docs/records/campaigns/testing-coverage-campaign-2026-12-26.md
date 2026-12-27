@@ -7276,3 +7276,41 @@ Ceiling: the one dark function is the `void load(sessionToken)` arrow inside the
 load effect (RegionalSettingsCard.tsx:118); it is an expression-statement arrow
 whose body the effect itself runs, so the V8 provider attributes the id to the
 effect rather than to the arrow.
+
+---
+
+## Round 132 — LoyaltyManagementScreen: 87.0% to 100% statements, the row keyboard and the save latch
+
+Target: `ui/src/features/loyalty/LoyaltyManagementScreen.tsx` (436 lines, 100 statements).
+The screen's only suite is `ui/src/__tests__/LoyaltyManagementScreen.test.tsx`, 27 cases;
+its own-suite basis was statements 87/100 = 87.0%, functions 27/33, branches 67/78 =
+85.89%, lines 78/85 = 91.76% (report /tmp/lo1). The board's 13 dark statements were all
+single-statement arms: the no-session load return, the unparsable-date fallback, the
+unknown-customer fallback, the row keyboard toggle, the Accounts tab button, both tier
+form input writers, the save catch and the save guard.
+
+New file `ui/src/__tests__/loyaltyManagementScreenGuards.test.tsx` (8 cases, commit
+ffd00ccd6). Result over both suites (report /tmp/lo3): statements 100/100 = 100%,
+functions 33/33 = 100%, lines 85/85 = 100%, branches 75/78 = 96.15%. 35 tests green,
+ESLint clean, UI typecheck at the standing 26 production errors.
+
+Cases: no session token loads nothing and shows the empty state; an unparsable stamp
+prints verbatim while a negative delta prints without a plus; an account naming an
+unknown customer prints the raw customer id; the row toggles on Enter and on Space and
+ignores any other key; the Accounts tab button returns from the tiers view; a refused
+tier save reports the localized line (never the backend text, ERR-05), then a retry
+lands with the edited points-per-unit and colour in the payload; a Save replay that
+lands while the first write is in flight writes once; a lapsed session refuses the save
+without touching the bridge.
+
+Two selector facts cost the first run: the row and its chevron button carry the SAME
+accessible name (the tr is role=button, the button repeats the label), so a label query
+matches twice and the row is addressed as `tr.loyalty-table-row`; and the tier card
+prints its name twice (heading plus badge), so tier assertions read
+`.loyalty-tier-name`.
+
+Ceilings (3 branches, argued in the suite footer): LoyaltyManagementScreen.tsx:47
+`[...l10n.bundles][0]?.locales[0] ?? 'en-US'` needs a provider with no bundle while the
+same render calls getString and Localized; :155-156
+`tiers.find(...)?.sort_order ?? 0` / `created_at ?? ''` would need a second writer to
+remove the edited tier between opening the form and saving.
