@@ -2316,6 +2316,33 @@ async fn licence_ride_along_decrypts_stored_key_before_presenting() {
     );
 }
 
+/// A whitespace-only stored licence key is no licence activated
+/// (the empty-value rule, one spelling over): the exact-empty
+/// filter let it through, decryption failed, and the ride-along
+/// presented the blank string as a legacy-plaintext credential
+/// every tick. It must skip like an absent key — no status call,
+/// no CRL poll.
+#[tokio::test]
+async fn licence_ride_along_whitespace_key_is_no_licence() {
+    use kasirmu_core::settings::keys;
+    let db = seed_db(|conn| {
+        Settings::set(conn, "license.api_key", "   ").unwrap();
+        Settings::set(conn, keys::MACHINE_ID, "machine-1").unwrap();
+        // Stale CRL stamp: even a due poll must not fire.
+        Settings::set(conn, keys::CRL_CHECKED_AT, "2026-01-01T00:00:00+00:00").unwrap();
+    });
+    let source = ScriptedLicenceSource::new(vec![Ok(licence_status("active", false))], vec![]);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(
+        source.status_calls(),
+        0,
+        "a whitespace-only key must not be presented as a credential"
+    );
+    assert_eq!(source.crl_calls(), 0);
+}
+
 /// A whitespace-only licence tenant is no tenant (the empty-value
 /// rule, one spelling over): it used to become the expected pull
 /// tenant verbatim, so every pulled row "mismatched" and was
