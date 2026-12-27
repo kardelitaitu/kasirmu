@@ -995,3 +995,73 @@ fn sweep_failure_report_and_retention_off_install_are_quiet_noops() {
         crate::retained_file_log_guards()
     );
 }
+
+// Only LogDirUnusable degrades to stdout. A configuration refusal
+// (retention out of range, unusable prefix) is the caller's bug and
+// must escape as itself -- falling back would silently run with a
+// different sink than the one that was refused, and nothing created.
+#[test]
+fn client_init_passes_configuration_refusals_through() {
+    let _l1 = L1_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_scratch, base) = scratch("kasirmu-logging-passthrough");
+    let dir = base.join("logs");
+
+    let result =
+        crate::try_init_with_file_or_stdout(Some(&dir), "client", crate::MAX_RETENTION_DAYS + 1);
+    assert!(
+        matches!(result, Err(LoggingError::InvalidRetentionDays(_))),
+        "an out-of-range retention must not degrade to stdout: {result:?}"
+    );
+
+    let result = crate::try_init_with_file_or_stdout(Some(&dir), "../escape", 7);
+    assert!(
+        matches!(result, Err(LoggingError::InvalidFilePrefix(_))),
+        "an escaping prefix must not degrade to stdout: {result:?}"
+    );
+    assert!(!dir.exists(), "a refused init creates nothing");
+}
+
+#[test]
+fn a_utf8_rust_log_value_goes_through_the_same_filter_decision() {
+    let (filter, warning) = filter_for_os(Some(std::ffi::OsString::from("debug")));
+    assert!(warning.is_none(), "a valid value warned: {warning:?}");
+    assert_ne!(
+        filter.max_level_hint(),
+        EnvFilter::new("info").max_level_hint(),
+        "RUST_LOG=debug was ignored and info applied"
+    );
+
+    let (filter, warning) = filter_for_os(Some(std::ffi::OsString::from("foo{bar=(")));
+    assert!(
+        warning.is_some_and(|w| w.contains("foo{bar=(")),
+        "an unparseable UTF-8 value must warn naming it"
+    );
+    assert_eq!(
+        filter.max_level_hint(),
+        EnvFilter::new("info").max_level_hint()
+    );
+}
+
+// A directory that exists but is not writable is the LOG-2 case the
+// probe exists for: create_dir_all succeeds on it, so only the probe
+// write can tell. It must report LogDirUnusable, not Ok.
+#[cfg(unix)]
+#[test]
+fn a_read_only_log_dir_fails_the_write_probe() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_scratch, dir) = scratch("kasirmu-logging-readonly");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = crate::ensure_log_dir_writable(&dir);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(
+        matches!(result, Err(LoggingError::LogDirUnusable(_))),
+        "a read-only log dir must be reported unusable: {result:?}"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(leftovers.is_empty(), "probe litter left: {leftovers:?}");
+}
