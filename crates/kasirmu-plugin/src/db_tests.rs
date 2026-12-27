@@ -987,3 +987,105 @@ fn keyword_regex_unknown_keyword_panics_naming_the_known_set() {
         "panic must list the known keywords, got: {message}"
     );
 }
+
+// ── Comma-join extraction: aliases/parens must not hide later tables ──
+
+/// The bare form `FROM plugin_test_items, sales` was already captured by
+/// FROM_PATTERN's comma list. An alias (or INDEXED BY, a subquery alias, or
+/// parentheses) between the first table and the comma ends that capture, so
+/// every later comma-joined table went unnamed and unchecked.
+#[test]
+fn validate_sql_rejects_foreign_table_after_comma_join_variants() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "SELECT * FROM plugin_test_items, sales",
+        "SELECT * FROM plugin_test_items i, sales",
+        "SELECT * FROM plugin_test_items AS i, sales",
+        "SELECT * FROM plugin_test_items INDEXED BY plugin_test_idx, sales",
+        "SELECT * FROM plugin_test_items NOT INDEXED, sales",
+        "SELECT * FROM (SELECT id FROM plugin_test_items) sub, sales",
+        "SELECT * FROM plugin_test_items i, (sales)",
+        "SELECT * FROM (sales)",
+        "SELECT * FROM plugin_test_items JOIN (sales) ON 1 = 1",
+        "SELECT * FROM plugin_test_items JOIN plugin_test_tags t ON t.id = plugin_test_items.id, sales",
+        "SELECT * FROM plugin_test_items JOIN plugin_test_tags USING (id, name), sales",
+        "SELECT * FROM plugin_test_items i, plugin_test_main.sales",
+        "UPDATE plugin_test_items SET name = 'x' FROM plugin_test_tags t, sales",
+        "INSERT INTO plugin_test_items SELECT * FROM plugin_test_tags t, sales",
+        "SELECT * FROM plugin_test_items i WHERE i.id IN (SELECT id FROM plugin_test_tags t, sales)",
+        "SELECT * FROM (plugin_test_items i, sales)",
+        "SELECT * FROM plugin_test_items JOIN (plugin_test_tags t, sales) ON 1 = 1",
+        "SELECT * FROM plugin_test_items window, sales",
+        "WITH ranked AS (SELECT * FROM plugin_test_items) \
+         SELECT * FROM ranked r, sales",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            err.to_string().contains("prefix"),
+            "comma-joined foreign table must refuse on prefix: {sql} -> {err}"
+        );
+    }
+}
+
+/// End-to-end: the aliased comma join must not return core rows through
+/// the query path, not merely fail validation in isolation.
+#[test]
+fn comma_join_foreign_rows_do_not_reach_plugin_query() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sales (id INTEGER, secret TEXT);
+         INSERT INTO sales VALUES (1, 'core-secret');",
+    )
+    .unwrap();
+    let db = PluginDb::new(conn, "test");
+    db.execute("CREATE TABLE plugin_test_items (id INTEGER, name TEXT)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_test_items VALUES (1, 'mine')")
+        .unwrap();
+    for sql in [
+        "SELECT sales.secret FROM plugin_test_items i, sales",
+        "SELECT sales.secret FROM plugin_test_items i, (sales)",
+        "SELECT secret FROM (sales)",
+    ] {
+        let result = db.query(sql);
+        assert!(
+            result.is_err(),
+            "foreign rows must not reach the plugin: {sql} -> {result:?}"
+        );
+    }
+}
+
+/// Prefixed comma joins in the same shapes stay legitimate, and commas
+/// that name no tables (IN lists, GROUP/ORDER BY, LIMIT, RETURNING,
+/// UPSERT SET lists, string literals, function arguments) must not be
+/// read as table references.
+#[test]
+fn validate_sql_still_accepts_prefixed_comma_joins() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "SELECT * FROM plugin_test_items, plugin_test_tags",
+        "SELECT * FROM plugin_test_items i, plugin_test_tags t",
+        "SELECT * FROM plugin_test_items AS i, plugin_test_tags AS t",
+        "SELECT * FROM (SELECT id FROM plugin_test_items) sub, plugin_test_tags t",
+        "SELECT * FROM (plugin_test_items)",
+        "SELECT * FROM plugin_test_items JOIN (plugin_test_tags) ON 1 = 1",
+        "SELECT i.id, t.id FROM plugin_test_items i, plugin_test_tags t \
+         WHERE i.id IN (1, 2) GROUP BY i.id, t.id ORDER BY i.id, t.id LIMIT 1, 2",
+        "SELECT * FROM plugin_test_items i WHERE i.name = 'x, sales'",
+        "SELECT * FROM plugin_test_items i JOIN plugin_test_tags t \
+         ON coalesce(i.id, t.id) = i.id, plugin_test_notes n",
+        "UPDATE plugin_test_items SET name = 'x' FROM plugin_test_tags t \
+         RETURNING plugin_test_items.id, plugin_test_tags.id",
+        "INSERT INTO plugin_test_items SELECT * FROM plugin_test_tags \
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, id = excluded.id",
+        "SELECT * FROM (plugin_test_items i, plugin_test_tags t)",
+        "WITH ranked AS (SELECT * FROM plugin_test_items) \
+         SELECT * FROM ranked r, plugin_test_tags t",
+    ] {
+        assert!(
+            validate_sql(sql, prefix).is_ok(),
+            "prefixed comma join must still pass: {sql} -> {:?}",
+            validate_sql(sql, prefix)
+        );
+    }
+}
