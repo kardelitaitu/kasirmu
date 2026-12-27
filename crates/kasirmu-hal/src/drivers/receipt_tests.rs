@@ -1830,3 +1830,35 @@ fn receipt_qr_substitution_over_cap_skips_qr_but_prints_receipt() {
         "no QR command may be emitted for an over-cap substitution"
     );
 }
+
+#[test]
+fn pay_later_without_credit_terms_still_prints_the_kasbon_nota() {
+    // The bridge normally builds credit_terms for a pay_later tender, but
+    // the receipt builder is also reachable without them. The customer
+    // copy of a debt sale must still be a nota piutang with a signature
+    // line -- never a paid-looking receipt -- and a blank customer name
+    // must not print an empty Pelanggan line.
+    let mut r = sample_receipt();
+    r.customer_name = Some("Budi Santoso".into());
+    r.payments = vec![PaymentInfo::new("pay_later", usd_money(1320), None)];
+    r.credit_terms = None;
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).to_string();
+    assert!(text.contains("NOTA PIUTANG / KASBON"), "{text}");
+    assert!(text.contains("Pelanggan   : Budi Santoso"), "{text}");
+    assert!(text.contains("Tanda Tangan Pelanggan:"), "{text}");
+    assert!(text.contains("(........................)"), "{text}");
+
+    r.customer_name = Some("   ".into());
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).to_string();
+    assert!(text.contains("NOTA PIUTANG / KASBON"), "{text}");
+    assert!(
+        !text.contains("Pelanggan   :"),
+        "blank name prints no line: {text}"
+    );
+    assert!(text.contains("Tanda Tangan Pelanggan:"), "{text}");
+
+    // A settled cash receipt is not a debt nota.
+    r.payments = vec![PaymentInfo::new("CASH", usd_money(1320), None)];
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).to_string();
+    assert!(!text.contains("NOTA PIUTANG"), "{text}");
+}
