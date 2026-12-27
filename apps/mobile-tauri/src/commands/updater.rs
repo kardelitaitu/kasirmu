@@ -8,6 +8,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use kasirmu_bridge::updater_guard::{
+    download_exceeded_expected, sha256_hex_is_well_formed, update_redirect_policy,
+    update_url_is_trusted, validate_expected_sha256, validate_update_url,
+};
 use kasirmu_core::permissions;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -437,86 +441,6 @@ pub fn decide_update(
     }
 }
 
-/// Longest update URL accepted from the renderer or a manifest.
-const MAX_UPDATE_URL_LEN: usize = 2048;
-
-/// Whether `url` may carry an update manifest or APK.
-///
-/// The manifest carries BOTH the APK url and the sha256 the download is
-/// verified against, so the hash only proves the bytes match the manifest:
-/// if either hop rides plain HTTP, a network attacker rewrites both and the
-/// checksum verifies the attacker APK. HTTPS is required, with plain HTTP
-/// allowed only to a loopback host (a dev server on the device itself is not
-/// a network attacker). Credentials embedded in the URL are refused too --
-/// they would be sent to whatever host the URL names and logged with it.
-fn update_url_is_trusted(url: &str) -> bool {
-    if url.trim() != url || url.is_empty() || url.len() > MAX_UPDATE_URL_LEN {
-        return false;
-    }
-    let Ok(parsed) = reqwest::Url::parse(url) else {
-        return false;
-    };
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return false;
-    }
-    match parsed.scheme() {
-        "https" => parsed.host().is_some(),
-        "http" => parsed.host_str().is_some_and(|h| {
-            let h = h.trim_start_matches('[').trim_end_matches(']');
-            h == "localhost"
-                || h.parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        }),
-        _ => false,
-    }
-}
-
-/// Refuse an update URL outside the trust boundary above, by name.
-fn validate_update_url(url: &str, what: &str) -> Result<(), AppError> {
-    if update_url_is_trusted(url) {
-        Ok(())
-    } else {
-        Err(AppError::Invalid(format!(
-            "Refusing {what} URL that is not HTTPS (loopback HTTP excepted)"
-        )))
-    }
-}
-
-/// Whether `digest` is shaped like a SHA-256 hex digest.
-fn sha256_hex_is_well_formed(digest: &str) -> bool {
-    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// Refuse a caller-supplied digest that cannot be a SHA-256, before any
-/// network or filesystem work: a blank digest used to delete the verified
-/// APK already on disk (it cannot match) and then download 100 MB only to
-/// fail the checksum.
-fn validate_expected_sha256(digest: &str) -> Result<(), AppError> {
-    if sha256_hex_is_well_formed(digest) {
-        Ok(())
-    } else {
-        Err(AppError::Invalid(
-            "Refusing APK download without a SHA-256 hex digest".to_string(),
-        ))
-    }
-}
-
-/// Redirect policy for update fetches: follow at most five hops, and never
-/// to a URL outside the trust boundary -- an HTTPS manifest that redirects
-/// to plain HTTP would hand the manifest (and the digest in it) to the
-/// network exactly as if it had been fetched over HTTP directly.
-fn update_redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            attempt.error("too many update redirects")
-        } else if update_url_is_trusted(attempt.url().as_str()) {
-            attempt.follow()
-        } else {
-            attempt.error("update redirect left HTTPS")
-        }
-    })
-}
-
 // ── Tauri Commands ──────────────────────────────────────────────────
 
 /// Query release manifest and check for available Android updates.
@@ -705,19 +629,6 @@ fn response_total_bytes(
 /// attempt resumes it with a `Range` request.
 fn download_ended_early(received_bytes: u64, total_bytes: u64) -> bool {
     total_bytes > 0 && received_bytes < total_bytes
-}
-
-/// True when accepting `chunk_len` more bytes would exceed the manifest size.
-///
-/// The storage pre-flight trusts `expected_size_bytes`, but nothing bounded
-/// the stream itself: a server could send bytes forever and fill the cache
-/// volume, because the checksum only runs after the stream ends. A body
-/// longer than the manifest size cannot be the APK the digest names, so the
-/// chunk that crosses the bound refuses the download. `expected == 0` means
-/// the manifest stated no size; there is no bound to enforce then and the
-/// checksum stays the arbiter (the same rule as `download_ended_early`).
-fn download_exceeded_expected(received_bytes: u64, chunk_len: u64, expected_bytes: u64) -> bool {
-    expected_bytes > 0 && received_bytes.saturating_add(chunk_len) > expected_bytes
 }
 
 /// Headroom kept free after an APK download completes (100 MiB).
