@@ -1777,3 +1777,44 @@ async fn pg_list_missing_hashes_preserves_duplicates_and_crosses_chunk_boundary(
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// A `Money` whose currency bytes are not UTF-8 (constructible only by
+/// hand -- the parser refuses it) must be refused as Validation with
+/// no product row left behind, never stored as a garbled currency the
+/// read mapper would then fail on forever.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_create_product_refuses_non_utf8_currency_bytes() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_bad_currency").await else {
+        return;
+    };
+    let price = Money {
+        minor_units: 100,
+        currency: Currency([0xff, 0xff, 0xff]),
+    };
+    let err = create_product(
+        &pool,
+        "tenant-a",
+        "CUR-1",
+        "Bad Currency",
+        price,
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect_err("non-UTF8 currency bytes must be refused");
+    assert!(
+        matches!(&err, PgError::Validation(detail) if detail.contains("currency")),
+        "expected currency Validation, got {err:?}"
+    );
+    assert!(
+        get_product(&pool, "tenant-a", "CUR-1")
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused create must leave no product row"
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
