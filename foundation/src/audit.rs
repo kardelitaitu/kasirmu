@@ -101,13 +101,26 @@ const SENSITIVE_DETAIL_TOKENS: &[&str] = &[
     "cardnumber",
     "pan",
     "authorization",
+    "passphrase",
+    "psk",
+    "credential",
+    "credentials",
+    "otp",
+    "totp",
 ];
 
 /// Adjacent token pairs that mark a key as holding a secret (AUD-06):
 /// `api_key` / `apiKey`, `private_key` / `privateKey`,
-/// `card_number` / `cardNumber`.
-const SENSITIVE_DETAIL_TOKEN_PAIRS: &[(&str, &str)] =
-    &[("api", "key"), ("private", "key"), ("card", "number")];
+/// `card_number` / `cardNumber`, and the other `*_key` compounds that
+/// name key material (`encryption_key`, `signing_key`, `access_key`).
+const SENSITIVE_DETAIL_TOKEN_PAIRS: &[(&str, &str)] = &[
+    ("api", "key"),
+    ("private", "key"),
+    ("card", "number"),
+    ("encryption", "key"),
+    ("signing", "key"),
+    ("access", "key"),
+];
 
 /// Split a key into lowercase word tokens on non-alphanumeric separators
 /// and camelCase boundaries (`accessToken` -> `[access, token]`,
