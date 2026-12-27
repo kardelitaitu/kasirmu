@@ -6950,3 +6950,24 @@ handleCopy is only reachable from the copy button, which renders only under
 TYPECHECK LESSON paid twice this round: an untyped 'vi.fn(async () => undefined)'
 has a ZERO-argument call tuple, so reading mock.calls[0][0] is TS2493 and the repo
 count moved 26 -> 27; the fix is vi.fn<(value: string) => Promise<void>>(...).
+
+## Round 124 - Settings -> Data Management's row flash (24/24 statements)
+
+Target: ui/src/features/settings/hooks/useFlashRows.ts (68 lines). It had no
+suite of its own: the five DataManagementScreen suites reach it only as a side
+effect of a write, so triggerFlash's re-trigger path, the 1400 ms expiry and the
+unmount cleanup were never asserted.
+
+New suite: ui/src/__tests__/useFlashRows.test.tsx, 5 cases, commit 5d1d77dfe.
+
+RESULT (/tmp/fl1): statements 24/24 = 100%, functions 8/8 = 100%, lines
+22/22 = 100%, branches 2/2 = 100%. No ceiling.
+
+Cases: nothing flashed at mount; a flash clears 1400 ms later (asserted at 1399
+still up and at 1400 gone); flashing the SAME key restarts the window (500 ms
+after the second trigger the first timer would already have fired, and it is
+still up); two keys hold independent timers (one clears while the other
+survives); and unmount clears exactly one timer per pending key, leaving the
+clock safe to pass the window.
+Verification: 5/5 new; 19/19 with DataManagementScreen and errorPolicyCompliance;
+UI typecheck at the standing 26 production errors; ESLint exit 0.
