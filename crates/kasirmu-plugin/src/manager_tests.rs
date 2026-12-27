@@ -1798,3 +1798,61 @@ fn non_utf8_script_refuses_plugin_load() {
         "refusal must name the script, got: {err}"
     );
 }
+
+#[test]
+fn load_or_degraded_missing_dir_is_healthy_no_plugins() {
+    // The env-policy entry point (not just the explicit-policy form):
+    // a missing plugins dir is a healthy no-plugin load under either
+    // signing policy, never a degraded manager that would refuse
+    // checkout validation on a fresh install.
+    let dir = kasirmu_test_support::tempdir();
+    let missing = dir.path().join("no-such-plugins-dir");
+    let mgr = PluginManager::load_or_degraded(&missing);
+    assert!(mgr.load_error().is_none(), "missing dir is not a failure");
+    assert!(mgr.validate_order(&[], 0, "IDR").unwrap().is_empty());
+    assert!(mgr.pending_discounts_snapshot().is_empty());
+}
+
+#[test]
+fn poisoned_manager_locks_degrade_without_panicking_the_till() {
+    // A panic while holding a manager lock must not cascade: the
+    // discount snapshot reads empty (preview shows no plugin
+    // discount rather than crashing), hook dispatch is a no-op,
+    // and bridge dispatch fails loudly naming the poisoned lock so
+    // the operator sees why callbacks stopped.
+    let (_dir, root) = create_plugin_dir(
+        "poison-target",
+        "oz.apply_discount(\"cart\", 10)\n",
+        &["cart:read", "cart:write"],
+    );
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    assert_eq!(mgr.pending_discounts_snapshot().len(), 1);
+
+    fn poison<T: Send + 'static>(lock: &Arc<Mutex<T>>) {
+        let lock = Arc::clone(lock);
+        let handle = std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap();
+            panic!("poison the lock");
+        });
+        assert!(handle.join().is_err());
+    }
+    poison(&mgr.pending_discounts);
+    poison(&mgr.hook_names);
+    poison(&mgr.bridge);
+
+    assert!(
+        mgr.pending_discounts_snapshot().is_empty(),
+        "poisoned discount queue must read empty, not panic"
+    );
+    mgr.fire_event("sale.before_complete", mlua::Value::Nil)
+        .expect("poisoned hook registry must no-op, not panic");
+    let err = mgr
+        .fire_bridge_event("sale.before_complete", mlua::Value::Nil)
+        .expect_err("poisoned bridge lock must fail loudly")
+        .to_string();
+    assert!(
+        err.contains("bridge lock poisoned"),
+        "bridge refusal must name the poisoned lock, got: {err}"
+    );
+}
