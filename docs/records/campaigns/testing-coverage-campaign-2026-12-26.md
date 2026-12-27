@@ -8410,3 +8410,43 @@ recorded as a lead, not a claim.
 Verification: 33 tests green across the two suites; UI typecheck at the standing 26 production
 errors (the first draft moved it to 29: two TS4111 index-signature reads of
 window.__kasirmuNative and one unused fireEvent import); ESLint exit 0.
+
+## Round 125 (payment) - PaymentModal's staged discount, and what its dark list really is
+
+Target ui/src/features/sales/PaymentModal.tsx, own-suite basis over its FOURTEEN PaymentModal*
+suites (273 passed | 1 skipped). Before: statements 631/691, functions 130/141, branches
+667/782. After: statements 636/691, functions 130/141, branches 670/782.
+
+Two cases appended to ui/src/__tests__/PaymentModalSaleFlow.test.tsx (commit 591c08284):
+
+- the staged cart discount is WRITTEN before the sale is finalized: discountPercent 10 with
+  discountLabel 'Member' reaches set_cart_discount_scoped as
+  { sessionToken, args: { cartId, percent: 10, label: 'Member' } }. This is the DIRECT path's
+  copy (:1668-1673); the gateway copy at :986-988 stays dark and is listed below.
+- the roster overlay's backdrop: with the customer roster open, a press on the .payment-overlay
+  underneath it leaves the sale mounted and the roster up.
+
+THE DARK LIST IS NOW MOSTLY FOUR FAMILIES, each with a reason rather than a hope:
+
+1. RAIL-OFF RESETS (:327, :336, :393, :397, :409, :414, :448, :469, :491) - the effects that
+   fall back to cash when the chosen tender's rail disappears. The rails are read once per
+   open, so the only way to land one is to change a rail WHILE the modal is open, which no
+   user gesture can do.
+2. GATEWAY TAIL (:1093-1094, :1219-1220, :1260-1263, :1278-1279) - the receipt build and the
+   loyalty redemption inside settleGatewaySale. LOYALTY-TENDER-NOT-IN-SALE-01 makes points +
+   gateway refuse before a QR is shown, so no settled gateway sale can carry points; the
+   receipt build needs a gateway split the core accepts.
+3. SERIAL + PARTIAL-STOCK mappings (:1025-1027, :2132, :2134, :2383-2384) - serial numbers
+   and shortfall resolution each need a shape the fixtures do not produce.
+4. JSX ARROWS for tenders the default rail set does not offer (:1579 gift card, :2242 QR panel
+   props, :3059 dynamic QR, :3068 pay-later panel, :3088-3089 gift-card panel).
+
+HARNESS FACTS: start_sale_scoped and complete_sale_scoped are the scoped names (defaultInvokeImpl
+only answers the UNSCOPED ones); opening the roster calls list_customers_scoped (the generated
+search_customers_scoped is not the door this screen uses), and an unstubbed call returns {},
+which makes customerSearchResults.map throw inside render. A new describe appended at EOF is
+top-level; splicing at the LAST '});' closes the OUTER describe instead, and the file then fails
+to parse with 'Unexpected end of file' - append to EOF, never splice, when adding a describe.
+
+Verification: 273 passed | 1 skipped across the fourteen suites; UI typecheck at the standing
+26 production errors; ESLint exit 0.
