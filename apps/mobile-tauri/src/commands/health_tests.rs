@@ -162,6 +162,19 @@ async fn resolve_device_id_caches_in_app_state() {
     assert_eq!(cached.as_deref(), Some(resolved.as_str()));
 }
 
+#[test]
+fn memory_pressure_level_is_clamped_to_the_android_maximum() {
+    // Gate-debt batch 2: the door is unauthenticated (OS trim event via
+    // the renderer, possibly pre-session), and the sync daemon decays
+    // the level by 5 per skipped 30s cycle — an unclamped 255 would
+    // starve background sync for ~25 minutes per call. Android's
+    // highest trim level is TRIM_MEMORY_COMPLETE (80).
+    assert_eq!(clamped_memory_pressure(0), 0);
+    assert_eq!(clamped_memory_pressure(15), 15);
+    assert_eq!(clamped_memory_pressure(80), 80);
+    assert_eq!(clamped_memory_pressure(255), 80);
+}
+
 #[tokio::test]
 async fn notify_memory_pressure_updates_state() {
     let state = crate::state::AppState::for_test();
