@@ -10185,3 +10185,29 @@ Commits this round: 508e2a04d (5 cases, 1 file, 192 insertions) and this record.
 pushed.
 
 Open objectives: keep improving test coverage.
+## Round 186 — Revert restores the palette; the tablet token retry picks the right seam (2026-12-27, UI)
+
+`SettingsPage.tsx` measured with its four mounting suites (`SettingsPage.test.tsx`,
+`SettingsDeepLink.test.tsx`, `CloudSyncSettings.test.tsx`,
+`a11y/SettingsPage.a11y.test.tsx`): **140 -> 159 of 161 statements**, **21 -> 2 dark
+statement lines**, 87 tests green (85 before), zero regressions.
+
+- **The always-rendered Revert control.** The topbar renders the Revert button on every
+  visit, hidden only by a class (`SettingsTopbar.tsx:198-215`), and nothing had ever
+  clicked it. The case drifts `--color-accent` away from the saved brand colour, clicks
+  `.settings-btn-revert`, and requires `deriveAccentPalette`/`applyAccentPalette` to
+  put `#4f46e5` back (`SettingsPage.tsx:281-282`) — the 17-statement revert body
+  (`:267`-:`285`) now runs instead of sitting dark, and the unsaved guard stays shut.
+- **The tablet token-mint retry** (`:111`). `onRetry` is `() => retrySessionToken?.()`
+  only when `sessionError` is set; the existing lifecycle tests exercised the empty-home
+  arm (`retry`) alone. The case sets `sessionToken=null` + `sessionError` under the
+  tablet shell, asserts the token-mint failure text, and requires `retrySessionToken` to
+  fire with `retry` untouched.
+
+**Two lines left dark, both defensive:** `:268` (`if (!snap) return;` — Revert before the
+snapshot exists) and `:381` (`if (cancelled) return;` — unmount between heading-focus
+retries). Reaching either needs a race, not a door.
+
+Commit this round: c578f8afa (2 cases, 31 insertions) and this record. Nothing pushed.
+
+Open objectives: keep improving test coverage.
