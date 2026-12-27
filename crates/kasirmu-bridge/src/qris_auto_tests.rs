@@ -427,3 +427,134 @@ async fn low15_status_scoped_expired_and_server_error() {
         "got {err:?}"
     );
 }
+
+// ── Slice 33d: qris fault doors ─────────────────────────────────────
+//
+// The low15 sweep pinned auth, binding and the cloud round-trip, but
+// no fault ever reached `session_config`: a poisoned store lock, a
+// broken settings table, an unopenable store, or a broken sales table
+// on the pre-network binding check. Each must refuse typed — never as
+// "not configured", never as a fabricated status, and never by
+// letting the charge reach the network.
+
+#[tokio::test]
+async fn s33d_poisoned_store_lock_is_internal_for_charge_and_status() {
+    let tb = Low15TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    low15_seed_sale(&tb, "s33d-sale-poison", 10_000, "IDR");
+    let store_conn = tb.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    let ctx = tb.ctx();
+    let charge = qris_auto_charge_scoped(&ctx, &token, "s33d-sale-poison", 10_000, None).await;
+    assert!(
+        matches!(&charge, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+        "charge with a poisoned store lock must refuse Internal: {charge:?}"
+    );
+    let status = qris_auto_status_scoped(&ctx, &token, "QRIS-S33D-POISON").await;
+    assert!(
+        matches!(&status, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+        "status with a poisoned store lock must refuse Internal: {status:?}"
+    );
+}
+
+#[tokio::test]
+async fn s33d_broken_settings_table_is_core_not_unconfigured() {
+    let tb = Low15TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    low15_seed_sale(&tb, "s33d-sale-settings", 10_000, "IDR");
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE settings;").unwrap();
+    }
+    let ctx = tb.ctx();
+    // A broken settings table is a store fault (Core), distinct from
+    // the honest "cloud sync is not configured" Invalid a fresh store
+    // returns: folding the two would send the cashier to Settings to
+    // fix a database that cannot be read at all.
+    let charge = qris_auto_charge_scoped(&ctx, &token, "s33d-sale-settings", 10_000, None).await;
+    assert!(
+        matches!(&charge, Err(BridgeError::Core { .. })),
+        "broken settings must fault as Core on charge: {charge:?}"
+    );
+    let status = qris_auto_status_scoped(&ctx, &token, "QRIS-S33D-SETTINGS").await;
+    assert!(
+        matches!(&status, Err(BridgeError::Core { .. })),
+        "broken settings must fault as Core on status: {status:?}"
+    );
+}
+
+#[tokio::test]
+async fn s33d_broken_sales_table_refuses_charge_before_network() {
+    let tb = Low15TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    low15_seed_sale(&tb, "s33d-sale-broken", 10_000, "IDR");
+    let body = r#"{"order_id":"QRIS-S33D-X","qr_string":"000201","status":"qr_issued","amount_minor":10000,"currency":"IDR","sale_id":"s33d-sale-broken","expires_in_secs":60}"#;
+    let (server_url, captured) = serve_once(body, "200 OK").await;
+    low15_point_sync_at(&tb, &server_url);
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sales;")
+            .unwrap();
+    }
+    let err = qris_auto_charge_scoped(&tb.ctx(), &token, "s33d-sale-broken", 10_000, None)
+        .await
+        .expect_err("a charge whose sale cannot be read must refuse");
+    assert!(
+        matches!(&err, BridgeError::Core { .. }),
+        "broken sales table must fault as Core, not as a missing sale: {err:?}"
+    );
+    assert!(
+        captured.lock().await.is_none(),
+        "no charge may reach the network when the binding check cannot read the sale"
+    );
+}
+
+#[tokio::test]
+async fn s33d_unopenable_store_is_internal_for_charge_and_status() {
+    use kasirmu_core::session::SessionContext;
+
+    let tb = Low15TestBridge::new();
+    let _token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    // Same authorized user/role, but the session names a store id the
+    // manager refuses to open (path traversal): `session_config` must
+    // surface that as Internal, not as unconfigured sync.
+    tb.sessions().write().unwrap().insert(
+        "s33d-escape".into(),
+        SessionContext::new(
+            "user-pin-sales:process".into(),
+            "role-pin-sales:process".into(),
+            "terminal-s33d".into(),
+            "../s33d-escape".into(),
+            "s33d-instance".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let ctx = tb.ctx();
+    let charge = qris_auto_charge_scoped(&ctx, "s33d-escape", "s33d-sale-x", 10_000, None).await;
+    assert!(
+        matches!(&charge, Err(BridgeError::Internal(msg)) if msg.contains("opening store db")),
+        "unopenable store must refuse Internal on charge: {charge:?}"
+    );
+    let status = qris_auto_status_scoped(&ctx, "s33d-escape", "QRIS-S33D-ESCAPE").await;
+    assert!(
+        matches!(&status, Err(BridgeError::Internal(msg)) if msg.contains("opening store db")),
+        "unopenable store must refuse Internal on status: {status:?}"
+    );
+}

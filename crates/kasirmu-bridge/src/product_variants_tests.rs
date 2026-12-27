@@ -617,3 +617,142 @@ async fn s29d_remaining_session_gate_and_write_arms() {
     assert_eq!(got.name, "Green", "untouched fields ride the update");
     assert_eq!(got.sort_order, 2);
 }
+
+// ── Slice 33d: broken table, blank identifiers, DTO mapping ────────
+//
+// Slice 29d poisoned the lock but never broke the table itself, and
+// slice 7 blanked only `name` on create. A door that folded a missing
+// `product_variants` table into an empty list / `None` would present a
+// broken catalog as an empty one.
+
+#[tokio::test]
+async fn s33d_broken_variant_table_refuses_every_door() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_parent(&bridge);
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let delete = bridge.token_granting(permissions::PRODUCTS_DELETE).await;
+    // Control: the same setup answers before the table goes.
+    assert!(
+        list_scoped(&bridge.ctx(), "TEA", &read)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE product_variants;")
+            .unwrap();
+    }
+    let ctx = bridge.ctx();
+    let results: Vec<(&str, Result<(), BridgeError>)> = vec![
+        ("list", list_scoped(&ctx, "TEA", &read).await.map(|_| ())),
+        (
+            "get",
+            get_scoped(&ctx, "TEA-GREEN", &read).await.map(|_| ()),
+        ),
+        (
+            "create",
+            create_scoped(&ctx, &create, &slice7_create_args())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_scoped(&ctx, &update, &s29d_update_args("TEA-GREEN"))
+                .await
+                .map(|_| ()),
+        ),
+        ("delete", delete_scoped(&ctx, "TEA-GREEN", &delete).await),
+    ];
+    assert_eq!(results.len(), 5, "every variant door is swept");
+    for (door, result) in results {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over a broken variant table must fault as Core, not empty/None: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s33d_blank_parent_sku_and_update_sku_refuse_by_field() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_parent(&bridge);
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let ctx = bridge.ctx();
+
+    for (field, blank_parent, blank_sku) in [("parent_sku", true, false), ("sku", false, true)] {
+        let mut args = slice7_create_args();
+        if blank_parent {
+            args.parent_sku = "   ".into();
+        }
+        if blank_sku {
+            args.sku = String::new();
+        }
+        match create_scoped(&ctx, &create, &args).await {
+            Err(BridgeError::Invalid(msg)) => assert!(
+                msg.contains(field),
+                "blank {field} refusal must name the field; got: {msg}"
+            ),
+            other => panic!("blank {field} must refuse Invalid, got {other:?}"),
+        }
+    }
+    assert!(
+        list_scoped(&ctx, "TEA", &read).await.unwrap().is_empty(),
+        "refused blank-identifier creates write nothing"
+    );
+
+    match update_scoped(&ctx, &update, &s29d_update_args("  ")).await {
+        Err(BridgeError::Invalid(msg)) => assert!(
+            msg.contains("sku"),
+            "blank update sku refusal must name the field; got: {msg}"
+        ),
+        other => panic!("blank update sku must refuse Invalid, got {other:?}"),
+    }
+}
+
+/// The `From<ProductVariant>` mapping field-for-field, including the
+/// corrupt-currency fallback: a price whose stored currency bytes are
+/// not UTF-8 renders as USD (the established bridge idiom) rather than
+/// panicking or dropping the price.
+#[test]
+fn s33d_variant_dto_maps_every_field_and_corrupt_currency_falls_back() {
+    let mut variant = ProductVariant::new("TEA", "Green", "TEA-GREEN");
+    variant.id = "s33d-id".into();
+    variant.price = Some(Money {
+        minor_units: 1500,
+        currency: kasirmu_core::Currency(*b"IDR"),
+    });
+    variant.barcode = Some(foundation::Barcode::new("5901234123457").unwrap());
+    variant.sort_order = 7;
+    variant.is_active = false;
+    variant.created_at = "2026-01-01T00:00:00.000Z".into();
+    variant.updated_at = "2026-01-02T00:00:00.000Z".into();
+
+    let dto = ProductVariantDto::from(variant.clone());
+    assert_eq!(dto.id, "s33d-id");
+    assert_eq!(dto.parent_sku, "TEA");
+    assert_eq!(dto.name, "Green");
+    assert_eq!(dto.sku, "TEA-GREEN");
+    let price = dto.price.expect("price survives mapping");
+    assert_eq!(price.minor_units, 1500);
+    assert_eq!(price.currency, "IDR");
+    assert_eq!(dto.barcode.as_deref(), Some("5901234123457"));
+    assert_eq!(dto.sort_order, 7);
+    assert!(!dto.is_active);
+    assert_eq!(dto.created_at, "2026-01-01T00:00:00.000Z");
+    assert_eq!(dto.updated_at, "2026-01-02T00:00:00.000Z");
+
+    variant.price = Some(Money {
+        minor_units: 42,
+        currency: kasirmu_core::Currency([0xFF, b'A', b'B']),
+    });
+    let dto = ProductVariantDto::from(variant);
+    let price = dto.price.expect("corrupt currency must not drop the price");
+    assert_eq!(price.minor_units, 42);
+    assert_eq!(price.currency, "USD", "non-UTF8 currency falls back");
+}
