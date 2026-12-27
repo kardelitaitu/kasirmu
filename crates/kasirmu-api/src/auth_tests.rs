@@ -560,3 +560,63 @@ async fn jwt_cache_incremental_eviction_bounds_entries() {
         cache.remove(secret, &format!("token-{i}"));
     }
 }
+
+fn cache_claims(sub: &str) -> ApiTokenClaims {
+    let now = chrono::Utc::now();
+    ApiTokenClaims {
+        sub: sub.into(),
+        jti: uuid::Uuid::now_v7().to_string(),
+        exp: (now.timestamp() + 3600) as usize,
+        iat: now.timestamp() as usize,
+        tenant_id: None,
+        terminal_id: None,
+        permissions: None,
+    }
+}
+
+/// Expired entries leave the cache on the next insert (the TTL sweep
+/// is incremental, front-of-queue), while fresh entries stay — a
+/// stale validation result must not linger past the 60 s TTL just
+/// because the cache never filled up.
+#[test]
+fn jwt_cache_evicts_expired_entries_on_insert() {
+    let mut cache = SecretCache::default();
+    let stale_at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    cache.insert("stale-token", cache_claims("stale"), stale_at);
+    cache.insert(
+        "fresh-token",
+        cache_claims("fresh"),
+        std::time::Instant::now(),
+    );
+
+    // The insert above already swept: the stale entry sat at the front
+    // past its TTL, so it is gone; the fresh one remains.
+    assert!(
+        cache.get("stale-token").is_none(),
+        "an entry past the cache TTL must be evicted on the next insert"
+    );
+    assert!(cache.get("fresh-token").is_some());
+}
+
+/// Re-validating a token refreshes its entry; the OLD queue slot
+/// expiring must not evict the refreshed entry. The sweep compares
+/// the queued timestamp against the stored one precisely so a
+/// just-revalidated token is not dropped by its own stale slot.
+#[test]
+fn jwt_cache_stale_queue_slot_does_not_evict_refreshed_entry() {
+    let mut cache = SecretCache::default();
+    let stale_at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    cache.insert("token", cache_claims("first"), stale_at);
+    cache.insert(
+        "token",
+        cache_claims("refreshed"),
+        std::time::Instant::now(),
+    );
+    // This insert runs the sweep over the stale first slot.
+    cache.insert("other", cache_claims("other"), std::time::Instant::now());
+
+    let entry = cache
+        .get("token")
+        .expect("refreshed entry must survive its stale queue slot");
+    assert_eq!(entry.claims.sub, "refreshed");
+}
