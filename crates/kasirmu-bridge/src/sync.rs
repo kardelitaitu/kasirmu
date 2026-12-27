@@ -29,6 +29,77 @@ use kasirmu_core::sync_client::{self, PullResult, SyncAttemptResult, SyncConfig}
 use crate::ctx::{BridgeCtx, SyncConflictCredentials};
 use crate::error::BridgeError;
 
+/// Open the session store's connection, naming a failed open as the
+/// Internal fault it is. Every sync door and every mid-cycle phase
+/// spells this the same way; one helper keeps the message — and the
+/// refusal — identical on all of them, including the phases a cycle
+/// reaches only after an earlier phase already answered (the loop's
+/// next pending read, the post-refresh config re-read, the pull's
+/// apply), whose own copies no fault injection could reach without
+/// racing the cycle between phases.
+fn open_store_conn(
+    ctx: &BridgeCtx<'_>,
+    store_id: &str,
+) -> Result<std::sync::Arc<std::sync::Mutex<Connection>>, BridgeError> {
+    ctx.db_manager
+        .open_store(store_id)
+        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))
+}
+
+/// Lock the store connection, naming a poisoned lock as the Internal
+/// fault it is — the [`open_store_conn`] twin, for the same reason.
+fn lock_store_db(
+    conn: &std::sync::Mutex<Connection>,
+) -> Result<std::sync::MutexGuard<'_, Connection>, BridgeError> {
+    conn.lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
+}
+
+/// Re-read the sync config after a token refresh persisted a fresh
+/// key, so the retry runs under the new credential. One body behind
+/// both cycles' retry: the session is resolved again (it may have
+/// been revoked while the refresh was in flight, and a revoked
+/// session must not retry under a key it no longer owns), then the
+/// store is opened and locked afresh — no guard is held across the
+/// HTTP phases.
+fn refreshed_sync_config(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+) -> Result<Option<SyncConfig>, BridgeError> {
+    let session = ctx.resolve_session(session_token)?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
+    let store = Store::new(&db);
+    Ok(SyncConfig::from_settings(&store)?)
+}
+
+/// Apply a fetched pull snapshot to the session store (Phase 4 of
+/// the pull). The session is resolved again for the same reason as
+/// [`refreshed_sync_config`]: a session revoked while the fetch and
+/// backup ran must not mutate the store. A failed fetch never
+/// touched the local database, so there is nothing to recover from:
+/// still reported as an Ok result with `error` set, exactly as
+/// before.
+fn apply_pull_snapshot(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    snapshot: Result<sync_client::Snapshot, sync_client::SyncHttpError>,
+) -> Result<PullResult, BridgeError> {
+    let session = ctx.resolve_session(session_token)?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
+    let store = Store::new(&db);
+    match snapshot {
+        Ok(s) => Ok(sync_client::apply_snapshot(&store, &s)?),
+        Err(e) => Ok(PullResult {
+            products_pulled: 0,
+            tax_rates_pulled: 0,
+            users_pulled: 0,
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
 /// Stores the sync credential a completed device link earned (ADR #54 §2.5 step 7).
 ///
 /// The two keys are the ones the sync daemon already reads, so turning sync on afterwards finds
@@ -476,13 +547,8 @@ pub async fn get_sync_settings_scoped(
 ) -> Result<SyncSettingsDto, BridgeError> {
     // ungated-ok: read-only, and the api key is reduced to a presence bool below
     let session = ctx.resolve_session(session_token)?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let server_url = Settings::get_sync_server_url(&db)?.filter(|s| !s.is_empty());
     let api_key = Settings::get_sync_api_key(&db)?.filter(|k| !k.is_empty());
     let enabled = Settings::is_sync_enabled(&db)?;
@@ -518,13 +584,8 @@ pub async fn update_sync_settings_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     update_sync_settings_data(&db, &args)?;
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
@@ -537,13 +598,8 @@ pub async fn get_pg_sync_settings_scoped(
 ) -> Result<PgSyncSettingsDto, BridgeError> {
     // ungated-ok: read-only pg connection settings; the password is not in the DTO
     let session = ctx.resolve_session(session_token)?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     run_get_pg_sync_settings(&db)
 }
 
@@ -557,13 +613,8 @@ pub async fn update_pg_sync_settings_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     update_pg_sync_settings_data(&db, &args)?;
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
@@ -579,13 +630,8 @@ pub async fn request_sync_token_scoped(
     ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
         .await?;
     let resolved = {
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         Settings::get_sync_server_url(&db)?.filter(|s| !s.is_empty())
     }; // conn + db dropped here — std::sync::MutexGuard is not Send
     match resolved {
@@ -611,13 +657,8 @@ pub async fn get_sync_plan_scoped(
     ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
         .await?;
     let (url, api_key) = {
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         let config = SyncConfig::from_settings(&store)?;
         match config {
@@ -692,13 +733,8 @@ pub async fn test_sync_connection_scoped(
     ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
         .await?;
     let (saved, api_key, allow_local_fallback) = {
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let saved = Settings::get_sync_server_url(&db)?;
         // See `test_sync_connection`: the credential verdict rides the same
         // probe so a refused key cannot render green.
@@ -723,13 +759,8 @@ pub async fn sync_run_scoped(
         .await?;
     // Phase 1: Read config from DB (brief lock).
     let mut config = {
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         match SyncConfig::from_settings(&store)? {
             Some(c) => c,
@@ -751,13 +782,8 @@ pub async fn sync_run_scoped(
     // uploading an unbounded backlog in a single HTTP request.
     loop {
         let pending_items = {
-            let conn = ctx
-                .db_manager
-                .open_store(&session.store_id)
-                .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-            let db = conn
-                .lock()
-                .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+            let conn = open_store_conn(ctx, &session.store_id)?;
+            let db = lock_store_db(&conn)?;
             let store = Store::new(&db);
             store.list_pending_offline_for_push_bounded(
                 kasirmu_core::offline::DEFAULT_MAX_OUTBOX_BATCH_ITEMS,
@@ -777,13 +803,8 @@ pub async fn sync_run_scoped(
         if matches!(outcomes, Err(sync_client::SyncHttpError::AuthExpired)) {
             let client_credentials = {
                 let session = ctx.resolve_session(session_token)?;
-                let conn = ctx
-                    .db_manager
-                    .open_store(&session.store_id)
-                    .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-                let db = conn
-                    .lock()
-                    .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+                let conn = open_store_conn(ctx, &session.store_id)?;
+                let db = lock_store_db(&conn)?;
                 match (
                     Settings::get_sync_terminal_id(&db)?,
                     Settings::get_sync_terminal_secret(&db)?,
@@ -802,27 +823,11 @@ pub async fn sync_run_scoped(
             if let Some(ref fresh_key) = fresh_key {
                 {
                     let session = ctx.resolve_session(session_token)?;
-                    let conn = ctx
-                        .db_manager
-                        .open_store(&session.store_id)
-                        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-                    let db = conn
-                        .lock()
-                        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+                    let conn = open_store_conn(ctx, &session.store_id)?;
+                    let db = lock_store_db(&conn)?;
                     sync_client::persist_refreshed_api_key(&db, fresh_key)?;
                 }
-                let retry_config = {
-                    let session = ctx.resolve_session(session_token)?;
-                    let conn = ctx
-                        .db_manager
-                        .open_store(&session.store_id)
-                        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-                    let db = conn
-                        .lock()
-                        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-                    let store = Store::new(&db);
-                    SyncConfig::from_settings(&store)?
-                };
+                let retry_config = refreshed_sync_config(ctx, session_token)?;
                 if let Some(cfg) = retry_config {
                     config = cfg.clone();
                     outcomes = sync_client::send_items_to_server(&cfg, &pending_items).await;
@@ -832,13 +837,8 @@ pub async fn sync_run_scoped(
 
         // Phase 3: Write outcomes back to DB (brief lock).
         let session = ctx.resolve_session(session_token)?;
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         let batch_result = match outcomes {
             Ok(outcomes) => sync_client::apply_sync_outcomes(&store, &pending_items, &outcomes)?,
@@ -921,13 +921,8 @@ pub async fn sync_pull_scoped(
 
     // Phase 1: Read config from DB (brief lock).
     let config_opt = {
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         SyncConfig::from_settings(&store)?
     };
@@ -951,13 +946,8 @@ pub async fn sync_pull_scoped(
     if matches!(snapshot, Err(sync_client::SyncHttpError::AuthExpired)) {
         let client_credentials = {
             let session = ctx.resolve_session(session_token)?;
-            let conn = ctx
-                .db_manager
-                .open_store(&session.store_id)
-                .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-            let db = conn
-                .lock()
-                .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+            let conn = open_store_conn(ctx, &session.store_id)?;
+            let db = lock_store_db(&conn)?;
             match (
                 Settings::get_sync_terminal_id(&db)?,
                 Settings::get_sync_terminal_secret(&db)?,
@@ -976,27 +966,11 @@ pub async fn sync_pull_scoped(
         if let Some(fresh_key) = fresh_key {
             {
                 let session = ctx.resolve_session(session_token)?;
-                let conn = ctx
-                    .db_manager
-                    .open_store(&session.store_id)
-                    .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-                let db = conn
-                    .lock()
-                    .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+                let conn = open_store_conn(ctx, &session.store_id)?;
+                let db = lock_store_db(&conn)?;
                 sync_client::persist_refreshed_api_key(&db, &fresh_key)?;
             }
-            let retry_config = {
-                let session = ctx.resolve_session(session_token)?;
-                let conn = ctx
-                    .db_manager
-                    .open_store(&session.store_id)
-                    .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-                let db = conn
-                    .lock()
-                    .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-                let store = Store::new(&db);
-                SyncConfig::from_settings(&store)?
-            };
+            let retry_config = refreshed_sync_config(ctx, session_token)?;
             if let Some(cfg) = retry_config {
                 snapshot = sync_client::fetch_snapshot_from_server(&cfg).await;
             }
@@ -1014,13 +988,8 @@ pub async fn sync_pull_scoped(
     // deleted before Phase 4 runs, or the recovery property is gone.
     let backup_path = {
         let session = ctx.resolve_session(session_token)?;
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
         let backup_path = pre_pull_backup_path(&store_db, &timestamp);
@@ -1035,29 +1004,7 @@ pub async fn sync_pull_scoped(
     };
 
     // Phase 4: Apply snapshot to DB (brief lock).
-    let applied = {
-        let session = ctx.resolve_session(session_token)?;
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-        let store = Store::new(&db);
-        match snapshot {
-            Ok(s) => Ok(sync_client::apply_snapshot(&store, &s)?),
-            // A failed fetch never touched the local database, so there is
-            // nothing to recover from: still reported as an Ok result with
-            // `error` set, exactly as before.
-            Err(e) => Ok(PullResult {
-                products_pulled: 0,
-                tax_rates_pulled: 0,
-                users_pulled: 0,
-                error: Some(e.to_string()),
-            }),
-        }
-    };
+    let applied = apply_pull_snapshot(ctx, session_token, snapshot);
 
     // Phase 5: dispose of the pre-pull backup — deleted on success, retained
     // (one per database) on failure. Runs after the DB lock is released.
@@ -1203,9 +1150,7 @@ async fn sync_server_credentials(
         }
         SyncConflictCredentials::ScopedStore => {
             let (_session, conn_arc) = ctx.resolve_scope(session_token)?;
-            let db_guard = conn_arc
-                .lock()
-                .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+            let db_guard = lock_store_db(&conn_arc)?;
             let url = Settings::get_sync_server_url(&db_guard)?;
             let key = Settings::get_sync_api_key(&db_guard)?;
             (url, key)

@@ -6276,3 +6276,199 @@ async fn s31d_store_linked_terminal_inside_open_transaction_refuses() {
         "control: the same credential stores outside the transaction"
     );
 }
+
+// ── Slice 32c: sync phases no fault injection could reach ───────────
+//
+// The slice-31 ranking left sync.rs at 870/878 lines. s24a faulted
+// the mid-cycle phases an HTTP boundary precedes, but three phases
+// have no such boundary: the push loop's next pending read, the
+// post-refresh config re-read in both cycles, and the pull's apply
+// after its backup — a store fault there could only be raced, not
+// injected, and each phase carried its own copy of the open/lock
+// mapping. Those mappings and the two re-read/apply bodies are now
+// one named helper each, pinned directly below; the pre-pull backup
+// failing in its own right (open and lock answering, the clone
+// itself refused) is driven at the door.
+
+#[tokio::test]
+async fn s32c_open_and_lock_store_helpers_name_their_faults() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+
+    // Control: the session store opens and locks, and the guard
+    // answers queries.
+    let conn = open_store_conn(&ctx, "store-pin").unwrap();
+    {
+        let db = lock_store_db(&conn).unwrap();
+        let one: i64 = db.query_row("SELECT 1", [], |row| row.get(0)).unwrap();
+        assert_eq!(one, 1);
+    }
+
+    // A poisoned lock is the Internal fault, named as a lock fault —
+    // never a panic propagated into the command, never a silent
+    // recovery that reads a half-written store.
+    let poisoner = {
+        let conn = conn.clone();
+        std::thread::spawn(move || {
+            let _guard = conn.lock().unwrap();
+            panic!("s32c deliberate poison");
+        })
+    };
+    assert!(poisoner.join().is_err(), "the poisoning thread must panic");
+    let err = lock_store_db(&conn).expect_err("a poisoned lock must fault");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("store db lock")),
+        "{err:?}"
+    );
+
+    // A store whose file cannot be opened (a directory sits where
+    // the database belongs) is the Internal fault, named as an open
+    // fault — never "not configured".
+    let blocked = bridge
+        .db_manager()
+        .checked_store_db_path("store-s32c-blocked")
+        .unwrap();
+    std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    std::fs::create_dir(&blocked).unwrap();
+    let err =
+        open_store_conn(&ctx, "store-s32c-blocked").expect_err("an unopenable store must fault");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("opening store db")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s32c_refreshed_sync_config_resolves_the_session_afresh() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+
+    // A session revoked while the refresh was in flight must not
+    // retry under the fresh key.
+    assert!(
+        matches!(
+            refreshed_sync_config(&ctx, "s32c-revoked-token"),
+            Err(BridgeError::InvalidSession)
+        ),
+        "an unknown session refuses the retry config read"
+    );
+
+    // Unconfigured: no config to retry under, answered as None so
+    // the cycle reports its original expiry.
+    assert!(refreshed_sync_config(&ctx, &manage).unwrap().is_none());
+
+    // Configured: the re-read answers the stored target and key the
+    // retry must run under.
+    s17_configure(&bridge, "http://127.0.0.1:9", Some("fresh-s32c-key"), false);
+    let config = refreshed_sync_config(&ctx, &manage)
+        .unwrap()
+        .expect("a configured store answers its config");
+    assert_eq!(config.server_url, "http://127.0.0.1:9");
+    assert_eq!(config.api_key.as_deref(), Some("fresh-s32c-key"));
+}
+
+#[tokio::test]
+async fn s32c_apply_pull_snapshot_resolves_the_session_afresh() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+
+    // A session revoked while the fetch and backup ran must not
+    // mutate the store — even when the fetch itself failed and
+    // there is nothing to apply.
+    assert!(
+        matches!(
+            apply_pull_snapshot(
+                &ctx,
+                "s32c-revoked-token",
+                Err(sync_client::SyncHttpError::AuthExpired)
+            ),
+            Err(BridgeError::InvalidSession)
+        ),
+        "an unknown session refuses the apply phase"
+    );
+
+    // A failed fetch under a live session is an Ok result carrying
+    // the error, with nothing pulled.
+    let failed =
+        apply_pull_snapshot(&ctx, &manage, Err(sync_client::SyncHttpError::AuthExpired)).unwrap();
+    assert_eq!(failed.products_pulled, 0);
+    assert_eq!(failed.tax_rates_pulled, 0);
+    assert_eq!(failed.users_pulled, 0);
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("token expired")),
+        "{failed:?}"
+    );
+
+    // An empty snapshot under a live session applies cleanly.
+    let applied = apply_pull_snapshot(&ctx, &manage, Ok(sync_client::Snapshot::default())).unwrap();
+    assert_eq!(applied.products_pulled, 0);
+    assert_eq!(applied.error, None);
+}
+
+/// The pre-pull backup itself failing — the store opens and locks,
+/// but the clone cannot be written beside it — must refuse the pull
+/// as Internal before anything is applied: pulling without the
+/// recovery clone would trade the H-2 guarantee for a snapshot.
+#[tokio::test]
+async fn s32c_sync_pull_backup_failure_applies_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let store_dir = store_db.parent().unwrap().to_path_buf();
+    let hook_dir = store_dir.clone();
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S32C-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[],"users":[]}"#;
+    let (url, server) = s21b_hooked_server(vec![(200, snapshot.to_string())], 0, move || {
+        // The snapshot is in flight; make the store directory
+        // read-only so the backup clone cannot be created in it.
+        std::fs::set_permissions(&hook_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    })
+    .await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    let main_db = store_db.with_file_name("main.db");
+
+    let result = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await;
+    // Restore writability before any assertion reads the directory,
+    // so a failure below never strands a read-only scratch tree.
+    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let err = result.expect_err("a failed pre-pull backup must refuse the pull");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("sync-pull backup failed")),
+        "{err:?}"
+    );
+    assert_eq!(
+        server.await.unwrap().len(),
+        1,
+        "one snapshot fetch, no retry"
+    );
+    assert_eq!(s17_backup_count(&bridge), 0, "no backup clone was stranded");
+    let pulled: i64 = {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'S32C-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(pulled, 0, "the snapshot was not applied without its backup");
+}

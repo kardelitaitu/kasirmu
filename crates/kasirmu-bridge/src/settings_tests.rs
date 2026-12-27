@@ -5144,3 +5144,249 @@ fn s30d_list_credit_sales_faults_on_an_unreadable_total() {
         "an unreadable total must fault as Core/Db: {result:?}"
     );
 }
+
+// ── Slice 32c: settings doors the ranking left ──────────────────────
+//
+// The slice-31 ranking left settings.rs at 704/712 lines: the three
+// write doors each carried their own publish-and-warn copy (a bus
+// failure arm no test could reach, because the bus swallows handler
+// faults and never answers Err), the settle UPDATE's own fault arm,
+// and the serialize / currency-bytes mappings a plain profile and a
+// parsed currency can never trip. The publish now goes through the
+// shared fire-and-forget door, and the two mappings are one named
+// body each, pinned below with inputs that do fail.
+
+struct S32cFailingSerialize;
+
+impl serde::Serialize for S32cFailingSerialize {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("s32c serialize fault"))
+    }
+}
+
+#[test]
+fn s32c_serialize_profile_and_currency_bytes_name_their_faults() {
+    let err = serialize_profile_json(&S32cFailingSerialize)
+        .expect_err("a failing serializer must fault, not yield an empty profile row");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("serializing profile") && msg.contains("s32c serialize fault")),
+        "{err:?}"
+    );
+    // Control: a real profile serializes to the JSON object the
+    // canonical row stores.
+    let json = serialize_profile_json(&hw_profile("/dev/s32c")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["printer_device_path"], "/dev/s32c");
+
+    let err = currency_code_string(&[0xff, b'I', b'D'])
+        .expect_err("non-UTF-8 currency bytes must fault, not be stored lossily");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("invalid currency bytes")),
+        "{err:?}"
+    );
+    assert_eq!(currency_code_string(b"IDR").unwrap(), "IDR");
+}
+
+/// The settle stages before the stamp are pinned (s30d); the stamp
+/// itself faulting — a trigger aborting exactly the settled_at
+/// UPDATE — must surface as an error and leave the tender unsettled,
+/// never report a settlement the row does not carry.
+#[tokio::test]
+async fn s32c_settle_credit_update_fault_never_stamps_settled_at() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-s32c-settle", "credit");
+    let ctx = bridge.ctx();
+    let settled_at = |bridge: &TestBridge| -> Option<String> {
+        bridge
+            .db_manager()
+            .open_store("default")
+            .unwrap()
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+                rusqlite::params![sale_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    {
+        let arc = bridge.db_manager().open_store("default").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER s32c_abort_settle BEFORE UPDATE OF settled_at ON payments
+             WHEN NEW.settled_at IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 's32c injected settle fault'); END;",
+        )
+        .unwrap();
+    }
+
+    let result = settle_credit_scoped(&ctx, "tok", &sale_id).await;
+    assert!(
+        result.is_err(),
+        "a faulted settlement stamp must surface, not answer settled: {result:?}"
+    );
+    assert_eq!(
+        settled_at(&bridge),
+        None,
+        "the faulted stamp left the tender unsettled"
+    );
+
+    {
+        let arc = bridge.db_manager().open_store("default").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch("DROP TRIGGER s32c_abort_settle;")
+            .unwrap();
+    }
+    settle_credit_scoped(&ctx, "tok", &sale_id).await.unwrap();
+    assert!(
+        settled_at(&bridge).is_some(),
+        "control: the same call settles once the fault is disarmed"
+    );
+}
+
+struct S32cFailingHandler {
+    calls: std::sync::Arc<std::sync::Mutex<usize>>,
+}
+
+impl foundation::contracts::EventHandler<kasirmu_core::events::SettingsUpdated>
+    for S32cFailingHandler
+{
+    fn handle(
+        &self,
+        _event: &kasirmu_core::events::SettingsUpdated,
+    ) -> foundation::contracts::ModuleResult {
+        *self.calls.lock().unwrap() += 1;
+        Err(std::io::Error::other("s32c handler failure").into())
+    }
+}
+
+struct S32cRecordingHandler {
+    calls: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+}
+
+impl foundation::contracts::EventHandler<kasirmu_core::events::SettingsUpdated>
+    for S32cRecordingHandler
+{
+    fn handle(
+        &self,
+        event: &kasirmu_core::events::SettingsUpdated,
+    ) -> foundation::contracts::ModuleResult {
+        self.calls.lock().unwrap().push(event.changed_keys.clone());
+        Ok(())
+    }
+}
+
+/// All three settings write doors publish through the shared
+/// fire-and-forget door: a handler that errors on every event must
+/// neither fail a committed write nor starve the handlers after it,
+/// and each door's event names exactly the keys it wrote.
+#[tokio::test]
+async fn s32c_settings_write_doors_publish_past_a_failing_handler() {
+    let tb = TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    let session = ctx.resolve_session(&edit).unwrap();
+    let failing_calls = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    let recording_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let kernel = ctx.kernel.lock().await;
+        let bus = kernel.event_bus();
+        bus.subscribe(
+            "settings.updated",
+            Box::new(S32cFailingHandler {
+                calls: failing_calls.clone(),
+            }),
+        );
+        bus.subscribe(
+            "settings.updated",
+            Box::new(S32cRecordingHandler {
+                calls: recording_calls.clone(),
+            }),
+        );
+    }
+
+    set_setting(&ctx, "store.name", "Publish Warung", &session.user_id)
+        .await
+        .expect("a failing handler must not fail the deprecated write");
+    set_setting_scoped(&ctx, &edit, "store.branch", "Publish Branch")
+        .await
+        .expect("a failing handler must not fail the scoped write");
+    set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([
+            ("store.name".to_string(), "Batch Warung".to_string()),
+            ("store.branch".to_string(), "Batch Branch".to_string()),
+        ]),
+    )
+    .await
+    .expect("a failing handler must not fail the batch write");
+
+    assert_eq!(
+        get_setting(&ctx, "store.name").await.unwrap().as_deref(),
+        Some("Publish Warung"),
+        "the deprecated write landed"
+    );
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        let stored = |key: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                rusqlite::params![key],
+                |row| row.get(0),
+            )
+            .ok()
+        };
+        assert_eq!(stored("store.name").as_deref(), Some("Batch Warung"));
+        assert_eq!(stored("store.branch").as_deref(), Some("Batch Branch"));
+    }
+
+    assert_eq!(*failing_calls.lock().unwrap(), 3, "every door published");
+    let recorded = recording_calls.lock().unwrap().clone();
+    assert_eq!(
+        recorded.len(),
+        3,
+        "handlers after the failing one still ran"
+    );
+    assert_eq!(recorded[0], ["store.name"]);
+    assert_eq!(recorded[1], ["store.branch"]);
+    let mut batch_keys = recorded[2].clone();
+    batch_keys.sort();
+    assert_eq!(batch_keys, ["store.branch", "store.name"]);
+}
+
+/// The deprecated writer's funnel refusal: an authorized caller
+/// naming a credential key is refused as Invalid and nothing is
+/// stored — the live-session and permission checks in front of the
+/// funnel do not widen what the funnel admits.
+#[tokio::test]
+async fn s32c_deprecated_set_setting_refuses_a_credential_key() {
+    let tb = TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    let session = ctx.resolve_session(&edit).unwrap();
+
+    let err = set_setting(
+        &ctx,
+        "pg_sync.password",
+        "spoofed-password",
+        &session.user_id,
+    )
+    .await
+    .expect_err("a credential key must refuse at the deprecated door too");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg) if msg.contains("pg_sync.password") && !msg.contains("spoofed-password")),
+        "the refusal names the key, never the value: {err:?}"
+    );
+    let stored: Option<String> = {
+        let conn = ctx.db.lock().await;
+        conn.query_row(
+            "SELECT value FROM settings WHERE key = 'pg_sync.password'",
+            [],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+    assert_eq!(stored, None, "the refused credential was not stored");
+}

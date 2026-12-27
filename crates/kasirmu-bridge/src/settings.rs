@@ -176,6 +176,28 @@ use core::remote_sync_admits;
 
 // ---------------------------------------------------------------- readers
 
+/// Serialize a terminal profile for its canonical DB row, naming a
+/// failure as the Internal fault it is. A `TerminalProfile` is plain
+/// data and cannot fail to serialize today, so the three hardware
+/// doors' own copies of this mapping were unreachable; one generic
+/// body keeps the refusal identical on all of them and pinnable with
+/// a serializer that does fail.
+fn serialize_profile_json<T: serde::Serialize>(value: &T) -> Result<String, BridgeError> {
+    serde_json::to_string(value)
+        .map_err(|e| BridgeError::Internal(format!("serializing profile: {e}")))
+}
+
+/// The stored spelling of a parsed currency code. `Currency`'s
+/// parser only admits ASCII letters, so the UTF-8 conversion cannot
+/// fail on a parsed value; naming it keeps the refusal — rather
+/// than an unwrap — if that contract ever loosens, and pinnable
+/// with bytes no parser would admit.
+fn currency_code_string(bytes: &[u8; 3]) -> Result<String, BridgeError> {
+    std::str::from_utf8(bytes)
+        .map_err(|e| BridgeError::Internal(format!("invalid currency bytes: {e}")))
+        .map(str::to_string)
+}
+
 /// Get receipt settings (global DB; gate-free exactly as in the shell).
 pub async fn get_receipt_settings(ctx: &BridgeCtx<'_>) -> Result<ReceiptSettingsDto, BridgeError> {
     let conn = ctx.db.lock().await;
@@ -345,8 +367,7 @@ pub async fn get_hardware_settings(
     //    step (1) short-circuits before reaching here.
     if let Some(profile) = TerminalProfile::load(&path)? {
         // Sync the JSON profile into the DB for future fast reads.
-        let json = serde_json::to_string(&profile)
-            .map_err(|e| BridgeError::Internal(format!("serializing profile: {e}")))?;
+        let json = serialize_profile_json(&profile)?;
         let conn = ctx.db.lock().await;
         if let Err(e) = conn.execute(
             "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, schema_version, updated_at)
@@ -374,8 +395,7 @@ pub async fn get_hardware_settings(
     };
 
     // Persist to both JSON (for backward compat readers) and DB (canonical).
-    let json = serde_json::to_string(&profile)
-        .map_err(|e| BridgeError::Internal(format!("serializing profile: {e}")))?;
+    let json = serialize_profile_json(&profile)?;
     if let Err(e) = profile.save(&path) {
         tracing::warn!(
             terminal_id = %terminal_id,
@@ -580,9 +600,7 @@ pub fn run_set_store_settings(
                 args.currency
             ))
         })?;
-    let currency = std::str::from_utf8(&currency.0)
-        .map_err(|e| BridgeError::Internal(format!("invalid currency bytes: {e}")))?
-        .to_string();
+    let currency = currency_code_string(&currency.0)?;
 
     let tx = conn.unchecked_transaction()?;
 
@@ -834,8 +852,7 @@ pub async fn set_hardware_settings_scoped(
         .await?;
 
     let profile = TerminalProfile::from(args);
-    let json = serde_json::to_string(&profile)
-        .map_err(|e| BridgeError::Internal(format!("serializing profile: {e}")))?;
+    let json = serialize_profile_json(&profile)?;
 
     // Write to DB (canonical store).
     // We use the global DB since hardware_profiles is a global table.
@@ -932,15 +949,14 @@ pub async fn set_setting(
     } // conn, store dropped here
 
     // Publish SettingsUpdated event for cross-terminal reactivity (ADR #22).
-    let kernel = ctx.kernel.lock().await;
-    let bus = kernel.event_bus();
     let event = kasirmu_core::events::SettingsUpdated {
         changed_keys: vec![key.to_string()],
         terminal_id,
     };
-    if let Err(e) = bus.publish(&event) {
-        tracing::warn!(key = %key, error = %e, "failed to publish SettingsUpdated event");
-    }
+    // Fire-and-forget through the shared publish door: a bus failure
+    // is logged there and never turns this committed write into a
+    // failed response.
+    ctx.publish_event(&event).await;
 
     Ok(())
 }
@@ -1021,15 +1037,14 @@ pub async fn set_setting_scoped(
     } // conn dropped — safe to .await below
 
     // Publish SettingsUpdated event for cross-terminal reactivity (ADR #22).
-    let kernel = ctx.kernel.lock().await;
-    let bus = kernel.event_bus();
     let event = kasirmu_core::events::SettingsUpdated {
         changed_keys: vec![key.to_string()],
         terminal_id,
     };
-    if let Err(e) = bus.publish(&event) {
-        tracing::warn!(key = %key, error = %e, "failed to publish SettingsUpdated event");
-    }
+    // Fire-and-forget through the shared publish door: a bus failure
+    // is logged there and never turns this committed write into a
+    // failed response.
+    ctx.publish_event(&event).await;
 
     Ok(())
 }
@@ -1098,19 +1113,11 @@ pub async fn set_settings_scoped(
     } // conn dropped — safe to .await below
 
     // Publish a single SettingsUpdated event for all changed keys.
-    let kernel = ctx.kernel.lock().await;
-    let bus = kernel.event_bus();
     let event = kasirmu_core::events::SettingsUpdated {
         changed_keys: keys,
         terminal_id,
     };
-    if let Err(e) = bus.publish(&event) {
-        tracing::warn!(
-            key_count = entries.len(),
-            error = %e,
-            "failed to publish SettingsUpdated event"
-        );
-    }
+    ctx.publish_event(&event).await;
 
     Ok(())
 }
