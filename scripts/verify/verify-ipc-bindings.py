@@ -87,8 +87,8 @@ def check_text(name: str, text: str, commands: list[str]) -> list[str]:
 
 def check_registry(name: str, text: str) -> list[str]:
     """PILOT_COMMANDS == collect_commands! == generated; events likewise."""
-    # The registry may split across ipc_specta*.rs siblings (desktop
-    # builder in ipc_specta_builder.rs since the 1000-line split);
+    # The registry splits across ipc_specta*.rs siblings (builder in
+    # ipc_specta_builder.rs since the 1000-line split, both shells);
     # PILOT_COMMANDS stays in ipc_specta.rs, which sorts first.
     shell = ROOT / SHELLS[name]
     src = "\n".join(f.read_text() for f in sorted(shell.parent.glob("ipc_specta*.rs")))
