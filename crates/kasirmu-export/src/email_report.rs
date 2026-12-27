@@ -251,13 +251,20 @@ fn optional_smtp_fields() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A stored value worth carrying forward: present, not `null`, and not the
-/// empty string, which preserves nothing.
+/// A stored value worth carrying forward: a non-empty string. `null` and
+/// the empty string preserve nothing, and any other JSON type cannot be
+/// read back into the `Option<String>` field it would land in — the
+/// generic settings setter stores blobs verbatim, so a stored
+/// `"username": 12345` is reachable, and carrying it forward would
+/// persist a merged blob that no longer deserializes at all. Dropping
+/// only the ill-typed field keeps a recoverable secret in the same blob
+/// preserved. (If a future optional field is not a string, this is the
+/// second place to revisit, next to the default-`None` assumption in
+/// `optional_smtp_fields`.)
 fn carriable_value(value: &serde_json::Value) -> Option<&serde_json::Value> {
     match value {
-        serde_json::Value::Null => None,
-        serde_json::Value::String(s) if s.is_empty() => None,
-        other => Some(other),
+        serde_json::Value::String(s) if !s.is_empty() => Some(value),
+        _ => None,
     }
 }
 

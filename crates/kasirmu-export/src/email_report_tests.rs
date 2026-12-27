@@ -1365,3 +1365,42 @@ fn smtp_null_password_unchanged() {
     let loaded = get_smtp_config(&s).unwrap().unwrap();
     assert!(loaded.password.is_none());
 }
+
+/// A stored optional field with the wrong JSON type (the generic settings
+/// setter stores blobs verbatim, so this row is reachable) must not be
+/// carried into the merged blob: carrying it persists a config that no
+/// longer deserializes, and every later read fails. The valid secret in
+/// the same blob is still recoverable and must still be preserved.
+#[test]
+fn merge_drops_stored_optional_values_with_the_wrong_json_type() {
+    let stored = r#"{"host":"smtp.old.com","port":587,"username":12345,"password":"stored-secret","from":"reports@mystore.com","use_tls":true}"#;
+    let merged = merge_smtp_password_json(
+        r#"{"host":"smtp.new.com","port":465,"username":null,"password":null,"from":"changed@mystore.com","use_tls":false}"#,
+        Some(stored),
+    )
+    .unwrap();
+    let parsed: SmtpConfig = serde_json::from_str(&merged)
+        .unwrap_or_else(|e| panic!("merged blob must stay readable: {e}: {merged}"));
+    assert!(
+        parsed.username.is_none(),
+        "a non-string stored username preserves nothing: {merged}"
+    );
+    assert_eq!(
+        parsed.password.as_deref(),
+        Some("stored-secret"),
+        "the recoverable secret in the same blob must survive"
+    );
+
+    // Same shape on the secret itself: a non-string stored password is
+    // not a secret worth carrying, and must not corrupt the blob either.
+    let stored = r#"{"host":"smtp.old.com","port":587,"username":"relay-account","password":true,"from":"reports@mystore.com","use_tls":true}"#;
+    let merged = merge_smtp_password_json(
+        r#"{"host":"smtp.new.com","port":465,"username":null,"password":null,"from":"changed@mystore.com","use_tls":false}"#,
+        Some(stored),
+    )
+    .unwrap();
+    let parsed: SmtpConfig = serde_json::from_str(&merged)
+        .unwrap_or_else(|e| panic!("merged blob must stay readable: {e}: {merged}"));
+    assert!(parsed.password.is_none(), "got: {merged}");
+    assert_eq!(parsed.username.as_deref(), Some("relay-account"));
+}
