@@ -98,6 +98,10 @@ fn write_json_entry<W: Write + Seek, T: Serialize>(
 
 /// Build the sync + audit reports from one connection. A failed read
 /// fails the export (DIAG-FAILOPEN-01, detailed at the queue read).
+/// The `?` arms on `query`/`next` and on the `COUNT(*)` decode are
+/// defensive by construction (prepare runs immediately before, and a
+/// count always decodes as `i64`); they stay so a future schema or
+/// driver change fails closed instead of serialising a clean archive.
 fn read_sync_audit_reports(
     db: &rusqlite::Connection,
 ) -> Result<(SyncDiagnosticReport, AuditDiagnosticReport), BridgeError> {
@@ -468,6 +472,12 @@ pub fn write_crash_report_entry(
             .map(|s| bounded_sanitized(s, CRASH_META_MAX_CHARS)),
     };
 
+    // Serialize once instead of behind a dead `if let Ok(..)` arm in
+    // each branch: a CrashReport is strings and options only, so
+    // serialization cannot fail; the default is an unreachable guard,
+    // not a path that drops a real crash entry.
+    let json_line = serde_json::to_string(&sanitized_report).unwrap_or_default();
+
     if let Some(dir) = log_dir {
         if let Err(e) = std::fs::create_dir_all(dir) {
             eprintln!("[crash_telemetry] failed to create log directory: {e}");
@@ -482,15 +492,12 @@ pub fn write_crash_report_entry(
             .create(true)
             .append(true)
             .open(&crash_file)
-            && let Ok(json_line) = serde_json::to_string(&sanitized_report)
         {
             let _ = writeln!(file, "{json_line}");
         }
     } else {
         // Fallback: log warning to stderr
-        if let Ok(json_line) = serde_json::to_string(&sanitized_report) {
-            eprintln!("[crash_telemetry] {json_line}");
-        }
+        eprintln!("[crash_telemetry] {json_line}");
     }
 
     Ok(())
@@ -506,9 +513,14 @@ pub async fn record_crash_report(
 
 /// Install global unhandled panic hook that logs sanitized panic reports.
 pub fn install_panic_hook(log_dir: Option<std::path::PathBuf>) {
-    if let Ok(mut guard) = PANIC_LOG_DIR.write() {
-        *guard = log_dir;
-    }
+    // Recover a poisoned lock instead of silently keeping the old
+    // directory: the value is a plain path, so a panic elsewhere
+    // cannot have left it inconsistent, and crash logging must not
+    // stop retargeting for the rest of the process lifetime.
+    let mut guard = PANIC_LOG_DIR
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = log_dir;
 
     if !PANIC_HOOK_INSTALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         let prev_hook = std::panic::take_hook();
@@ -541,7 +553,10 @@ pub fn install_panic_hook(log_dir: Option<std::path::PathBuf>) {
                 shell: None,
             };
 
-            let dir = PANIC_LOG_DIR.read().ok().and_then(|g| g.clone());
+            let dir = PANIC_LOG_DIR
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
             let _ = write_crash_report_entry(dir.as_deref(), &report);
 
             prev_hook(panic_info);

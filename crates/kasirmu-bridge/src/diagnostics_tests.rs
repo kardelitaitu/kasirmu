@@ -1625,3 +1625,130 @@ async fn s34a_export_reports_zero_storage_when_volume_is_unmeasurable() {
     assert_eq!(sys["storageTotalBytes"], 0);
     assert_eq!(sys["isLowSpace"], true);
 }
+
+// ── slice 35a: remaining diagnostics fault arms ─────────────────────
+//
+// The residue was the failure-row decode arms the s28a sweep had not
+// reached (id/action/created_at; retry_count and status were pinned),
+// the log-content write error (the budget sweep failed at start-file
+// or finalize, never mid-write, because a small deflated log buffers),
+// and the panic hook's poisoned-lock fallthrough, which silently
+// stopped retargeting the crash directory forever.
+
+/// A failed-queue row whose id, action or created_at does not decode
+/// must fail the export (DIAG-FAILOPEN-01): serialising it with an
+/// empty substitute would hand support a failure list that names no
+/// real failure.
+#[tokio::test]
+async fn s35a_export_fails_on_undecodable_failure_row_fields() {
+    for (label, ddl) in [
+        (
+            "failure id decode",
+            "DROP TABLE offline_queue; \
+             CREATE TABLE offline_queue (id BLOB, action TEXT, status TEXT, \
+                                         retry_count INTEGER, created_at TEXT); \
+             INSERT INTO offline_queue VALUES \
+                 (x'80', 'complete_sale', 'failed', 1, '2026-01-01T00:00:00Z');",
+        ),
+        (
+            "failure action decode",
+            "DROP TABLE offline_queue; \
+             CREATE TABLE offline_queue (id TEXT, action BLOB, status TEXT, \
+                                         retry_count INTEGER, created_at TEXT); \
+             INSERT INTO offline_queue VALUES \
+                 ('q1', x'80', 'failed', 1, '2026-01-01T00:00:00Z');",
+        ),
+        (
+            "failure created_at decode",
+            "DROP TABLE offline_queue; \
+             CREATE TABLE offline_queue (id TEXT, action TEXT, status TEXT, \
+                                         retry_count INTEGER, created_at BLOB); \
+             INSERT INTO offline_queue VALUES \
+                 ('q1', 'complete_sale', 'failed', 1, x'80');",
+        ),
+    ] {
+        let bridge = diagnostics_state();
+        let token = mint(&bridge, "user-owner", "role-owner");
+        {
+            let ctx = bridge.ctx();
+            let db = ctx.lock_global().await;
+            db.execute_batch(ddl).unwrap();
+        }
+        let (result, _dir, _scratch) = call_export(&bridge, &token).await;
+        let err = result.expect_err(&format!("{label}: a failed decode must fail the export"));
+        assert!(
+            matches!(err, BridgeError::Core { .. }),
+            "{label}: the decode failure must surface as Core, got {err:?}"
+        );
+    }
+}
+
+/// A sink that dies while a log entry's bytes are being written (not
+/// at start-file, not at finalize) refuses the sweep as `Internal`
+/// naming the stage, and the half-written log is not recorded as
+/// packed. Stored compression plus a large log keeps the writer from
+/// buffering the entry whole and deferring the failure.
+#[test]
+fn s35a_add_log_entries_refuses_when_the_log_write_fails_mid_entry() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-logwrite");
+    let logs = scratch.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    write_log(&logs, "app-1.log", &"x".repeat(100_000), 10);
+    let options =
+        zip::write::FileOptions::<()>::default().compression_method(zip::CompressionMethod::Stored);
+
+    let mut zip = zip::ZipWriter::new(BudgetWriter::new(1_000));
+    let mut files = Vec::new();
+    let err = add_log_entries(&mut zip, options, &logs, &mut files)
+        .expect_err("a dead sink mid-log must refuse the sweep");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("writing log content")),
+        "{err:?}"
+    );
+    assert!(
+        files.is_empty(),
+        "the half-written log is not packed: {files:?}"
+    );
+}
+
+/// A poisoned crash-directory lock must not disable crash logging:
+/// retargeting recovers the lock and the next panic still lands in
+/// the new directory. Nextest runs each test in its own process, so
+/// the poisoned static cannot leak into a neighbouring test; the
+/// recovery itself is what keeps a shared-process runner working.
+#[test]
+fn s35a_panic_hook_retargets_after_the_log_dir_lock_is_poisoned() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-panic-poison");
+    let dir = scratch.path().join("crashes");
+
+    let handle = std::thread::spawn(|| {
+        let _guard = PANIC_LOG_DIR.write().unwrap();
+        panic!("s35a poison the crash directory lock");
+    });
+    assert!(handle.join().is_err(), "the poisoning thread must panic");
+    assert!(
+        PANIC_LOG_DIR.read().is_err(),
+        "the lock must actually be poisoned for this test to prove anything"
+    );
+
+    install_panic_hook(Some(dir.clone()));
+    let handle = std::thread::Builder::new()
+        .name("s35a-poison-panicker".into())
+        .spawn(|| panic!("s35a boom after poison"))
+        .unwrap();
+    assert!(handle.join().is_err(), "the thread must have panicked");
+
+    let content = std::fs::read_to_string(dir.join("crash_telemetry.log"))
+        .expect("a poisoned lock must not lose the crash entry");
+    let decoded: CrashReport = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+    assert_eq!(decoded.kind, "panic");
+    assert!(
+        decoded.message.contains("s35a boom after poison"),
+        "the recorded message must be the panic payload: {}",
+        decoded.message
+    );
+
+    // Leave the process as the off15 hook test does.
+    install_panic_hook(None);
+    let _ = std::panic::take_hook();
+}

@@ -77,8 +77,11 @@ pub fn validate_expected_sha256(digest: &str) -> Result<(), BridgeError> {
 /// to plain HTTP would hand the manifest (and the digest in it) to the
 /// network exactly as if it had been fetched over HTTP directly.
 pub fn update_redirect_policy() -> reqwest::redirect::Policy {
+    // `previous()` includes the initial URL, so its length is already
+    // 1 at the first redirect attempt: the sixth attempt is the first
+    // one past the five-hop budget.
     reqwest::redirect::Policy::custom(|attempt| match attempt.previous().len() {
-        5.. => attempt.error("too many update redirects"),
+        6.. => attempt.error("too many update redirects"),
         _ if update_url_is_trusted(attempt.url().as_str()) => attempt.follow(),
         _ => attempt.error("update redirect left HTTPS"),
     })
