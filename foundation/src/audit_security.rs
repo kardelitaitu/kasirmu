@@ -379,3 +379,7 @@ impl SecurityEvent {
         serde_json::Value::Object(map).to_string()
     }
 }
+
+#[cfg(test)]
+#[path = "audit_security_tests.rs"]
+mod tests;

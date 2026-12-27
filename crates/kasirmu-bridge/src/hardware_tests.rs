@@ -1777,6 +1777,7 @@ enum ConnectStep {
     NotFound,
     Protocol,
     Ok,
+    Hang,
 }
 
 #[derive(Clone, Copy)]
@@ -1791,6 +1792,7 @@ struct ScannerScript {
     connect: std::collections::VecDeque<ConnectStep>,
     poll: std::collections::VecDeque<PollStep>,
     connect_calls: usize,
+    poll_calls: usize,
 }
 
 /// A `BarcodeScanner` whose connect/poll outcomes are scripted, because
@@ -1806,11 +1808,16 @@ impl ScriptedScanner {
             connect: connect.into(),
             poll: poll.into(),
             connect_calls: 0,
+            poll_calls: 0,
         })))
     }
 
     fn connect_calls(&self) -> usize {
         self.0.lock().unwrap().connect_calls
+    }
+
+    fn poll_calls(&self) -> usize {
+        self.0.lock().unwrap().poll_calls
     }
 }
 
@@ -1845,6 +1852,10 @@ impl kasirmu_hal::BarcodeScanner for ScriptedScanner {
                     "garbled scanner handshake".into(),
                 )),
                 ConnectStep::Ok => Ok(Box::new(connected) as Box<dyn kasirmu_hal::BarcodeScanner>),
+                ConnectStep::Hang => {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    Ok(Box::new(connected) as Box<dyn kasirmu_hal::BarcodeScanner>)
+                }
             }
         })
     }
@@ -1866,12 +1877,11 @@ impl kasirmu_hal::BarcodeScanner for ScriptedScanner {
     {
         let script = self.0.clone();
         Box::pin(async move {
-            let step = script
-                .lock()
-                .unwrap()
-                .poll
-                .pop_front()
-                .unwrap_or(PollStep::Empty);
+            let step = {
+                let mut guard = script.lock().unwrap();
+                guard.poll_calls += 1;
+                guard.poll.pop_front().unwrap_or(PollStep::Empty)
+            };
             match step {
                 PollStep::Barcode(code) => Ok(Some(kasirmu_hal::Barcode::new(code))),
                 PollStep::Fail => Err(kasirmu_hal::HalError::Protocol(
@@ -2665,4 +2675,646 @@ fn ids_for_mode_disabled_spellings_and_case_are_vetoes() {
         " SERIAL ",
     );
     assert_eq!(got, ids_of(&["scanner:serial:COM7"]));
+}
+
+// ── slice 28a: item money arms, grouping refusal, scanner stop, display ──
+// connect contract, discovery mapping, poisoned store locks.
+//
+// The uncovered residue was the line-item total/tax conversions (the
+// existing refusal failed at unit price first), the grouping-separator
+// read failure, the scanner poll loop's empty/stop arms, the USB probe
+// error mapping, and every scoped door's poisoned-lock refusal. The
+// display cases additionally pin a contract bug: `connect` returns the
+// connected instance, and show/clear must act on it.
+
+#[tokio::test]
+async fn s28a_line_item_total_and_tax_money_refuse_independently() {
+    let bridge = TestBridge::new();
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let ctx = bridge.ctx();
+    let config = || receipt::ReceiptConfig::default();
+    let store_info = || receipt::StoreInfo {
+        name: "Kopi Senja".into(),
+        address: String::new(),
+        tax_id: None,
+        tax_id_label: None,
+    };
+    let item = |total_currency: &str, tax: Option<MoneyDto>| LineItemDto {
+        name: "Nasi Goreng".into(),
+        quantity: 1,
+        unit_price: MoneyDto {
+            minor_units: 35_000,
+            currency: "IDR".into(),
+        },
+        total_price: MoneyDto {
+            minor_units: 35_000,
+            currency: total_currency.into(),
+        },
+        tax_amount: tax,
+        note: Some("pedas".into()),
+    };
+
+    // Unit price valid, total malformed: the total conversion refuses.
+    let mut args = cash_sales_receipt_args();
+    args.items.push(item("INVALID", None));
+    let err = run_print_receipt_inner(&ctx, args, config(), store_info())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("INVALID")),
+        "{err:?}"
+    );
+
+    // Unit and total valid, tax malformed: the tax conversion refuses.
+    let mut args = cash_sales_receipt_args();
+    args.items.push(item(
+        "IDR",
+        Some(MoneyDto {
+            minor_units: 3_500,
+            currency: "INVALID".into(),
+        }),
+    ));
+    let err = run_print_receipt_inner(&ctx, args, config(), store_info())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("INVALID")),
+        "{err:?}"
+    );
+    assert!(
+        printer.printed_raw.lock().unwrap().is_empty(),
+        "a refused item money field must print nothing"
+    );
+
+    // A fully valid item with tax and note prints.
+    let mut args = cash_sales_receipt_args();
+    args.items.push(item(
+        "IDR",
+        Some(MoneyDto {
+            minor_units: 3_500,
+            currency: "IDR".into(),
+        }),
+    ));
+    let ok = run_print_receipt_inner(&ctx, args, config(), store_info())
+        .await
+        .unwrap();
+    assert!(ok.printed);
+    assert_eq!(printer.printed_raw.lock().unwrap().len(), 1);
+    assert!(
+        raw_text(&printer).contains("Nasi Goreng"),
+        "the valid item must reach paper: {}",
+        raw_text(&printer)
+    );
+}
+
+#[test]
+fn s28a_unreadable_grouping_separator_refuses_instead_of_defaulting() {
+    // Only the grouping key is unreadable (BLOB value); every earlier
+    // settings read answers absent, so control reaches the grouping
+    // read, whose failure must refuse rather than silently regroup
+    // every amount on the receipt.
+    let bridge = TestBridge::new();
+    let store = bridge.db_manager().open_store("default").unwrap();
+    let guard = store.lock().expect("store db lock");
+    guard
+        .execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, x'80', '')",
+            rusqlite::params![kasirmu_core::settings::keys::CURRENCY_THOUSANDS_SEPARATOR],
+        )
+        .expect("seed unreadable grouping value");
+    let err = read_receipt_config_for_scope(&guard, None).unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "a failed grouping read must surface as Core, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s28a_scanner_empty_polls_continue_and_stop_breaks_the_loop() {
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let bridge = TestBridge::new().with_emitter(sink.clone());
+    seed_session(&bridge, "tok");
+    let scanner = ScriptedScanner::new(vec![ConnectStep::Ok], vec![]);
+    let driver = std::sync::Arc::new(scanner.clone());
+    let driver_weak = std::sync::Arc::downgrade(&driver);
+    bridge
+        .registry()
+        .register_scanner("scanner:hid:s28a", driver)
+        .await;
+    let ctx = bridge.ctx();
+
+    start_scanner_scoped(&ctx, "scanner:hid:s28a", "tok")
+        .await
+        .unwrap();
+    // Empty polls (Ok(None)) keep the loop alive: several poll cycles
+    // pass with nothing emitted and no error.
+    for _ in 0..100 {
+        if scanner.poll_calls() >= 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        scanner.poll_calls() >= 3,
+        "empty polls must keep polling, got {}",
+        scanner.poll_calls()
+    );
+    assert!(sink.events("barcode:scanned").is_empty());
+    assert!(sink.events("barcode:error").is_empty());
+
+    stop_scanner_scoped(&ctx, "tok").await.unwrap();
+    // Let the task observe the cancel (absorbing at most one in-flight
+    // poll), then prove the loop broke: the poll count must freeze.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let frozen = scanner.poll_calls();
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert_eq!(
+        scanner.poll_calls(),
+        frozen,
+        "a stopped scanner must not keep polling"
+    );
+
+    // The poll task itself must have ended, not merely stopped
+    // polling: dropping the bridge (and with it the registry's driver
+    // handle) leaves no owner once the task releases its driver. A
+    // loop that kept spinning on the fired cancel channel would hold
+    // the driver forever.
+    drop(ctx);
+    drop(bridge);
+    for _ in 0..100 {
+        if driver_weak.upgrade().is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        driver_weak.upgrade().is_none(),
+        "the stopped scanner task must release its driver"
+    );
+}
+
+#[test]
+fn s28a_discovery_probe_failure_is_internal_not_an_empty_list() {
+    let err =
+        map_discovery(Err(kasirmu_hal::HalError::NotFound("usb bus gone".into()))).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("hardware discovery failed") && m.contains("usb bus gone")),
+        "{err:?}"
+    );
+    assert!(map_discovery(Ok(Vec::new())).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn s28a_kasbon_without_target_or_default_printer_refuses_by_name() {
+    let bridge = TestBridge::new();
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::RECEIVABLES_VIEW)
+        .await;
+    let err = print_kasbon_settlement_slip_scoped(&bridge.ctx(), kasbon_args(None), &token)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("no receipt printer registered")),
+        "{err:?}"
+    );
+}
+
+/// Poison a store connection mutex the way a panicking holder would.
+fn poison_store(bridge: &TestBridge, store_id: &str) {
+    let store = bridge.db_manager().open_store(store_id).unwrap();
+    let handle = std::thread::spawn(move || {
+        let _guard = store.lock().unwrap();
+        panic!("s28a poison the store lock");
+    });
+    assert!(handle.join().is_err());
+}
+
+#[tokio::test]
+async fn s28a_poisoned_store_lock_refuses_each_scoped_print_door() {
+    // Sales receipt (session store "store-pin" via token_granting).
+    let bridge = TestBridge::new();
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::PAYMENTS_CASH)
+        .await;
+    poison_store(&bridge, "store-pin");
+    let err = print_sales_receipt_scoped(&bridge.ctx(), &token, cash_sales_receipt_args())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("store db lock")),
+        "sales: {err:?}"
+    );
+
+    // EDC settlement (session store "default" via seed_session).
+    let bridge = TestBridge::new();
+    seed_session(&bridge, "tok");
+    poison_store(&bridge, "default");
+    let err = print_edc_settlement_slip_scoped(&bridge.ctx(), edc_args(None, Some(100)), "tok")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("locking store db")),
+        "edc: {err:?}"
+    );
+
+    // Kasbon settlement (session store "store-pin" via token_granting).
+    let bridge = TestBridge::new();
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::RECEIVABLES_VIEW)
+        .await;
+    poison_store(&bridge, "store-pin");
+    let err = print_kasbon_settlement_slip_scoped(&bridge.ctx(), kasbon_args(None), &token)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("locking store db")),
+        "kasbon: {err:?}"
+    );
+}
+
+// A display whose registered original is NOT connected: show/clear on
+// it fail "not connected", and only the instance `connect` returns can
+// show/clear. This is the trait contract a non-sharing driver presents.
+#[derive(Default)]
+struct DisplayScript {
+    fail_connect: bool,
+    fail_show: bool,
+    fail_clear: bool,
+    connects: usize,
+    shown: Vec<(String, String)>,
+    clears: usize,
+}
+
+#[derive(Clone, Default)]
+struct ScriptedDisplay {
+    script: std::sync::Arc<std::sync::Mutex<DisplayScript>>,
+    connected: bool,
+}
+
+impl ScriptedDisplay {
+    fn new(fail_connect: bool, fail_show: bool, fail_clear: bool) -> Self {
+        Self {
+            script: std::sync::Arc::new(std::sync::Mutex::new(DisplayScript {
+                fail_connect,
+                fail_show,
+                fail_clear,
+                ..DisplayScript::default()
+            })),
+            connected: false,
+        }
+    }
+}
+
+impl kasirmu_hal::CustomerDisplay for ScriptedDisplay {
+    fn connect<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Box<dyn kasirmu_hal::CustomerDisplay>, kasirmu_hal::HalError>,
+                > + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        let script = self.script.clone();
+        Box::pin(async move {
+            let mut guard = script.lock().unwrap();
+            guard.connects += 1;
+            if guard.fail_connect {
+                return Err(kasirmu_hal::HalError::NotFound("display port gone".into()));
+            }
+            Ok(Box::new(ScriptedDisplay {
+                script: script.clone(),
+                connected: true,
+            }) as Box<dyn kasirmu_hal::CustomerDisplay>)
+        })
+    }
+
+    fn show<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        content: &'life1 DisplayContent,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), kasirmu_hal::HalError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let script = self.script.clone();
+        let connected = self.connected;
+        let lines = (content.line1.clone(), content.line2.clone());
+        Box::pin(async move {
+            if !connected {
+                return Err(kasirmu_hal::HalError::NotFound(
+                    "display not connected".into(),
+                ));
+            }
+            let mut guard = script.lock().unwrap();
+            if guard.fail_show {
+                return Err(kasirmu_hal::HalError::Protocol(
+                    "display write garbled".into(),
+                ));
+            }
+            guard.shown.push(lines);
+            Ok(())
+        })
+    }
+
+    fn clear<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), kasirmu_hal::HalError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        let script = self.script.clone();
+        let connected = self.connected;
+        Box::pin(async move {
+            if !connected {
+                return Err(kasirmu_hal::HalError::NotFound(
+                    "display not connected".into(),
+                ));
+            }
+            let mut guard = script.lock().unwrap();
+            if guard.fail_clear {
+                return Err(kasirmu_hal::HalError::Protocol(
+                    "display clear garbled".into(),
+                ));
+            }
+            guard.clears += 1;
+            Ok(())
+        })
+    }
+
+    fn set_brightness<'life0, 'async_trait>(
+        &'life0 self,
+        _level: f32,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), kasirmu_hal::HalError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn device_info(&self) -> kasirmu_hal::DeviceInfo {
+        kasirmu_hal::DeviceInfo::new("scripted", "ScriptedDisplay", "s28a")
+    }
+}
+
+#[tokio::test]
+async fn s28a_display_show_and_clear_act_on_the_connected_instance() {
+    let bridge = TestBridge::new();
+    seed_session(&bridge, "tok");
+    let display = ScriptedDisplay::new(false, false, false);
+    bridge
+        .registry()
+        .register_display("pole-s28a", std::sync::Arc::new(display.clone()))
+        .await;
+    let ctx = bridge.ctx();
+
+    display_show_scoped(
+        &ctx,
+        DisplayShowArgs {
+            display_id: "pole-s28a".into(),
+            line1: "TOTAL".into(),
+            line2: "Rp15.000".into(),
+        },
+        "tok",
+    )
+    .await
+    .expect("show must land on the connected instance");
+    // Clear before/without a prior show on this handle also connects.
+    display_clear_scoped(&ctx, "pole-s28a", "tok")
+        .await
+        .expect("clear must connect first, then clear the connected instance");
+
+    let guard = display.script.lock().unwrap();
+    assert_eq!(guard.connects, 2, "show and clear each connect");
+    assert_eq!(
+        guard.shown,
+        vec![("TOTAL".to_string(), "Rp15.000".to_string())]
+    );
+    assert_eq!(guard.clears, 1);
+}
+
+#[tokio::test]
+async fn s28a_display_connect_show_and_clear_failures_surface_as_hardware() {
+    for (fail_connect, fail_show, fail_clear, needle) in [
+        (true, false, false, "display port gone"),
+        (false, true, false, "display write garbled"),
+        (false, false, true, "display clear garbled"),
+    ] {
+        let bridge = TestBridge::new();
+        seed_session(&bridge, "tok");
+        let display = ScriptedDisplay::new(fail_connect, fail_show, fail_clear);
+        bridge
+            .registry()
+            .register_display("pole-s28a", std::sync::Arc::new(display))
+            .await;
+        let ctx = bridge.ctx();
+        let err = if fail_clear {
+            display_clear_scoped(&ctx, "pole-s28a", "tok")
+                .await
+                .unwrap_err()
+        } else {
+            display_show_scoped(
+                &ctx,
+                DisplayShowArgs {
+                    display_id: "pole-s28a".into(),
+                    line1: "a".into(),
+                    line2: "b".into(),
+                },
+                "tok",
+            )
+            .await
+            .unwrap_err()
+        };
+        assert!(
+            matches!(&err, BridgeError::Hardware { message, .. } if message.contains(needle)),
+            "{needle}: {err:?}"
+        );
+    }
+}
+
+// A printer whose status query itself fails: the raw door must refuse
+// before printing, and a print failure after a healthy status must
+// surface rather than report printed lines.
+#[derive(Clone, Default)]
+struct StatusFailPrinter {
+    printed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl kasirmu_hal::ReceiptPrinter for StatusFailPrinter {
+    fn print_receipt<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        body: &'life1 str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), kasirmu_hal::HalError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let printed = self.printed.clone();
+        let body = body.to_owned();
+        Box::pin(async move {
+            printed.lock().unwrap().push(body);
+            Ok(())
+        })
+    }
+
+    fn get_status<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<kasirmu_hal::PrinterStatus, kasirmu_hal::HalError>,
+                > + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async {
+            Err(kasirmu_hal::HalError::Protocol(
+                "status response garbled".into(),
+            ))
+        })
+    }
+
+    fn device_info(&self) -> kasirmu_hal::DeviceInfo {
+        kasirmu_hal::DeviceInfo::new("scripted", "StatusFailPrinter", "s28a")
+    }
+}
+
+#[tokio::test]
+async fn s28a_raw_print_refuses_on_status_failure_and_surfaces_print_failure() {
+    let bridge = TestBridge::new();
+    let printer = StatusFailPrinter::default();
+    bridge
+        .registry()
+        .register_printer("default", std::sync::Arc::new(printer.clone()))
+        .await;
+    let err = print_receipt(
+        &bridge.ctx(),
+        PrintReceiptArgs {
+            body: "line".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Hardware { message, .. } if message.contains("status response garbled")),
+        "{err:?}"
+    );
+    assert!(
+        printer.printed.lock().unwrap().is_empty(),
+        "a failed status query must print nothing"
+    );
+
+    // Healthy status, failing print: Hardware, not a printed count.
+    let bridge = TestBridge::new();
+    let mock = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    mock.set_next_error(kasirmu_hal::HalError::Disconnected);
+    bridge
+        .registry()
+        .register_printer("default", mock.clone())
+        .await;
+    let err = print_receipt(
+        &bridge.ctx(),
+        PrintReceiptArgs {
+            body: "line".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Hardware {
+                sub_kind: kasirmu_hal::HalErrorKind::Disconnected,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(mock.printed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn s28a_stopping_a_scanner_during_connect_cancels_the_attempt() {
+    // A connect that hangs (Bluetooth link never coming up) must not
+    // pin the task: stopping during the attempt ends it and releases
+    // the driver, exactly as stopping during backoff or polling does.
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let bridge = TestBridge::new().with_emitter(sink.clone());
+    seed_session(&bridge, "tok");
+    let scanner = ScriptedScanner::new(vec![ConnectStep::Hang], vec![]);
+    let driver = std::sync::Arc::new(scanner.clone());
+    let driver_weak = std::sync::Arc::downgrade(&driver);
+    bridge
+        .registry()
+        .register_scanner("scanner:bt:s28a", driver)
+        .await;
+    let ctx = bridge.ctx();
+
+    start_scanner_scoped(&ctx, "scanner:bt:s28a", "tok")
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if scanner.connect_calls() >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(scanner.connect_calls(), 1, "the connect attempt must start");
+
+    stop_scanner_scoped(&ctx, "tok").await.unwrap();
+    drop(ctx);
+    drop(bridge);
+    for _ in 0..100 {
+        if driver_weak.upgrade().is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        driver_weak.upgrade().is_none(),
+        "stopping during connect must end the task and release the driver"
+    );
+    assert!(sink.events("barcode:scanned").is_empty());
+    assert!(sink.events("barcode:error").is_empty());
 }

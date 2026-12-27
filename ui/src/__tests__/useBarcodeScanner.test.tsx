@@ -379,4 +379,43 @@ describe('useBarcodeScanner', () => {
       expect(onProductNotFound).toHaveBeenCalledWith('1234567890');
     });
   });
+
+  // ── Round 152: the cooldown and the disabled mount ──────────────────────
+
+  it('drops the same barcode inside the cooldown window and accepts it once the window closes', async () => {
+    vi.useFakeTimers();
+    const onProductFound = vi.fn();
+    await renderHookInAct(() =>
+      useBarcodeScanner(makeOpts({ onProductFound, sessionToken: 'tok-1' })));
+    const scanHandler = mocks.onBarcodeScanned.mock.calls.at(-1)![0];
+
+    await scanHandler({ code: 'LATTE-1', symbology: 'code128' });
+    expect(onProductFound).toHaveBeenCalledTimes(1);
+
+    // A scanner that double-reads the same label is one intent, not two.
+    await scanHandler({ code: 'LATTE-1', symbology: 'code128' });
+    expect(onProductFound).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(3_000);
+    await scanHandler({ code: 'LATTE-1', symbology: 'code128' });
+    expect(onProductFound).toHaveBeenCalledTimes(2);
+  });
+
+  it('subscribes to nothing while disabled', async () => {
+    await renderHookInAct(() => useBarcodeScanner(makeOpts({ enabled: false, sessionToken: 'tok-1' })));
+
+    expect(mocks.onBarcodeScanned).not.toHaveBeenCalled();
+    expect(mocks.onBarcodeError).not.toHaveBeenCalled();
+    expect(mocks.startScannerScoped).not.toHaveBeenCalled();
+  });
 });
+
+// ── Measured ceilings (round 152) ─────────────────────────────────────────
+//
+// After the cooldown and disabled-mount cases above the hook is 58/60 statements.
+// The two that remain are the `return;` inside `if (!enabled)` in handleScan (:94)
+// and handleError (:141). Neither can run: the only caller of either handler is the
+// subscription the effect installs WHILE enabled, and the closure it captured holds
+// the `enabled` value of the render that created it, so a delivered scan cannot
+// observe a disabled hook. The guards stay as defence for a shell that keeps an old
+// handler alive; there is no test-shaped path to them.

@@ -34,8 +34,8 @@ use super::appliers::{
 };
 use super::appliers_payloads::{LocationDeletedPayload, LocationPayload};
 use super::{
-    SyncQueue, customer_erasure_identity, optional_payload_str, product_delete_sku,
-    refuse_future_envelope, settings_stamp_for,
+    SyncQueue, customer_erasure_identity, optional_payload_str, product_created_sku,
+    product_delete_sku, refuse_future_envelope, settings_stamp_for,
 };
 
 impl SyncQueue {
@@ -134,7 +134,7 @@ impl SyncQueue {
                     })?;
                 let (customer_id, erased_at) = customer_erasure_identity(&payload, item)?;
                 let tx = store.conn().unchecked_transaction()?;
-                match Store::erase_customer_in_tx(&tx, customer_id, erased_at) {
+                match Store::erase_customer_in_tx(&tx, customer_id, &erased_at) {
                     Ok(_) => tx.commit()?,
                     Err(CoreError::NotFound { .. }) => {}
                     Err(error) => return Err(error),
@@ -190,7 +190,6 @@ impl SyncQueue {
                 // Mistyped/missing fields refuse, never coerce to a
                 // plausible product ("Unknown" at 0 USD): same sentinel
                 // shape as the live arm, so downstream guards fire.
-                let sku = payload["sku"].as_str().unwrap_or("");
                 let name = payload["name"].as_str().unwrap_or("");
                 let price_minor = payload["price_minor"].as_i64().unwrap_or(-1);
                 let currency = payload["currency"].as_str().unwrap_or("");
@@ -203,12 +202,7 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             }
                         })?;
-                if sku.trim().is_empty() {
-                    return Err(CoreError::Validation {
-                        field: "sku",
-                        message: "sku must not be empty".to_string(),
-                    });
-                }
+                let sku = product_created_sku(&payload)?;
                 if store.get_product(sku).ok().flatten().is_none() {
                     let price = kasirmu_core::Money {
                         minor_units: price_minor,

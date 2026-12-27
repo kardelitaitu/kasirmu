@@ -515,3 +515,133 @@ describe('useAuthConnection - tablet shell probes the command it registers', () 
   });
 });
 
+
+// ── Manual retry (round 122) ─────────────────────────────────────
+//
+// retryNow was never called by the cases above, so its unmount guard, its
+// timer-clear and the supersede checks the manual path relies on were all
+// dark. The hook keeps a probe SEQUENCE precisely so a manual retry can
+// outrun the 5 s band without stacking a second loop or letting the abandoned
+// probe repaint the pill.
+//
+// COVERAGE CEILING, measured: 58/58 statements, 6/6 functions, 54/54 lines,
+// 35/36 branches. The one arm left is the FALSE half of the re-arm at
+// useAuthConnection.ts:187 (mountedRef.current && seq === probeSeqRef.current).
+// Both facts it tests are already tested at :132 (success) and :154 (failure),
+// and nothing awaits between those returns and :187 - the hook is single
+// threaded - so no interleaving can change either value on the way.
+describe('useAuthConnection - manual retry', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(testAuthConnection).mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('re-probes immediately instead of waiting out the retry band', async () => {
+    vi.mocked(testAuthConnection)
+      .mockResolvedValueOnce({ ok: false, status: 'error', latencyMs: null, state: 'unavailable', cause: null })
+      .mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 11, state: 'operational', cause: null });
+
+    const { result } = renderHook(() => useAuthConnection());
+    await flush();
+    expect(result.current.state).toBe('disconnected');
+
+    act(() => {
+      result.current.retryNow();
+    });
+    await flush();
+
+    expect(testAuthConnection).toHaveBeenCalledTimes(2);
+    expect(result.current.state).toBe('connected');
+    expect(result.current.latencyMs).toBe(11);
+  });
+
+  it('does nothing once the hook is unmounted', async () => {
+    vi.mocked(testAuthConnection).mockResolvedValue({ ok: false, status: 'error', latencyMs: null, state: 'unavailable', cause: null });
+
+    const { result, unmount } = renderHook(() => useAuthConnection());
+    await flush();
+    unmount();
+
+    act(() => {
+      result.current.retryNow();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    // The pre-unmount probe is the only one that ever ran.
+    expect(testAuthConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a resolution the retry superseded', async () => {
+    const box: { release: ((value: unknown) => void) | null } = { release: null };
+    const first = new Promise((resolve) => {
+      box.release = resolve;
+    });
+    vi.mocked(testAuthConnection)
+      .mockReturnValueOnce(first as never)
+      .mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 9, state: 'operational', cause: null });
+
+    const { result } = renderHook(() => useAuthConnection());
+    act(() => {
+      result.current.retryNow();
+    });
+    await flush();
+    expect(result.current.state).toBe('connected');
+
+    // The abandoned probe now answers with an outage: it must not repaint.
+    await act(async () => {
+      box.release?.({ ok: false, status: 'error', latencyMs: null, state: 'unavailable', cause: null });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.state).toBe('connected');
+    expect(result.current.latencyMs).toBe(9);
+  });
+
+  it('drops a rejection the retry superseded', async () => {
+    const box: { reject: ((reason: unknown) => void) | null } = { reject: null };
+    const first = new Promise((_resolve, reject) => {
+      box.reject = reject;
+    });
+    vi.mocked(testAuthConnection)
+      .mockReturnValueOnce(first as never)
+      .mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 7, state: 'operational', cause: null });
+
+    const { result } = renderHook(() => useAuthConnection());
+    act(() => {
+      result.current.retryNow();
+    });
+    await flush();
+    expect(result.current.state).toBe('connected');
+
+    await act(async () => {
+      box.reject?.(new Error('connection refused'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.state).toBe('connected');
+    expect(result.current.latencyMs).toBe(7);
+  });
+
+  it('reports a degraded answer that names no cause as a bare degraded', async () => {
+    vi.mocked(testAuthConnection).mockResolvedValue({
+      ok: false,
+      status: 'Degraded',
+      latencyMs: 12,
+      state: 'degraded',
+    } as unknown as Awaited<ReturnType<typeof testAuthConnection>>);
+
+    const { result } = renderHook(() => useAuthConnection());
+    await flush();
+
+    expect(result.current.state).toBe('degraded');
+    expect(result.current.cause).toBeNull();
+    expect(result.current.latencyMs).toBe(12);
+  });
+});

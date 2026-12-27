@@ -684,9 +684,28 @@ pub async fn create_product(
     if price.minor_units < 0 {
         return Err(PgError::Validation("price must be ≥ 0".into()));
     }
+    // MONEY-BOUNDS, cloud half: the same ceiling the SQLite branch of this
+    // route enforces via `Store::create_product`. Both branches serve
+    // `POST /api/v1/products`, so without this the cloud accepted a crafted
+    // catalogue price at i64::MAX that poisons every later qty
+    // multiplication and report, while the embedded/local branch refused it.
+    if !price.within_ceiling() {
+        return Err(PgError::Validation(format!(
+            "price {} exceeds the maximum of {} minor units",
+            price.minor_units,
+            foundation::money::MAX_MINOR_UNITS
+        )));
+    }
     if initial_stock < 0 {
         return Err(PgError::Validation("initial_stock must be ≥ 0".into()));
     }
+    // MSL-45, cloud half: bind what the API reports, so a blank barcode
+    // cannot occupy the UNIQUE `uq_products_barcode` slot while reading
+    // back as absent (the index is not tenant-scoped, so one tenant's
+    // blank blocked every other tenant's), and a padded barcode occupies
+    // the trimmed slot the API reports instead of a second one beside it.
+    // The SQLite branch normalises the same way (`normalise_barcode`).
+    let barcode = barcode.map(str::trim).filter(|b| !b.is_empty());
 
     let mut client = pool
         .get()
@@ -952,6 +971,14 @@ pub async fn ref_image(
     let hash = kasirmu_core::db::Hash16::parse(hash)
         .map_err(|_| PgError::Validation("hash must be 16 lowercase hex characters".into()))?;
     let hash = hash.as_str();
+    // `bytes` is the quota accounting `image_bytes_used` sums: a negative
+    // value would subtract from the tenant's total and mint headroom, and
+    // the column carries no CHECK. Refuse before touching the pool, like
+    // the hash grammar above. Zero stays legitimate (an empty upload's
+    // bookkeeping row costs nothing).
+    if bytes < 0 {
+        return Err(PgError::Validation("bytes must be ≥ 0".into()));
+    }
     let mut client = pool
         .get()
         .await

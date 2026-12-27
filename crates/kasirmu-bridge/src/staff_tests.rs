@@ -3659,3 +3659,680 @@ async fn s22a_role_create_audit_failure_does_not_fail_the_write() {
     db.execute_batch("ALTER TABLE audit_log_away RENAME TO audit_log;")
         .unwrap();
 }
+
+// ── Slice 27d: staff fault arms the doors rarely reach ─────────────
+//
+// The remaining uncovered lines in staff.rs are error arms: a DB fault
+// inside the reach verdict, inside the resource-axis lookup, inside
+// the update transaction and inside bootstrap's create, plus the
+// poisoned session-map arm of PIN-rotation invalidation. Each case
+// pairs the fault with a control on the same fixture, so the fault —
+// not the fixture — is what produces the refusal, and each asserts
+// the error KIND: a DB fault misreported as the scope refusal (or
+// swallowed as success) is exactly the regression these pin.
+
+#[test]
+fn s27d_caller_reach_db_fault_is_not_the_scope_refusal() {
+    // A ghost caller has no reach and answers with the single scope
+    // refusal — but only when the assignment table can be read. With
+    // the table gone the verdict query faults, and that fault must
+    // surface as a DB error, never be dressed as "out of scope":
+    // the two answers send an operator to different repairs.
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    let store = Store::new(&conn);
+    let denied = caller_staff_reach(&store, "user-ghost");
+    assert!(
+        matches!(&denied, Err(BridgeError::PermissionDenied(msg)) if msg == STAFF_SCOPE_REFUSAL),
+        "control: a readable table gives the scope refusal, got {denied:?}"
+    );
+
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE assignments;")
+        .unwrap();
+    let fault = caller_staff_reach(&store, "user-ghost");
+    assert!(
+        matches!(
+            &fault,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            })
+        ),
+        "a faulted verdict query must surface as Db, got {fault:?}"
+    );
+}
+
+#[test]
+fn s27d_scope_policy_resource_lookup_fault_propagates() {
+    // The resource axis for a legal-entity caller walks
+    // locations.legal_entity_id. If that read faults, the policy
+    // must propagate the DB error rather than collapsing it into
+    // the scope refusal — a broken locations table is not proof
+    // the requested grant is out of reach.
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    conn.execute_batch(
+        "INSERT INTO legal_entities (id, tenant_id, name) VALUES ('ent-1', 'default', 'Ent');
+         INSERT INTO locations (id, name, legal_entity_id) VALUES ('loc-a', 'Front', 'ent-1');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    store
+        .set_assignment(
+            "user-manager",
+            "role-manager",
+            &AssignmentSpec {
+                scope_mode: ScopeMode::Scoped,
+                branches_all: false,
+                branches: vec!["store-a".into()],
+                workspaces_all: true,
+                workspaces: vec![],
+                scope_type: ScopeType::LegalEntity,
+                scope_id: Some("ent-1".into()),
+            },
+        )
+        .unwrap();
+    let requested = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["store-a".into()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Location,
+        scope_id: Some("loc-a".into()),
+    };
+    // Control: the entity walk covers its own location.
+    enforce_staff_scope_policy(&store, "user-manager", None, Some(&requested))
+        .expect("a legal-entity caller covers its entity's location");
+
+    conn.execute_batch("ALTER TABLE locations RENAME TO locations_away;")
+        .unwrap();
+    let fault = enforce_staff_scope_policy(&store, "user-manager", None, Some(&requested));
+    assert!(
+        matches!(
+            &fault,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            })
+        ),
+        "a faulted resource lookup must surface as Db, got {fault:?}"
+    );
+}
+
+#[test]
+fn s27d_poisoned_session_map_invalidation_warns_and_keeps_sessions() {
+    // PIN rotation evicts other sessions best-effort: a poisoned map
+    // must warn and return, never panic the rotation that already
+    // committed, and never pretend the eviction happened.
+    let bridge = staff_door_bridge();
+    let sessions = bridge.sessions();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = sessions.write().unwrap();
+        panic!("scripted session map poison");
+    });
+    assert!(poisoner.join().is_err());
+
+    let ctx = bridge.ctx();
+    invalidate_user_sessions_except(&ctx, "user-cashier", "owner-token", "pin_rotated");
+
+    let recovered = bridge.sessions().read().unwrap_err().into_inner().clone();
+    assert!(
+        recovered.contains_key("owner-token") && recovered.contains_key("cashier-token"),
+        "a poisoned map evicts nobody; both sessions must still be present"
+    );
+}
+
+#[tokio::test]
+async fn s27d_update_staff_user_write_fault_rolls_the_edit_back() {
+    // The profile/PIN/scope transaction is atomic: if the users
+    // UPDATE itself faults, the whole edit refuses and the stored
+    // row keeps its previous values — no half-applied rename.
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "CREATE TRIGGER s27d_fail_user_update
+             BEFORE UPDATE ON users WHEN NEW.id = 'user-cashier'
+             BEGIN SELECT RAISE(ABORT, 'scripted user update fault'); END;",
+        )
+        .unwrap();
+    }
+    let args = || UpdateStaffScopedArgs {
+        id: "user-cashier".into(),
+        username: "cashier".into(),
+        display_name: "Renamed Cashier".into(),
+        role_id: "role-lite".into(),
+        is_active: true,
+        pin: None,
+        profile: None,
+        assignment: None,
+    };
+    let fault = update_staff_scoped("owner-token".into(), args(), &ctx).await;
+    assert!(
+        matches!(
+            &fault,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            })
+        ),
+        "a faulted users UPDATE must surface as Db, got {fault:?}"
+    );
+    {
+        let db = ctx.lock_global().await;
+        let stored = Store::new(&db)
+            .get_user("user-cashier")
+            .unwrap()
+            .expect("cashier row");
+        assert_eq!(
+            stored.display_name, "Cashier",
+            "the faulted edit must roll back, not half-apply"
+        );
+        db.execute_batch("DROP TRIGGER s27d_fail_user_update;")
+            .unwrap();
+    }
+    // Control: the same edit lands once the fault is gone.
+    let dto = update_staff_scoped("owner-token".into(), args(), &ctx)
+        .await
+        .expect("the same edit succeeds without the fault");
+    assert_eq!(dto.display_name, "Renamed Cashier");
+}
+
+#[test]
+fn s27d_bootstrap_owner_create_fault_leaves_no_account() {
+    // Bootstrap seeds roles, then creates the owner. If the create
+    // faults, the error propagates and no account is left behind —
+    // a retry after the fault clears must still be able to run
+    // (the existing-accounts guard must not trip on a phantom row).
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "CREATE TRIGGER s27d_fail_user_insert
+         BEFORE INSERT ON users
+         BEGIN SELECT RAISE(ABORT, 'scripted user insert fault'); END;",
+    )
+    .unwrap();
+    let args = BootstrapOwnerArgs {
+        username: "owner".into(),
+        pin: "1234".into(),
+        display_name: "Store Owner".into(),
+    };
+    let fault = run_bootstrap_owner(&conn, &args);
+    assert!(
+        matches!(
+            &fault,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            })
+        ),
+        "a faulted owner create must surface as Db, got {fault:?}"
+    );
+    assert!(
+        Store::new(&conn).list_users().unwrap().is_empty(),
+        "the faulted bootstrap must leave no account behind"
+    );
+
+    conn.execute_batch("DROP TRIGGER s27d_fail_user_insert;")
+        .unwrap();
+    let result = run_bootstrap_owner(&conn, &args).expect("retry after the fault clears");
+    assert_eq!(result.session.role_id, "role-owner");
+    assert_eq!(Store::new(&conn).list_users().unwrap().len(), 1);
+}
+
+// ── Slice 30b: staff fault doors ────────────────────────────────────
+//
+// The earlier sweeps pinned gates, scope and the roster's badge-code
+// read, but the arms behind them had never faulted: a trashed role
+// whose grants cannot be read, the subscription gate inside create,
+// the profile/scope/PIN writes inside update's transaction, the
+// counts behind the role list, and the policy helpers' own DB reads.
+// Each fault below must surface as itself — never as an empty list,
+// a scope refusal, or a half-applied edit.
+
+#[tokio::test]
+async fn s30b_unreadable_role_grants_refuse_delete_and_restore() {
+    // A role whose stored grants are not JSON cannot be proven a
+    // subset of the caller's, so both destructive doors refuse —
+    // deleting it would trash a grant set nobody can read, restoring
+    // it would resurrect one wholesale. The row stays where it was.
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at, deleted_at) \
+             VALUES ('role-corrupt-trash', 'Corrupt', '', 'not-json', \
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z', \
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); \
+             INSERT INTO roles (id, name, description, permissions, created_at, updated_at) \
+             VALUES ('role-corrupt-live', 'CorruptLive', '', 'not-json', \
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let err = restore_role_scoped(&ctx, "role-corrupt-trash", "owner-token")
+        .await
+        .expect_err("unreadable trashed grants must refuse the restore");
+    assert!(
+        matches!(&err, BridgeError::PermissionDenied(msg) if msg.contains("cannot be read")),
+        "{err:?}"
+    );
+    assert!(
+        list_role_trash_scoped(&ctx, "owner-token")
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "role-corrupt-trash"),
+        "the refused restore leaves the role in the trash"
+    );
+    let err = crate::staff::delete_role_scoped(&ctx, "role-corrupt-live", "owner-token")
+        .await
+        .expect_err("unreadable live grants must refuse the delete");
+    assert!(
+        matches!(&err, BridgeError::PermissionDenied(msg) if msg.contains("cannot be read")),
+        "{err:?}"
+    );
+    assert!(
+        list_roles_scoped("owner-token".into(), &ctx)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "role-corrupt-live"),
+        "the refused delete leaves the role live"
+    );
+}
+
+#[tokio::test]
+async fn s30b_bootstrap_clock_refusal_creates_no_owner() {
+    // The picker ticket needs a clock reading; without one bootstrap
+    // refuses. That refusal must land BEFORE the owner row is
+    // created — otherwise the install is stranded with an owner
+    // account, no session, and a retry that refuses because staff
+    // already exist.
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    let args = BootstrapOwnerArgs {
+        username: "owner".into(),
+        pin: "1234".into(),
+        display_name: "Store Owner".into(),
+    };
+    let err = bootstrap_owner_at(&ctx, &args, None)
+        .await
+        .expect_err("no clock reading must refuse the bootstrap");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("clock")),
+        "{err:?}"
+    );
+    {
+        let db = ctx.lock_global().await;
+        assert!(
+            Store::new(&db).list_users().unwrap().is_empty(),
+            "a clock-refused bootstrap creates no owner"
+        );
+    }
+    // Control: with a clock reading the same bootstrap succeeds.
+    let result = bootstrap_owner_at(&ctx, &args, Some(1_800_000_000))
+        .await
+        .expect("bootstrap with a clock reading succeeds");
+    assert!(!result.picker_ticket.is_empty());
+    assert_eq!(result.session.role_id, "role-owner");
+}
+
+#[tokio::test]
+async fn s30b_create_staff_subscription_fault_creates_nobody() {
+    // The quota gate reads the tenant subscription before creating.
+    // A missing row is an Internal fault and a tampered signature is
+    // a refusal — neither may create the account first and report
+    // the fault afterwards, and neither may read as "free tier,
+    // proceed" or as a permission denial.
+    let create_args = || CreateStaffScopedArgs {
+        username: "newhire".into(),
+        pin: "1234".into(),
+        display_name: "New Hire".into(),
+        role_id: "role-lite".into(),
+        profile: complete_profile_args(),
+        assignment: None,
+    };
+    for tamper in ["missing", "signature"] {
+        let bridge = staff_door_bridge();
+        let ctx = bridge.ctx();
+        {
+            let db = ctx.lock_global().await;
+            match tamper {
+                "missing" => db
+                    .execute_batch("DELETE FROM tenant_subscription WHERE tenant_id = 'default';")
+                    .unwrap(),
+                _ => db
+                    .execute_batch(
+                        "UPDATE tenant_subscription \
+                         SET tier_key = 'pro', signature = 'tampered' \
+                         WHERE tenant_id = 'default';",
+                    )
+                    .unwrap(),
+            }
+        }
+        let err = create_staff_scoped("owner-token".into(), create_args(), &ctx)
+            .await
+            .expect_err("a subscription fault must refuse the create");
+        if tamper == "missing" {
+            assert!(
+                matches!(&err, BridgeError::Internal(msg) if msg.contains("subscription")),
+                "{tamper}: {err:?}"
+            );
+        } else {
+            assert!(
+                !matches!(err, BridgeError::PermissionDenied(_)),
+                "{tamper}: a tampered signature is not a denial: {err:?}"
+            );
+        }
+        let roster = list_staff_scoped("owner-token".into(), &ctx).await.unwrap();
+        assert!(
+            roster.iter().all(|m| m.username != "newhire"),
+            "{tamper}: the refused create writes no member"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s30b_update_staff_late_faults_roll_back_whole_edit() {
+    // STAFF-05: profile, assignment scope, PIN rotation and the
+    // lockout clear ride one transaction with the user row. A fault
+    // on any of those late writes must roll the rename back too —
+    // a half-applied edit (new name, old PIN, stale scope) is a
+    // state nobody chose.
+    let scenarios: [(&str, &str); 4] = [
+        (
+            "profile write",
+            "CREATE TRIGGER s30b_boom BEFORE UPDATE ON users \
+             WHEN NEW.phone = '+19995550123' \
+             BEGIN SELECT RAISE(ABORT, 's30b boom profile'); END;",
+        ),
+        (
+            "assignment scope write",
+            "CREATE TRIGGER s30b_boom BEFORE INSERT ON assignment_branches \
+             BEGIN SELECT RAISE(ABORT, 's30b boom scope'); END;",
+        ),
+        (
+            "pin write",
+            "CREATE TRIGGER s30b_boom BEFORE UPDATE ON users \
+             WHEN NEW.pin_hash <> OLD.pin_hash \
+             BEGIN SELECT RAISE(ABORT, 's30b boom pin'); END;",
+        ),
+        (
+            "lockout clear",
+            "CREATE TRIGGER s30b_boom BEFORE DELETE ON login_attempts \
+             BEGIN SELECT RAISE(ABORT, 's30b boom lockout'); END;",
+        ),
+    ];
+    for (label, trigger) in scenarios {
+        let bridge = staff_door_bridge();
+        let ctx = bridge.ctx();
+        {
+            let db = ctx.lock_global().await;
+            db.execute_batch(trigger).unwrap();
+            if label == "lockout clear" {
+                db.execute(
+                    "INSERT INTO login_attempts (id, username, device_id, attempted_at) \
+                     VALUES ('s30b-attempt', 'cashier', NULL, '2026-07-31T00:00:00.000Z')",
+                    [],
+                )
+                .unwrap();
+            }
+        }
+        let mut profile = complete_profile_args();
+        profile.phone = Some("+19995550123".into());
+        let args = UpdateStaffScopedArgs {
+            id: "user-cashier".into(),
+            username: "cashier".into(),
+            display_name: "Renamed Cashier".into(),
+            role_id: "role-lite".into(),
+            is_active: true,
+            pin: Some("9876".into()),
+            profile: Some(profile),
+            assignment: Some(AssignmentArgs {
+                scope_mode: "scoped".into(),
+                branches_all: false,
+                branch_ids: vec!["store-a".into()],
+                workspaces_all: true,
+                workspace_keys: vec![],
+                scope_type: None,
+                scope_id: None,
+            }),
+        };
+        let err = update_staff_scoped("owner-token".into(), args, &ctx)
+            .await
+            .expect_err("a late write fault must refuse the edit");
+        assert!(
+            matches!(
+                &err,
+                BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Db,
+                    ..
+                }
+            ),
+            "{label}: the fault surfaces as Db: {err:?}"
+        );
+        let db = ctx.lock_global().await;
+        let stored = Store::new(&db)
+            .get_user("user-cashier")
+            .unwrap()
+            .expect("cashier row");
+        assert_eq!(
+            stored.display_name, "Cashier",
+            "{label}: the rename rolled back with the faulted edit"
+        );
+        assert_eq!(
+            stored.pin_hash, "hash",
+            "{label}: the PIN hash rolled back with the faulted edit"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s30b_staff_read_doors_fault_not_empty() {
+    // A broken counts/assignment table behind a read door is a Db
+    // fault, never an empty list or zero counts: "no roles", "no
+    // holders" and "empty trash" are answers an operator acts on.
+    // Role list: the batched counts read faults.
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+    assert!(
+        !list_roles_scoped("owner-token".into(), &ctx)
+            .await
+            .unwrap()
+            .is_empty(),
+        "control: roles list before the fault"
+    );
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch("ALTER TABLE role_workspace_types RENAME TO role_workspace_types_away;")
+            .unwrap();
+    }
+    let err = list_roles_scoped("owner-token".into(), &ctx)
+        .await
+        .expect_err("a faulted counts read must refuse the role list");
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    // The single-role DTO twin: reference counts fault, and a role
+    // that vanished before its holder count refuses rather than
+    // reporting zero holders.
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    let store = Store::new(&conn);
+    let lite = store.get_role("role-lite").unwrap().expect("lite role");
+    conn.execute_batch("ALTER TABLE role_workspace_types RENAME TO role_workspace_types_away;")
+        .unwrap();
+    let err =
+        role_dto(&store, lite.clone()).expect_err("a faulted reference count must refuse the DTO");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+    conn.execute_batch("ALTER TABLE role_workspace_types_away RENAME TO role_workspace_types;")
+        .unwrap();
+    let mut ghost = lite;
+    ghost.id = "role-ghost".into();
+    let err =
+        role_dto(&store, ghost).expect_err("a vanished role must refuse, not report zero holders");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+
+    // Staff trash: a faulted assignment read behind the listing
+    // refuses instead of listing the member with a blank scope.
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    deactivate_cashier(&conn);
+    let bridge =
+        scoped_state_with_token(conn, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = bridge.ctx();
+    {
+        // Give the member a real assignment row so the trash listing's
+        // per-entry assignment read has branches to fault on; a
+        // legacy row without one renders global without reading them.
+        let db = ctx.lock_global().await;
+        Store::new(&db)
+            .set_assignment(
+                "user-cashier",
+                "role-lite",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-a".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    }
+    delete_staff_scoped(&ctx, "user-cashier", "owner-token")
+        .await
+        .unwrap();
+    assert_eq!(
+        list_staff_trash_scoped(&ctx, "owner-token")
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "control: trash lists before the fault"
+    );
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch("ALTER TABLE assignment_branches RENAME TO assignment_branches_away;")
+            .unwrap();
+    }
+    let err = list_staff_trash_scoped(&ctx, "owner-token")
+        .await
+        .expect_err("a faulted assignment read must refuse the trash list");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+}
+
+#[test]
+fn s30b_policy_helpers_db_fault_is_not_a_denial() {
+    // The grant/scope policies fail closed, but a DB fault inside
+    // them is not a refusal: dressing it as PermissionDenied (or the
+    // scope refusal) sends the operator to fix permissions when the
+    // database is broken.
+    // Authoring ceiling: the caller's assignment read faults.
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    let store = Store::new(&conn);
+    conn.execute_batch("ALTER TABLE assignments RENAME TO assignments_away;")
+        .unwrap();
+    let err = enforce_role_authoring_grants(&store, "user-owner", &["staff:read".to_string()])
+        .expect_err("a faulted caller read must refuse the authoring check");
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "authoring ceiling fault is Db, not a denial: {err:?}"
+    );
+    conn.execute_batch("ALTER TABLE assignments_away RENAME TO assignments;")
+        .unwrap();
+
+    // Subset check: the target role read faults.
+    conn.execute_batch("ALTER TABLE roles RENAME TO roles_away;")
+        .unwrap();
+    let err = role_grants_subset_of_caller(&store, None, "role-lite")
+        .expect_err("a faulted role read must refuse the subset check");
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "subset fault is Db, not a verdict: {err:?}"
+    );
+    conn.execute_batch("ALTER TABLE roles_away RENAME TO roles;")
+        .unwrap();
+
+    // Caller reach: the caller row read faults.
+    conn.execute_batch("ALTER TABLE users RENAME TO users_away;")
+        .unwrap();
+    let err = caller_staff_reach(&store, "user-owner")
+        .expect_err("a faulted caller read must refuse the reach check");
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "reach fault is Db, not the scope refusal: {err:?}"
+    );
+}
+
+#[test]
+fn s30b_assignment_changed_workspace_dimension() {
+    // The audit-event comparison judges the workspace dimension the
+    // same way as branches: reordered keys are the same scope (no
+    // manufactured event), a different key set is a change.
+    let current = Assignment {
+        user_id: "user-cashier".into(),
+        role_id: "role-lite".into(),
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: false,
+        workspaces: vec!["pos".into(), "kds".into()],
+        scope_type: Some(ScopeType::Organization),
+        scope_id: None,
+    };
+    let spec = |workspaces: Vec<String>| AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: false,
+        workspaces,
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    assert!(
+        !assignment_changed(Some(&current), &spec(vec!["kds".into(), "pos".into()])),
+        "reordered workspace keys are the same scope"
+    );
+    assert!(
+        assignment_changed(Some(&current), &spec(vec!["pos".into()])),
+        "dropping a workspace key is a scope change"
+    );
+    assert!(
+        assignment_changed(None, &spec(vec!["pos".into()])),
+        "writing a first assignment is a change"
+    );
+}

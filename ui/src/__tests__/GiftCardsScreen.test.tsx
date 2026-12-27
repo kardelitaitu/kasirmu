@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor, fireEvent } from '@testing-library/react';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import { ToastProvider } from '@/components/Toast';
@@ -566,5 +566,109 @@ describe('GiftCardsScreen — a double-tapped top-up credits once', () => {
 
     release({});
     await act(async () => { await held; });
+  });
+});
+
+// ── The store-day instant reader, both filters and the two refusals ─────
+//
+// Round 117. The suite's fixtures only ever carried date-only stamps, so formatDate's
+// instant arm and its invalid-input fallback were dark; the status <select> was only
+// counted (never driven), and neither the freeze write nor the top-up write was ever
+// REFUSED, so their error writers had never run.
+describe('GiftCardsScreen instant stamps, filters and refusals (round 117)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDefaultCurrency('IDR');
+    mockListGiftCards.mockResolvedValue([]);
+  });
+
+  it('reads an instant in the store zone and prints an unparsable stamp verbatim', async () => {
+    const instantCard = {
+      card: {
+        ...sampleCards[0]!.card,
+        id: 'gc-inst',
+        card_number: 'GC-INST',
+        issue_date: '2026-07-07T17:30:00.000Z',
+      },
+      transactions: [
+        {
+          ...sampleCards[0]!.transactions[0]!,
+          id: 'tx-bad',
+          created_at: 'not-a-date',
+        },
+      ],
+    };
+    mockListGiftCards.mockResolvedValue([instantCard]);
+    renderWithFluentSync(<ToastProvider><GiftCardsScreen /></ToastProvider>, giftCardsFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getByText('GC-INST')).toBeInTheDocument(), FAST_WAIT);
+    fireEvent.click(screen.getByText('GC-INST').closest('button')!);
+
+    // The fixture's store zone resolves to UTC here, so 17:30Z is still the 7th.
+    await waitFor(() => expect(screen.getByText('Jul 7, 2026')).toBeInTheDocument(), FAST_WAIT);
+    expect(screen.getByText('not-a-date')).toBeInTheDocument();
+  });
+
+  it('asks the backend for the chosen status instead of filtering on screen', async () => {
+    mockListGiftCards.mockResolvedValue([sampleCards[2]]);
+    renderWithFluentSync(<ToastProvider><GiftCardsScreen /></ToastProvider>, giftCardsFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('GC-003')).toBeInTheDocument(), FAST_WAIT);
+
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'frozen' } });
+
+    await waitFor(() => {
+      expect(mockListGiftCards).toHaveBeenLastCalledWith('tok-test', { status: 'frozen' });
+    }, FAST_WAIT);
+    expect(screen.getByText('GC-003')).toBeInTheDocument();
+  });
+
+  it('reports a refused freeze and keeps the card row', async () => {
+    mockListGiftCards.mockResolvedValue(sampleCards);
+    mockFreezeGiftCard.mockRejectedValue(new Error('db is locked'));
+    renderWithFluentSync(<ToastProvider><GiftCardsScreen /></ToastProvider>, giftCardsFtl, sharedFtl);
+
+    await expandCard('GC-001');
+    await waitAndClickButton(/freeze/i);
+
+    await waitFor(() => expect(screen.getByText('Failed to toggle freeze')).toBeInTheDocument(), FAST_WAIT);
+    // ERR-05: the IPC text is never the operator-facing copy.
+    expect(screen.queryByText(/db is locked/)).toBeNull();
+    expect(screen.getByText('GC-001')).toBeInTheDocument();
+  });
+
+  it('reports a refused top-up in the form and leaves it open for a retry', async () => {
+    mockListGiftCards.mockResolvedValue(sampleCards);
+    mockTopUpGiftCard.mockRejectedValue(new Error('insufficient float'));
+    renderWithFluentSync(<ToastProvider><GiftCardsScreen /></ToastProvider>, giftCardsFtl, sharedFtl);
+
+    await expandCard('GC-001');
+    await waitAndClickButton(/top up/i);
+    const amountInput = await screen.findByPlaceholderText(/amount/i);
+    fireEvent.change(amountInput, { target: { value: '50000' } });
+    fireEvent.click(screen.getByRole('button', { name: /confirm top-up/i }));
+
+    await waitFor(() => {
+      expect(document.querySelector('.gift-card-topup-error')?.textContent).toBe('Top-up failed');
+    }, FAST_WAIT);
+    expect(screen.queryByText(/insufficient float/)).toBeNull();
+    // The field is still there: the refusal is not a reason to throw the typed value away.
+    expect(screen.getByPlaceholderText(/amount/i)).toBeInTheDocument();
+  });
+
+  it('closes the issue modal on its own close without re-reading the list', async () => {
+    mockListGiftCards.mockResolvedValue(sampleCards);
+    renderWithFluentSync(<ToastProvider><GiftCardsScreen /></ToastProvider>, giftCardsFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('GC-001')).toBeInTheDocument(), FAST_WAIT);
+
+    fireEvent.click(screen.getByRole('button', { name: /issue new card/i }));
+    expect(screen.getByRole('dialog', { name: 'issue-modal' })).toBeInTheDocument();
+
+    const callsBefore = mockListGiftCards.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Close Issue' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'issue-modal' })).toBeNull();
+    }, FAST_WAIT);
+    expect(mockListGiftCards.mock.calls.length).toBe(callsBefore);
   });
 });

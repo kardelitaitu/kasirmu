@@ -4045,3 +4045,99 @@ async fn s21c_boot_broken_identity_tables_refuse() {
         "{denied:?}"
     );
 }
+
+// ── Slice 30e: workspace membership write faults ────────────────────
+//
+// The s21c sweep broke the membership table for the READ door only;
+// the write door's two fault arms — the assigned-user replication
+// failure and the final membership write over a broken table — were
+// unexercised.
+
+#[tokio::test]
+async fn s30e_membership_write_faults_refuse_by_name() {
+    // Replication fault: the store DB's users table is gone, so
+    // replicating the assigned user fails as Internal naming the
+    // replication step — not as "unknown user" (the user exists in
+    // the global identity DB) and not as a raw storage fault.
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    slice5_seed_org_assignments(&tb, &[("user-pin-staff:update", "role-pin-staff:update")]).await;
+    let ctx = tb.ctx();
+    create_workspace_instance_scoped(&ctx, &update, slice5_create_req("ws-s30e", "store-pos"))
+        .await
+        .unwrap();
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")
+            .unwrap();
+    }
+    let denied = set_user_workspace_instances_scoped(
+        &ctx,
+        &update,
+        "user-pin-staff:update".into(),
+        vec!["ws-s30e".into()],
+        None,
+    )
+    .await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Internal(msg))
+            if msg.contains("replicating assigned user")),
+        "a replication fault must refuse Internal by name: {denied:?}"
+    );
+
+    // Final-write fault: replication and instance validation pass,
+    // but the membership table itself is gone. The write faults as
+    // Core instead of reporting an assignment that never landed.
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    let read = tb.token_granting(permissions::STAFF_READ).await;
+    slice5_seed_org_assignments(
+        &tb,
+        &[
+            ("user-pin-staff:update", "role-pin-staff:update"),
+            ("user-pin-staff:read", "role-pin-staff:read"),
+        ],
+    )
+    .await;
+    let ctx = tb.ctx();
+    create_workspace_instance_scoped(&ctx, &update, slice5_create_req("ws-s30e", "store-pos"))
+        .await
+        .unwrap();
+    // Control: a valid assignment lands before the fault.
+    set_user_workspace_instances_scoped(
+        &ctx,
+        &update,
+        "user-pin-staff:update".into(),
+        vec!["ws-s30e".into()],
+        Some("ws-s30e".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_user_workspace_instances_scoped(&ctx, &read, "user-pin-staff:update".into())
+            .await
+            .unwrap(),
+        vec!["ws-s30e".to_string()]
+    );
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE user_workspace_instances")
+            .unwrap();
+    }
+    let denied = set_user_workspace_instances_scoped(
+        &ctx,
+        &update,
+        "user-pin-staff:update".into(),
+        vec![],
+        None,
+    )
+    .await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Core { .. })),
+        "a broken membership table must fault the write as Core: {denied:?}"
+    );
+}

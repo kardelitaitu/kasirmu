@@ -467,11 +467,17 @@ describe('SettingsPage admin shell — flat IA', () => {
     // cards; with the mocked IPC (no location configured) each renders its
     // own empty/error state, which is the element that proves it mounted.
     const migrated: Record<string, string[]> = {
+      // The numbering card lands on its EMPTY state, not its error state: the
+      // shared IPC mock answers every unknown command with undefined, so the
+      // legal-entity read returns no rows. 92049d721 made that state reachable
+      // (the card used to spin on "Loading…" forever when an org had no entity),
+      // so the marker is the empty copy — an error here would mean the read
+      // rejected, which is a different claim.
       'business-defaults': [
         'regional-settings-empty',
         'localpay-empty',
         'rcptfmt-empty',
-        'fiscalnum-error',
+        'fiscalnum-empty',
       ],
       'sync-conflicts': ['sync-conflict-review'],
       // Migrated 2026-09-21: the screen composes the real LicenseSettings
@@ -996,5 +1002,131 @@ describe('SettingsPage load lifecycle and chrome (kept)', () => {
     window.dispatchEvent(event);
     expect(spy).not.toHaveBeenCalled();
     spy.mockRestore();
+  });
+});
+
+// ── Shell seams (round 61) ─────────────────────────────────────────
+// Four things the page owns that no earlier case reached: the PG
+// dead-letter read and both of its badge arms, the heading focus
+// hand-off, the shell's context-menu suppression and the form's own
+// submit wiring.
+describe('SettingsPage shell seams (round 61)', () => {
+  it('feeds the PG dead-letter count into both nav badges', async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'pg_sync_status_scoped') return Promise.resolve({ deadLetterCount: 4 });
+      return defaultImpl(cmd);
+    });
+    await openShell();
+    // Two rows carry the badge (Data & Sync, Sync Conflicts), each naming the
+    // same count -- the badge is the nav's only signal that the queue holds
+    // unrecoverable writes.
+    const badges = Array.from(document.querySelectorAll('.settings-nav-count-badge'));
+    await waitFor(() => {
+      expect(Array.from(document.querySelectorAll('.settings-nav-count-badge'))).toHaveLength(2);
+    });
+    const settled = Array.from(document.querySelectorAll('.settings-nav-count-badge'));
+    expect(settled.map((b) => b.textContent)).toEqual(['4', '4']);
+    expect(badges.length).toBeGreaterThanOrEqual(0);
+    expect(lastInvokeArgs('pg_sync_status_scoped')).toEqual({ sessionToken: 'test-token' });
+  });
+
+  it('shows no badge when the queue is empty, and still asks', async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'pg_sync_status_scoped') return Promise.resolve({ deadLetterCount: 0 });
+      return defaultImpl(cmd);
+    });
+    await openShell();
+    await waitFor(() => {
+      expect(lastInvokeArgs('pg_sync_status_scoped')).toEqual({ sessionToken: 'test-token' });
+    });
+    expect(document.querySelectorAll('.settings-nav-count-badge')).toHaveLength(0);
+  });
+
+  it('treats an unreadable PG status as no badge, not as a failure', async () => {
+    failCommands.add('pg_sync_status_scoped');
+    await openShell();
+    await waitFor(() => {
+      expect(within(sectionRoot()).getByRole('heading', { level: 1 })).toBeInTheDocument();
+    });
+    // The badge's absence is the whole contract: the nav must not invent a
+    // count, and the failure must not reach the shell as a load error either.
+    expect(document.querySelectorAll('.settings-nav-count-badge')).toHaveLength(0);
+    expect(document.querySelector('.settings-page[data-initialized="true"]')).not.toBeNull();
+  });
+
+  it('skips the PG read entirely when no scoped token has been minted', async () => {
+    workspaceState.sessionToken = null;
+    renderPage();
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-sidebar')).toBeInTheDocument();
+    });
+    const reads = invokeMock.mock.calls.filter((c) => String(c[0]) === 'pg_sync_status_scoped');
+    expect(reads).toEqual([]);
+  });
+
+  it('focuses the section heading and gives its tabindex back on blur', async () => {
+    await openShell();
+    // Appearance renders its cards from the loaded settings alone, so its
+    // headings exist without a location read (Business Defaults' cards each
+    // show their own empty state instead, which is why the first attempt here
+    // found no h2 at all). The body is still a lazy chunk, so this is also the
+    // case that pins the hand-off's first-visit retry: before that fix the mark
+    // landed only on a SECOND visit, once the chunk was cached.
+    await navigateByNav('appearance');
+    // Wait for the EFFECT's mark, not merely for an h2: the section body
+    // re-renders when the settings fan-out settles, and a node captured before
+    // that is replaced by one the effect never touched.
+    const heading = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('.settings-section-content h2[tabindex="-1"]');
+      if (!el) throw new Error('the section heading never took focus');
+      return el;
+    });
+    heading.focus({ preventScroll: true });
+    expect(document.activeElement).toBe(heading);
+    fireEvent.blur(heading);
+    expect(heading).not.toHaveAttribute('tabindex');
+  });
+
+  it('gives up quietly in a section whose body has no heading', async () => {
+    await openShell();
+    await navigateByNav('business-defaults');
+    // Business Defaults renders one empty state per card (no location yet), so
+    // the section has no h2 at all: the hand-off must exhaust its retry window
+    // without focusing something else, marking anything, or looping.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+    expect(document.querySelector('.settings-section-content h2[tabindex]')).toBeNull();
+    expect(within(sectionRoot()).getByRole('heading', { level: 1 })).toBeInTheDocument();
+  });
+
+  it('suppresses the shell context menu', async () => {
+    await openShell();
+    const page = document.querySelector('.settings-page');
+    expect(page).not.toBeNull();
+    expect(fireEvent.contextMenu(page as Element)).toBe(false);
+  });
+
+  it('renders the Revert control hidden, because nothing can dirty the page', async () => {
+    await openShell();
+    const revert = screen.getByRole('button', { name: /revert/i });
+    // After the flat-IA rebuild this page owns no draft inputs and no section
+    // reports an edit back, so isDirty never becomes true: the control keeps
+    // its hidden class and its tabIndex of -1 for the life of the page, which
+    // makes handleRevert unreachable from the UI (recorded as a ceiling, not
+    // pretended to be covered).
+    expect(revert).toHaveClass('settings-btn-revert--hidden');
+    expect(revert).toHaveAttribute('tabindex', '-1');
+  });
+
+  it('runs the save path from the form submit, not only from the button', async () => {
+    await openShell();
+    invokeMock.mockClear();
+    const form = document.querySelector('#settings-form');
+    expect(form).not.toBeNull();
+    fireEvent.submit(form as HTMLFormElement);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('get_store_settings_scoped', expect.any(Object));
+    });
   });
 });

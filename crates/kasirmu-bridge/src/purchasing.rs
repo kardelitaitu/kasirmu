@@ -315,6 +315,26 @@ fn status_for_update(requested: Option<&str>, existing: &str) -> String {
     }
 }
 
+/// Map IPC PO lines to store inputs, trimming the SKU.
+///
+/// The store validates the trimmed SKU against the catalog but persists
+/// what it is handed, and receiving resolves the persisted SKU exactly:
+/// a padded SKU (" SKU-1 ") used to create an order that could never be
+/// received. Trimming here, at the boundary both create doors share,
+/// keeps the stored line identical to the catalog entry it validated
+/// against.
+fn create_po_line_inputs(lines: &[PoLineInput]) -> Vec<CreatePoLineInput> {
+    lines
+        .iter()
+        .map(|l| CreatePoLineInput {
+            sku: l.sku.trim().to_owned(),
+            product_name: l.product_name.clone(),
+            qty: l.qty,
+            unit_cost_minor: l.unit_cost_minor,
+        })
+        .collect()
+}
+
 // ── Supplier commands (global database) ─────────────────────────────
 
 /// List suppliers from the global database.
@@ -450,16 +470,7 @@ pub async fn create_purchase_order(
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let db = ctx.lock_global().await;
-    let lines: Vec<CreatePoLineInput> = args
-        .lines
-        .iter()
-        .map(|l| CreatePoLineInput {
-            sku: l.sku.clone(),
-            product_name: l.product_name.clone(),
-            qty: l.qty,
-            unit_cost_minor: l.unit_cost_minor,
-        })
-        .collect();
+    let lines = create_po_line_inputs(&args.lines);
     let po = Store::new(&db).create_purchase_order_at(
         args.po_number.trim(),
         &args.supplier_id,
@@ -728,16 +739,7 @@ pub async fn create_purchase_order_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let lines: Vec<CreatePoLineInput> = args
-        .lines
-        .iter()
-        .map(|l| CreatePoLineInput {
-            sku: l.sku.clone(),
-            product_name: l.product_name.clone(),
-            qty: l.qty,
-            unit_cost_minor: l.unit_cost_minor,
-        })
-        .collect();
+    let lines = create_po_line_inputs(&args.lines);
     let po = Store::new(&db).create_purchase_order_at(
         args.po_number.trim(),
         &args.supplier_id,

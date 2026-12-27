@@ -6851,3 +6851,2131 @@ async fn slice23c_shortfall_caller_split_key_collision_refuses_without_a_second_
         "the collided retry writes no second sale"
     );
 }
+
+// ── Slice 25d: cart + checkout fault doors ───────────────────────────
+//
+// The slice-24 measurement left pos/cart.rs and pos/checkout.rs with 23
+// uncovered lines each, dominated by the fault arms every door carries
+// twice over: `opening store db` (a session store id that would escape
+// the data directory) and `store db lock` (a poisoned connection). A
+// fault swallowed as a ghost cart, an empty tax, or a settled sale —
+// or misreported as a permission/session denial — must fail here, on
+// every cart-authoring and checkout door, with the same observable the
+// reports sweep (slice 24c) pinned for its doors.
+
+fn s25d_complete_args(cart_id: CartId) -> CompleteSaleScopedArgs {
+    CompleteSaleScopedArgs {
+        cart_id,
+        payment_method: "cash".into(),
+        tendered_minor: Some(1000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        promotion_ids: None,
+        attempt_id: None,
+        tax_estimated: None,
+        document_kind: None,
+    }
+}
+
+fn s25d_shortfall_args() -> CompleteSaleWithResolvedShortfallsArgs {
+    CompleteSaleWithResolvedShortfallsArgs {
+        cart_id: CartId::new(),
+        payment_method: "cash".into(),
+        tendered_minor: Some(1000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        lines: vec![CartLineData {
+            sku: "S25D-ITEM".into(),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        }],
+        total_minor: 1000,
+        currency: "USD".into(),
+        discount_percent: 0,
+        discount_label: None,
+        resolutions: vec![],
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        promotion_ids: None,
+        attempt_id: None,
+    }
+}
+
+/// Every cart + checkout door, normalised to `Result<(), BridgeError>`
+/// so one fault posture can be asserted across all of them. The cart
+/// and line ids are real where the caller started a cart; under a fault
+/// that precedes the cart load they are never reached.
+async fn s25d_all_cart_checkout_doors(
+    bridge: &crate::testing::TestBridge,
+    cart_id: CartId,
+    line_id: LineId,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = bridge.ctx();
+    vec![
+        (
+            "set_cart_discount",
+            set_cart_discount_scoped(
+                &ctx,
+                "tok",
+                SetCartDiscountScopedArgs {
+                    cart_id,
+                    percent: 10,
+                    label: None,
+                },
+            )
+            .await,
+        ),
+        (
+            "start_sale",
+            start_sale_scoped(
+                &ctx,
+                "tok",
+                StartSaleArgs {
+                    currency: "USD".into(),
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "add_line",
+            add_line_scoped(
+                &ctx,
+                "tok",
+                AddLineArgs {
+                    cart_id,
+                    sku: Sku::new("S25D-ITEM"),
+                    qty: 1,
+                    unit_price_minor: 1000,
+                    unit_price_currency: None,
+                    course: None,
+                    modifiers_json: None,
+                    note: None,
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "override_line_price",
+            override_line_price_scoped(
+                &ctx,
+                "tok",
+                OverrideLinePriceScopedArgs {
+                    cart_id,
+                    line_id,
+                    new_price_minor: 750,
+                },
+            )
+            .await,
+        ),
+        (
+            "set_line_course",
+            set_line_course_scoped(
+                &ctx,
+                "tok",
+                SetLineCourseArgs {
+                    cart_id,
+                    line_id,
+                    course: Some("main".into()),
+                    coursing_status: None,
+                },
+            )
+            .await,
+        ),
+        (
+            "publish_course_fired",
+            publish_course_fired_scoped(
+                &ctx,
+                "tok",
+                PublishCourseFiredArgs {
+                    sale_id: "sale-s25d".into(),
+                    course_id: "main".into(),
+                    display_number: None,
+                    items: vec![PublishCourseFiredItem {
+                        sku: "S25D-ITEM".into(),
+                        qty: 1,
+                        name: "Item".into(),
+                    }],
+                },
+            )
+            .await,
+        ),
+        (
+            "override_deduction_location",
+            override_cart_deduction_location_scoped(&ctx, "tok", cart_id).await,
+        ),
+        (
+            "compute_cart_tax",
+            compute_cart_tax_scoped(
+                &ctx,
+                "tok",
+                vec![kasirmu_core::db::CartLineTaxInput {
+                    sku: "S25D-ITEM".into(),
+                    qty: 1,
+                    unit_price_minor: 1000,
+                }],
+                "USD".into(),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "get_deduction_location",
+            get_cart_deduction_location_scoped(&ctx, cart_id, "tok")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "complete_sale",
+            complete_sale_scoped(&ctx, "tok", s25d_complete_args(cart_id))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "complete_sale_shortfall",
+            complete_sale_with_resolved_shortfalls_scoped(&ctx, "tok", s25d_shortfall_args())
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s25d_unsafe_store_id_is_internal_for_every_cart_and_checkout_door() {
+    // A session store id that would escape the data directory refuses
+    // as Internal at the store open — never a file created outside it,
+    // never a ghost-cart Invalid, never a denial — on every door,
+    // including the two checkout doors whose entitlement check runs
+    // against the global DB first.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = crate::testing::TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "../s25d-escape".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let doors = s25d_all_cart_checkout_doors(&bridge, CartId::new(), LineId::new()).await;
+    assert_eq!(doors.len(), 11, "every cart + checkout door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25d_poisoned_store_lock_is_internal_for_every_cart_and_checkout_door() {
+    // A poisoned store connection is a fault (Internal naming the
+    // lock), never a permission/session refusal and never a success
+    // that silently dropped the discount, the line, or the sale.
+    let bridge = owner_bridge("s25d-poison");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    // Control: the same setup answers before the poison.
+    assert!(
+        get_cart_deduction_location_scoped(&bridge.ctx(), cart_id, "tok")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let store_conn = bridge.db_manager().open_store("s25d-poison").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    let doors = s25d_all_cart_checkout_doors(&bridge, cart_id, line_id).await;
+    assert_eq!(doors.len(), 11, "every cart + checkout door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn s25d_resolve_plugin_discount_refuses_ambiguous_discounts() {
+    // The sale model carries ONE discount. Every shape it cannot
+    // express refuses rather than silently resolving: two queued
+    // discounts (the first used to apply, the rest vanish), a
+    // line-targeted queue entry (used to discount the whole basket),
+    // and a hook discount beside a queued one (the queued one used to
+    // overwrite it). Slice 19c pinned the percent ranges; these are
+    // the ambiguity refusals.
+    use super::checkout::resolve_plugin_discount;
+
+    let hook = Some(kasirmu_lua::DiscountResult {
+        percent: 10,
+        label: None,
+    });
+    let queued = |target: &str, percent: i64| kasirmu_plugin::manager::PendingDiscount {
+        plugin_id: "s25d".into(),
+        target: target.into(),
+        percent,
+    };
+
+    let err =
+        resolve_plugin_discount(None, vec![queued("cart", 10), queued("cart", 25)]).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("holds 2 discounts") && m.contains("10%") && m.contains("25%")),
+        "two queued discounts must refuse naming both: {err:?}"
+    );
+
+    let err = resolve_plugin_discount(None, vec![queued("line:S25D-ITEM", 10)]).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("line:S25D-ITEM") && m.contains("whole-basket")),
+        "a line-targeted discount must refuse, not discount the basket: {err:?}"
+    );
+
+    let err = resolve_plugin_discount(hook, vec![queued("cart", 25)]).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("twice")),
+        "a hook discount beside a queued one must refuse: {err:?}"
+    );
+}
+
+fn s25d_bridge_with_instance(store_id: &str, instance_id: &str) -> crate::testing::TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = crate::testing::TestBridge::new().with_conn(conn);
+    {
+        let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES (?1, 'S25D Store', 0)",
+            rusqlite::params![format!("{store_id}-loc")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO workspace_instances (id, type_key, location_id, name)
+             VALUES (?1, 'store-pos', ?2, 'S25D Instance')",
+            rusqlite::params![instance_id, format!("{store_id}-loc")],
+        )
+        .unwrap();
+    }
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            store_id.into(),
+            instance_id.into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    bridge
+}
+
+async fn s25d_set_topology_route(
+    bridge: &crate::testing::TestBridge,
+    store_id: &str,
+    source_instance_id: &str,
+    target_instance_id: &str,
+) {
+    let plan = serde_json::json!({
+        "routes": [{
+            "source_instance_id": source_instance_id,
+            "target_instance_id": target_instance_id,
+            "from_port_id": "stock-out",
+            "to_port_id": "stock-in",
+            "relationship_type": "stock-routing"
+        }]
+    });
+    let ctx = bridge.ctx();
+    let global = ctx.lock_global().await;
+    kasirmu_core::Settings::set(
+        &global,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{store_id}"),
+        &plan.to_string(),
+    )
+    .unwrap();
+}
+
+fn s25d_store_exec(bridge: &crate::testing::TestBridge, store_id: &str, sql: &str) {
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+fn s25d_sales_count(bridge: &crate::testing::TestBridge, store_id: &str) -> i64 {
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    db.query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn s25d_manual_cart(bridge: &crate::testing::TestBridge, store_id: &str) -> CartId {
+    let mut cart = kasirmu_core::Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("S25D-ITEM"),
+        1,
+        price(1000),
+    ))
+    .unwrap();
+    let cart_id = cart.id();
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    Store::new(&db).save_active_cart(&cart, None).unwrap();
+    cart_id
+}
+
+#[tokio::test]
+async fn s25d_start_sale_resolver_fault_refuses_both_arms_and_saves_no_cart() {
+    // The deduction location is LOCKED on the cart row at start, so a
+    // resolver read failure must refuse rather than persist a guessed
+    // location for the cart's whole lifetime — on the plain arm and on
+    // the topology-routed arm alike. Unique instance ids keep the
+    // resolver's 30s cache from answering for a dropped table.
+    for (store_id, instance_id, target) in [
+        ("s25d-start-plain", "s25d-inst-plain", None),
+        (
+            "s25d-start-routed",
+            "s25d-inst-routed",
+            Some("s25d-warehouse-routed"),
+        ),
+    ] {
+        let bridge = s25d_bridge_with_instance(store_id, instance_id);
+        if let Some(target) = target {
+            s25d_set_topology_route(&bridge, store_id, instance_id, target).await;
+        }
+        s25d_store_exec(&bridge, store_id, "DROP TABLE workspace_instances;");
+        let err = start_sale_scoped(
+            &bridge.ctx(),
+            "tok",
+            StartSaleArgs {
+                currency: "USD".into(),
+            },
+        )
+        .await
+        .expect_err("a resolver fault must refuse start_sale, not guess a location");
+        assert!(
+            matches!(err, BridgeError::Core { .. }),
+            "{store_id}: expected a Core resolver fault, got {err:?}"
+        );
+        let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+        let db = store_conn.lock().unwrap();
+        let carts: i64 = db
+            .query_row("SELECT COUNT(*) FROM active_carts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(carts, 0, "{store_id}: no cart may be saved by the refusal");
+    }
+}
+
+#[tokio::test]
+async fn s25d_checkout_replay_guard_fault_refuses_both_doors() {
+    // With an attempt id supplied the replay guard reads payments
+    // before any write. A broken payments table must fault the
+    // submission — answering Fresh would settle a second sale for an
+    // attempt that may already have taken the money.
+    let bridge = owner_bridge("s25d-replay-fault");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s25d_store_exec(&bridge, "s25d-replay-fault", "DROP TABLE payments;");
+
+    let mut args = s25d_complete_args(cart_id);
+    args.attempt_id = Some("s25d-attempt-1".into());
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", args)
+        .await
+        .expect_err("a replay-guard fault must refuse the checkout");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg)
+            if msg.contains("counting re-keyed settlements")),
+        "the refusal must be the replay guard itself, not a later settlement fault: {err:?}"
+    );
+    // The guard runs before Lock 1, so the cart survives for a retry.
+    assert_eq!(
+        load_cart(&bridge, "s25d-replay-fault", &cart_id).line_count(),
+        1,
+        "the refused checkout must not consume the cart"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-replay-fault"), 0);
+
+    let mut shortfall = s25d_shortfall_args();
+    shortfall.attempt_id = Some("s25d-attempt-2".into());
+    let err = complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", shortfall)
+        .await
+        .expect_err("a replay-guard fault must refuse the shortfall retry");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg)
+            if msg.contains("counting re-keyed settlements")),
+        "the refusal must be the replay guard itself, not a later settlement fault: {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-replay-fault"), 0);
+}
+
+#[tokio::test]
+async fn s25d_checkout_tax_fault_refuses_both_doors_and_writes_no_sale() {
+    // The tax computation reads the location/entity tax scope inside
+    // the settlement lock. A fault there must refuse the sale outright —
+    // settling at a guessed rounding mode, or with no tax at all,
+    // writes money the ledger cannot explain.
+    let bridge = owner_bridge("s25d-tax-fault");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s25d_store_exec(
+        &bridge,
+        "s25d-tax-fault",
+        "ALTER TABLE locations RENAME TO s25d_locations_gone;",
+    );
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("a tax-step fault must refuse the checkout");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core tax fault, got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-tax-fault"), 0);
+
+    let bridge = owner_bridge("s25d-tax-fault-shortfall");
+    s25d_store_exec(
+        &bridge,
+        "s25d-tax-fault-shortfall",
+        "ALTER TABLE locations RENAME TO s25d_locations_gone;",
+    );
+    let err =
+        complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", s25d_shortfall_args())
+            .await
+            .expect_err("a tax-step fault must refuse the shortfall retry");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core tax fault, got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-tax-fault-shortfall"), 0);
+}
+
+#[tokio::test]
+async fn s25d_checkout_location_resolver_faults_refuse_and_write_no_sale() {
+    // Three resolver reads guard where stock comes from: the routed
+    // pre-check, the shortfall settlement loop, and the unrouted
+    // primary resolution inside the settlement lock. Each fault must
+    // refuse rather than deduct from a guessed location.
+    // Routed complete_sale: the pre-check resolves every target
+    // before the cart is touched.
+    let bridge = s25d_bridge_with_instance("s25d-loc-routed", "s25d-inst-loc-routed");
+    let cart_id = s25d_manual_cart(&bridge, "s25d-loc-routed");
+    s25d_set_topology_route(
+        &bridge,
+        "s25d-loc-routed",
+        "s25d-inst-loc-routed",
+        "s25d-warehouse-loc",
+    )
+    .await;
+    s25d_store_exec(
+        &bridge,
+        "s25d-loc-routed",
+        "DROP TABLE workspace_instances;",
+    );
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("a routed resolver fault must refuse the checkout");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core resolver fault, got {err:?}"
+    );
+    assert_eq!(
+        load_cart(&bridge, "s25d-loc-routed", &cart_id).line_count(),
+        1,
+        "the pre-check refusal must not consume the cart"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-loc-routed"), 0);
+
+    // Routed shortfall retry: targets resolve inside the settlement
+    // lock, after the replay guard and line scan have passed.
+    let bridge = s25d_bridge_with_instance("s25d-loc-shortfall", "s25d-inst-loc-shortfall");
+    s25d_set_topology_route(
+        &bridge,
+        "s25d-loc-shortfall",
+        "s25d-inst-loc-shortfall",
+        "s25d-warehouse-shortfall",
+    )
+    .await;
+    s25d_store_exec(
+        &bridge,
+        "s25d-loc-shortfall",
+        "DROP TABLE workspace_instances;",
+    );
+    let err =
+        complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", s25d_shortfall_args())
+            .await
+            .expect_err("a routed resolver fault must refuse the shortfall retry");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core resolver fault, got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-loc-shortfall"), 0);
+
+    // Unrouted complete_sale: the primary location resolves inside
+    // the settlement lock. The instance id is unique and was never
+    // resolved, so the resolver cache cannot answer for the dropped
+    // table.
+    let bridge = s25d_bridge_with_instance("s25d-loc-primary", "s25d-inst-loc-primary");
+    let cart_id = s25d_manual_cart(&bridge, "s25d-loc-primary");
+    s25d_store_exec(
+        &bridge,
+        "s25d-loc-primary",
+        "DROP TABLE workspace_instances;",
+    );
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("a primary resolver fault must refuse the checkout");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core resolver fault, got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s25d-loc-primary"), 0);
+}
+
+#[tokio::test]
+async fn s25d_poisoned_lock_refuses_the_routed_checkout_precheck() {
+    // With a topology route set, complete_sale takes the store lock
+    // for the target pre-check before the replay guard. That first
+    // lock faults Internal exactly like every other door's, and the
+    // cart is not consumed by the refusal. (The cart row itself is
+    // unreadable under the poison, so the sale count is the state
+    // assertion that remains available — it too is behind the lock,
+    // so the error kind is the pin here.)
+    let bridge = s25d_bridge_with_instance("s25d-poison-routed", "s25d-inst-poison-routed");
+    let cart_id = s25d_manual_cart(&bridge, "s25d-poison-routed");
+    s25d_set_topology_route(
+        &bridge,
+        "s25d-poison-routed",
+        "s25d-inst-poison-routed",
+        "s25d-warehouse-poison",
+    )
+    .await;
+    let store_conn = bridge
+        .db_manager()
+        .open_store("s25d-poison-routed")
+        .unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("a poisoned pre-check lock must refuse the checkout");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("store db lock")),
+        "expected the poisoned-lock Internal, got {err:?}"
+    );
+}
+
+// ── Slice 26c: pos/preview uncovered doors ──────────────────────────
+//
+// The slice-25 measurement left pos/preview.rs with 21 uncovered lines:
+// the real-promotion discount mapping on BOTH doors (no test ever
+// previewed an actual promotion), the plugin fault arms, the
+// unsafe-store / poisoned-lock arms, and the tax / overflow refusals.
+// Writing those pins also exposed two caller-input holes in
+// `build_preview_cart`: a blank SKU reached `Sku::new` and panicked
+// (the shortfall door guards exactly this), and a negative unit price
+// previewed a negative payable the checkout refuses.
+
+fn s26c_preview_line(
+    sku: &str,
+    qty: i64,
+    unit_price_minor: i64,
+    currency: &str,
+) -> PreviewLineArgs {
+    PreviewLineArgs {
+        sku: sku.into(),
+        qty,
+        unit_price_minor,
+        unit_price_currency: currency.into(),
+    }
+}
+
+fn s26c_from_lines(
+    lines: Vec<PreviewLineArgs>,
+    promotion_ids: Vec<String>,
+) -> PreviewPromotedTotalFromLinesArgs {
+    PreviewPromotedTotalFromLinesArgs {
+        lines,
+        discount_percent: 0,
+        promotion_ids,
+        tip_minor: None,
+        service_charge_minor: None,
+    }
+}
+
+fn s26c_store_exec(bridge: &crate::testing::TestBridge, store_id: &str, sql: &str) {
+    let conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = conn.lock().unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+async fn s26c_plugin_cart(ctx: &BridgeCtx<'_>) -> CartId {
+    let started = start_sale_scoped(
+        ctx,
+        "plugin-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        ctx,
+        "plugin-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("PLUGIN-COFFEE"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    started.cart_id
+}
+
+#[tokio::test]
+async fn s26c_build_preview_cart_refuses_blank_sku_and_negative_price() {
+    // The from-lines preview is fed caller lines exactly like the
+    // shortfall checkout reconstruction, which refuses a blank SKU
+    // (Sku::new panics on it) and a negative unit price. The preview
+    // guarded only qty, so a blank SKU panicked inside the command
+    // and a negative price previewed money back to the customer.
+    for sku in ["", "   "] {
+        let line = s26c_preview_line(sku, 1, 1000, "USD");
+        match build_preview_cart(std::slice::from_ref(&line), 0) {
+            Err(BridgeError::Invalid(message)) => assert!(
+                message.contains("sku must not be empty"),
+                "the refusal must name the rule, got {message}"
+            ),
+            other => panic!("blank sku {sku:?} must be Invalid, got {other:?}"),
+        }
+    }
+    for price in [-1_i64, -1000] {
+        let line = s26c_preview_line("S26C-ITEM", 1, price, "USD");
+        match build_preview_cart(std::slice::from_ref(&line), 0) {
+            Err(BridgeError::Invalid(message)) => assert!(
+                message.contains("unit price must be >= 0"),
+                "the refusal must name the rule, got {message}"
+            ),
+            other => panic!("negative price {price} must be Invalid, got {other:?}"),
+        }
+    }
+    // A bad SECOND line refuses too: the guard is per line, not a
+    // first-line-only check the rest of the basket slips past.
+    let good = || s26c_preview_line("S26C-ITEM", 1, 1000, "USD");
+    for bad in [
+        s26c_preview_line("", 1, 1000, "USD"),
+        s26c_preview_line("S26C-OTHER", 1, -5, "USD"),
+    ] {
+        assert!(
+            matches!(
+                build_preview_cart(&[good(), bad], 0),
+                Err(BridgeError::Invalid(_))
+            ),
+            "a bad second preview line must refuse the whole preview"
+        );
+    }
+
+    // And through the scoped door itself: Invalid, never a panic.
+    let bridge = owner_bridge("s26c-preview-blank-sku");
+    let err = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(vec![s26c_preview_line("  ", 1, 1000, "USD")], vec![]),
+    )
+    .await
+    .expect_err("a blank-SKU preview must be refused at the door");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("sku must not be empty")),
+        "expected the blank-SKU Invalid, got {err:?}"
+    );
+}
+
+#[test]
+fn s26c_build_preview_cart_rejects_second_line_currency_faults() {
+    let good = || s26c_preview_line("S26C-ITEM", 1, 1000, "USD");
+    // An unparseable currency on a later line is the same Invalid the
+    // first line gets, not a silently re-stamped cart currency.
+    match build_preview_cart(
+        &[good(), s26c_preview_line("S26C-X", 1, 500, "NOT-A-CODE")],
+        0,
+    ) {
+        Err(BridgeError::Invalid(message)) => assert!(
+            message.contains("invalid currency"),
+            "the refusal must name the currency, got {message}"
+        ),
+        other => panic!("bad second currency must be Invalid, got {other:?}"),
+    }
+    // A real but different currency is rejected by the cart itself:
+    // one preview, one currency, never a mixed-currency payable.
+    match build_preview_cart(&[good(), s26c_preview_line("S26C-X", 1, 500, "EUR")], 0) {
+        Err(BridgeError::Invalid(message)) => assert!(
+            message.contains("cart line rejected"),
+            "the cart rejection must surface, got {message}"
+        ),
+        other => panic!("mixed currencies must be Invalid, got {other:?}"),
+    }
+    // A negative discount percent clamps to no discount (the shared
+    // clamp), never a surcharge.
+    let cart = build_preview_cart(std::slice::from_ref(&good()), -25).unwrap();
+    assert_eq!(
+        cart.discount_percent(),
+        0,
+        "negative percent is no discount"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_real_promotions_stack_on_both_doors_and_spare_the_tip() {
+    // No earlier test previewed an ACTUAL promotion: both doors'
+    // discount mapping ran only over an empty vec, so a swapped
+    // id/amount or a dropped description would have passed. Two
+    // stacking promotions with distinct amounts pin the mapping, the
+    // application order, and that promotions price the goods only.
+    let bridge = owner_bridge("s26c-promo");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s26c_store_exec(
+        &bridge,
+        "s26c-promo",
+        "INSERT INTO promotions (id, name, description, promo_type, value_minor, min_order_minor, active, created_at, updated_at)
+         VALUES ('promo-pct10', 'Ten Percent', '', 'percentage', 10, 0, 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('promo-fixed50', 'Fifty Off', '', 'fixed_amount', 50, 0, 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    let promo_ids = || vec!["promo-pct10".to_string(), "promo-fixed50".to_string()];
+
+    let preview = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: promo_ids(),
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.base_total_minor, 1000, "pre-promotion payable");
+    assert_eq!(preview.total_minor, 850, "1000 - 100 - 50");
+    assert_eq!(preview.discounts.len(), 2, "both promotions reported");
+    assert_eq!(preview.discounts[0].promotion_id, "promo-pct10");
+    assert_eq!(preview.discounts[0].discount_minor, 100, "10% of 1000");
+    assert!(
+        preview.discounts[0].description.contains("Ten Percent"),
+        "the description names its promotion, got {}",
+        preview.discounts[0].description
+    );
+    assert_eq!(preview.discounts[1].promotion_id, "promo-fixed50");
+    assert_eq!(preview.discounts[1].discount_minor, 50, "fixed 50 off");
+    assert!(
+        preview.discounts[1].description.contains("Fifty Off"),
+        "the description names its promotion, got {}",
+        preview.discounts[1].description
+    );
+    // Previewing must not consume the cart.
+    assert_eq!(load_cart(&bridge, "s26c-promo", &cart_id).line_count(), 1);
+
+    // From lines, with a tip: the tip rides the payable but is not
+    // discounted — the same 100 + 50 comes off the goods alone.
+    let mut args = s26c_from_lines(
+        vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+        promo_ids(),
+    );
+    args.tip_minor = Some(200);
+    let preview = preview_promoted_total_from_lines_scoped(&bridge.ctx(), "tok", args)
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.base_total_minor, 1200,
+        "goods + tip before promotions"
+    );
+    assert_eq!(
+        preview.total_minor, 1050,
+        "1200 - 100 - 50; the tip is spared"
+    );
+    assert_eq!(
+        preview
+            .discounts
+            .iter()
+            .map(|d| (d.promotion_id.as_str(), d.discount_minor))
+            .collect::<Vec<_>>(),
+        vec![("promo-pct10", 100), ("promo-fixed50", 50)],
+        "the lines door maps the same discounts in the same order"
+    );
+
+    // A ghost promotion on the CART door refuses (the lines door was
+    // already pinned), and the same promotion twice refuses rather
+    // than discounting twice.
+    let ghost = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec!["no-such-promotion".into()],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("a ghost promotion must refuse the cart preview");
+    assert!(
+        format!("{ghost:?}").contains("no-such-promotion"),
+        "the refusal must name the ghost promotion, got {ghost:?}"
+    );
+    let dup = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+            vec!["promo-pct10".into(), "promo-pct10".into()],
+        ),
+    )
+    .await
+    .expect_err("the same promotion twice must refuse, not stack with itself");
+    assert!(
+        format!("{dup:?}").contains("already selected"),
+        "the refusal must name the duplicate, got {dup:?}"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_unsafe_store_and_poisoned_lock_refuse_both_doors() {
+    // Unsafe store id: Internal at the store open on both doors,
+    // never a file outside the data directory or a ghost-cart answer.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = crate::testing::TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "../s26c-escape".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let cart_door = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id: CartId::new(),
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(&cart_door, Err(BridgeError::Internal(m)) if m.contains("opening store db")),
+        "cart preview with an unsafe store must refuse Internal, got {cart_door:?}"
+    );
+    let lines_door = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(vec![s26c_preview_line("S26C-ITEM", 1, 1000, "USD")], vec![]),
+    )
+    .await;
+    assert!(
+        matches!(&lines_door, Err(BridgeError::Internal(m)) if m.contains("opening store db")),
+        "lines preview with an unsafe store must refuse Internal, got {lines_door:?}"
+    );
+
+    // Poisoned store lock: Internal naming the lock on both doors.
+    let bridge = owner_bridge("s26c-preview-poison");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    // Control: the same setup previews before the poison.
+    assert_eq!(
+        preview_promoted_total_scoped(
+            &bridge.ctx(),
+            "tok",
+            PreviewPromotedTotalArgs {
+                cart_id,
+                promotion_ids: vec![],
+                tip_minor: None,
+                service_charge_minor: None,
+            },
+        )
+        .await
+        .unwrap()
+        .total_minor,
+        1000
+    );
+    let store_conn = bridge
+        .db_manager()
+        .open_store("s26c-preview-poison")
+        .unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+    let cart_door = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(&cart_door, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "cart preview under a poisoned lock must refuse Internal, got {cart_door:?}"
+    );
+    let lines_door = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+            vec![],
+        ),
+    )
+    .await;
+    assert!(
+        matches!(&lines_door, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "lines preview under a poisoned lock must refuse Internal, got {lines_door:?}"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_faults_refuse_instead_of_pricing_a_guess() {
+    // A broken active-carts table faults the cart load: a Core fault,
+    // never a ghost-cart Invalid or a zero payable.
+    let bridge = owner_bridge("s26c-preview-broken-cart");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s26c_store_exec(
+        &bridge,
+        "s26c-preview-broken-cart",
+        "DROP TABLE active_carts;",
+    );
+    let err = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("a broken cart table must fault the preview");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core cart-load fault, got {err:?}"
+    );
+
+    // A broken settings table faults the tax-rounding read inside
+    // the tax lock on both doors: no guessed rounding mode.
+    let bridge = owner_bridge("s26c-preview-broken-settings");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s26c_store_exec(
+        &bridge,
+        "s26c-preview-broken-settings",
+        "ALTER TABLE settings RENAME TO s26c_settings_gone;",
+    );
+    let cart_door = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await;
+    assert!(
+        cart_door.is_err(),
+        "a broken settings table must fault the cart preview, got {cart_door:?}"
+    );
+    let lines_door = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+            vec![],
+        ),
+    )
+    .await;
+    assert!(
+        lines_door.is_err(),
+        "a broken settings table must fault the lines preview, got {lines_door:?}"
+    );
+
+    // Negative charges refuse at the tax step on both doors: a
+    // preview must never promise a payable below the goods by
+    // smuggling a negative tip or service charge past the operator.
+    let bridge = owner_bridge("s26c-preview-negative-charges");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    for (tip, service, needle) in [(Some(-1_i64), None, "tip"), (None, Some(-1_i64), "service")] {
+        let cart_door = preview_promoted_total_scoped(
+            &bridge.ctx(),
+            "tok",
+            PreviewPromotedTotalArgs {
+                cart_id,
+                promotion_ids: vec![],
+                tip_minor: tip,
+                service_charge_minor: service,
+            },
+        )
+        .await
+        .expect_err("a negative charge must refuse the cart preview");
+        assert!(
+            format!("{cart_door:?}").contains(needle),
+            "the refusal must name the {needle}, got {cart_door:?}"
+        );
+        let mut args = s26c_from_lines(
+            vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+            vec![],
+        );
+        args.tip_minor = tip;
+        args.service_charge_minor = service;
+        let lines_door = preview_promoted_total_from_lines_scoped(&bridge.ctx(), "tok", args)
+            .await
+            .expect_err("a negative charge must refuse the lines preview");
+        assert!(
+            format!("{lines_door:?}").contains(needle),
+            "the refusal must name the {needle}, got {lines_door:?}"
+        );
+    }
+    // An absurd tip refuses too, never wraps the payable negative.
+    let mut args = s26c_from_lines(
+        vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+        vec![],
+    );
+    args.tip_minor = Some(i64::MAX);
+    assert!(
+        preview_promoted_total_from_lines_scoped(&bridge.ctx(), "tok", args)
+            .await
+            .is_err(),
+        "an overflowing tip must refuse the preview"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_overflow_refuses_both_doors_and_before_plugin_hooks() {
+    // A line total that overflows i64 has no payable: Invalid on
+    // both doors, never a wrapped or saturated total.
+    let bridge = owner_bridge("s26c-preview-overflow");
+    let err = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("S26C-HUGE", 2, i64::MAX / 2 + 1, "USD")],
+            vec![],
+        ),
+    )
+    .await
+    .expect_err("an overflowing lines preview must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("overflow")),
+        "expected the overflow Invalid, got {err:?}"
+    );
+
+    let mut cart = kasirmu_core::Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("S26C-HUGE"),
+        2,
+        price(i64::MAX / 2 + 1),
+    ))
+    .unwrap();
+    let cart_id = cart.id();
+    {
+        let conn = bridge
+            .db_manager()
+            .open_store("s26c-preview-overflow")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("an overflowing cart preview must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("overflow")),
+        "expected the overflow Invalid, got {err:?}"
+    );
+
+    // With a plugin installed the unpriceable cart refuses BEFORE
+    // any hook runs: hooks are never handed a zero total to
+    // validate or discount against.
+    let dir = plugin_dir(
+        "preview-overflow-discounter",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview-overflow",
+        "user-plugin-preview-overflow",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let mut cart = kasirmu_core::Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("PLUGIN-COFFEE"),
+        2,
+        price(i64::MAX / 2 + 1),
+    ))
+    .unwrap();
+    let cart_id = cart.id();
+    {
+        let conn = bridge.db_manager().open_store("store-plugin-gate").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("an unpriceable cart must refuse before the plugin hooks");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("cannot be priced")),
+        "expected the unpriceable-cart Invalid, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_plugin_faults_and_discount_gate_refuse_both_doors() {
+    // Every plugin fault arm of the preview gates: a hook that
+    // ERRORS is an Internal refusal (never a pass), an ambiguous
+    // discount refuses, and a plugin discount shown to a caller
+    // without SALES_DISCOUNT would predict a sale the checkout
+    // refuses — so the preview refuses it on both doors.
+    for (name, lua, role, user, permissions, needle) in [
+        (
+            "preview-apply-boom",
+            "function apply_discount(lines)\n    error(\"boom-apply\")\nend\n",
+            "role-plugin-preview-apply-boom",
+            "user-plugin-preview-apply-boom",
+            &["sales:process", "sales:discount"][..],
+            "boom-apply",
+        ),
+        (
+            "preview-before-boom",
+            "function on_sale_before(sale)\n    error(\"boom-before\")\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+            "role-plugin-preview-before-boom",
+            "user-plugin-preview-before-boom",
+            &["sales:process", "sales:discount"][..],
+            "boom-before",
+        ),
+        (
+            "preview-ambiguous",
+            "function apply_discount(lines)\n    return { percent = 10, label = \"Hook\" }\nend\nfunction on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+            "role-plugin-preview-ambiguous",
+            "user-plugin-preview-ambiguous",
+            &["sales:process", "sales:discount"][..],
+            "twice",
+        ),
+        (
+            "preview-discount-gate",
+            "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+            "role-plugin-preview-no-discount",
+            "user-plugin-preview-no-discount",
+            &["sales:process"][..],
+            "sales:discount",
+        ),
+    ] {
+        let dir = plugin_dir(name, lua, &["cart:read", "cart:write"]);
+        let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+        let bridge = plugin_gate_bridge(role, user, permissions);
+        let ctx = ctx_with_plugins(&bridge, &plugins);
+        let cart_id = s26c_plugin_cart(&ctx).await;
+
+        let cart_door = preview_promoted_total_scoped(
+            &ctx,
+            "plugin-tok",
+            PreviewPromotedTotalArgs {
+                cart_id,
+                promotion_ids: vec![],
+                tip_minor: None,
+                service_charge_minor: None,
+            },
+        )
+        .await
+        .expect_err("the plugin fault must refuse the cart preview");
+        assert!(
+            format!("{cart_door:?}").contains(needle),
+            "{name}: cart preview refusal must name {needle}, got {cart_door:?}"
+        );
+        let lines_door = preview_promoted_total_from_lines_scoped(
+            &ctx,
+            "plugin-tok",
+            s26c_from_lines(
+                vec![s26c_preview_line("PLUGIN-COFFEE", 1, 1000, "USD")],
+                vec![],
+            ),
+        )
+        .await
+        .expect_err("the plugin fault must refuse the lines preview");
+        assert!(
+            format!("{lines_door:?}").contains(needle),
+            "{name}: lines preview refusal must name {needle}, got {lines_door:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s26c_preview_lua_tax_fault_refuses_both_doors() {
+    // A calc_line_tax hook that errors refuses the preview rather
+    // than silently pricing at the DB rate the checkout would not
+    // charge either.
+    let dir = plugin_dir(
+        "preview-tax-boom",
+        "function calc_line_tax(sku, qty, unit_price_minor, currency)\n    error(\"boom-tax\")\nend\n",
+        &["tax:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview-tax-boom",
+        "user-plugin-preview-tax-boom",
+        &["sales:process"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let cart_id = s26c_plugin_cart(&ctx).await;
+
+    let cart_door = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("a tax-hook fault must refuse the cart preview");
+    assert!(
+        format!("{cart_door:?}").contains("boom-tax"),
+        "the tax hook error surfaces, got {cart_door:?}"
+    );
+    let lines_door = preview_promoted_total_from_lines_scoped(
+        &ctx,
+        "plugin-tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("PLUGIN-COFFEE", 1, 1000, "USD")],
+            vec![],
+        ),
+    )
+    .await
+    .expect_err("a tax-hook fault must refuse the lines preview");
+    assert!(
+        format!("{lines_door:?}").contains("boom-tax"),
+        "the tax hook error surfaces, got {lines_door:?}"
+    );
+}
+
+// ── Slice 29b: replay verdict arms the checkout doors cannot reach ──
+//
+// Both doors always supply a basket identity, so the no-basket
+// refusals, the missing-sale faults and the count fault sit behind
+// replay_verdict itself. They are pinned here directly, with the
+// payment/sale rows seeded by hand — the state a partially deleted
+// or corrupt store presents to the guard.
+
+fn s29b_seed_keyed_sale(conn: &rusqlite::Connection, sale_id: &str, status: &str, key: &str) {
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES (?1, ?2, 700, 'USD', 1, '2026-12-27T00:00:00.000Z', '2026-12-27T00:00:00.000Z')",
+        rusqlite::params![sale_id, status],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at, idempotency_key)
+         VALUES (?1, ?2, 'cash', 700, 'USD', '2026-12-27T00:00:00.000Z', ?3)",
+        rusqlite::params![format!("pay-{sale_id}"), sale_id, key],
+    )
+    .unwrap();
+}
+
+#[test]
+fn s29b_replay_verdict_no_attempt_and_no_basket_refusals() {
+    let conn = crate::testing::temp_conn();
+
+    // No attempt id is unguarded: Fresh, whatever the store holds.
+    assert!(matches!(
+        replay_verdict(&conn, None, None, None).unwrap(),
+        ReplayVerdict::Fresh
+    ));
+
+    // A voided base sale with no basket identity cannot re-key:
+    // refusing (start a new checkout) beats handing back the voided
+    // receipt or settling under a stem nothing can find again.
+    s29b_seed_keyed_sale(&conn, "sale-voided", "voided", "att-void:0");
+    let err = replay_verdict(&conn, Some("att-void"), None, None)
+        .err()
+        .expect("a voided attempt without a basket must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("was voided")),
+        "got {err:?}"
+    );
+
+    // A live base sale while the request cart still exists belongs
+    // to a different basket; with no basket identity there is no
+    // stem to settle under, so it refuses rather than replaying a
+    // stranger's receipt.
+    s29b_seed_keyed_sale(&conn, "sale-live", "completed", "att-live:0");
+    let cart = kasirmu_core::Cart::new(usd());
+    let cart_id = cart.id();
+    Store::new(&conn).save_active_cart(&cart, None).unwrap();
+    let err = replay_verdict(&conn, Some("att-live"), None, Some(&cart_id))
+        .err()
+        .expect("a different basket without an identity must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("different basket")),
+        "got {err:?}"
+    );
+
+    // Control: the same live sale with the cart consumed replays.
+    Store::new(&conn).delete_active_cart(&cart_id).unwrap();
+    match replay_verdict(&conn, Some("att-live"), None, Some(&cart_id)).unwrap() {
+        ReplayVerdict::Replayed(receipt) => assert_eq!(receipt.sale_id, "sale-live"),
+        _ => panic!("a consumed cart must replay its own receipt"),
+    }
+}
+
+#[test]
+fn s29b_replay_verdict_missing_sale_is_internal_never_a_receipt() {
+    // A payment key pointing at a sale that is not there (partial
+    // deletion, a foreign tenant's row) is corruption: Internal on
+    // both the base key and the re-key namespace, never Fresh
+    // (which would settle a second sale over the key) and never a
+    // fabricated receipt.
+    for (label, key, basket) in [
+        ("base", "att-ghost:0", None),
+        ("rekey", "att-ghost:rekey:cart:c1:v0:0", Some("cart:c1")),
+    ] {
+        let conn = crate::testing::temp_conn();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute(
+            "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at, idempotency_key)
+             VALUES ('pay-ghost', 'sale-ghost', 'cash', 700, 'USD', '2026-12-27T00:00:00.000Z', ?1)",
+            [key],
+        )
+        .unwrap();
+        let err = replay_verdict(&conn, Some("att-ghost"), basket, None)
+            .err()
+            .expect("a key pointing at a missing sale must refuse");
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("missing sale")),
+            "{label}: got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn s29b_replay_verdict_faults_surface_instead_of_settling() {
+    // The re-key count faulting (payments unreadable) is Internal
+    // naming the count — the guard must not guess Fresh and settle
+    // over a key it could not read.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("ALTER TABLE payments RENAME TO payments_away;")
+        .unwrap();
+    let err = replay_verdict(&conn, Some("att-x"), Some("cart:c1"), None)
+        .err()
+        .expect("an unreadable payments table must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("counting re-keyed")),
+        "got {err:?}"
+    );
+    assert!(
+        matches!(
+            count_rekey_settlements(&conn, "att-x:rekey:cart:c1:v"),
+            Err(BridgeError::Internal(_))
+        ),
+        "the count helper itself surfaces the fault"
+    );
+
+    // A corrupt active-cart row behind a live base sale: the
+    // different-basket check cannot read the cart, so the verdict
+    // faults instead of replaying a receipt it cannot tie to this
+    // basket.
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(&conn, "sale-live", "completed", "att-live:0");
+    let cart_id = CartId::new();
+    conn.execute(
+        "INSERT INTO active_carts (id, cart_data, updated_at)
+         VALUES (?1, 'not json', '2026-12-27T00:00:00.000Z')",
+        [cart_id.to_string()],
+    )
+    .unwrap();
+    let err = replay_verdict(&conn, Some("att-live"), Some("cart:c1"), Some(&cart_id))
+        .err()
+        .expect("a corrupt cart row must refuse the verdict");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+}
+
+#[test]
+fn s29b_rekey_count_ignores_like_wildcards_in_the_attempt() {
+    // Attempt ids are client-supplied: `%` and `_` in one must not
+    // widen the re-key count into another attempt's settlements.
+    // The count compares by substr for exactly this reason; a LIKE
+    // would count the neighbour below and skip an epoch.
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-neighbour",
+        "completed",
+        "aXbYc:rekey:cart:c1:v0:0",
+    );
+    assert_eq!(
+        count_rekey_settlements(&conn, "a%b_c:rekey:cart:c1:v").unwrap(),
+        0,
+        "wildcards in the attempt must not match a neighbour's stem"
+    );
+    assert!(matches!(
+        replay_verdict(&conn, Some("a%b_c"), Some("cart:c1"), None).unwrap(),
+        ReplayVerdict::Fresh
+    ));
+}
+
+fn s29b_shortfall_args(lines: Vec<CartLineData>) -> CompleteSaleWithResolvedShortfallsArgs {
+    CompleteSaleWithResolvedShortfallsArgs {
+        cart_id: CartId::new(),
+        payment_method: "cash".into(),
+        tendered_minor: Some(5000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        lines,
+        total_minor: 700,
+        currency: "USD".into(),
+        discount_percent: 0,
+        discount_label: None,
+        resolutions: vec![],
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        promotion_ids: None,
+        attempt_id: Some("att-x".into()),
+    }
+}
+
+fn s29b_line(sku: &str, qty: i64, price: i64, currency: Option<&str>) -> CartLineData {
+    CartLineData {
+        sku: sku.into(),
+        qty,
+        unit_price_minor: price,
+        unit_price_currency: currency.map(str::to_owned),
+        course: None,
+        modifiers_json: None,
+        note: None,
+    }
+}
+
+#[test]
+fn s29b_shortfall_basket_key_binds_every_field_and_ignores_order() {
+    let base_lines = || {
+        vec![
+            s29b_line("SKU-A", 1, 300, Some("USD")),
+            s29b_line("SKU-B", 2, 200, None),
+        ]
+    };
+    let base = s29b_shortfall_args(base_lines());
+    let key = shortfall_basket_key(&base);
+    assert!(key.starts_with("items"), "got {key}");
+
+    // Ordering is not identity: the same lines reversed hash alike,
+    // or a retry that re-sends them in another order double-settles.
+    let reversed = s29b_shortfall_args(vec![
+        s29b_line("SKU-B", 2, 200, None),
+        s29b_line("SKU-A", 1, 300, Some("USD")),
+    ]);
+    assert_eq!(shortfall_basket_key(&reversed), key);
+
+    // Every bound field moves the key: currency, total, discount,
+    // and each line's sku/qty/price/currency. A field left out is a
+    // different basket answering with this basket's receipt.
+    let mut variants: Vec<CompleteSaleWithResolvedShortfallsArgs> = Vec::new();
+    let mut v = s29b_shortfall_args(base_lines());
+    v.currency = "IDR".into();
+    variants.push(v);
+    let mut v = s29b_shortfall_args(base_lines());
+    v.total_minor = 701;
+    variants.push(v);
+    let mut v = s29b_shortfall_args(base_lines());
+    v.discount_percent = 10;
+    variants.push(v);
+    for lines in [
+        vec![
+            s29b_line("SKU-A", 1, 300, Some("USD")),
+            s29b_line("SKU-C", 2, 200, None),
+        ],
+        vec![
+            s29b_line("SKU-A", 2, 300, Some("USD")),
+            s29b_line("SKU-B", 2, 200, None),
+        ],
+        vec![
+            s29b_line("SKU-A", 1, 301, Some("USD")),
+            s29b_line("SKU-B", 2, 200, None),
+        ],
+        vec![
+            s29b_line("SKU-A", 1, 300, Some("IDR")),
+            s29b_line("SKU-B", 2, 200, None),
+        ],
+        // Absent line currency is not an empty one.
+        vec![
+            s29b_line("SKU-A", 1, 300, Some("USD")),
+            s29b_line("SKU-B", 2, 200, Some("")),
+        ],
+    ] {
+        variants.push(s29b_shortfall_args(lines));
+    }
+    for variant in &variants {
+        assert_ne!(
+            shortfall_basket_key(variant),
+            key,
+            "a changed basket field must change the key"
+        );
+    }
+
+    // Field boundaries are part of the identity: without length
+    // prefixes these two baskets hash the same byte stream (the
+    // first sku's qty byte spells the second sku's tail, its
+    // price/discriminant bytes shift into the second basket's
+    // price tail and discriminant, and its currency absorbs the
+    // discriminant byte), and the re-key stem would hand one
+    // basket the other's receipt. The guard runs before line
+    // validation, so crafted spellings reach it.
+    let crafted_a = s29b_shortfall_args(vec![s29b_line("A", 66, 0, Some("\u{1}USD"))]);
+    let crafted_b = s29b_shortfall_args(vec![s29b_line("AB", 0, 1_i64 << 56, Some("USD"))]);
+    assert_ne!(
+        shortfall_basket_key(&crafted_a),
+        shortfall_basket_key(&crafted_b),
+        "basket field boundaries must not be forgeable by concatenation"
+    );
+}
+
+// ── Slice 30c: pos uncovered doors ───────────────────────────────────
+//
+// The slice-30 measurement (full bridge llvm-cov at ba3ca6eb6, 2943
+// passed) left five uncovered lines in the pos module: the
+// malformed-route skip in the runtime-plan reader, the main
+// checkout's stock-location dedup, the post-commit invoice resolver
+// fault, and two replay-verdict arms. Each is driven here; the
+// invoice arm was a real defect (a resolver fault after the sale
+// committed propagated and failed a settled sale) and is fixed by
+// `invoice_number_best_effort`.
+
+#[test]
+fn s30c_runtime_plan_skips_malformed_stock_routes_and_keeps_valid_ones() {
+    // A route that matches a stock shape but names no usable target
+    // (absent, or not a string) is skipped, never a panic and never
+    // a phantom warehouse; the valid route after it still routes,
+    // once, in plan order.
+    let plan = serde_json::json!({
+        "routes": [
+            {
+                "source_instance_id": "pos-s30c",
+                "from_port_id": "stock-out",
+                "to_port_id": "stock-in",
+                "relationship_type": "stock-routing"
+            },
+            {
+                "source_instance_id": "pos-s30c",
+                "target_instance_id": 42,
+                "from_port_id": "operation-out",
+                "to_port_id": "operation-in",
+                "relationship_type": "generic",
+                "target_node_kind": "warehouse"
+            },
+            {
+                "source_instance_id": "pos-s30c",
+                "target_instance_id": "warehouse-s30c",
+                "from_port_id": "stock-out",
+                "to_port_id": "stock-in",
+                "relationship_type": "stock-routing"
+            },
+            {
+                "source_instance_id": "pos-s30c",
+                "target_instance_id": "warehouse-s30c",
+                "from_port_id": "stock-out",
+                "to_port_id": "stock-in",
+                "relationship_type": "stock-routing"
+            }
+        ]
+    });
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "pos-s30c"),
+        vec!["warehouse-s30c".to_string()],
+        "malformed routes are skipped and the valid target is named once"
+    );
+}
+
+#[test]
+fn s30c_replay_verdict_voided_latest_rekey_epoch_rekeys_to_the_next() {
+    // The latest re-key epoch settled and was then voided: the retry
+    // must settle under the NEXT epoch, never replay the voided
+    // receipt and never dead-end on the voided stem.
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-voided-epoch",
+        "voided",
+        "att-s30c:rekey:cart:c1:v0:0",
+    );
+    match replay_verdict(&conn, Some("att-s30c"), Some("cart:c1"), None).unwrap() {
+        ReplayVerdict::Rekey(stem) => assert_eq!(
+            stem, "att-s30c:rekey:cart:c1:v1",
+            "a voided latest epoch re-keys to the next epoch"
+        ),
+        _ => panic!("a voided latest re-key epoch must re-key, not replay or settle fresh"),
+    }
+}
+
+#[test]
+fn s30c_replay_verdict_missing_latest_epoch_falls_through_to_the_base_key() {
+    // Settlements exist at v0 and v2, so the count says the latest
+    // epoch is v1 — which has no payment row (a partial deletion).
+    // The guard must not invent a receipt for the missing epoch and
+    // must not fault: it falls through to the base key, which here
+    // is absent (Fresh) and then, in the second store, live with its
+    // cart consumed (that sale's receipt).
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-v0",
+        "completed",
+        "att-s30c:rekey:cart:c1:v0:0",
+    );
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-v2",
+        "completed",
+        "att-s30c:rekey:cart:c1:v2:0",
+    );
+    assert!(
+        matches!(
+            replay_verdict(&conn, Some("att-s30c"), Some("cart:c1"), None).unwrap(),
+            ReplayVerdict::Fresh
+        ),
+        "a missing latest epoch with no base sale settles fresh"
+    );
+
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-v0",
+        "completed",
+        "att-s30c:rekey:cart:c1:v0:0",
+    );
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-v2",
+        "completed",
+        "att-s30c:rekey:cart:c1:v2:0",
+    );
+    s29b_seed_keyed_sale(&conn, "sale-s30c-base", "completed", "att-s30c:0");
+    match replay_verdict(&conn, Some("att-s30c"), Some("cart:c1"), None).unwrap() {
+        ReplayVerdict::Replayed(receipt) => assert_eq!(
+            receipt.sale_id, "sale-s30c-base",
+            "the fall-through answers with the base sale, never a missing epoch"
+        ),
+        _ => panic!("a missing latest epoch must fall through to the base key"),
+    }
+}
+
+#[tokio::test]
+async fn s30c_main_checkout_dedups_two_warehouses_bound_to_one_location() {
+    // Two routed warehouse instances bound to the SAME inventory
+    // location: the main door's allocation list must name that
+    // location once, or its stock is double-counted as available
+    // (30 wanted against 20 on hand would look covered). The
+    // shortfall door's dedup is pinned by slice23c; this is the main
+    // door's own loop.
+    let store_id = "store-s30c-dedup";
+    let bridge = s25d_bridge_with_instance(store_id, "pos-s30c-dedup");
+    {
+        let plan = serde_json::json!({
+            "routes": [
+                {
+                    "source_instance_id": "pos-s30c-dedup",
+                    "target_instance_id": "wh-s30c-a",
+                    "from_port_id": "stock-out",
+                    "to_port_id": "stock-in",
+                    "relationship_type": "stock-routing"
+                },
+                {
+                    "source_instance_id": "pos-s30c-dedup",
+                    "target_instance_id": "wh-s30c-a2",
+                    "from_port_id": "stock-out",
+                    "to_port_id": "stock-in",
+                    "relationship_type": "stock-routing"
+                }
+            ]
+        });
+        let ctx = bridge.ctx();
+        let global = ctx.lock_global().await;
+        kasirmu_core::Settings::set(
+            &global,
+            &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{store_id}"),
+            &plan.to_string(),
+        )
+        .unwrap();
+    }
+    s25d_store_exec(
+        &bridge,
+        store_id,
+        "INSERT INTO inventory_locations (id, name, type) VALUES
+            ('loc-s30c-pos', 'S30C POS', 'store'),
+            ('loc-s30c-wh', 'S30C Warehouse', 'warehouse');
+         INSERT INTO workspace_instances (id, type_key, location_id, name, bound_location_id) VALUES
+            ('wh-s30c-a', 'warehouse', 'store-s30c-dedup-loc', 'S30C WH A', 'loc-s30c-wh'),
+            ('wh-s30c-a2', 'warehouse', 'store-s30c-dedup-loc', 'S30C WH A2', 'loc-s30c-wh');
+         INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+            VALUES ('s30c-product', 'S30C-COFFEE', 'S30C Coffee', 1000, 'USD', 'retail');
+         INSERT INTO stock_summary (item_id, location_id, qty) VALUES
+            ('s30c-product', 'loc-s30c-pos', 20),
+            ('s30c-product', 'loc-s30c-wh', 20);",
+    );
+
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("S30C-COFFEE"),
+            qty: 30,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut complete_args = s25d_complete_args(started.cart_id);
+    complete_args.tendered_minor = Some(30000);
+    let completed = complete_sale_scoped(&bridge.ctx(), "tok", complete_args).await;
+    if !seeded_row_loads() {
+        assert_signature_denial(&bridge, completed, "free").await;
+        return;
+    }
+    let err = completed.expect_err(
+        "30 wanted, 20 at the one shared location: the shortfall must refuse, \
+         not double-count the location through its two warehouse instances",
+    );
+    assert!(
+        matches!(&err, BridgeError::Core { sub_kind: kasirmu_core::CoreErrorKind::Validation, message }
+            if message.contains("\"primaryQtyAvailable\":20") && message.contains("\"deficit\":10")),
+        "the shortfall names the one location's real availability: {err:?}"
+    );
+    assert_eq!(
+        s25d_sales_count(&bridge, store_id),
+        0,
+        "the refused sale writes nothing"
+    );
+
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    let qty = |location: &str| -> i64 {
+        db.query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 's30c-product' AND location_id = ?1",
+            rusqlite::params![location],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        qty("loc-s30c-wh"),
+        20,
+        "the shared warehouse stock is untouched by the refusal"
+    );
+    assert_eq!(
+        qty("loc-s30c-pos"),
+        20,
+        "POS stock is untouched by the route"
+    );
+}
+
+#[test]
+fn s30c_invoice_number_is_best_effort_after_the_sale_commits() {
+    // The invoice claim runs after the deduction committed. A
+    // resolver fault (here: the workspace table is gone and the
+    // instance was never resolved, so no cache entry answers) and an
+    // unconfigured invoice sequence both answer None — neither may
+    // fail a settled sale. The configured success arm is pinned at
+    // the door by slice19c.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO locations (id, name, is_primary)
+            VALUES ('loc-s30c-invoice-store', 'S30C Invoice Store', 0);
+         INSERT INTO inventory_locations (id, name, type)
+            VALUES ('loc-s30c-invoice', 'S30C Invoice', 'store');
+         INSERT INTO workspace_instances (id, type_key, location_id, name, bound_location_id)
+            VALUES ('instance-s30c-unbound', 'store-pos', 'loc-s30c-invoice-store',
+                    'S30C Invoice POS', 'loc-s30c-invoice');
+         INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+            VALUES ('sale-s30c', 'completed', 700, 'USD', 1,
+                    '2026-12-27T00:00:00.000Z', '2026-12-27T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert_eq!(
+        invoice_number_best_effort(
+            &store,
+            "sale-s30c",
+            "instance-s30c-unbound",
+            "2026-12-27T00:00:00.000Z"
+        ),
+        None,
+        "no invoice sequence configured claims no number"
+    );
+
+    conn.execute_batch("ALTER TABLE workspace_instances RENAME TO workspace_instances_away;")
+        .unwrap();
+    assert_eq!(
+        invoice_number_best_effort(
+            &store,
+            "sale-s30c",
+            "instance-s30c-never-resolved",
+            "2026-12-27T00:00:00.000Z"
+        ),
+        None,
+        "a resolver fault after commit claims no number instead of failing the sale"
+    );
+}
+
+// ── Slice 31e: checkout fault doors ──────────────────────────────────
+//
+// The slice-30 measurement left ten uncovered lines in pos/checkout.rs:
+// four poisoned-lock closures on locks a door reaches only after an
+// earlier lock already answered (so a pre-poisoned store never reaches
+// them), three plugin-hook error closures the preview door had pinned
+// but the checkout doors had not, both cart-overflow refusals, and the
+// main door's stock-location resolver fault. The lock and resolver
+// loops were spelled identically at every site, so they are one helper
+// each now and are pinned directly; the plugin and overflow arms are
+// driven through the doors themselves.
+
+#[test]
+fn s31e_lock_store_db_poisoned_is_internal_and_control_answers() {
+    let conn = std::sync::Arc::new(std::sync::Mutex::new(crate::testing::temp_conn()));
+    // Control: a healthy lock hands back the connection.
+    assert!(lock_store_db(&conn).is_ok());
+    let poisoner_conn = conn.clone();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = poisoner_conn.lock().unwrap();
+        panic!("s31e deliberate poison");
+    });
+    assert!(poisoner.join().is_err());
+    let err = lock_store_db(&conn).expect_err("a poisoned lock must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("store db lock")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s31e_resolve_stock_locations_dedups_in_order_and_faults_on_unknown() {
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES
+            ('loc-s31e-store', 'S31E Store', 0);
+         INSERT INTO inventory_locations (id, name, type) VALUES
+            ('loc-s31e-wh', 'S31E Warehouse', 'warehouse'),
+            ('loc-s31e-pos', 'S31E POS', 'store');
+         INSERT INTO workspace_instances (id, type_key, location_id, name, bound_location_id) VALUES
+            ('wh-s31e-a', 'warehouse', 'loc-s31e-store', 'S31E WH A', 'loc-s31e-wh'),
+            ('wh-s31e-a2', 'warehouse', 'loc-s31e-store', 'S31E WH A2', 'loc-s31e-wh'),
+            ('pos-s31e', 'store-pos', 'loc-s31e-store', 'S31E POS', 'loc-s31e-pos');",
+    )
+    .unwrap();
+    // Two warehouses bound to one location name it once, in route
+    // order, or allocation double-counts its stock.
+    let locations = resolve_stock_locations(
+        &conn,
+        &[
+            "wh-s31e-a".to_string(),
+            "wh-s31e-a2".to_string(),
+            "pos-s31e".to_string(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        locations.iter().map(|l| l.as_str()).collect::<Vec<_>>(),
+        vec!["loc-s31e-wh", "loc-s31e-pos"]
+    );
+    assert!(resolve_stock_locations(&conn, &[]).unwrap().is_empty());
+    // An unknown routed instance faults: silently skipping it would
+    // deduct from the remaining locations as if the route were whole.
+    let err = resolve_stock_locations(&conn, &["wh-s31e-ghost".to_string()])
+        .expect_err("an unknown routed instance must fault");
+    assert!(
+        format!("{err:?}").contains("wh-s31e-ghost"),
+        "the fault names the unknown instance, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s31e_checkout_plugin_hook_faults_refuse_and_write_no_sale() {
+    // A plugin hook that ERRORS at a checkout door is an Internal
+    // refusal naming the hook fault — never a settled sale priced
+    // without the plugin's rule. The preview door pinned these arms
+    // (s26c); the two checkout doors spell their own map_err closures.
+    for (name, lua, needle, shortfall) in [
+        (
+            "checkout-apply-boom",
+            "function apply_discount(lines)\n    error(\"boom-apply\")\nend\n",
+            "boom-apply",
+            false,
+        ),
+        (
+            "shortfall-apply-boom",
+            "function apply_discount(lines)\n    error(\"boom-apply\")\nend\n",
+            "boom-apply",
+            true,
+        ),
+        (
+            "shortfall-before-boom",
+            "function on_sale_before(sale)\n    error(\"boom-before\")\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+            "boom-before",
+            true,
+        ),
+    ] {
+        let dir = plugin_dir(name, lua, &["cart:read", "cart:write"]);
+        let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+        let bridge = plugin_gate_bridge(
+            &format!("role-plugin-{name}"),
+            &format!("user-plugin-{name}"),
+            &["sales:process", "sales:discount"],
+        );
+        let ctx = ctx_with_plugins(&bridge, &plugins);
+        let result = if shortfall {
+            let mut args = s25d_shortfall_args();
+            args.lines[0].sku = "PLUGIN-COFFEE".into();
+            complete_sale_with_resolved_shortfalls_scoped(&ctx, "plugin-tok", args).await
+        } else {
+            let cart_id = s26c_plugin_cart(&ctx).await;
+            complete_sale_scoped(&ctx, "plugin-tok", s25d_complete_args(cart_id)).await
+        };
+        let err = result.expect_err("a faulting plugin hook must refuse the checkout");
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains(needle)),
+            "{name}: expected Internal naming {needle}, got {err:?}"
+        );
+        assert_eq!(
+            s25d_sales_count(&bridge, "store-plugin-gate"),
+            0,
+            "{name}: the refused checkout writes no sale"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s31e_checkout_cart_overflow_refuses_both_doors_and_writes_no_sale() {
+    // A cart whose total overflows i64 cannot be priced; both doors
+    // refuse Invalid instead of settling a wrapped total. The preview
+    // pinned its own overflow arm (s26c); these are the checkout
+    // doors' Sale::from_cart refusals.
+    let bridge = owner_bridge("s31e-overflow-main");
+    let mut cart = kasirmu_core::Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("S31E-HUGE"),
+        2,
+        price(i64::MAX / 2 + 1),
+    ))
+    .unwrap();
+    let cart_id = cart.id();
+    {
+        let conn = bridge
+            .db_manager()
+            .open_store("s31e-overflow-main")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("an overflowing cart must refuse the main checkout");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("overflow")),
+        "got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s31e-overflow-main"), 0);
+
+    let bridge = owner_bridge("s31e-overflow-shortfall");
+    let mut args = s25d_shortfall_args();
+    args.lines[0].sku = "S31E-HUGE".into();
+    args.lines[0].qty = 2;
+    args.lines[0].unit_price_minor = i64::MAX / 2 + 1;
+    let err = complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", args)
+        .await
+        .expect_err("an overflowing basket must refuse the shortfall checkout");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("overflow")),
+        "got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s31e-overflow-shortfall"), 0);
+}

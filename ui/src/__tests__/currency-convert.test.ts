@@ -11,7 +11,12 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { convertMinorUnits } from '@/api/currency';
+import {
+  convertMinorUnits,
+  exchangeRateToDecimal,
+  formatExchangeRate,
+  reciprocalMillionths,
+} from '@/api/currency';
 
 /**
  * Exact fixed-point conversion (MONEY-01 repair, 2026-08-31).
@@ -115,5 +120,82 @@ describe('convertMinorUnits — exact decimal half-up', () => {
     expect(
       convertMinorUnits({ baseMinor: -3, baseExponent: 2, rateMillionths: 149_500_000, chargeExponent: 2 }),
     ).toBe(-448);
+  });
+
+  it('refuses a rate that is not a positive integer', () => {
+    // A zero or fractional rate is a caller bug, not a rounding question:
+    // silently treating it as 1 would reprice every line in the sale.
+    expect(() =>
+      convertMinorUnits({ baseMinor: 100, baseExponent: 2, rateMillionths: 0, chargeExponent: 2 }),
+    ).toThrow(/positive integer/);
+    expect(() =>
+      convertMinorUnits({ baseMinor: 100, baseExponent: 2, rateMillionths: 1.5, chargeExponent: 2 }),
+    ).toThrow(RangeError);
+  });
+});
+
+/**
+ * Exact reciprocal of a fixed-point rate (MONEY-01).
+ *
+ * `reciprocalMillionths` replaced the float round-trip
+ * `Math.round((1 / (rm / 1e6)) * 1e6)` when an inverse-pair rate has to be
+ * persisted as `tender_rate_millionths`. It had no test at all: nothing in
+ * the suite called it, so both its RangeError guard and its half-up branch
+ * were unexecuted. The values below are derived by hand from
+ * `round_half_up(1e12 / rate)`.
+ */
+describe('reciprocalMillionths — exact reciprocal at the 6-decimal scale', () => {
+  it('round-trips a 1:1 rate', () => {
+    expect(reciprocalMillionths(1_000_000)).toBe(1_000_000);
+  });
+
+  it('rounds a repeating reciprocal half up (1.5 -> 666_667)', () => {
+    // 1e12 / 1_500_000 = 666_666.666… -> 666_667.
+    expect(reciprocalMillionths(1_500_000)).toBe(666_667);
+  });
+
+  it('truncates when the remainder is under half (3.0 -> 333_333)', () => {
+    // 1e12 / 3_000_000 = 333_333.33… ; remainder 1_000_000 < den/2.
+    expect(reciprocalMillionths(3_000_000)).toBe(333_333);
+  });
+
+  it('rounds an EXACT half remainder up (boundary rate 8192)', () => {
+    // 1e12 / 8192 = 122_070_312.5 exactly (8192 = 2**13 divides 2**12 x 5**12
+    // only once), so this is the one synthetic input that lands on the .5
+    // boundary. half-up -> 122_070_313, floor would give …312.
+    expect(reciprocalMillionths(8_192)).toBe(122_070_313);
+  });
+
+  it('refuses a rate that is not a positive integer', () => {
+    expect(() => reciprocalMillionths(0)).toThrow(RangeError);
+    expect(() => reciprocalMillionths(-1_000_000)).toThrow(/positive integer/);
+    expect(() => reciprocalMillionths(1.5)).toThrow(/positive integer/);
+  });
+});
+
+/**
+ * Rate formatting for the operator-facing screens. Neither helper had a test,
+ * and both are trivially breakable in a way a screenshot would not catch:
+ * `toFixed` on a non-finite value renders "NaN" into a rate column.
+ */
+describe('exchangeRateToDecimal / formatExchangeRate', () => {
+  it('turns a 6-decimal millionths rate into its decimal', () => {
+    expect(exchangeRateToDecimal({ rate_millionths: 1_500_000 })).toBe(1.5);
+    expect(exchangeRateToDecimal({ rate_millionths: 16_000 })).toBe(0.016);
+  });
+
+  it('prints a rate without trailing binary noise or trailing zeros', () => {
+    expect(formatExchangeRate({ rate_millionths: 1_000_000 })).toBe('1');
+    expect(formatExchangeRate({ rate_millionths: 1_500_000 })).toBe('1.5');
+    expect(formatExchangeRate({ rate_millionths: 1_234_567 })).toBe('1.234567');
+  });
+
+  it('collapses a zero rate to "0" rather than an empty string', () => {
+    expect(formatExchangeRate({ rate_millionths: 0 })).toBe('0');
+  });
+
+  it('renders an em dash for a rate that is not a finite number', () => {
+    expect(formatExchangeRate({ rate_millionths: Number.NaN })).toBe('—');
+    expect(formatExchangeRate({ rate_millionths: Number.POSITIVE_INFINITY })).toBe('—');
   });
 });

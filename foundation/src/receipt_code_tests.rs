@@ -1,0 +1,137 @@
+use super::*;
+
+#[test]
+fn entity_index_kind_wire_names() {
+    assert_eq!(EntityIndexKind::Location.as_str(), "location");
+    assert_eq!(EntityIndexKind::Terminal.as_str(), "terminal");
+    assert_eq!(EntityIndexKind::User.as_str(), "user");
+}
+
+#[test]
+fn format_base62_index_width_boundaries() {
+    let cases = [
+        (0, "00"),
+        (-1, "00"),
+        (i64::MIN, "00"),
+        (1, "01"),
+        (9, "09"),
+        (10, "0a"),
+        (35, "0z"),
+        (36, "0A"),
+        (61, "0Z"),
+        (62, "10"),
+        (3843, "ZZ"),
+        (3844, "100"),
+        (238_327, "ZZZ"),
+        (238_328, "1000"),
+        (INDEX_ID_MAX, "ZZZZ"),
+    ];
+    for (value, want) in cases {
+        assert_eq!(format_base62_index(value), want, "{value}");
+        assert_eq!(index_hex(value), want, "legacy alias {value}");
+    }
+}
+
+#[test]
+fn parse_base62_index_inverts_format_and_trims() {
+    for value in [0, 1, 61, 62, 3843, 3844, 238_327, 238_328, INDEX_ID_MAX] {
+        assert_eq!(
+            parse_base62_index(&format_base62_index(value)),
+            Some(value),
+            "{value}"
+        );
+    }
+    assert_eq!(parse_base62_index("00"), Some(0));
+    assert_eq!(parse_base62_index(" 01 "), Some(1));
+    assert_eq!(parse_base62_index("ZZZZ"), Some(INDEX_ID_MAX));
+    // Lowercase z is digit 35, not the ceiling: zzzz is well under max.
+    assert_eq!(parse_base62_index("zzzz"), Some(8_478_225));
+}
+
+#[test]
+fn parse_base62_index_refuses_invalid_and_out_of_range() {
+    for raw in [
+        "",
+        "   ",
+        "-1",
+        "+1",
+        "0!",
+        "a b",
+        "é",
+        "10000",                // 62^4, one past INDEX_ID_MAX
+        "zzzzzzzzzzzzzzzzzzzz", // overflows the accumulator
+    ] {
+        assert_eq!(parse_base62_index(raw), None, "{raw:?}");
+    }
+}
+
+#[test]
+fn assemble_receipt_code_pads_sequence_and_marks_kiosk_staff() {
+    assert_eq!(
+        assemble_receipt_code(1, 2, "261227", 3, 1),
+        "01-02-261227-03-000001"
+    );
+    assert_eq!(
+        assemble_receipt_code(1, 2, "261227", INDEX_ID_NONE, SEQUENCE_MAX),
+        "01-02-261227-00-999999"
+    );
+    assert_eq!(
+        assemble_receipt_code(3844, 238_328, "261227", 62, SEQUENCE_MIN),
+        "100-1000-261227-10-000001"
+    );
+}
+
+#[test]
+fn resolve_receipt_date_uses_location_offset_across_year_boundary() {
+    // 17:30Z on Dec 31 is already Jan 1 at +07 — fiscal year rolls too.
+    let (yymmdd, year) = resolve_receipt_date("2026-12-31T17:30:00Z", "Asia/Jakarta").unwrap();
+    assert_eq!((yymmdd.as_str(), year.as_str()), ("270101", "2027"));
+    for tz in ["+07:00", "UTC+7", "Utc+7", "gmt+07", "UTC+07:00"] {
+        let (yymmdd, year) = resolve_receipt_date("2026-12-31T17:30:00Z", tz).unwrap();
+        assert_eq!((yymmdd.as_str(), year.as_str()), ("270101", "2027"), "{tz}");
+    }
+    // Negative half-hour offset pulls Jan 1 02:00Z back into the old year.
+    let (yymmdd, year) = resolve_receipt_date("2027-01-01T02:00:00Z", "GMT-5:30").unwrap();
+    assert_eq!((yymmdd.as_str(), year.as_str()), ("261231", "2026"));
+}
+
+#[test]
+fn resolve_receipt_date_utc_spellings_and_unresolvable_fallback() {
+    for tz in ["Z", "z", "UTC", "utc", "GMT", "+00:00"] {
+        let (yymmdd, year) = resolve_receipt_date("2026-12-31T17:30:00Z", tz).unwrap();
+        assert_eq!((yymmdd.as_str(), year.as_str()), ("261231", "2026"), "{tz}");
+    }
+    // Unresolvable values date in UTC (with a warning), never guess.
+    for tz in [
+        "",
+        "Nowhere/Special",
+        "UTC+24",
+        "UTC+7:60",
+        "UTC+7:5",
+        "UTC+",
+        "UT+7",
+    ] {
+        let (yymmdd, year) = resolve_receipt_date("2026-12-31T17:30:00Z", tz).unwrap();
+        assert_eq!(
+            (yymmdd.as_str(), year.as_str()),
+            ("261231", "2026"),
+            "{tz:?} falls back to UTC"
+        );
+    }
+}
+
+#[test]
+fn resolve_receipt_date_refuses_invalid_timestamp() {
+    for raw in ["", "2026-12-31", "not-a-time", "2026-13-01T00:00:00Z"] {
+        let err = resolve_receipt_date(raw, "Asia/Jakarta").expect_err("must refuse");
+        assert_eq!(err.field, "receipt_date", "{raw:?}");
+    }
+}
+
+#[test]
+fn resolve_receipt_date_normalises_offset_bearing_input() {
+    // Input already at +07 naming Jan 1 00:30 is Dec 31 17:30Z; a UTC
+    // store dates it in the old year.
+    let (yymmdd, year) = resolve_receipt_date("2027-01-01T00:30:00+07:00", "UTC").unwrap();
+    assert_eq!((yymmdd.as_str(), year.as_str()), ("261231", "2026"));
+}

@@ -4474,3 +4474,673 @@ async fn s20c_deprecated_set_setting_refuses_other_user_and_expired_session() {
         "neither refused deprecated write stored anything"
     );
 }
+
+// ── Slice 27c: hardware DTO serde defaults ────────────────────────
+//
+// The six `default_*` fns in settings/dto.rs were the file's entire
+// uncovered remainder: every existing test supplies all fifteen keys,
+// so an older client (or a stored profile predating a field) omitting
+// the optional keys was never exercised. The defaults are the wire
+// contract for that omission — a drift here silently reconfigures
+// hardware (scale on, kitchen printer on, volume changed) on upgrade.
+
+#[test]
+fn s27c_hardware_dto_omitted_optional_keys_take_the_documented_defaults() {
+    // Only the five required keys, as a pre-scale/kitchen client sends.
+    let dto: HardwareSettingsDto = serde_json::from_str(
+        r#"{"printerConnection":"usb","printerDevicePath":"/dev/usb/lp0",
+            "printerPaperSize":"80mm","scannerDeviceId":"scanner-1",
+            "scannerInputMode":"keyboard"}"#,
+    )
+    .unwrap();
+    assert_eq!(dto.printer_connection, "usb");
+    assert_eq!(dto.scale_connection, "none", "no scale unless configured");
+    assert_eq!(dto.scale_device_path, "");
+    assert_eq!(dto.scale_baud_rate, 9600);
+    assert!(!dto.scale_zero_on_boot);
+    assert_eq!(dto.sound_volume, 80);
+    assert!(!dto.dark_mode);
+    assert_eq!(
+        dto.kitchen_printer_connection, "disabled",
+        "no kitchen printer unless configured"
+    );
+    assert_eq!(dto.kitchen_printer_device_path, "");
+    assert_eq!(dto.schema_version, 1);
+    assert!(dto.scale_auto_zero, "auto-zero defaults on");
+
+    // Explicit values are never overwritten by a default.
+    let dto: HardwareSettingsDto = serde_json::from_str(
+        r#"{"printerConnection":"usb","printerDevicePath":"/dev/usb/lp0",
+            "printerPaperSize":"80mm","scannerDeviceId":"scanner-1",
+            "scannerInputMode":"keyboard","scaleConnection":"serial",
+            "scaleBaudRate":115200,"soundVolume":0,
+            "kitchenPrinterConnection":"network","schemaVersion":7,
+            "scaleAutoZero":false}"#,
+    )
+    .unwrap();
+    assert_eq!(dto.scale_connection, "serial");
+    assert_eq!(dto.scale_baud_rate, 115200);
+    assert_eq!(dto.sound_volume, 0, "explicit mute is not the default");
+    assert_eq!(dto.kitchen_printer_connection, "network");
+    assert_eq!(dto.schema_version, 7);
+    assert!(!dto.scale_auto_zero);
+}
+
+// ── Slice 28b: settings door arms ─────────────────────────────────
+//
+// The audit-retention sweep marker is manager-owned without belonging
+// to either named family, the two enqueue warn-and-continue combos
+// s20c did not break, and the deprecated writer's poisoned session
+// map. Every refusal asserts the state that must survive it.
+
+#[test]
+fn s28b_audit_sweep_marker_is_dedicated_manager_owned_and_unwritable() {
+    // MSL-17: `audit.retention_sweep_active` is claimed by the shared
+    // manager-owned rule as an exact key, not by the local_api. /
+    // lan_server. prefixes, so it takes the generic label. The label
+    // matters beyond wording: whoever can write this row can delete
+    // the audit trail, so both write funnels must refuse it, under
+    // variant spellings too, and write nothing.
+    assert_eq!(
+        managed_key_owner("audit.retention_sweep_active"),
+        Some("dedicated")
+    );
+    assert_eq!(
+        managed_key_owner("  AUDIT.RETENTION_SWEEP_ACTIVE  "),
+        Some("dedicated"),
+        "the fold that claims the marker also labels it"
+    );
+    // The prefix helper the labels are built from: a dotted key keeps
+    // its family, a dotless key is its own prefix (never a widened
+    // match), and a leading dot is a one-character family.
+    assert_eq!(family_prefix("local_api.secret"), "local_api.");
+    assert_eq!(family_prefix("nodot"), "nodot");
+    assert_eq!(family_prefix(".hidden"), ".");
+
+    let conn = fresh_conn();
+    let err = run_set_setting(&conn, "audit.retention_sweep_active", "1", "t-1").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.as_str() == "audit.retention_sweep_active is managed by the dedicated controls \u{2014} use those"),
+        "exact message the UI shows: {err:?}"
+    );
+    assert_eq!(
+        Settings::get(&conn, "audit.retention_sweep_active").unwrap(),
+        None,
+        "the refused single write stored no sweep marker"
+    );
+
+    // Batch door: one marker entry aborts the whole batch before any
+    // write, so the innocent sibling is not stored either.
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = run_set_settings_batch(
+        &tx,
+        &HashMap::from([
+            ("store.name".to_string(), "Marker Warung".to_string()),
+            ("audit.retention_sweep_active".to_string(), "1".to_string()),
+        ]),
+        "t-1",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("dedicated controls")),
+        "the batch refusal names the dedicated controls: {err:?}"
+    );
+    assert_eq!(
+        Settings::get(&tx, "store.name").unwrap(),
+        None,
+        "the aborted batch wrote no sibling row"
+    );
+    assert_eq!(
+        Settings::get(&tx, "audit.retention_sweep_active").unwrap(),
+        None
+    );
+}
+
+/// StoreQueue policy, single write, broken store queue: the s20c
+/// sweep broke the global queue for the single door and the store
+/// queue for the batch door; this is the remaining combination. The
+/// committed value is the truth and the enqueue failure is warned
+/// about, never returned.
+#[tokio::test]
+async fn s28b_store_queue_single_survives_a_broken_store_queue() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+            .unwrap();
+    }
+    let ctx = s20c_store_queue_ctx(&tb);
+
+    set_setting_scoped(&ctx, &edit, "store.name", "Store Queue Down Single")
+        .await
+        .expect("a failed store-queue enqueue must not fail the committed write");
+
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Store Queue Down Single")
+    );
+}
+
+/// GlobalQueue policy, batch write, broken global queue: the other
+/// remaining s20c combination. Both committed values stay readable
+/// and nothing is offered on the store queue as a fallback.
+#[tokio::test]
+async fn s28b_global_queue_batch_survives_a_broken_global_queue() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+            .unwrap();
+    }
+
+    set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([
+            ("store.name".to_string(), "Global Queue Down".to_string()),
+            (
+                "store.branch".to_string(),
+                "Batch Still Written".to_string(),
+            ),
+        ]),
+    )
+    .await
+    .expect("a failed global-queue enqueue must not fail the committed batch");
+
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Global Queue Down")
+    );
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.branch", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Batch Still Written")
+    );
+    assert!(
+        s20c_store_queue(&tb).is_empty(),
+        "a broken global queue must not reroute items to the store queue"
+    );
+}
+
+/// The deprecated unscoped writer reads the session map before
+/// anything else; a poisoned map is an Internal fault with the
+/// shell's exact text, never an InvalidSession credential refusal,
+/// and nothing is written.
+#[tokio::test]
+async fn s28b_deprecated_set_setting_poisoned_session_map_is_internal() {
+    let tb = TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    let session = ctx.resolve_session(&edit).unwrap();
+    let sessions = tb.sessions();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = sessions.write().unwrap();
+        panic!("s28b deliberate poison");
+    });
+    assert!(poisoner.join().is_err());
+
+    let err = set_setting(&ctx, "store.name", "Poisoned Warung", &session.user_id)
+        .await
+        .expect_err("a poisoned session map must fault the deprecated writer");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("session store lock poisoned")),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_setting(&ctx, "store.name").await.unwrap(),
+        None,
+        "the faulted deprecated write stored nothing"
+    );
+}
+
+// ── Slice 30d: settings fault doors ─────────────────────────────────
+//
+// s16 pinned the gates and round-trips, s20c the poisoned-lock and
+// unopenable-store arms, s28b the remaining enqueue combos. What no
+// fault had reached: the scoped doors over a BROKEN store table (the
+// global readers' broken-table arm is s16's, the store-scoped closing
+// lines are not), the settle door's per-stage query faults, a write
+// fault landing MID-transaction in the three DTO writers, the two
+// gateway arms s16 never flipped, and the unregistered-terminal
+// hardware identity. Every fault asserts the state that must survive
+// it — a fault swallowed as defaults/empty would present a broken
+// store as a fresh one.
+
+/// Broken STORE settings table: every scoped settings reader/writer
+/// faults as Core, never defaults, never a silent write — while the
+/// gate-free global readers (a different database) still answer, and
+/// no refused write reaches the sync queue.
+#[tokio::test]
+async fn s30d_broken_store_settings_table_faults_scoped_doors_not_defaults() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    // Control: the scoped reader answers before the break.
+    assert_eq!(
+        get_store_settings_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .currency,
+        "IDR"
+    );
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch("ALTER TABLE settings RENAME TO settings_away;")
+            .unwrap();
+    }
+
+    macro_rules! core_fault {
+        ($door:expr) => {
+            assert!(
+                matches!($door.await, Err(BridgeError::Core { .. })),
+                "a broken store settings table must fault as Core at every scoped door"
+            );
+        };
+    }
+    core_fault!(get_receipt_settings_scoped(&ctx, &read));
+    core_fault!(get_store_settings_scoped(&ctx, &read));
+    core_fault!(get_credit_settings_scoped(&ctx, &read));
+    core_fault!(get_setting_scoped(&ctx, "store.name", &read));
+    core_fault!(set_receipt_settings_scoped(
+        &ctx,
+        &edit,
+        s16_receipt_dto("x")
+    ));
+    core_fault!(set_store_settings_scoped(
+        &ctx,
+        &edit,
+        s16_store_dto("x", "IDR")
+    ));
+    core_fault!(set_credit_settings_scoped(
+        &ctx,
+        &edit,
+        CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: 1,
+        }
+    ));
+    core_fault!(set_setting_scoped(&ctx, &edit, "store.name", "x"));
+    core_fault!(set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([("store.name".to_string(), "x".to_string())])
+    ));
+
+    // The global database is a different database: its readers and the
+    // deployment door are unaffected by the store fault.
+    assert!(get_store_settings(&ctx).await.is_ok());
+    assert!(get_deployment_info(&ctx, &read).await.is_ok());
+    assert!(
+        s20c_global_queue(&ctx).await.is_empty(),
+        "no faulted write may reach the sync queue"
+    );
+}
+
+/// Broken credit/preference tables in the store: the credit list must
+/// fault rather than answer "no credit sales", settling must fault
+/// rather than claim a settlement, and preferences must fault rather
+/// than answer "no preferences" / silently drop a write.
+#[tokio::test]
+async fn s30d_broken_credit_and_preference_tables_fault_not_empty() {
+    let tb = TestBridge::new();
+    let sales = tb.token_granting(permissions::SALES_VIEW).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    // Control: the seeded sale has no credit tender yet and
+    // The sale must exist or settle refuses it as unknown before it
+    // ever reaches the broken payments table.
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at, updated_at)
+             VALUES ('s-1', 25000, 'IDR', 1, 'completed', 'u-x', '2026-01-01', '2026-01-01');",
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        list_credit_sales_scoped(&ctx, &sales).await.unwrap().len(),
+        0,
+        "no credit tender yet, so the credit list is empty"
+    );
+    assert!(
+        get_user_preferences_scoped(&ctx, &edit)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             ALTER TABLE payments RENAME TO payments_away;
+             ALTER TABLE user_preferences RENAME TO user_preferences_away;",
+        )
+        .unwrap();
+    }
+
+    assert!(
+        matches!(
+            list_credit_sales_scoped(&ctx, &sales).await,
+            Err(BridgeError::Core { .. })
+        ),
+        "a broken payments table must not read as an empty credit list"
+    );
+    assert!(
+        matches!(
+            settle_credit_scoped(&ctx, &edit, "s-1").await,
+            Err(BridgeError::Core { .. })
+        ),
+        "a broken payments table must not read as a settled sale"
+    );
+    assert!(
+        matches!(
+            get_user_preferences_scoped(&ctx, &edit).await,
+            Err(BridgeError::Core { .. })
+        ),
+        "a broken preferences table must not read as no preferences"
+    );
+    assert!(
+        matches!(
+            set_user_preferences_scoped(
+                &ctx,
+                &edit,
+                vec![UserPrefEntry {
+                    key: "theme".into(),
+                    value: "dark".into(),
+                }]
+            )
+            .await,
+            Err(BridgeError::Core { .. })
+        ),
+        "a broken preferences table must not swallow a write"
+    );
+}
+
+/// The settle door queries sales, then payments, then receivables
+/// twice before it stamps. Breaking each table in turn must fault as
+/// Core/Db at that stage and — the money assertion — leave
+/// `settled_at` NULL every time; once the tables are whole the same
+/// call settles exactly once.
+#[tokio::test]
+async fn s30d_settle_credit_stage_faults_never_stamp_settled_at() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-s30d-settle", "credit");
+    let ctx = bridge.ctx();
+    let settled_at = |bridge: &TestBridge| -> Option<String> {
+        bridge
+            .db_manager()
+            .open_store("default")
+            .unwrap()
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+                rusqlite::params![sale_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(settled_at(&bridge), None);
+
+    for table in ["sales", "payments", "receivables"] {
+        {
+            let arc = bridge.db_manager().open_store("default").unwrap();
+            let conn = arc.lock().unwrap();
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 ALTER TABLE {table} RENAME TO {table}_away;"
+            ))
+            .unwrap();
+        }
+        let result = settle_credit_scoped(&ctx, "tok", &sale_id).await;
+        {
+            let arc = bridge.db_manager().open_store("default").unwrap();
+            let conn = arc.lock().unwrap();
+            conn.execute_batch(&format!("ALTER TABLE {table}_away RENAME TO {table};"))
+                .unwrap();
+        }
+        assert!(
+            matches!(
+                &result,
+                Err(BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Db,
+                    ..
+                })
+            ),
+            "broken {table} must fault the settle as Core/Db: {result:?}"
+        );
+        assert_eq!(
+            settled_at(&bridge),
+            None,
+            "broken {table} must not stamp a settlement that never happened"
+        );
+    }
+
+    // Whole again: the same call settles, proving the faults above
+    // were the tables and not the fixture.
+    settle_credit_scoped(&ctx, "tok", &sale_id).await.unwrap();
+    assert!(settled_at(&bridge).is_some());
+}
+
+/// A fault landing on the LAST setter of each DTO writer must roll
+/// back the earlier fields of the same payload: the three writers
+/// run inside one transaction, so a half-written receipt/store/
+/// credit configuration is never observable. The fault is a trigger
+/// that aborts exactly the last key each writer touches.
+#[test]
+fn s30d_dto_writers_roll_back_when_the_last_setter_faults() {
+    fn abort_on(conn: &Connection, key: &str) {
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s30d_abort_insert BEFORE INSERT ON settings
+             WHEN NEW.key = '{key}'
+             BEGIN SELECT RAISE(ABORT, 's30d injected fault'); END;
+             CREATE TRIGGER s30d_abort_update BEFORE UPDATE ON settings
+             WHEN NEW.key = '{key}'
+             BEGIN SELECT RAISE(ABORT, 's30d injected fault'); END;"
+        ))
+        .unwrap();
+    }
+
+    // Receipt: margin_right is the last margin; the tax mode after it
+    // must not land either.
+    let conn = fresh_conn();
+    let mut before = s16_receipt_dto("before");
+    before.margin_right = 1;
+    run_set_receipt_settings(&conn, &before).unwrap();
+    abort_on(&conn, "receipt.margin_right");
+    let mut after = s16_receipt_dto("must not land");
+    after.margin_right = 9;
+    after.tax_rounding_mode = Some("half_up".into());
+    assert!(
+        run_set_receipt_settings(&conn, &after).is_err(),
+        "the injected fault must surface"
+    );
+    let got = run_get_receipt_settings(&conn).unwrap();
+    assert_eq!(got.footer, "before", "earlier receipt fields roll back");
+    assert_eq!(got.margin_right, 1);
+    assert_eq!(
+        got.tax_rounding_mode.as_deref(),
+        Some("truncate"),
+        "the setter after the fault never ran"
+    );
+
+    // Store: logo is the last field written.
+    let conn = fresh_conn();
+    run_set_store_settings(&conn, &s16_store_dto("Before Warung", "IDR")).unwrap();
+    abort_on(&conn, "store.logo");
+    let mut after = s16_store_dto("Must Not Land", "USD");
+    after.logo = "logo-must-not-land".into();
+    assert!(run_set_store_settings(&conn, &after).is_err());
+    let got = run_get_store_settings(&conn).unwrap();
+    assert_eq!(got.name, "Before Warung", "earlier store fields roll back");
+    assert_eq!(got.currency, "IDR");
+    assert_eq!(got.logo, "");
+
+    // Credit: max_limit is the last field written — and the ceiling
+    // is the control a half-write would silently move.
+    let conn = fresh_conn();
+    run_set_credit_settings(
+        &conn,
+        &CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: 500_000,
+        },
+    )
+    .unwrap();
+    abort_on(&conn, "credit.max_limit");
+    assert!(
+        run_set_credit_settings(
+            &conn,
+            &CreditSettingsDto {
+                enabled: false,
+                reminder_interval_hours: 1,
+                max_limit_minor: 1,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        Settings::is_credit_enabled(&conn).unwrap(),
+        "earlier credit fields roll back"
+    );
+    assert_eq!(Settings::get_credit_reminder_interval(&conn).unwrap(), 24);
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), 500_000);
+}
+
+/// s16 flipped only Stripe. Square and Midtrans each flip exactly
+/// their own entry, and clearing a credential un-configures it again
+/// — the booleans track the stored rows, not a latch.
+#[tokio::test]
+async fn s30d_gateway_status_square_and_midtrans_flip_only_their_own_entry() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let configured = |entries: &[GatewayStatusEntry], name: &str| {
+        entries.iter().find(|g| g.name == name).unwrap().configured
+    };
+
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES
+               ('square.api_key', 'sq-live-s30d'),
+               ('midtrans.server_key', '');",
+        )
+        .unwrap();
+    }
+    let after = gateway_status(&ctx).await.unwrap();
+    assert!(!configured(&after, "Stripe"));
+    assert!(
+        configured(&after, "Square"),
+        "square credential flips Square"
+    );
+    assert!(
+        !configured(&after, "QRIS (Midtrans)"),
+        "an empty midtrans key is not configured"
+    );
+    let wire = serde_json::to_string(&after).unwrap();
+    assert!(!wire.contains("sq-live-s30d"), "the secret never leaves");
+
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES
+               ('square.api_key', ''),
+               ('midtrans.server_key', 'mid-live-s30d');",
+        )
+        .unwrap();
+    }
+    let after = gateway_status(&ctx).await.unwrap();
+    assert!(
+        !configured(&after, "Square"),
+        "clearing the credential un-configures the gateway"
+    );
+    assert!(configured(&after, "QRIS (Midtrans)"));
+    assert!(!configured(&after, "Stripe"));
+}
+
+/// An unregistered terminal has no id to key a profile by: both
+/// hardware doors fall back to the literal `unknown` identity, so a
+/// write before registration is the profile the next unregistered
+/// read answers with — row and JSON file alike — instead of erroring
+/// or scattering across identities.
+#[tokio::test]
+async fn s30d_hardware_doors_use_the_unknown_terminal_identity() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    assert_eq!(ctx.terminal_id().await, None, "fixture is unregistered");
+
+    set_hardware_settings_scoped(&ctx, &edit, s16_hw_dto("/dev/unknown-term"), &base)
+        .await
+        .unwrap();
+    let got = get_hardware_settings_scoped(&ctx, &read, &base)
+        .await
+        .unwrap();
+    assert_eq!(got.printer_device_path, "/dev/unknown-term");
+    assert!(
+        TerminalProfile::profile_path(&base, "unknown").exists(),
+        "the JSON fallback is keyed by the unknown identity"
+    );
+    let row: Option<String> = {
+        let conn = ctx.db.lock().await;
+        conn.query_row(
+            "SELECT profile_json FROM hardware_profiles WHERE terminal_id = 'unknown'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    assert!(row.is_some(), "the canonical row is keyed 'unknown'");
+
+    // The gate-free reader resolves the same identity.
+    let got = get_hardware_settings(&ctx, &base).await.unwrap();
+    assert_eq!(got.printer_device_path, "/dev/unknown-term");
+}
+
+/// A credit sale row whose total cannot be read as minor units must
+/// fault the list, not be skipped or zeroed: a reminders list that
+/// silently drops a debt is worse than one that errors.
+#[test]
+fn s30d_list_credit_sales_faults_on_an_unreadable_total() {
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at, updated_at)
+         VALUES ('s30d-credit', 'not-a-number', 'IDR', 1, 'completed', 'u-x', '2026-01-01', '2026-01-01');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-s30d-credit', 's30d-credit', 'credit', 40000, 'IDR', '2026-01-01');",
+    )
+    .expect("seeding a corrupt-total credit sale");
+    let result = run_list_credit_sales(&conn);
+    assert!(
+        matches!(
+            &result,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            })
+        ),
+        "an unreadable total must fault as Core/Db: {result:?}"
+    );
+}

@@ -25,6 +25,9 @@ duplicate of that.
 //! was meant to serve are computed directly from the live tables by
 //! `kasirmu_core::db::reports`.
 //!
-//! The module is deliberately empty of handlers now. It is kept because
-//! [`crate::ReportingModule`] is registered in the kernel and the crate still
-//! owns the report DTOs and the read-only [`crate::ReportingRepository`].
+//! The module is deliberately empty of handlers now. It is kept as a record
+//! of why: the crate is a shell only ([`crate::ReportingModule`] registered
+//! in the kernel, no domain surface since Phase 3 P3.1 retired the read-only
+//! repository that duplicated the `kasirmu_core::db::reports` facade), and
+//! this file is not wired into the crate — `lib.rs` declares no
+//! `mod handlers`.

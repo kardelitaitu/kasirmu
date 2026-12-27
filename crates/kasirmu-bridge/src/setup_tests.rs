@@ -1273,3 +1273,575 @@ fn term15_setup_wire_defaults_and_tags() {
     assert_eq!(core.terminal_id, "dev-1");
     assert_eq!(core.location_name, "Store");
 }
+
+// ── Slice 25c: setup doors — faults, gate truth, wire shape ─────────
+
+#[test]
+fn s25c_provision_args_debug_never_prints_the_owner_pin() {
+    // Provisioning args are exactly the shape a log line reaches for
+    // on failure; the PIN must be redacted while the routing fields
+    // stay visible enough to debug a refused first run.
+    let mut args = provision_args("dev-debug-25c", "owner");
+    args.owner_pin = "987654".into();
+    args.tenant_id = Some("tenant-25c".into());
+    args.device_credential_id = Some("cred-25c".into());
+    args.tax_preset = Some("ppn11".into());
+    args.seed_sample_products = Some(true);
+    for rendered in [format!("{args:?}"), format!("{args:#?}")] {
+        assert!(
+            !rendered.contains("987654"),
+            "owner PIN leaked into Debug output: {rendered}"
+        );
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+        assert!(rendered.contains("dev-debug-25c"), "{rendered}");
+        assert!(rendered.contains("tenant-25c"), "{rendered}");
+        assert!(rendered.contains("ppn11"), "{rendered}");
+    }
+}
+
+#[test]
+fn s25c_provision_wire_args_convert_field_for_field() {
+    // Every wire field lands in the core field of the same meaning —
+    // a swapped tenant/credential or tax/seed pair would provision a
+    // terminal against the wrong tenant with the wrong tax preset.
+    let mut args = provision_args("dev-convert-25c", "owner-convert");
+    args.location_name = "Convert Store".into();
+    args.currency = "USD".into();
+    args.timezone = "Asia/Makassar".into();
+    args.owner_display_name = "Convert Owner".into();
+    args.owner_pin = "135790".into();
+    args.preset = "restaurant".into();
+    args.features = vec!["cash-payment".into(), "table-management".into()];
+    args.location_kind = LocationKind::Restaurant;
+    args.mode = ProvisioningMode::Linked;
+    args.tenant_id = Some("tenant-convert".into());
+    args.device_credential_id = Some("cred-convert".into());
+    args.tax_preset = Some("ppn11_service5".into());
+    args.seed_sample_products = Some(true);
+    let core: kasirmu_core::db::provisioning::ProvisionDeviceArgs = args.into();
+    assert_eq!(core.terminal_id, "dev-convert-25c");
+    assert_eq!(core.location_name, "Convert Store");
+    assert_eq!(core.currency, "USD");
+    assert_eq!(core.timezone, "Asia/Makassar");
+    assert_eq!(core.owner_username, "owner-convert");
+    assert_eq!(core.owner_display_name, "Convert Owner");
+    assert_eq!(core.owner_pin, "135790");
+    assert_eq!(core.preset, "restaurant");
+    assert_eq!(core.features, ["cash-payment", "table-management"]);
+    assert_eq!(core.location_kind, LocationKind::Restaurant);
+    assert_eq!(core.mode, ProvisioningMode::Linked);
+    assert_eq!(core.tenant_id.as_deref(), Some("tenant-convert"));
+    assert_eq!(core.device_credential_id.as_deref(), Some("cred-convert"));
+    assert_eq!(core.tax_preset.as_deref(), Some("ppn11_service5"));
+    assert_eq!(core.seed_sample_products, Some(true));
+
+    // The result DTO carries the record's routing facts, not the
+    // caller's: mode/region come from the stored record.
+    let result = kasirmu_core::db::provisioning::ProvisionDeviceResult {
+        record: ProvisioningRecord {
+            terminal_id: "dev-convert-25c".into(),
+            tenant_id: Some("tenant-convert".into()),
+            location_id: Some("loc-convert".into()),
+            owner_user_id: Some("user-convert".into()),
+            device_id: Some("cred-convert".into()),
+            mode: ProvisioningMode::Linked,
+            home_region: "region-convert".into(),
+            provisioned_at: "2026-12-26T00:00:00.000Z".into(),
+        },
+        location_id: "loc-convert".into(),
+        owner_user_id: "user-convert".into(),
+        created: true,
+    };
+    let dto = ProvisionDeviceResultDto::from(&result);
+    assert_eq!(dto.terminal_id, "dev-convert-25c");
+    assert_eq!(dto.location_id, "loc-convert");
+    assert_eq!(dto.owner_user_id, "user-convert");
+    assert!(dto.created);
+    assert_eq!(dto.mode, "linked");
+    assert_eq!(dto.home_region, "region-convert");
+}
+
+#[tokio::test]
+async fn s25c_enabled_features_answers_the_enabled_set_and_faults_loudly() {
+    let tb = TestBridge::new();
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        Settings::set(&db, "feature.cash-payment", "1").unwrap();
+        Settings::set(&db, "feature.table-management", "1").unwrap();
+        // Disabled, unknown and non-feature rows enable nothing.
+        Settings::set(&db, "feature.card-payment", "0").unwrap();
+        Settings::set(&db, "feature.no-such-feature", "1").unwrap();
+        Settings::set(&db, "store.preset", "restaurant").unwrap();
+    }
+    let mut features = get_enabled_features(&tb.ctx()).await.unwrap().features;
+    features.sort();
+    assert_eq!(features, ["cash-payment", "table-management"]);
+
+    // A broken settings table faults — it must not read as "no
+    // features enabled" and strip the UI down to nothing.
+    let tb = TestBridge::new();
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE settings;")
+            .unwrap();
+    }
+    let result = get_enabled_features(&tb.ctx()).await;
+    assert!(
+        matches!(result, Err(BridgeError::Core { .. })),
+        "broken settings must fault as Core: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn s25c_preset_features_covers_every_preset_sorted() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    for preset in [
+        "simple-retail",
+        "restaurant",
+        "full-store",
+        "cafe",
+        "franchise",
+        "custom",
+    ] {
+        let result = get_preset_features(&ctx, preset.into()).await.unwrap();
+        assert_eq!(
+            result.features,
+            kasirmu_core::features::preset_feature_keys(preset).unwrap(),
+            "{preset} must answer the core table"
+        );
+        let mut sorted = result.features.clone();
+        sorted.sort();
+        assert_eq!(result.features, sorted, "{preset} keys must be sorted");
+        if preset == "custom" {
+            assert!(result.features.is_empty(), "custom starts empty");
+        } else {
+            assert!(!result.features.is_empty(), "{preset} enables features");
+        }
+    }
+    // Whitespace is not trimmed into a known preset.
+    assert!(matches!(
+        get_preset_features(&ctx, " restaurant".into()).await,
+        Err(BridgeError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn s25c_first_run_and_provision_faults_are_not_unprovisioned() {
+    // An unreadable provisioning table is a fault, never a fresh
+    // install: answering Unprovisioned here would send a live till
+    // back through onboarding.
+    let tb = TestBridge::new();
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE provisioning;")
+            .unwrap();
+    }
+    assert!(matches!(
+        get_first_run_state(&tb.ctx(), "dev-fault-25c").await,
+        Err(BridgeError::Core { .. })
+    ));
+    assert!(matches!(
+        provision_device(&tb.ctx(), None, provision_args("dev-fault-25c", "owner")).await,
+        Err(BridgeError::Core { .. })
+    ));
+
+    // The legacy backfill's settings read faults the same way rather
+    // than guessing the wizard never completed.
+    let tb = TestBridge::new();
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE settings;")
+            .unwrap();
+    }
+    assert!(
+        get_first_run_state(&tb.ctx(), "dev-fault-25c")
+            .await
+            .is_err()
+    );
+    assert_eq!(provisioning_rows(&tb, "dev-fault-25c").await, 0);
+
+    // A broken users table faults the populated-install gate instead
+    // of reading as an empty install open to first-run minting.
+    let tb = TestBridge::new();
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")
+            .unwrap();
+    }
+    let result = provision_device(&tb.ctx(), None, provision_args("dev-fault-25c", "owner")).await;
+    assert!(
+        result.is_err() && !matches!(result, Err(BridgeError::PermissionDenied(_))),
+        "broken users must fault, not deny or mint: {result:?}"
+    );
+    assert_eq!(provisioning_rows(&tb, "dev-fault-25c").await, 0);
+}
+
+#[tokio::test]
+async fn s25c_invalid_provision_args_refuse_and_create_nothing() {
+    // Each malformed first-run payload refuses through the bridge and
+    // leaves the install empty, so the corrected retry is still a
+    // first run rather than a populated-install fight.
+    let tb = TestBridge::new();
+    let mut variants: Vec<(&str, ProvisionDeviceArgs)> = Vec::new();
+    let mut args = provision_args("dev-invalid-25c", "owner");
+    args.location_name = "  ".into();
+    variants.push(("empty location", args));
+    let mut args = provision_args("dev-invalid-25c", "  ");
+    args.owner_username = "  ".into();
+    variants.push(("empty username", args));
+    let mut args = provision_args("dev-invalid-25c", "owner");
+    args.owner_pin = "123".into();
+    variants.push(("short pin", args));
+    let mut args = provision_args("dev-invalid-25c", "owner");
+    args.timezone = "Europe/London".into();
+    variants.push(("unpreset timezone", args));
+    let mut args = provision_args("dev-invalid-25c", "owner");
+    args.currency = "ID".into();
+    variants.push(("malformed currency", args));
+    let args = provision_args("  ", "owner");
+    variants.push(("empty terminal", args));
+    let mut args = provision_args("dev-invalid-25c", "owner");
+    args.mode = ProvisioningMode::Linked;
+    variants.push(("linked without tenant", args));
+    let mut args = provision_args("dev-invalid-25c", "owner");
+    args.mode = ProvisioningMode::Linked;
+    args.tenant_id = Some("tenant-25c".into());
+    variants.push(("linked without credential", args));
+
+    for (label, args) in variants {
+        let result = provision_device(&tb.ctx(), None, args).await;
+        assert!(
+            matches!(result, Err(BridgeError::Core { .. })),
+            "{label} must refuse as Core: {result:?}"
+        );
+    }
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        let users: i64 = db
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(users, 0, "a refused provision must mint nobody");
+    }
+    assert_eq!(provisioning_rows(&tb, "dev-invalid-25c").await, 0);
+
+    // The corrected payload still provisions as a first run.
+    let created = provision_device(&tb.ctx(), None, provision_args("dev-invalid-25c", "owner"))
+        .await
+        .unwrap();
+    assert!(created.created);
+}
+
+#[tokio::test]
+async fn s25c_hostile_replay_of_a_provisioned_terminal_creates_nothing() {
+    // Idempotency is keyed on the terminal, so a session-free replay
+    // carrying a different owner, preset and currency must return the
+    // existing routing facts and change nothing — it is a retry
+    // channel, not a re-provisioning door.
+    let tb = TestBridge::new();
+    let first = provision_device(&tb.ctx(), None, provision_args("dev-replay-25c", "owner"))
+        .await
+        .unwrap();
+    let mut hostile = provision_args("dev-replay-25c", "attacker");
+    hostile.preset = "restaurant".into();
+    hostile.currency = "USD".into();
+    hostile.owner_pin = "000000".into();
+    hostile.location_name = "Attacker Store".into();
+    let replay = provision_device(&tb.ctx(), None, hostile).await.unwrap();
+    assert!(!replay.created);
+    assert_eq!(replay.location_id, first.location_id);
+    assert_eq!(replay.owner_user_id, first.owner_user_id);
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        let users: i64 = db
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(users, 1, "replay must not mint a second owner");
+        assert_eq!(
+            Settings::get(&db, kasirmu_core::settings::keys::STORE_PRESET)
+                .unwrap()
+                .unwrap_or_default(),
+            "simple-retail",
+            "replay must not rewrite the preset"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25c_provision_gate_reads_the_database_not_the_session_role() {
+    // The gate re-reads role and permission from the identity DB: a
+    // session claiming the owner role for a manager account is
+    // refused, a ghost account is refused, the real owner provisions
+    // even when the session snapshot says staff, and revoking
+    // staff:manage_roles from the owner role closes the door again.
+    let tb = TestBridge::new();
+    let first = provision_device(&tb.ctx(), None, provision_args("dev-gate-25c-01", "owner"))
+        .await
+        .unwrap();
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active)
+             VALUES ('user-manager-25c', 'manager25c', 'x', 'Manager', 'role-manager', 1);",
+        )
+        .unwrap();
+    }
+    let insert_session = |token: &str, user_id: &str, role_id: &str| {
+        tb.sessions().write().unwrap().insert(
+            token.into(),
+            kasirmu_core::session::SessionContext::new(
+                user_id.into(),
+                role_id.into(),
+                "dev-gate-25c-01".into(),
+                first.location_id.clone(),
+                "ws-1".into(),
+                "store-pos".into(),
+                None,
+                0,
+            ),
+        );
+    };
+    insert_session("forged-owner", "user-manager-25c", "role-owner");
+    insert_session("ghost-owner", "user-ghost-25c", "role-owner");
+    for token in ["forged-owner", "ghost-owner"] {
+        let result = provision_device(
+            &tb.ctx(),
+            Some(token),
+            provision_args("dev-gate-25c-02", "second-owner"),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{token} must be refused: {result:?}"
+        );
+    }
+    assert_eq!(provisioning_rows(&tb, "dev-gate-25c-02").await, 0);
+
+    insert_session("owner-as-staff", &first.owner_user_id, "role-staff");
+    let second = provision_device(
+        &tb.ctx(),
+        Some("owner-as-staff"),
+        provision_args("dev-gate-25c-02", "second-owner"),
+    )
+    .await
+    .expect("the database owner provisions whatever the snapshot claims");
+    assert!(second.created);
+
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE roles SET permissions = '[]' WHERE id = 'role-owner'",
+            [],
+        )
+        .unwrap();
+    }
+    let revoked = provision_device(
+        &tb.ctx(),
+        Some("owner-as-staff"),
+        provision_args("dev-gate-25c-03", "third-owner"),
+    )
+    .await;
+    assert!(
+        matches!(revoked, Err(BridgeError::PermissionDenied(_))),
+        "owner without staff:manage_roles must be refused: {revoked:?}"
+    );
+    assert_eq!(provisioning_rows(&tb, "dev-gate-25c-03").await, 0);
+}
+
+#[tokio::test]
+async fn s25c_seed_default_roles_fault_doors_and_store_scope() {
+    // Unsafe store id and poisoned lock are Internal faults naming
+    // the arm; a broken store roles table is a Core fault. None of
+    // them may read as a permission denial or a silent zero.
+    let tb = TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::STAFF_MANAGE_ROLES)
+        .await;
+    let first = seed_default_roles_scoped(&tb.ctx(), &manage).await.unwrap();
+    assert!(first > 0, "seeding reports the roles it wrote");
+    let second = seed_default_roles_scoped(&tb.ctx(), &manage).await.unwrap();
+    assert_eq!(second, first, "re-seeding resyncs the same preset set");
+
+    // The write lands in the STORE db: corrupting the store's staff
+    // role is repaired by the door, while a global-DB marker row is
+    // left exactly as it was.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE roles SET permissions = '[]' WHERE id = 'role-staff'",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT OR REPLACE INTO roles (id, name, permissions)
+             VALUES ('role-staff', 'Staff', '[\"marker:global\"]');",
+        )
+        .unwrap();
+    }
+    seed_default_roles_scoped(&tb.ctx(), &manage).await.unwrap();
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let permissions: String = db
+            .query_row(
+                "SELECT permissions FROM roles WHERE id = 'role-staff'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            permissions.contains("tables:assign"),
+            "store staff role must be resynced: {permissions}"
+        );
+    }
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        let permissions: String = db
+            .query_row(
+                "SELECT permissions FROM roles WHERE id = 'role-staff'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(permissions, "[\"marker:global\"]", "global roles untouched");
+    }
+
+    // Unsafe store id on the session.
+    tb.sessions()
+        .write()
+        .unwrap()
+        .get_mut(&manage)
+        .unwrap()
+        .store_id = "../s25c-escape".into();
+    let result = seed_default_roles_scoped(&tb.ctx(), &manage).await;
+    assert!(
+        matches!(&result, Err(BridgeError::Internal(msg)) if msg.contains("opening store db")),
+        "unsafe store id must refuse Internal: {result:?}"
+    );
+
+    // Poisoned store lock.
+    let tb = TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::STAFF_MANAGE_ROLES)
+        .await;
+    seed_default_roles_scoped(&tb.ctx(), &manage).await.unwrap();
+    let store_conn = tb.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+    let result = seed_default_roles_scoped(&tb.ctx(), &manage).await;
+    assert!(
+        matches!(&result, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+        "poisoned lock must refuse Internal: {result:?}"
+    );
+
+    // Broken store roles table.
+    let tb = TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::STAFF_MANAGE_ROLES)
+        .await;
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE roles;")
+            .unwrap();
+    }
+    let result = seed_default_roles_scoped(&tb.ctx(), &manage).await;
+    assert!(
+        matches!(result, Err(BridgeError::Core { .. })),
+        "broken store roles must fault as Core: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn s25c_linked_first_run_state_carries_tenant_mode_and_region() {
+    let conn = fresh_conn();
+    seed_refs(&conn);
+    Store::new(&conn)
+        .provision_terminal(&ProvisioningRecord {
+            terminal_id: "dev-linked-25c".into(),
+            tenant_id: Some("tenant-25c".into()),
+            location_id: Some("loc-1".into()),
+            owner_user_id: Some("user-1".into()),
+            device_id: Some("cred-25c".into()),
+            mode: ProvisioningMode::Linked,
+            home_region: "region-25c".into(),
+            provisioned_at: String::default(),
+        })
+        .unwrap();
+    let tb = TestBridge::new().with_conn(conn);
+    let state = get_first_run_state(&tb.ctx(), "dev-linked-25c")
+        .await
+        .unwrap();
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(json["state"], "provisioned");
+    assert_eq!(json["location_id"], "loc-1");
+    assert_eq!(json["owner_user_id"], "user-1");
+    assert_eq!(json["mode"], "linked");
+    assert_eq!(json["home_region"], "region-25c");
+    assert_eq!(json["tenant_id"], "tenant-25c");
+}
+
+#[tokio::test]
+async fn s25c_legacy_backfill_returns_an_existing_row_unchanged() {
+    // The race the backfill's write guards: a row landed between the
+    // first-run read and the backfill write. The existing row — with
+    // its tenant — is returned as-is, never overwritten by the legacy
+    // local/global shape.
+    let tb = TestBridge::new();
+    plant_legacy_dismissal(&tb).await;
+    let ctx = tb.ctx();
+    let db = ctx.lock_global().await;
+    let store = Store::new(&db);
+    store
+        .provision_terminal(&ProvisioningRecord {
+            terminal_id: "legacy-race-25c".into(),
+            tenant_id: Some("tenant-race".into()),
+            location_id: None,
+            owner_user_id: None,
+            device_id: Some("cred-race".into()),
+            mode: ProvisioningMode::Linked,
+            home_region: "region-race".into(),
+            provisioned_at: String::default(),
+        })
+        .unwrap();
+    let record = backfill_legacy_provisioning(&store, "legacy-race-25c")
+        .unwrap()
+        .expect("an existing row reads as provisioned");
+    assert_eq!(record.tenant_id.as_deref(), Some("tenant-race"));
+    assert_eq!(record.mode, ProvisioningMode::Linked);
+    assert_eq!(record.home_region, "region-race");
+    drop(db);
+    assert_eq!(provisioning_rows(&tb, "legacy-race-25c").await, 1);
+
+    // And with no legacy signal the backfill itself answers None and
+    // writes nothing.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let db = ctx.lock_global().await;
+    let store = Store::new(&db);
+    assert!(
+        backfill_legacy_provisioning(&store, "fresh-25c")
+            .unwrap()
+            .is_none()
+    );
+    drop(db);
+    assert_eq!(provisioning_rows(&tb, "fresh-25c").await, 0);
+}

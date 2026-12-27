@@ -13,6 +13,8 @@ import {
   createLocationProfileScoped,
   updateLocationProfileScoped,
   setPrimaryLocationScoped,
+  getLocationTicketPrefixScoped,
+  setLocationTicketPrefixScoped,
   deleteLocationProfileScoped,
 } from '@/api/locations';
 
@@ -96,5 +98,27 @@ describe('locations.ts API contract', () => {
       sessionToken: TOKEN,
       id: 'location-1',
     });
+  });
+
+  it('getLocationTicketPrefixScoped reads one location\'s prefix', async () => {
+    mockInvoke.mockResolvedValue('DTN');
+    const prefix = await getLocationTicketPrefixScoped(TOKEN, 'location-1');
+    expect(mockInvoke).toHaveBeenCalledWith('get_location_ticket_prefix_scoped', {
+      id: 'location-1',
+      sessionToken: TOKEN,
+    });
+    expect(prefix).toBe('DTN');
+  });
+
+  it('setLocationTicketPrefixScoped sends an empty prefix to clear it', async () => {
+    mockInvoke.mockResolvedValue(null);
+    const cleared = await setLocationTicketPrefixScoped(TOKEN, 'location-1', '');
+    // Empty string is the CLEAR signal; the backend normalizes it to null.
+    expect(mockInvoke).toHaveBeenCalledWith('set_location_ticket_prefix_scoped', {
+      id: 'location-1',
+      prefix: '',
+      sessionToken: TOKEN,
+    });
+    expect(cleared).toBeNull();
   });
 });

@@ -5343,3 +5343,129 @@ describe('PosScreen — provisioned tender presets', () => {
     ).toBeNull();
   });
 });
+
+// ── The restaurant chrome's own doors ────────────────────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. Round 39's full-UI report left 88 statements dark
+// in PosScreen.tsx, and the largest single cluster is not a handler at all: it
+// is the seven LocalizedErrorBoundary wrappers around the restaurant
+// sub-screens (:2224, :2241, :2255, :2273, :2293, :2309, :2322) plus the
+// sidebar arrows that open them (:2497-2504). No suite had ever crossed from
+// the sale view into a sub-screen through the sidebar, so the whole navigation
+// layer — and the crash isolation that keeps a sub-screen throw from taking the
+// till down mid-service — was unexecuted.
+//
+// The second cluster is the pair of REFUSED restaurant settings reads
+// (:1734-1735 course firing, :1825-1828 the order-type prompt). Both must fall
+// back to a safe value rather than hiding a control: a failed read is not the
+// same fact as "off".
+describe('PosScreen — the restaurant chrome doors', () => {
+  const sidebarTrigger = (): HTMLElement => {
+    const el = document.querySelector('.restaurant-sidebar-btn');
+    expect(el, 'the restaurant sidebar trigger is not mounted').not.toBeNull();
+    return el as HTMLElement;
+  };
+
+  const clickRow = async (testId: string): Promise<void> => {
+    await userEvent.click(sidebarTrigger());
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-testid="' + testId + '"]');
+      expect(el, testId + ' did not appear in the sidebar').not.toBeNull();
+      return el as HTMLElement;
+    });
+    await userEvent.click(row);
+  };
+
+  afterEach(() => {
+    wsState.activeWorkspace = 'store-pos';
+    wsState.scopeTypeKey = 'store-pos';
+  });
+
+  it('opens every restaurant sub-screen from the sidebar, each behind its own boundary', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    const rows = [
+      'restaurant-sidebar-menu-editor',
+      'restaurant-sidebar-receipts',
+      'restaurant-sidebar-payments',
+      'restaurant-sidebar-settings',
+    ];
+    for (const row of rows) {
+      const view = await renderPosScreenWithShift();
+      await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+      await clickRow(row);
+      // The sale view is REPLACED, which is the only observable proof that the
+      // early return above the sale JSX was taken for this row.
+      await waitFor(() => expect(document.querySelector('.pos-cart-panel')).toBeNull(), { timeout: 5000 });
+      view.unmount();
+    }
+  });
+
+  it('sends no second chit once every line has been dispatched', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    // Same preconditions as the twice-in-one-pass case above: the Send to Kitchen
+    // control renders only with an active tab (or a table), so the cart travels
+    // through a resumed open bill rather than a bare scan.
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      { id: 'bill-1', label: 'Meja 3', item_count: 1, total_minor: 700, currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z', bill_type: 'open_bill', customer_name: null },
+    ] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({
+      id: 'bill-1', label: 'Meja 3', item_count: 1, total_minor: 700, currency: 'USD',
+      created_at: '2026-01-01T00:00:00Z', bill_type: 'open_bill', customer_name: null,
+      deduction_location_id: null,
+      cart_data: JSON.stringify({ lines: [{ sku: 'ITEM-001', name: 'Test Item', qty: 1, unit_price: { minor_units: 700, currency: 'USD' } }] }),
+    } as never);
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation((() => Promise.resolve({
+      sku: 'ITEM-001', name: 'Test Item', category: 'Test', price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001', in_stock: true, stock_qty: 100, tax_rate_ids: [], product_type: 'restaurant',
+      created_at: '', price_updated_at: '',
+    })) as never);
+    vi.mocked(salesApi.printSalesReceipt).mockResolvedValue({ printed: true } as never);
+
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+    });
+    await user.click(screen.getByRole('button', { name: /view open bills/i }));
+    await waitFor(() => expect(document.querySelector('.pos-held-list-modal')).not.toBeNull());
+    await user.click(screen.getByRole('button', { name: /resume/i }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /update open tab/i })).not.toBeNull());
+
+    // The HOTKEY, like the twice-in-one-pass case above: Shift+K reaches
+    // handleSendToKitchen directly, and the button DISAPPEARS once every line is
+    // dispatched (CartActionBar gates it on hasUndispatchedItems), so the second
+    // send is only expressible through the chord.
+    expect((screen.getByTestId('pos-cart-send-kitchen-btn') as HTMLButtonElement).disabled).toBe(false);
+    await user.keyboard('{Shift>}K{/Shift}');
+    await waitFor(() => expect(salesApi.printSalesReceipt).toHaveBeenCalled());
+    const printed = vi.mocked(salesApi.printSalesReceipt).mock.calls.length;
+    // The first chit settled, so the delta bookkeeping is visible to the screen.
+    await waitFor(() => expect(screen.queryByTestId('pos-cart-send-kitchen-btn')).toBeNull());
+
+    // Every line is now fully dispatched, so the SECOND send finds an empty delta
+    // (:1411). A duplicate chit is not cosmetic: the kitchen cooks the order twice.
+    await user.keyboard('{Shift>}K{/Shift}');
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(vi.mocked(salesApi.printSalesReceipt).mock.calls.length).toBe(printed);
+  });
+
+  it('keeps the till usable when both restaurant settings reads are refused', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    vi.mocked(settingsApi.getSettingScoped).mockRejectedValue(new Error('ipc down'));
+    try {
+      await renderPosScreenWithShift();
+      await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+      // A refused read is silent on purpose: receipt-settings failures have their
+      // own toast, but these two fall back to a default and say nothing.
+      expect(screen.queryByText('Failed to load receipt settings')).toBeNull();
+    } finally {
+      vi.mocked(settingsApi.getSettingScoped).mockReset();
+      vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    }
+  });
+});

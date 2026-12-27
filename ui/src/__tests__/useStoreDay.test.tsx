@@ -59,3 +59,49 @@ describe('useStoreDay', () => {
     expect(result.current).toBe('2026-07-08');
   });
 });
+// ── Round 109: the visibility recheck ──
+//
+// The hook re-arms on focus (already pinned) AND on visibilitychange, which is the
+// arm that saves a backgrounded tab whose timers were throttled. Neither the
+// visible nor the hidden side of that listener had ever run.
+describe('useStoreDay visibility recheck', () => {
+  function setVisibility(state: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+  }
+
+  afterEach(() => {
+    // Leave the document in the state every other suite expects.
+    setVisibility('visible');
+  });
+
+  it('rechecks when the tab becomes visible again', () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-07-07T22:00:00Z'));
+    const { result } = renderHook(() => useStoreDay('UTC'));
+    expect(result.current).toBe('2026-07-07');
+
+    // The laptop slept through midnight: the timer never fired.
+    vi.setSystemTime(new Date('2026-07-08T09:00:00Z'));
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(result.current).toBe('2026-07-08');
+  });
+
+  it('ignores the event while the tab is hidden', () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-07-07T22:00:00Z'));
+    const { result } = renderHook(() => useStoreDay('UTC'));
+
+    vi.setSystemTime(new Date('2026-07-08T09:00:00Z'));
+    setVisibility('hidden');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    // A hidden tab re-rendering on every visibility ping would be wasted work;
+    // the visible leg above is what repaints.
+    expect(result.current).toBe('2026-07-07');
+  });
+});

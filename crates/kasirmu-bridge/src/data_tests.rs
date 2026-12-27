@@ -2977,7 +2977,11 @@ fn no_backup_command_holds_the_global_guard_across_a_filesystem_call() {
     assert_guard_scope_holds_no_probe(
         "export_diagnostics(",
         "export_diagnostics",
-        &["ctx.lock_global().await", "write_json_entry("],
+        // Slice28 moved the archive writes behind the generic-sink
+        // write_archive_entries seam, so the anti-vacuous floor names
+        // that seam: the body must still contain both the guard and the
+        // archive write the scan proves runs after the guard drops.
+        &["ctx.lock_global().await", "write_archive_entries("],
     );
 }
 
@@ -6778,14 +6782,14 @@ async fn s20b_backup_doors_refuse_missing_parent_without_creating_it() {
 #[tokio::test]
 async fn s21c_backup_refuses_when_the_disk_cannot_hold_it() {
     use crate::testing::TestBridge;
-    // A sparse live file larger than the volume's free space: the
+    // A sparse live file larger than the whole volume: the
     // preflight must refuse by name before any snapshot is attempted,
     // and must not leave a partial backup beside it.
     let (db, _scratch) = temp_store_path("s21c-disk");
     let space = platform_instance_guard::get_disk_space(&db)
         .expect("the scratch volume must be measurable");
     let file = std::fs::File::create(&db).unwrap();
-    file.set_len(space.available_bytes + 64 * 1024 * 1024)
+    file.set_len(space.total_bytes.saturating_add(64 * 1024 * 1024))
         .unwrap();
     drop(file);
 
@@ -8009,4 +8013,824 @@ async fn s21c_backup_to_refuses_a_volume_with_no_free_space() {
         "{err:?}"
     );
     assert!(!std::path::Path::new("/dev/s21c-backup.db").exists());
+}
+
+// ── Slice 25b: data doors behind the uncovered remainder ────────────
+//
+// The remaining uncovered data.rs lines were the import arms' existing-
+// key scans (seven byte-identical copies, now one helper), the export
+// sales line-load fault, and the queue door's candidate store-name
+// read. Driving them found a real preview/import divergence: the
+// preflight decoded only products and users, so a malformed
+// categories, sales or customers row previewed as a clean count and
+// refused only on import.
+
+#[tokio::test]
+async fn s25b_preview_refuses_malformed_rows_in_every_arm() {
+    use crate::testing::TestBridge;
+    // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01 residue: preview must name
+    // the same arm and row the import would refuse, for every arm —
+    // not only the products and users arms the preflight decoded.
+    for (arm, payload) in [
+        (
+            "categories",
+            kasirmu_core::kasirpkg::KasirpkgPayload {
+                categories: vec![serde_json::json!({ "id": "bad-cat" })],
+                products: Vec::new(),
+                sales: None,
+                customers: None,
+                users: None,
+                settings: None,
+            },
+        ),
+        (
+            "sales",
+            kasirmu_core::kasirpkg::KasirpkgPayload {
+                categories: Vec::new(),
+                products: Vec::new(),
+                sales: Some(vec![serde_json::json!({ "id": "bad-sale" })]),
+                customers: None,
+                users: None,
+                settings: None,
+            },
+        ),
+        (
+            "customers",
+            kasirmu_core::kasirpkg::KasirpkgPayload {
+                categories: Vec::new(),
+                products: Vec::new(),
+                sales: None,
+                customers: Some(vec![serde_json::json!({ "id": "bad-customer" })]),
+                users: None,
+                settings: None,
+            },
+        ),
+    ] {
+        let bridge = TestBridge::new();
+        let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+        let (_dir, path) =
+            import_fixture_package(&format!("kasirmu-bridge-s25b-preview-{arm}"), &payload);
+        let err = import_preview(
+            &bridge.ctx(),
+            &token,
+            ImportPreviewArgs {
+                file_path: path.to_string_lossy().into_owned(),
+                password: "pw".into(),
+            },
+        )
+        .await
+        .expect_err("a malformed row must not preview as a clean count");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(arm) && rendered.contains("row 1"),
+            "{arm}: the preview error must name the arm and row: {rendered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25b_import_existing_key_scan_faults_roll_back() {
+    // A key stored as a blob (corruption, a hand edit) cannot decode
+    // as text. The scan must abort the import — reading the row as
+    // absent would make the arm create it again — and rows written
+    // before the fault roll back with it.
+    let sentinel = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+
+    // Products scan (first, before any write): the sentinel category
+    // in the same package must not land either.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        products: vec![product_value("PRD-S25B")],
+        ..kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: vec![s21c_sentinel_category()],
+            products: Vec::new(),
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        }
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s25b-blob-sku",
+        false,
+        Some(
+            "INSERT INTO products (id, sku, name, price_minor, currency) \
+             VALUES ('id-blob', x'00ff', 'Blob', 100, 'USD');",
+        ),
+        "SELECT 1;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    // Sales scan: runs after the category write, so the sentinel
+    // proves the transaction rolled back, not merely refused early.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        sales: Some(Vec::new()),
+        ..kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: vec![s21c_sentinel_category()],
+            products: Vec::new(),
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        }
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s25b-blob-sale",
+        false,
+        Some(
+            "PRAGMA foreign_keys = OFF; \
+             INSERT INTO sales (id, total_minor, currency, line_count, status, \
+                                created_at, updated_at, subtotal_minor, tax_total_minor) \
+             VALUES (x'00ff', 0, 'USD', 0, 'completed', \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 0, 0); \
+             PRAGMA foreign_keys = ON;",
+        ),
+        "SELECT 1;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    // Users scan: same shape, behind the owner session the users arm
+    // needs.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        users: Some(vec![
+            serde_json::to_value(package_user("user-s25b-new", "new25b", "role-staff")).unwrap(),
+        ]),
+        ..kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: vec![s21c_sentinel_category()],
+            products: Vec::new(),
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        }
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s25b-blob-user",
+        true,
+        Some(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES (x'00ff', 'blob', 'h', 'Blob', 'role-staff', 0, \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+        ),
+        "SELECT 1;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    // Tax-rates scan faulting at row step, not prepare: a view whose
+    // only row overflows. The refusal names the tax rates, and the
+    // sentinel written before the scan rolls back.
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s25b-overflow-tax",
+        false,
+        None,
+        "PRAGMA foreign_keys = OFF; \
+         DROP TABLE tax_rates; \
+         CREATE VIEW tax_rates AS SELECT abs(-9223372036854775808) AS id; \
+         PRAGMA foreign_keys = ON;",
+        &sentinel,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+}
+
+#[tokio::test]
+async fn s25b_import_customers_rescan_fault_rolls_back_the_sale() {
+    use crate::testing::TestBridge;
+    // The customers arm re-scans existing ids after the sales arm.
+    // A blob customer row that appears between the two scans (here:
+    // planted by a trigger on the sale write, standing in for a
+    // concurrent corruption) must abort the whole import — the sale
+    // that triggered it rolls back too.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER s25b_plant_blob_customer AFTER INSERT ON sales \
+             BEGIN \
+               INSERT INTO customers (id, name) VALUES (x'00ff', 'Blob'); \
+             END;",
+        )
+        .unwrap();
+    }
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-s25b".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(1_000),
+        line_count: 1,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(1_000),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: "line-s25b".to_owned(),
+            sale_id: "sale-s25b".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(1_000),
+            line_total: money(1_000),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(1_000),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: Some(Vec::new()),
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-s25b-rescan", &payload);
+    let err = super::import_data(
+        &bridge.ctx(),
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("the re-scan fault must refuse the import");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{err:?}"
+    );
+    let ctx = bridge.ctx();
+    let conn = ctx.db.lock().await;
+    let landed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sales WHERE id = 'sale-s25b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(landed, 0, "the sale rolls back with the failed re-scan");
+}
+
+#[tokio::test]
+async fn s25b_export_sales_refuses_when_line_load_faults() {
+    use crate::testing::TestBridge;
+    // Export loads each sale's lines through get_sale; a broken
+    // sale_lines table must refuse the whole export rather than emit
+    // headers with empty lines (the BRIDGE-EXPORT-SALES-LINES-01
+    // shape returning through a fault instead of a mapper).
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, \
+                                created_at, updated_at, subtotal_minor, tax_total_minor) \
+             VALUES ('sale-s25b-export', 1000, 'USD', 1, 'completed', \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1000, 0);",
+        )
+        .unwrap();
+    }
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s25b-export-lines");
+    // Control: the same export succeeds while the lines table lives.
+    let control = dir.path().join("control.kasirpkg");
+    export_data(
+        &bridge.ctx(),
+        &token,
+        ExportDataArgs {
+            output_path: control.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["sales".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect("the control export must succeed");
+    assert!(control.exists());
+
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sale_lines;")
+            .unwrap();
+    }
+    let out = dir.path().join("package.kasirpkg");
+    let err = export_data(
+        &bridge.ctx(),
+        &token,
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["sales".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("a faulting line load must refuse the export");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{err:?}"
+    );
+    assert!(!out.exists(), "no partial package may be written");
+}
+
+#[tokio::test]
+async fn s25b_queue_and_prepare_refuse_an_unreadable_store_name() {
+    // The candidate validates as a database, but its store-name row
+    // does not decode as text. Both request doors read that name
+    // before writing; the fault must refuse with no request file,
+    // never queue a restore confirmed against a guessed name.
+    let scratch = RestoreScratch::new("s25b-blob-store-name");
+    let live = scratch.live();
+    scratch.write_db(&live, "Live Store");
+    scratch.write_db(&scratch.generation0(), "Kopi Senja");
+    {
+        let conn = rusqlite::Connection::open(scratch.generation0()).unwrap();
+        conn.execute_batch("UPDATE settings SET value = x'00ff';")
+            .unwrap();
+    }
+
+    let err = super::queue_pre_update_restore_candidate(&live)
+        .await
+        .expect_err("an unreadable store name must refuse the queue");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{err:?}"
+    );
+    assert!(
+        !restore_request_file(&live).exists(),
+        "no request may be queued for an unreadable candidate"
+    );
+
+    let (bridge, token) = settings_editor().await;
+    let err = restore_prepare(
+        &bridge.ctx(),
+        &token,
+        &live,
+        RestorePrepareArgs {
+            candidate_path: scratch.generation0().display().to_string(),
+            confirm_store_name: "Kopi Senja".into(),
+        },
+    )
+    .await
+    .expect_err("an unreadable store name must refuse the prepare");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{err:?}"
+    );
+    assert!(!restore_request_file(&live).exists());
+}
+
+// ── Slice 30c: data uncovered doors ──────────────────────────────────
+//
+// The slice-30 measurement left thirteen uncovered lines in the data
+// module: the disk-preflight measurement-failure arm on all three
+// doors that carry one, the restore door's insufficient-disk
+// refusal, the export protected-path scan fault (which used to
+// shrink the protected set silently — fixed to fail closed), the
+// opened-package re-stat refusal, the candidate metadata fallback
+// (restore_tests.rs), and the lexical resolver's root arm.
+
+#[tokio::test]
+async fn s30c_backup_preflight_unmeasurable_volume_does_not_block_the_attempt() {
+    use crate::testing::TestBridge;
+    // A NUL in the path makes the disk measurement itself fail. The
+    // preflight is advisory — the snapshot is the operation that
+    // must answer — so an unmeasurable volume must not be reported
+    // as "insufficient disk space" on either backup door; the
+    // attempt proceeds and fails on the path itself.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::DATA_EXPORT).await;
+
+    let nul_db = std::path::PathBuf::from("s30c-store\0.db");
+    let err = create_backup_scoped(&bridge.ctx(), &token, &nul_db)
+        .await
+        .expect_err("a backup to an unusable path must refuse");
+    assert!(
+        !matches!(&err, BridgeError::Invalid(m) if m.contains("insufficient disk space")),
+        "an unmeasurable volume is not a full volume: {err:?}"
+    );
+
+    let err = create_backup_to(&bridge.ctx(), &token, "s30c-backup\0.db")
+        .await
+        .expect_err("a backup to an unusable target must refuse");
+    assert!(
+        !matches!(&err, BridgeError::Invalid(m) if m.contains("insufficient disk space")),
+        "an unmeasurable volume is not a full volume: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30c_restore_prepare_refuses_when_the_disk_cannot_hold_it() {
+    // The restore preflight (candidate + live + margin) had no drive:
+    // a sparse live file larger than the whole volume must
+    // refuse by name before any request file is written, exactly as
+    // the backup doors refuse (s21c).
+    let scratch = RestoreScratch::new("s30c-disk");
+    let live = scratch.live();
+    scratch.write_db(&live, "Live Store");
+    scratch.write_db(&scratch.generation0(), "Kopi Senja");
+    let space = platform_instance_guard::get_disk_space(&live)
+        .expect("the scratch volume must be measurable");
+    let file = std::fs::OpenOptions::new().write(true).open(&live).unwrap();
+    file.set_len(space.total_bytes.saturating_add(64 * 1024 * 1024))
+        .unwrap();
+    drop(file);
+
+    let (bridge, token) = settings_editor().await;
+    let err = restore_prepare(
+        &bridge.ctx(),
+        &token,
+        &live,
+        RestorePrepareArgs {
+            candidate_path: scratch.generation0().display().to_string(),
+            confirm_store_name: "Kopi Senja".into(),
+        },
+    )
+    .await
+    .expect_err("a restore the disk cannot hold must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("insufficient disk space for restore")),
+        "{err:?}"
+    );
+    assert!(
+        !restore_request_file(&live).exists(),
+        "the refused restore must write no request"
+    );
+}
+
+#[tokio::test]
+async fn s30c_restore_prepare_unmeasurable_volume_does_not_block_the_attempt() {
+    // The measurement-failure arm of the same preflight: a NUL in
+    // the live path makes the measurement fail, which must not be
+    // reported as a full disk — the attempt proceeds and fails
+    // writing the request beside an unusable path.
+    let scratch = RestoreScratch::new("s30c-unmeasurable");
+    scratch.write_db(&scratch.generation0(), "Kopi Senja");
+    let nul_live = scratch.path().join("s30c-live\0.db");
+
+    let (bridge, token) = settings_editor().await;
+    let err = restore_prepare(
+        &bridge.ctx(),
+        &token,
+        &nul_live,
+        RestorePrepareArgs {
+            candidate_path: scratch.generation0().display().to_string(),
+            confirm_store_name: "Kopi Senja".into(),
+        },
+    )
+    .await
+    .expect_err("a request beside an unusable path must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("writing the restore request")),
+        "the failure is the request write, not the disk preflight: {err:?}"
+    );
+}
+
+#[test]
+fn s30c_protected_path_scan_fault_refuses_instead_of_shrinking_the_set() {
+    // The export's protected set comes from PRAGMA database_list. A
+    // row that faults used to be skipped (`rows.flatten()`), so the
+    // export proceeded with a silently shrunken set and could land
+    // on a database sidecar. The collection now refuses whole.
+    let err = collect_protected_db_paths(vec![
+        Ok("/tmp/s30c/store.db".to_string()),
+        Err(rusqlite::Error::InvalidColumnType(
+            2,
+            "file".into(),
+            rusqlite::types::Type::Blob,
+        )),
+    ])
+    .expect_err("a faulting database-list row must refuse the collection");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("attached database list")),
+        "{err:?}"
+    );
+
+    // Control: an in-memory database (empty file name) protects
+    // nothing, and a file database protects itself, its sidecars
+    // and its backup generations.
+    let protected = collect_protected_db_paths(vec![
+        Ok(String::new()),
+        Ok("/tmp/s30c/store.db".to_string()),
+    ])
+    .unwrap();
+    assert!(
+        protected.contains(&std::path::PathBuf::from("/tmp/s30c/store.db")),
+        "the database itself is protected: {protected:?}"
+    );
+    assert!(
+        protected.contains(&std::path::PathBuf::from("/tmp/s30c/store.db-wal")),
+        "the wal sidecar is protected: {protected:?}"
+    );
+    assert!(
+        protected.len() > 4,
+        "sidecars and backup generations ride along: {protected:?}"
+    );
+}
+
+#[test]
+fn s30c_opened_package_handle_refuses_a_directory() {
+    // The re-stat of the OPENED handle: a path swapped for a
+    // directory between the first stat and the open is refused by
+    // name, never read as a package. Driven through the opened-
+    // handle seam because the swap is a race no fixture can
+    // schedule; a directory handle is exactly what the swap leaves.
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s30c-dir-package");
+    let file = std::fs::File::open(dir.path()).expect("a directory opens on this platform");
+    let err = read_opened_package_file(&dir.path().display().to_string(), file)
+        .expect_err("a directory handle must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("not a regular file")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn s30c_resolve_lexical_keeps_the_root_and_relative_forms() {
+    // The root has no parent and no file name: the lexical form is
+    // the root itself, so a protected-path comparison against it
+    // cannot collapse to some other directory. A relative path
+    // resolves against the working directory.
+    assert_eq!(
+        helpers::resolve_lexical(std::path::Path::new("/")),
+        std::path::PathBuf::from("/")
+    );
+    let relative = helpers::resolve_lexical(std::path::Path::new("s30c-relative.db"));
+    assert!(
+        relative.is_absolute() && relative.ends_with("s30c-relative.db"),
+        "a relative path resolves absolute: {relative:?}"
+    );
+}
+
+// ── Slice 31c: data fault doors ─────────────────────────────────────
+//
+// The slice-30 measurement left thirteen uncovered lines in data.rs.
+// The reachable ones are fault arms the happy path cannot schedule:
+// the attached-database scan's prepare/query/collect faults, the
+// package reader's mid-read failure and growth past the cap, the
+// existing-key scan's query fault, a non-UTF-8 imported currency,
+// the preflight authority read on a broken importer row, and three
+// users-arm reads that only fault when an earlier arm's write
+// corrupts the state they read (trigger-injected, rolled back).
+// The remaining segment arms are second decodes/money checks the
+// preflight already proved, and the restore-request encode/sha
+// arms no fixture can fault after validation; those stay recorded.
+
+/// The export's protected set comes from scanning the attached
+/// databases. A prepare fault, a query fault and a row that does
+/// not decode as a file name must each refuse the scan whole —
+/// a shrunken protected set is how an export lands on a sidecar.
+/// The production scan is the PRAGMA form; the SQL seam is what
+/// lets a fixture schedule faults the PRAGMA itself cannot raise.
+#[test]
+fn s31c_attached_database_scan_faults_refuse_whole() {
+    let conn = crate::testing::temp_conn();
+    for (case, sql) in [
+        ("prepare", "SELECT FROM nowhere"),
+        ("query", "SELECT 0, 'x', 'y' WHERE ?1"),
+        ("row decode", "SELECT 0, 'x', x'00ff'"),
+    ] {
+        let err = scan_attached_database_files(&conn, sql)
+            .expect_err("a faulting attached-database scan must refuse");
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("attached database list")),
+            "{case}: {err:?}"
+        );
+    }
+
+    // Control: the PRAGMA form over an in-memory main plus an
+    // attached file database protects the attached file and its
+    // sidecars, and nothing for the in-memory main.
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s31c-attach");
+    let aux = dir.path().join("aux.db");
+    conn.execute(
+        "ATTACH DATABASE ?1 AS aux",
+        rusqlite::params![aux.display().to_string()],
+    )
+    .unwrap();
+    let protected = scan_attached_database_files(&conn, "PRAGMA database_list").unwrap();
+    assert!(
+        protected.contains(&aux),
+        "the attached database itself is protected: {protected:?}"
+    );
+    let wal = std::path::PathBuf::from(format!("{}-wal", aux.display()));
+    assert!(
+        protected.contains(&wal),
+        "the attached wal sidecar is protected: {protected:?}"
+    );
+}
+
+/// The bounded package read: a reader that faults mid-read refuses
+/// by name, and a file that grows past the cap between the stat
+/// and the read is refused on the bytes actually read — the stat
+/// alone cannot be the bound.
+#[test]
+fn s31c_package_reader_fault_and_growth_refuse() {
+    struct FaultyReader;
+    impl std::io::Read for FaultyReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("s31c read fault"))
+        }
+    }
+    let err = read_package_reader("pkg.kasirpkg", FaultyReader, 16)
+        .expect_err("a faulting package read must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("reading file")),
+        "{err:?}"
+    );
+
+    // Growth past the cap: an endless reader is cut at cap + 1 and
+    // refused by the size check on the materialised bytes.
+    let err = read_package_reader("pkg.kasirpkg", std::io::repeat(b'x'), 16)
+        .expect_err("a package grown past the cap must refuse");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "oversize is the typed limit refusal: {err:?}"
+    );
+
+    // Control: an in-cap reader returns its bytes intact.
+    let bytes = read_package_reader(
+        "pkg.kasirpkg",
+        std::io::Cursor::new(b"kasirpkg".to_vec()),
+        16,
+    )
+    .unwrap();
+    assert_eq!(bytes, b"kasirpkg");
+}
+
+/// The existing-key scan's three fault arms, driven directly: a
+/// prepare fault and a query fault name the table, and a blob key
+/// aborts instead of reading as absent.
+#[test]
+fn s31c_existing_key_scan_fault_arms_name_the_table() {
+    let conn = fresh_conn();
+    let tx = conn.unchecked_transaction().unwrap();
+    assert!(
+        load_existing_import_keys(&tx, "SELECT sku FROM products", "products", "sku")
+            .unwrap()
+            .is_empty()
+    );
+    let err = load_existing_import_keys(&tx, "SELECT sku FROM nope", "products", "sku")
+        .expect_err("a prepare fault must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("loading products")),
+        "{err:?}"
+    );
+    let err = load_existing_import_keys(
+        &tx,
+        "SELECT sku FROM products WHERE sku = ?1",
+        "products",
+        "sku",
+    )
+    .expect_err("a query fault must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("querying products")),
+        "{err:?}"
+    );
+    tx.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency) \
+         VALUES ('id-blob', x'00ff', 'Blob', 100, 'USD')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        load_existing_import_keys(&tx, "SELECT sku FROM products", "products", "sku").is_err(),
+        "a blob key must abort the scan, not read as absent"
+    );
+}
+
+/// A package product whose currency bytes are not UTF-8 refuses
+/// by name instead of writing garbage into the catalog; a real
+/// code passes through verbatim.
+#[test]
+fn s31c_imported_currency_must_be_utf8() {
+    assert_eq!(
+        imported_currency_str(&kasirmu_core::Currency(*b"IDR")).unwrap(),
+        "IDR"
+    );
+    let err = imported_currency_str(&kasirmu_core::Currency([0xff, 0xfe, 0xfd]))
+        .expect_err("non-UTF-8 currency bytes must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("invalid currency")),
+        "{err:?}"
+    );
+}
+
+/// The preview preflight reads the importer's authority before it
+/// reports anything: an importer row that does not decode refuses
+/// the preflight instead of previewing clean.
+#[test]
+fn s31c_preflight_refuses_a_broken_importer_row() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+         VALUES ('user-s31c-broken', x'00ff', 'h', 'Broken', 'role-owner', 1, \
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(package_user("user-s31c-new", "new31c", "role-staff")).unwrap(),
+        ]),
+        settings: None,
+    };
+    assert!(
+        preflight_import_package(&store, "user-s31c-broken", &payload).is_err(),
+        "a broken importer row must refuse the preflight"
+    );
+}
+
+/// The users arm re-reads authority, existing keys and role
+/// resolution inside the transaction. A write from an earlier arm
+/// that corrupts each of those reads (trigger-injected here, the
+/// shape a hostile or damaged database presents) must refuse the
+/// whole import and roll the earlier write back.
+#[tokio::test]
+async fn s31c_users_arm_read_faults_roll_back() {
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(package_user("user-s31c-new", "new31c", "role-staff")).unwrap(),
+        ]),
+        settings: None,
+    };
+    for (tag, trigger) in [
+        (
+            "kasirmu-bridge-s31c-authority-fault",
+            "CREATE TRIGGER s31c_fail AFTER INSERT ON categories \
+             BEGIN UPDATE users SET username = x'00ff' WHERE id = 'user-s21c-owner'; END;",
+        ),
+        (
+            "kasirmu-bridge-s31c-user-scan-fault",
+            "CREATE TRIGGER s31c_fail AFTER INSERT ON categories \
+             BEGIN INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES (x'00ff', 'blob', 'h', 'Blob', 'role-staff', 0, \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'); END;",
+        ),
+        (
+            "kasirmu-bridge-s31c-role-resolve-fault",
+            "CREATE TRIGGER s31c_fail AFTER INSERT ON categories \
+             BEGIN UPDATE roles SET deleted_at = '2026-01-01T00:00:00.000Z' \
+             WHERE id IN ('role-staff', 'role-custom'); END;",
+        ),
+    ] {
+        let bridge = s21c_import_must_roll_back(tag, true, None, trigger, &payload).await;
+        s21c_assert_sentinel_absent(&bridge).await;
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        let landed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM users WHERE id = 'user-s31c-new'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(landed, 0, "{tag}: the new account must not land");
+    }
 }

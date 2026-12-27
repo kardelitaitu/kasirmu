@@ -536,3 +536,320 @@ fn snapshot_dispatch_ignores_mid_dispatch_register_and_remove() {
     bridge.fire(&lua, "evt", Value::Nil).unwrap();
     assert_eq!(fire_count(&lua), 2, "new registration fires next event");
 }
+
+#[test]
+fn fire_gives_each_callback_an_isolated_copy_of_the_event_table() {
+    // A plugin mutating its event table (including nested tables and
+    // injected keys) must not change what the next plugin sees, nor
+    // the caller's original args table.
+    let lua = make_lua();
+    let mut bridge = LuaEventBridge::new();
+    let mutator = lua
+        .load(
+            "return function(e) e.total = 999 e.nested.qty = 999 \
+             e.injected = true end",
+        )
+        .eval::<Function>()
+        .unwrap();
+    let observer = lua
+        .load(
+            "return function(e) seen_total = e.total \
+             seen_qty = e.nested.qty seen_injected = e.injected end",
+        )
+        .eval::<Function>()
+        .unwrap();
+    bridge.register(&lua, "evt".into(), mutator).unwrap();
+    bridge.register(&lua, "evt".into(), observer).unwrap();
+
+    let nested = lua.create_table().unwrap();
+    nested.set("qty", 3i64).unwrap();
+    let args = lua.create_table().unwrap();
+    args.set("total", 42i64).unwrap();
+    args.set("nested", nested).unwrap();
+    bridge
+        .fire(&lua, "evt", Value::Table(args.clone()))
+        .unwrap();
+
+    let globals = lua.globals();
+    assert_eq!(globals.get::<i64>("seen_total").unwrap(), 42);
+    assert_eq!(globals.get::<i64>("seen_qty").unwrap(), 3);
+    assert!(matches!(
+        globals.get::<Value>("seen_injected").unwrap(),
+        Value::Nil
+    ));
+    assert_eq!(args.get::<i64>("total").unwrap(), 42);
+    assert_eq!(
+        args.get::<mlua::Table>("nested")
+            .unwrap()
+            .get::<i64>("qty")
+            .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn clone_value_refuses_tables_beyond_the_depth_and_node_caps() {
+    // The per-plugin copy is Rust-driven allocation the VM memory cap
+    // does not bound, so depth and node count are capped and refused.
+    let lua = make_lua();
+
+    // Shallow nesting copies fine.
+    let shallow = lua
+        .load("return { a = { b = { c = 1 } } }")
+        .eval::<Value>()
+        .unwrap();
+    assert!(clone_value(&lua, &shallow).is_ok());
+
+    // Nesting past the depth cap is refused, not copied.
+    let deep = lua
+        .load(
+            "local t = { leaf = 1 } for _ = 1, 12 do t = { child = t } end \
+             return t",
+        )
+        .eval::<Value>()
+        .unwrap();
+    let err = clone_value(&lua, &deep).unwrap_err();
+    assert!(
+        err.to_string().contains("too large"),
+        "depth cap must refuse, got: {err}"
+    );
+
+    // A wide table past the node cap is refused too.
+    let wide = lua.create_table().unwrap();
+    for i in 0..5000 {
+        wide.set(i, i).unwrap();
+    }
+    let err = clone_value(&lua, &Value::Table(wide)).unwrap_err();
+    assert!(
+        err.to_string().contains("too large"),
+        "node cap must refuse, got: {err}"
+    );
+}
+
+#[test]
+fn fire_refuses_a_cyclic_event_table_before_any_callback_runs() {
+    // A self-referential event table must hit the copy cap and fail
+    // the dispatch closed: no callback runs with a partial copy.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    bridge
+        .register(&lua, "evt".into(), counting_callback(&lua))
+        .unwrap();
+
+    let args = lua.create_table().unwrap();
+    args.set("self", args.clone()).unwrap();
+    let err = bridge.fire(&lua, "evt", Value::Table(args)).unwrap_err();
+    assert!(
+        err.to_string().contains("too large"),
+        "cyclic args must be refused, got: {err}"
+    );
+    assert_eq!(fire_count(&lua), 0, "no callback may run");
+}
+
+#[test]
+fn callback_limit_is_per_owner_across_all_events() {
+    // The VM memory cap does not bound Rust-side registry growth, so
+    // one plugin may hold at most 128 callbacks in total — across
+    // every event, not per event. The 129th is refused and stores
+    // nothing; another owner is unaffected; re-registering an exact
+    // duplicate at the limit stays an idempotent no-op.
+    let lua = make_lua();
+    let mut bridge = LuaEventBridge::new();
+    let mut first: Option<Function> = None;
+    for i in 0..128 {
+        let func = lua.create_function(|_, ()| Ok(())).unwrap();
+        if i == 0 {
+            first = Some(func.clone());
+        }
+        let event = if i % 2 == 0 { "evt.a" } else { "evt.b" };
+        bridge
+            .register_for("plug".into(), &lua, event.into(), func)
+            .unwrap();
+    }
+    assert_eq!(bridge.callback_count(), 128);
+
+    let extra = lua.create_function(|_, ()| Ok(())).unwrap();
+    let err = bridge
+        .register_for("plug".into(), &lua, "evt.c".into(), extra)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("callback limit (128)"),
+        "129th callback must be refused, got: {err}"
+    );
+    assert_eq!(bridge.callback_count(), 128, "refusal stores nothing");
+    assert!(!bridge.has_callbacks("evt.c"));
+
+    // Exact duplicate at the limit: dedupe runs before the cap.
+    bridge
+        .register_for("plug".into(), &lua, "evt.a".into(), first.unwrap())
+        .unwrap();
+    assert_eq!(bridge.callback_count(), 128);
+
+    // The cap is per owner, not global.
+    let other = lua.create_function(|_, ()| Ok(())).unwrap();
+    bridge
+        .register_for("other".into(), &lua, "evt.c".into(), other)
+        .unwrap();
+    assert_eq!(bridge.callback_count(), 129);
+}
+
+#[test]
+fn fire_snapshot_retrieval_errors_follow_the_all_fail_contract() {
+    // A callback that cannot be retrieved from the registry counts
+    // as a failure of that callback: partial failure still returns
+    // Ok and runs the survivors, but a snapshot where every entry
+    // failed retrieval is an aggregated error naming the cause —
+    // never a silent Ok that looks like a clean dispatch.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+
+    let snapshot = vec![
+        Err("failed to retrieve callback for 'evt': gone".to_string()),
+        Ok(counting_callback(&lua)),
+    ];
+    LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1, "surviving callback still runs");
+
+    let snapshot = vec![
+        Err("failed to retrieve callback for 'evt': gone".to_string()),
+        Err("failed to retrieve callback for 'evt': also gone".to_string()),
+    ];
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("all 2 callbacks for 'evt' failed"),
+        "all-fail must aggregate, got: {msg}"
+    );
+    assert!(
+        msg.contains("gone") && msg.contains("also gone"),
+        "got: {msg}"
+    );
+    assert_eq!(fire_count(&lua), 1, "no callback ran");
+}
+
+#[test]
+fn off_for_removing_last_callback_removes_the_event() {
+    // off_for (plugin oz.off) removing an owner's sole callback
+    // removes the event entry entirely, so has_callbacks/event_count
+    // read empty and a later fire is a clean no-op; off_for for an
+    // unknown owner or event leaves other registrations untouched.
+    let lua = make_lua();
+    let mut bridge = LuaEventBridge::new();
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), counting_callback(&lua))
+        .unwrap();
+    lua.globals().set("fire_count", 0i64).unwrap();
+
+    bridge.off_for("other", "evt");
+    bridge.off_for("plug", "no.such.event");
+    assert!(
+        bridge.has_callbacks("evt"),
+        "non-matching off_for is a no-op"
+    );
+    assert_eq!(bridge.callback_count(), 1);
+
+    bridge.off_for("plug", "evt");
+    assert!(!bridge.has_callbacks("evt"));
+    assert_eq!(bridge.event_count(), 0);
+    assert_eq!(bridge.callback_count(), 0);
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 0, "removed callback must not fire");
+}
+
+#[test]
+fn clone_value_copies_raw_entries_ignoring_hostile_pairs_metamethod() {
+    // The per-plugin copy iterates raw entries (lua_next), so a
+    // __pairs metamethod cannot truncate, replace, or error the
+    // copy: plugins receive exactly the event data that was fired,
+    // and the copy carries no metatable of its own.
+    let lua = make_lua();
+    let tbl: mlua::Table = lua
+        .load(
+            "return setmetatable({ total_minor = 500 }, { __pairs = function() \
+             return function() error('hostile pairs') end end })",
+        )
+        .eval()
+        .unwrap();
+    let cloned = clone_value(&lua, &Value::Table(tbl)).unwrap();
+    let Value::Table(copy) = cloned else {
+        panic!("clone of a table must be a table, got {cloned:?}");
+    };
+    assert_eq!(copy.raw_get::<i64>("total_minor").unwrap(), 500);
+    assert!(
+        copy.metatable().is_none(),
+        "copy must not inherit the metatable"
+    );
+}
+
+#[test]
+fn snapshot_callbacks_from_a_foreign_vm_refuses_per_callback() {
+    // Registry keys belong to the VM that created them. Snapshotting
+    // against a different VM (a caller wiring bug) must surface as a
+    // per-callback retrieval Err that dispatch accounts as a failure,
+    // never as a panic and never as a silently empty snapshot that
+    // would read as "no plugins subscribed".
+    let lua_a = make_lua();
+    let lua_b = make_lua();
+    let mut bridge = LuaEventBridge::new();
+    let func = lua_a.create_function(|_, ()| Ok(())).unwrap();
+    bridge
+        .register_for("plug".into(), &lua_a, "evt".into(), func)
+        .unwrap();
+
+    let foreign = bridge.snapshot_callbacks(&lua_b, "evt");
+    assert_eq!(foreign.len(), 1, "snapshot must keep the callback slot");
+    let err = foreign
+        .into_iter()
+        .next()
+        .unwrap()
+        .expect_err("foreign-VM retrieval must refuse");
+    assert!(
+        err.contains("failed to retrieve callback for 'evt'"),
+        "retrieval error must name the event, got: {err}"
+    );
+
+    // Dispatching that snapshot follows the all-fail contract.
+    let dispatch = LuaEventBridge::fire_snapshot(
+        &lua_b,
+        "evt",
+        bridge.snapshot_callbacks(&lua_b, "evt"),
+        Value::Nil,
+    );
+    let err = dispatch.expect_err("all-foreign snapshot must fail dispatch");
+    assert!(
+        err.to_string().contains("all 1 callbacks for 'evt' failed"),
+        "got: {err}"
+    );
+
+    // The owning VM still snapshots the same registration cleanly.
+    let own = bridge.snapshot_callbacks(&lua_a, "evt");
+    assert_eq!(own.len(), 1);
+    assert!(own[0].is_ok(), "owning-VM retrieval must succeed");
+}
+
+#[test]
+fn clone_value_under_exhausted_memory_refuses_instead_of_truncating() {
+    // The per-plugin event copy allocates a fresh table per level.
+    // Past the memory cap the copy must Err whole; returning a
+    // truncated/empty table would hand plugins silently wrong event
+    // data (a sale total reading as absent) instead of a failure
+    // dispatch can account.
+    let lua = make_lua();
+    let tbl = lua.create_table().unwrap();
+    tbl.set("total_minor", 500).unwrap();
+
+    lua.set_memory_limit(1).unwrap();
+    let refused = clone_value(&lua, &Value::Table(tbl.clone()));
+    assert!(
+        refused.is_err(),
+        "event copy past the memory cap must refuse, got: {refused:?}"
+    );
+
+    lua.set_memory_limit(0).unwrap();
+    let cloned = clone_value(&lua, &Value::Table(tbl)).unwrap();
+    let Value::Table(copy) = cloned else {
+        panic!("clone of a table must be a table, got {cloned:?}");
+    };
+    assert_eq!(copy.raw_get::<i64>("total_minor").unwrap(), 500);
+}

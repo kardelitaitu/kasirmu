@@ -38,7 +38,14 @@ vi.mock('@tauri-apps/api/path', () => ({
   join: mocks.join,
 }));
 
-import { exportData, pickExportPath, pickImportFile, pickBackupPath, createBackupTo } from '@/api/data';
+import {
+  exportData,
+  exportDataWithoutSession,
+  pickExportPath,
+  pickImportFile,
+  pickBackupPath,
+  createBackupTo,
+} from '@/api/data';
 
 /** A URI of the kind the SAF save dialog returns on Android. */
 const SAVE_URI = 'content://com.android.providers.downloads.documents/document/msf%3A99';
@@ -113,6 +120,31 @@ describe('pickExportPath / exportData', () => {
     expect(result.size_bytes).toBe(BYTES.length);
   });
 
+  it('bridges the no-session export twin through the same pending destination', async () => {
+    // ADR #58 §4a Q-A option 3: the revoked-tenant screen cannot open a session,
+    // so it calls the read-only twin. The URI bridge is identical — a cache path
+    // the merchant can never open is not an export.
+    mocks.save.mockResolvedValue(SAVE_URI);
+    const cachePath = await pickExportPath();
+    expect(cachePath).toBeTruthy();
+
+    mocks.logged.mockResolvedValue({
+      path: cachePath,
+      size_bytes: BYTES.length,
+      types: ['products'],
+    });
+
+    const result = await exportDataWithoutSession({
+      types: ['products'],
+      password: 'secret',
+      output_path: cachePath!,
+    });
+
+    expect(mocks.writeFile).toHaveBeenCalledWith(SAVE_URI, BYTES);
+    expect(mocks.remove).toHaveBeenCalledWith(cachePath);
+    expect(result.path).toBe(SAVE_URI);
+  });
+
   it('does not bridge an export that was never picked through the picker', async () => {
     mocks.logged.mockResolvedValue({ path: '/tmp/direct.kasirpkg', size_bytes: 1, types: [] });
 
@@ -154,6 +186,16 @@ describe('pickImportFile', () => {
 
   it('returns null when the picker is dismissed', async () => {
     mocks.open.mockResolvedValue(null);
+
+    await expect(pickImportFile()).resolves.toBeNull();
+    expect(mocks.readFile).not.toHaveBeenCalled();
+  });
+
+  it('returns null for an empty multi-select answer, not an empty path', async () => {
+    // `multiple: false` still lets a shell answer with an empty list. Passing
+    // '' on to import_preview would be a file-not-found at the far end instead
+    // of the dismiss the operator actually performed.
+    mocks.open.mockResolvedValue([]);
 
     await expect(pickImportFile()).resolves.toBeNull();
     expect(mocks.readFile).not.toHaveBeenCalled();

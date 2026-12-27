@@ -254,3 +254,144 @@ fn observer_survives_a_panicking_callback() {
     // A broken enrolment sink must not take the peer connection down.
     assert!(observer.observe(&[9u8; 32], "192.168.1.60:1"));
 }
+
+#[test]
+fn recorded_addr_always_round_trips_through_the_pending_setting() {
+    // `record_pending_peer` truncates the addr and
+    // `parse_pending_peers` refuses an oversized one whole: the two
+    // caps must agree in the same unit, or a list this module itself
+    // recorded becomes unparseable evidence on the next read.
+    let mut peers = Vec::new();
+    let multibyte = "é".repeat(300); // 300 chars, 600 bytes
+    let outcome = record_pending_peer(&mut peers, &[], &key_hex(11), &multibyte, NOW).unwrap();
+    assert_eq!(outcome, PendingRecordOutcome::Added);
+    assert!(
+        peers[0].addr.len() <= MAX_PENDING_ADDR_LEN,
+        "recorded addr is {} bytes, parse cap is {MAX_PENDING_ADDR_LEN}",
+        peers[0].addr.len()
+    );
+    let raw = serialize_pending_peers(&peers);
+    assert_eq!(parse_pending_peers(Some(&raw)).unwrap(), peers);
+
+    // The refresh path truncates by the same rule.
+    let outcome =
+        record_pending_peer(&mut peers, &[], &key_hex(11), &"ü".repeat(300), NOW + 60).unwrap();
+    assert_eq!(outcome, PendingRecordOutcome::Updated);
+    assert!(peers[0].addr.len() <= MAX_PENDING_ADDR_LEN);
+    let raw = serialize_pending_peers(&peers);
+    assert_eq!(parse_pending_peers(Some(&raw)).unwrap(), peers);
+}
+
+#[test]
+fn duplicate_pending_rows_fold_to_earliest_window_and_latest_sighting() {
+    // A hand-edited duplicate must not extend the enrolment window:
+    // the earliest first_seen wins, while last_seen/addr follow the
+    // most recent sighting (a tie goes to the later row).
+    let raw = format!(
+        "[{{\"key\":\"{}\",\"first_seen\":{},\"last_seen\":{},\"addr\":\"newer\"}},\
+          {{\"key\":\"{}\",\"first_seen\":{},\"last_seen\":{},\"addr\":\"other\"}},\
+          {{\"key\":\"{}\",\"first_seen\":{},\"last_seen\":{},\"addr\":\"older\"}},\
+          {{\"key\":\"{}\",\"first_seen\":{},\"last_seen\":{},\"addr\":\"tie-latest\"}}]",
+        key_hex(12),
+        NOW,
+        NOW + 100,
+        key_hex(13),
+        NOW,
+        NOW,
+        key_hex(12).to_uppercase(),
+        NOW - 3600,
+        NOW + 50,
+        key_hex(12),
+        NOW + 10,
+        NOW + 100,
+    );
+    let peers = parse_pending_peers(Some(&raw)).unwrap();
+    assert_eq!(peers.len(), 2, "duplicate rows fold to one entry");
+    assert_eq!(peers[0].key, key_hex(12));
+    assert_eq!(peers[0].first_seen, NOW - 3600, "earliest window wins");
+    assert_eq!(peers[0].last_seen, NOW + 100);
+    assert_eq!(peers[0].addr, "tie-latest");
+    assert_eq!(peers[1].key, key_hex(13));
+}
+
+#[test]
+fn oversized_addr_or_over_cap_pending_list_is_refused_whole() {
+    let oversized_addr = format!(
+        "[{{\"key\":\"{}\",\"first_seen\":1,\"last_seen\":1,\"addr\":\"{}\"}}]",
+        key_hex(14),
+        "a".repeat(MAX_PENDING_ADDR_LEN + 1),
+    );
+    assert_eq!(
+        parse_pending_peers(Some(&oversized_addr)).unwrap_err(),
+        EnrolmentError::MalformedPendingList,
+        "an oversized addr refuses the whole list, not just the row"
+    );
+
+    let row = |i: u64| {
+        let mut bytes = [0u8; 32];
+        bytes[..8].copy_from_slice(&i.to_be_bytes());
+        format!(
+            "{{\"key\":\"{}\",\"first_seen\":1,\"last_seen\":1,\"addr\":\"a\"}}",
+            hex::encode(bytes)
+        )
+    };
+    let over_cap = format!(
+        "[{}]",
+        (0..=MAX_PENDING_LAN_PEERS as u64)
+            .map(row)
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    assert_eq!(
+        parse_pending_peers(Some(&over_cap)).unwrap_err(),
+        EnrolmentError::MalformedPendingList,
+        "more distinct keys than the cap refuses whole"
+    );
+
+    // The cap applies after folding: many rows for one key are one entry.
+    let folded = format!("[{}]", vec![row(7); MAX_PENDING_LAN_PEERS + 44].join(","));
+    let peers = parse_pending_peers(Some(&folded)).unwrap();
+    assert_eq!(peers.len(), 1);
+}
+
+#[test]
+fn approve_into_a_full_pin_list_refuses_and_keeps_the_entry_pending() {
+    let mut peers = vec![PendingLanPeer {
+        key: key_hex(0xaa),
+        first_seen: NOW,
+        last_seen: NOW,
+        addr: "a".into(),
+    }];
+    let mut pinned: Vec<String> = (0..MAX_PENDING_LAN_PEERS as u64)
+        .map(|i| {
+            let mut bytes = [0u8; 32];
+            bytes[..8].copy_from_slice(&(i + 1).to_be_bytes());
+            hex::encode(bytes)
+        })
+        .collect();
+    let err = approve_pending_peer(&mut peers, &mut pinned, &key_hex(0xaa), NOW + 60)
+        .expect_err("a full pin list must refuse, not evict a pinned device");
+    assert_eq!(err, EnrolmentError::PinnedFull);
+    assert_eq!(
+        peers.len(),
+        1,
+        "the entry stays pending for a later decision"
+    );
+    assert_eq!(pinned.len(), MAX_PENDING_LAN_PEERS);
+    assert!(!pinned.contains(&key_hex(0xaa)));
+}
+
+#[test]
+fn first_seen_set_with_zero_cap_still_remembers_one_key() {
+    let mut seen = FirstSeenPeerKeys::new(0);
+    assert!(seen.is_empty());
+    assert!(seen.observe([1u8; 32]));
+    assert!(!seen.is_empty());
+    assert!(!seen.observe([1u8; 32]), "the one remembered key dedups");
+    assert!(
+        seen.observe([2u8; 32]),
+        "a new key evicts the remembered one"
+    );
+    assert_eq!(seen.len(), 1);
+    assert!(seen.observe([1u8; 32]), "the evicted key reads as unseen");
+}

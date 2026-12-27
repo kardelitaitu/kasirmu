@@ -152,6 +152,16 @@ pub fn template_key_prefix(topology_key: &str) -> String {
     format!("{topology_key}/{TOPOLOGY_TEMPLATE_SEGMENT}/")
 }
 
+/// Serialize one persistence payload, naming a fault as the Internal
+/// error it is. The three call sites serialize a `Value` or a plain
+/// struct, which cannot fail in practice; one helper keeps the fault
+/// arm real, identical, and pinnable with a serializer that does fail,
+/// instead of three unreachable closures drifting apart.
+pub(super) fn serialize_json<T: Serialize>(value: &T, what: &str) -> Result<String, BridgeError> {
+    serde_json::to_string(value)
+        .map_err(|e| BridgeError::Internal(format!("serialize {what}: {e}")))
+}
+
 /// Save a diagram template. `payload` is the serialized canvas, opaque to the
 /// backend: a template is a starting point a merchant edits before Apply, so it
 /// deliberately does NOT run the diagram gates that `apply_topology_diff` runs.
@@ -163,8 +173,7 @@ pub fn template_save(
 ) -> Result<(), BridgeError> {
     let name = normalize_template_name(raw_name)?;
     let key = template_setting_key(topology_key, &name);
-    let json = serde_json::to_string(payload)
-        .map_err(|e| BridgeError::Internal(format!("serialize topology template: {e}")))?;
+    let json = serialize_json(payload, "topology template")?;
     kasirmu_core::Settings::set(conn, &key, &json)?;
     Ok(())
 }
@@ -393,8 +402,7 @@ pub fn save_topology_json_at_key_with_registries(
     // would let the unscoped graph reuse a revision number.
     let revision_branch_id = runtime_branch_id.clone().unwrap_or_default();
     let runtime_plan = compile_topology_runtime_plan(&nodes, &wires, runtime_branch_id);
-    let runtime_json = serde_json::to_string(&runtime_plan)
-        .map_err(|e| BridgeError::Internal(format!("serialize topology runtime plan: {e}")))?;
+    let runtime_json = serialize_json(&runtime_plan, "topology runtime plan")?;
     let json = topology_envelope_json(&nodes, &wires, revision, resolved_issue_keys)?;
     kasirmu_core::Settings::set(&tx, setting_key, &json)?;
     kasirmu_core::Settings::set(&tx, &runtime_key, &runtime_json)?;
@@ -479,8 +487,7 @@ pub fn persist_topology_recovery(
     conn: &Connection,
     recovery: &TopologyApplyRecovery,
 ) -> Result<(), BridgeError> {
-    let json = serde_json::to_string(recovery)
-        .map_err(|e| BridgeError::Internal(format!("serialize topology recovery: {e}")))?;
+    let json = serialize_json(recovery, "topology recovery")?;
     let tx = conn.unchecked_transaction()?;
     kasirmu_core::Settings::set(&tx, TOPOLOGY_APPLY_RECOVERY_KEY, &json)?;
     tx.commit()?;
@@ -702,9 +709,14 @@ pub fn validate_semantic_ownership_in(
     if !has_semantic_fields(nodes, wires) {
         return Ok(());
     }
-    let Some(profile_id) = semantic_branch_profile_id(nodes, wires) else {
-        return Ok(());
-    };
+    // `validate_semantic_json` above already refuses a semantic graph
+    // whose Branch Location carries no store_profile_id
+    // (`branch-location-missing-identity`), so a missing profile here
+    // is unreachable today. It must still fail closed if that gate
+    // ever relaxes: an empty profile matches no registry row and
+    // refuses as unknown below, where returning Ok would let an
+    // unidentified branch publish unchecked.
+    let profile_id = semantic_branch_profile_id(nodes, wires).unwrap_or_default();
     for conn in registries {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM locations WHERE id = ?1)",

@@ -389,3 +389,86 @@ describe('BundleManagementScreen', () => {
   });
 });
 
+// ── The refused write paths and the load failure ──────────────────────
+//
+// Against its own suites this screen sat at 111/126 statements. Dark: the
+// failed LOAD's empty-list reset and message, the client-side price refusal,
+// the item validation throw, both catch arms of save, the failed delete, and
+// the retry control that re-reads after a load failure.
+describe('BundleManagementScreen — failures the happy paths never reached', () => {
+  async function openCreate() {
+    await waitFor(() => expect(screen.getByText('Add Bundle')).toBeDefined());
+    await userEvent.click(screen.getAllByText('Add Bundle')[0]!.closest('button')!);
+    await waitFor(() => expect(screen.getByText('Cancel')).toBeDefined());
+    await userEvent.type(document.getElementById('bundle-field-sku') as HTMLInputElement, 'NEW-SKU');
+    await userEvent.type(document.getElementById('bundle-field-name') as HTMLInputElement, 'New Bundle');
+    await userEvent.type(document.querySelector('.bundle-mgmt-item-sku') as HTMLInputElement, 'SKU-ONE');
+  }
+
+  it('reports a refused list read and re-reads from the retry control', async () => {
+    mockListBundles.mockRejectedValueOnce(new Error('unreachable'));
+    renderScreen();
+    // The bundle carries no bundles-error-load entry, so the fallback key is what
+    // renders; pin the surface, not a string this bundle does not own.
+    await waitFor(() => expect(screen.getByRole('alert')).toBeDefined());
+    expect(screen.getByRole('alert').textContent).not.toBe('');
+    // The empty state must NOT stand in for a failed read: a manager with a
+    // full catalogue would be invited to create their first bundle.
+    expect(screen.queryByText('No bundles yet.')).toBeNull();
+    mockListBundles.mockResolvedValueOnce([makeBundleWithItems()]);
+    // The retry label lives in shared.ftl, which this suite does not load, so the
+    // control is addressed inside the alert card.
+    const retry = screen.getByRole('alert').querySelector('button')!;
+    await userEvent.click(retry);
+    await waitFor(() => expect(screen.getByText('Gift Box')).toBeDefined());
+  });
+
+  it('refuses a price it cannot read as money, and writes nothing', async () => {
+    renderScreen();
+    await openCreate();
+    await userEvent.type(document.getElementById('bundle-field-price') as HTMLInputElement, '12.5.5');
+    await userEvent.click(screen.getByText('Create').closest('button')!);
+    await waitFor(() => expect(screen.getByText('Enter the bundle price as an amount, e.g. 12.50')).toBeDefined());
+    expect(mockCreateBundle).not.toHaveBeenCalled();
+  });
+
+  it('refuses a fractional or zero item quantity as an item error, not a save error', async () => {
+    renderScreen();
+    await openCreate();
+    const qty = document.querySelector('.bundle-mgmt-item-qty') as HTMLInputElement;
+    fireEvent.change(qty, { target: { value: '0' } });
+    await userEvent.click(screen.getByText('Create').closest('button')!);
+    await waitFor(() => expect(screen.getByText('Item quantities must be whole numbers and item prices must be amounts')).toBeDefined());
+    expect(mockCreateBundle).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused write as a save failure, not as a validation error', async () => {
+    mockCreateBundle.mockRejectedValueOnce(new Error('db is locked'));
+    renderScreen();
+    await openCreate();
+    await userEvent.click(screen.getByText('Create').closest('button')!);
+    await waitFor(() => expect(screen.getByText('Failed to save bundle')).toBeDefined());
+    // ERR-05: the backend text never reaches the operator.
+    expect(screen.queryByText(/db is locked/)).toBeNull();
+    expect(mockCreateBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries the typed description into the create payload', async () => {
+    mockCreateBundle.mockResolvedValueOnce(makeBundleWithItems());
+    renderScreen();
+    await openCreate();
+    await userEvent.type(document.getElementById('bundle-field-description') as HTMLInputElement, 'Weekend special');
+    await userEvent.click(screen.getByText('Create').closest('button')!);
+    await waitFor(() => expect(mockCreateBundle).toHaveBeenCalled());
+    expect((mockCreateBundle.mock.calls[0]![0] as { description?: string }).description).toBe('Weekend special');
+  });
+
+  it('reports a refused delete and leaves the row up', async () => {
+    mockDeleteBundle.mockRejectedValueOnce(new Error('has dependents'));
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Gift Box')).toBeDefined());
+    await userEvent.click(screen.getAllByText('Delete')[0]!.closest('button')!);
+    await waitFor(() => expect(screen.getByText('Failed to delete bundle')).toBeDefined());
+    expect(screen.getByText('Gift Box')).toBeDefined();
+  });
+});

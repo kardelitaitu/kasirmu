@@ -647,6 +647,22 @@ export default function OfflineQueueScreen({ embedded = false }: OfflineQueueScr
               </Localized>
             </div>
           )}
+          {/* ERR-09 tail: deriveAsyncPhase answers 'staleError' when a read fails
+              while rows are already on screen, and this branch is what renders those
+              rows. Without a banner here the phase was computed and then dropped, so
+              a refused Sync All (and a refused reload over a populated queue) showed
+              the untouched table and said nothing at all — the sync error copy
+              'offline-queue-sync-error' had no reader anywhere in the file. The copy
+              rendered is whatever the failing handler set, which is exactly the fact
+              the operator needs; the Retry re-runs the load. */}
+          {phase === 'staleError' && error && (
+            <div className="offline-queue-error" role="alert">
+              <span>{error}</span>
+              <Localized id="offline-queue-retry">
+                <Button variant="secondary" onClick={load}>Retry</Button>
+              </Localized>
+            </div>
+          )}
           {/* ⚠️ NO SECOND PULL-TO-REFRESH INDICATOR HERE (removed 2026-10-19).
               This block was a verbatim copy of the one rendered above, OUTSIDE the
               `phase === 'loading'` ternary — so whenever the table was shown, both

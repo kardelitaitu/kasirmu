@@ -27,7 +27,11 @@ pub fn build_image_query(product: &kasirmu_core::Product) -> String {
         .map(str::trim)
         .filter(|b| !b.is_empty())
     {
-        query.push(' ');
+        // A blank name (a synced/imported row can carry one) must not
+        // leave a leading separator: `q=+Brand` is a different search.
+        if !query.is_empty() {
+            query.push(' ');
+        }
         query.push_str(brand);
     }
     query

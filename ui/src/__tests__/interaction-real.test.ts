@@ -69,4 +69,95 @@ describe('interaction utilities (real implementation)', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('plays nothing when the operator turned interaction sound off', () => {
+    localStorage.setItem(INTERACTION_SOUND_KEY, 'false');
+    const built = vi.fn();
+    vi.stubGlobal('Audio', function StubAudio() { built(); return { volume: 0, currentTime: 0, play: () => Promise.resolve() }; });
+    try {
+      vi.resetModules();
+      // The setter and the reader share one key, so this also pins that a
+      // stored 'false' is what the sound arm reads.
+      triggerInteraction('add-to-cart');
+      expect(built).not.toHaveBeenCalled();
+      expect(isInteractionSoundEnabled()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('treats a storage that refuses to be read as the defaults', () => {
+    // jsdom exposes localStorage's methods as OWN properties, so the prototype
+    // spy this case used to install never intercepted the call at all.
+    const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+      throw new Error('storage denied');
+    });
+    try {
+      // A private-mode WebView throws on getItem; the module must still answer
+      // (sound + vibration default ON) rather than propagating into a tap handler.
+      expect(isInteractionSoundEnabled()).toBe(true);
+      expect(isInteractionVibrationEnabled()).toBe(true);
+      expect(() => triggerInteraction('add-to-cart')).not.toThrow();
+    } finally {
+      getItem.mockRestore();
+    }
+  });
+
+  it('ignores a name that has no interaction config', () => {
+    const audioCtor = vi.fn();
+    vi.stubGlobal('Audio', audioCtor);
+    try {
+      triggerInteraction('not-an-interaction' as never);
+      // The lookup runs before any audio is fetched, so an unknown name costs
+      // nothing and must never touch the constructor.
+      expect(audioCtor).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('survives an Audio constructor that throws', async () => {
+    vi.stubGlobal('Audio', function ThrowingAudio() {
+      throw new Error('no audio element');
+    });
+    try {
+      // The module caches ONE element per sound FILE (`audioCache` keyed by
+      // filename), and every interaction here shares click.mp3 — so a case
+      // that must reach the constructor starts from a fresh module instance
+      // rather than inheriting the element an earlier case built.
+      vi.resetModules();
+      const fresh = await import('@/utils/interaction');
+      // getAudio catches the construction failure and answers null; the
+      // interaction still completes (vibration is independent of audio).
+      expect(() => fresh.triggerInteraction('pay')).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('swallows a blocked play() promise instead of leaking a rejection', async () => {
+    const catchSpy = vi.fn();
+    const audio = {
+      volume: 0,
+      currentTime: 0,
+      // A real rejected promise, not a hand-rolled catch: the module's own
+      // handler must RUN (it is a statement of its own), and an unhandled
+      // rejection would fail the suite if the swallow were dropped.
+      play: () => { const p = Promise.reject(new Error('blocked by autoplay')); catchSpy(p); return p; },
+    };
+    vi.stubGlobal('Audio', function StubAudio() { return audio; });
+    try {
+      // Same cache, same reason: a fresh module instance is what makes the
+      // stub constructor the one this call reaches.
+      vi.resetModules();
+      const fresh = await import('@/utils/interaction');
+      fresh.triggerInteraction('pay');
+      // Autoplay rejection is the common case on a locked-down WebView; the
+      // handler is attached so the rejection never reaches the console.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(catchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

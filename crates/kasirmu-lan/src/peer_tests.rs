@@ -586,3 +586,332 @@ fn oversized_discover_identity_fields_are_not_bound() {
     );
     assert_eq!(sub.device_id.as_deref(), Some("tablet-1"));
 }
+
+#[test]
+fn fuzz_discover_seam_matches_phase_one_refusals() {
+    // The fuzz seam must answer exactly as phase 1 does: a discover
+    // line yields its opt-ins and normalised subscription, and every
+    // other spelling is "not a discover line".
+    let (want_queue, want_tables, subscription) = fuzz_parse_discover_msg(
+        r#"{"op":"discover","want_queue":true,"want_tables":true,"station_ids":["grill"],"device_id":"tablet-1"}"#,
+    )
+    .expect("a full discover line parses");
+    assert!(want_queue);
+    assert!(want_tables);
+    let subscription = subscription.expect("station + device bind a subscription");
+    assert_eq!(subscription.device_id.as_deref(), Some("tablet-1"));
+    assert_eq!(subscription.station_ids, vec!["grill".to_string()]);
+
+    let (want_queue, want_tables, subscription) =
+        fuzz_parse_discover_msg(r#"{"op":"discover"}"#).expect("legacy discover parses");
+    assert!(!want_queue);
+    assert!(!want_tables);
+    assert!(subscription.is_none(), "legacy discover binds nothing");
+
+    for refused in [
+        r#"{"op":"hello"}"#,
+        r#"{"op":"discover","want_queue":"yes"}"#,
+        r#"{"op":"discover","station_ids":"grill"}"#,
+        r#"{"op":"discover","device_id":42}"#,
+        "[]",
+        "not json",
+        "",
+    ] {
+        assert!(
+            fuzz_parse_discover_msg(refused).is_none(),
+            "{refused:?} must read as not-a-discover-line"
+        );
+    }
+
+    // Normalisation rides along: an oversized device_id binds no
+    // identity, and an empty one leaves the station scope standing.
+    let huge = format!(r#"{{"op":"discover","device_id":"{}"}}"#, "d".repeat(4096));
+    let (_, _, subscription) = fuzz_parse_discover_msg(&huge).expect("discover parses");
+    assert!(subscription.is_none(), "oversized device_id binds nothing");
+    let (_, _, subscription) =
+        fuzz_parse_discover_msg(r#"{"op":"discover","station_ids":["bar"],"device_id":""}"#)
+            .expect("discover parses");
+    let subscription = subscription.expect("station scope survives empty device_id");
+    assert_eq!(subscription.device_id, None);
+    assert_eq!(subscription.station_ids, vec!["bar".to_string()]);
+}
+
+// ── handle_peer phase arms (socket-driving) ─────────────────────────
+//
+// The decision functions above are pinned field by field; these pin
+// the phase arms in `handle_peer_with_auth` that only a real socket
+// reaches: a replay flush that fails mid-queue, phase-1/phase-3
+// read errors, and the phase-0 selector deadline.
+
+/// Spawn one plain (no-PSK, no-discovery) peer task seeded with
+/// `seed` under its legacy `Addr` replay key, retaining the buffer so
+/// the test can inspect what a failed flush re-buffered.
+async fn spawn_plain_phase_peer(
+    handler: Option<UplinkHandler>,
+    seed: Vec<String>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::net::TcpStream,
+    OfflineReplayBuffer,
+    tokio::sync::broadcast::Sender<String>,
+) {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let buffer = OfflineReplayBuffer::new();
+    for event in seed {
+        buffer
+            .push(
+                &ReplayKey::Addr("phase-peer".to_string()),
+                "phase-peer",
+                event,
+            )
+            .await;
+    }
+    let server_buffer = buffer.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "phase-peer".into(),
+            rx,
+            server_buffer,
+            None,
+            None,
+            None,
+            None,
+            None,
+            handler,
+        )
+        .await;
+    });
+    let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    (server, client, buffer, tx)
+}
+
+/// A replay flush that fails part-way must lose nothing: the failed
+/// line and every line still queued behind it go back under the key
+/// they were drained from, in order, so the next reconnect replays
+/// exactly the undelivered suffix. The peer here never reads, so the
+/// flush fills the socket buffers and the per-write deadline
+/// (`PEER_SEND_TIMEOUT`) is what fails it — the same arm a peer that
+/// stops reading mid-replay hits in production.
+#[tokio::test]
+async fn peer_phase_replay_flush_failure_rebuffers_failed_and_remaining_in_order() {
+    // ~10 MiB of replay: far past loopback socket buffers, so the
+    // flush cannot complete into a peer that never reads.
+    let events: Vec<String> = (0..160)
+        .map(|i| format!("event-{i:04}-{}", "x".repeat(64 * 1024)))
+        .collect();
+    let (server, mut client, buffer, _tx) = spawn_plain_phase_peer(None, events.clone()).await;
+
+    // The write deadline is 8s; allow generous headroom for a loaded
+    // host, but a flush that somehow delivered everything would park
+    // in phase 3 forever and must fail here, not pass vacuously.
+    tokio::time::timeout(std::time::Duration::from_secs(60), server)
+        .await
+        .expect("peer task must end after the failed replay flush")
+        .unwrap();
+
+    // Everything the kernel accepted is still readable up to the FIN.
+    // Complete lines received are exactly the events whose write
+    // succeeded; the failed event may be partially present after the
+    // last newline, but it was not delivered whole.
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    let complete = received.iter().filter(|&&b| b == b'\n').count();
+    assert!(
+        complete < events.len(),
+        "flush must have failed mid-queue, not delivered all {} events",
+        events.len()
+    );
+
+    let rebuffered = buffer
+        .drain(&ReplayKey::Addr("phase-peer".to_string()))
+        .await
+        .events;
+    assert_eq!(
+        rebuffered,
+        events[complete..],
+        "failed line plus every queued line behind it must be re-buffered in order"
+    );
+}
+
+/// Phase 3 ignores a non-uplink line without dropping the peer, but
+/// a line past the plain cap is a read error: framing is unknown
+/// from there, so the peer is dropped instead of streamed to.
+#[tokio::test]
+async fn peer_phase3_oversized_line_drops_peer_after_ignoring_non_uplink() {
+    let (handler, seen) = recorder();
+    let (server, mut client, _buffer, _tx) =
+        spawn_plain_phase_peer(Some(handler), Vec::new()).await;
+
+    tokio::io::AsyncWriteExt::write_all(
+        &mut client,
+        b"not an uplink\n{\"type\":\"kds.order_placed\"}\n",
+    )
+    .await
+    .unwrap();
+    // The valid uplink proves the garbage line neither dispatched
+    // nor disconnected the peer.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if seen.lock().expect("recorder lock").len() == 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "uplink after a non-uplink line must still dispatch"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        seen.lock().expect("recorder lock")[0],
+        "{\"type\":\"kds.order_placed\"}"
+    );
+
+    // One line past PLAIN_MAX_LINE (65535): the capped reader errors
+    // and the peer task must end, closing the socket.
+    let oversized = vec![b'a'; 70_000];
+    let _ = tokio::io::AsyncWriteExt::write_all(&mut client, &oversized).await;
+    let _ = tokio::io::AsyncWriteExt::write_all(&mut client, b"\n").await;
+    let mut received = Vec::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received),
+    )
+    .await
+    .expect("oversized phase-3 line must drop the peer (EOF or reset)");
+    // The server closes with part of the oversized line still unread
+    // in its receive buffer, so the close may surface as a reset
+    // rather than a clean EOF; either proves the drop.
+    match read {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e) => panic!("unexpected read error after drop: {e}"),
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end after the read error")
+        .unwrap();
+    assert_eq!(
+        seen.lock().expect("recorder lock").len(),
+        1,
+        "the oversized line must never reach the handler"
+    );
+}
+
+/// Phase 0 deadline: a peer that connects to a PSK-configured
+/// forwarder and never sends the selector byte is dropped when the
+/// handshake timeout fires, receiving nothing — the slowloris arm
+/// the pre-auth handshake budget exists for. This crate does not
+/// enable tokio's test-util feature, so the 5s deadline runs in
+/// real time.
+#[tokio::test]
+async fn peer_phase0_silent_selector_times_out_and_drops_peer() {
+    let (_tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "silent-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            Some(Arc::new("s3cret".to_string())),
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    // Send nothing: the selector read must time out and end the task.
+    tokio::time::timeout(std::time::Duration::from_secs(20), server)
+        .await
+        .expect("silent peer must be dropped at the handshake deadline")
+        .unwrap();
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    assert!(received.is_empty(), "silent peer must receive nothing");
+}
+
+/// Noise phase 1: a first frame whose header claims a length past
+/// the frame cap is a read error, not "no discovery request" — the
+/// peer is dropped rather than streamed to with unknown framing,
+/// and receives no discovery response or event frame.
+#[tokio::test]
+async fn peer_phase1_noise_oversized_first_frame_drops_peer() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (v2_cfg, _) = PskV2Config::generate("s3cret").unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "noise-phase-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            Some(Arc::new("s3cret".to_string())),
+            Some(Arc::new(v2_cfg)),
+            true,
+            Some(Arc::new(
+                "{\"store_id\":\"s1\",\"store_name\":\"Main\",\"kds_devices\":[]}".to_string(),
+            )),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let secret = PskV2Config::fresh_static_secret_hex().unwrap();
+    let (_transport, _remote, _cfg) =
+        noise_handshake_initiator_v2_passphrase(&mut client, "s3cret", &secret, None)
+            .await
+            .unwrap();
+
+    // Header only: the capped reader refuses on length alone,
+    // before any payload is buffered.
+    let oversized = ((NOISE_MAX_FRAME + 1) as u32).to_be_bytes();
+    tokio::io::AsyncWriteExt::write_all(&mut client, &oversized)
+        .await
+        .unwrap();
+    let _ = tx.send("{\"event\":\"must-not-arrive\"}".into());
+
+    let mut received = Vec::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received),
+    )
+    .await
+    .expect("oversized first frame must drop the peer (EOF or reset)");
+    match read {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e) => panic!("unexpected read error after drop: {e}"),
+    }
+    assert!(
+        received.is_empty(),
+        "dropped peer must receive no discovery response or event frame"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end after the discovery read error")
+        .unwrap();
+}

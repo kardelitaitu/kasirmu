@@ -23,9 +23,15 @@ import {
   listPromotions,
   listPromotionsScoped,
   updatePromotion,
+  updatePromotionScoped,
   deletePromotion,
+  deletePromotionScoped,
   applyPromotion,
   applyPromotionScoped,
+  getPromotion,
+  getPromotionScoped,
+  getSalePromotions,
+  getSalePromotionsScoped,
 } from '@/api/promotions';
 
 describe('promotions.ts API contract', () => {
@@ -109,5 +115,63 @@ describe('promotions.ts API contract', () => {
   it('propagates errors', async () => {
     mockInvoke.mockRejectedValue(new Error('promotion expired'));
     await expect(listPromotions(TOKEN)).rejects.toThrow('promotion expired');
+  });
+
+  // ── Remaining read / write doors ─────────────────────────────
+  //
+  // The scoped twins exist because production screens must call the *_scoped
+  // variants; an accidental un-scoped call here would bypass the session scope.
+
+  it('getPromotion and getPromotionScoped both send the id after the token', async () => {
+    mockInvoke.mockResolvedValue(promo);
+    await expect(getPromotion(TOKEN, 'promo1')).resolves.toEqual(promo);
+    expect(mockInvoke).toHaveBeenCalledWith('get_promotion_scoped', {
+      sessionToken: TOKEN,
+      id: 'promo1',
+    });
+
+    await getPromotionScoped(TOKEN, 'promo1');
+    expect(mockInvoke).toHaveBeenLastCalledWith('get_promotion_scoped', {
+      sessionToken: TOKEN,
+      id: 'promo1',
+    });
+  });
+
+  it('getPromotion passes a null answer through', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await expect(getPromotion(TOKEN, 'missing')).resolves.toBeNull();
+  });
+
+  it('getSalePromotions and getSalePromotionsScoped read the applications for a sale', async () => {
+    mockInvoke.mockResolvedValue([]);
+    await expect(getSalePromotions(TOKEN, 'sale-1')).resolves.toEqual([]);
+    expect(mockInvoke).toHaveBeenCalledWith('get_sale_promotions_scoped', {
+      sessionToken: TOKEN,
+      saleId: 'sale-1',
+    });
+
+    await getSalePromotionsScoped(TOKEN, 'sale-1');
+    expect(mockInvoke).toHaveBeenLastCalledWith('get_sale_promotions_scoped', {
+      sessionToken: TOKEN,
+      saleId: 'sale-1',
+    });
+  });
+
+  it('updatePromotionScoped sends the whole promotion record', async () => {
+    mockInvoke.mockResolvedValue(promo);
+    await expect(updatePromotionScoped(TOKEN, promo)).resolves.toEqual(promo);
+    expect(mockInvoke).toHaveBeenCalledWith('update_promotion_scoped', {
+      sessionToken: TOKEN,
+      promotion: promo,
+    });
+  });
+
+  it('deletePromotionScoped normalises the null answer to void', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await expect(deletePromotionScoped(TOKEN, 'promo1')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenCalledWith('delete_promotion_scoped', {
+      sessionToken: TOKEN,
+      id: 'promo1',
+    });
   });
 });

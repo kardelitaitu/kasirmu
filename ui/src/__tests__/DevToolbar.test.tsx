@@ -355,3 +355,155 @@ describe('DevToolbar', () => {
     });
   });
 });
+
+// ── The tablet shell, for the refusal arm ─────────────────────────
+// DevToolbar is the one module in this suite that reads shellKind, so the
+// mock is local to this file; hoisted so the factory can see the box.
+const shellBox = vi.hoisted(() => ({ tablet: false }));
+vi.mock('@/utils/shellKind', () => ({
+  isTabletShell: () => shellBox.tablet,
+}));
+
+/**
+ * The drag gesture, the tier switch, the app-lock event and the four shapes a
+ * rejected spawn can arrive in.
+ *
+ * The cases above exercise the toolbar's DATA paths and its restored
+ * positions; the pointer gesture itself and the shell-dependent refusal had
+ * never run, and `describeSpawnError` was only ever fed one of its four
+ * shapes.
+ */
+describe('DevToolbar — dragging, the tier switch and the refusal shapes', () => {
+  const STORAGE_POS = 'kasirmu-dev-toolbar-pos';
+
+  afterEach(async () => {
+    shellBox.tablet = false;
+    localStorage.removeItem(STORAGE_POS);
+    const { resetMockTier } = await import('@/dev-mock/core/mockTier');
+    resetMockTier();
+  });
+
+  it('drags the toolbar and settles where the pointer left it', () => {
+    localStorage.setItem(STORAGE_POS, JSON.stringify({ x: 100, y: 120 }));
+    renderToolbar();
+    const toolbar = document.querySelector('.dev-toolbar') as HTMLElement;
+    // The grab handle is the header strip, not the whole panel: the body holds
+    // the theme/tier buttons and a drag started on a button must stay a click.
+    const handle = document.querySelector('.dev-toolbar-header') as HTMLElement;
+
+    fireEvent.mouseDown(handle, { clientX: 110, clientY: 130 });
+    // The body is held in a grabbing state for the whole gesture so the text
+    // underneath cannot be selected mid-drag.
+    expect(document.body.style.cursor).toBe('grabbing');
+    expect(document.body.style.userSelect).toBe('none');
+
+    fireEvent.mouseMove(document, { clientX: 140, clientY: 160 });
+    expect(toolbar.style.left).toBe('130px');
+    expect(toolbar.style.top).toBe('150px');
+
+    fireEvent.mouseUp(document);
+    expect(document.body.style.cursor).toBe('');
+    expect(document.body.style.userSelect).toBe('');
+    expect(JSON.parse(localStorage.getItem(STORAGE_POS) as string)).toEqual({ x: 130, y: 150 });
+  });
+
+  it('ignores a move and a release with no drag in progress', () => {
+    localStorage.setItem(STORAGE_POS, JSON.stringify({ x: 100, y: 120 }));
+    renderToolbar();
+    const toolbar = document.querySelector('.dev-toolbar') as HTMLElement;
+
+    // Both document listeners are mounted from the first render, so a stray
+    // pointer event must not move the toolbar nobody grabbed.
+    fireEvent.mouseMove(document, { clientX: 500, clientY: 500 });
+    expect(toolbar.style.left).toBe('100px');
+    expect(toolbar.style.top).toBe('120px');
+    fireEvent.mouseUp(document);
+    expect(document.body.style.cursor).toBe('');
+  });
+
+  it('refuses the memo spawn on the tablet shell with its own status line', async () => {
+    shellBox.tablet = true;
+    renderToolbar();
+
+    fireEvent.click(screen.getByRole('button', { name: /spawn an organization memo/i }));
+
+    // The tablet registers neither memo command, so the honest answer is the
+    // toolbar's own line — not 'command not found' rendered as if the app broke.
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('memo authoring is not registered on the tablet shell');
+    expect(status.className).toContain('dev-toolbar-status--error');
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
+  });
+
+  it('switches the served mock tier and marks the new radio', async () => {
+    renderToolbar();
+    const pro = screen.getByRole('radio', { name: 'Pro tier' });
+    fireEvent.click(pro);
+
+    expect(pro).toHaveAttribute('aria-checked', 'true');
+    const { getMockTier } = await import('@/dev-mock/core/mockTier');
+    expect(getMockTier()).toBe('pro');
+  });
+
+  it('asks the shell to lock through its own event', () => {
+    const lock = vi.fn();
+    window.addEventListener('app:lock', lock);
+    try {
+      renderToolbar();
+      fireEvent.click(screen.getByRole('button', { name: 'Lock' }));
+      expect(lock).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('app:lock', lock);
+    }
+  });
+
+  describe('spawn error shapes', () => {
+    const spawnOrg = () => {
+      renderToolbar();
+      fireEvent.click(screen.getByRole('button', { name: /spawn an organization memo/i }));
+    };
+
+    it('keeps the typed subKind in front of the message', async () => {
+      mockPublish.mockRejectedValue({ kind: 'invalid', subKind: 'refused', message: 'typed boom' });
+      spawnOrg();
+      const status = await screen.findByRole('status');
+      expect(status.textContent).toContain('refused: typed boom');
+    });
+
+    it('falls back to the typed kind when the AppError carries no message', async () => {
+      mockPublish.mockRejectedValue({ kind: 'conflict' });
+      spawnOrg();
+      const status = await screen.findByRole('status');
+      expect(status.textContent).toContain('conflict');
+      expect(status.textContent).not.toContain('[object Object]');
+    });
+
+    it('uses an Error message verbatim', async () => {
+      mockPublish.mockRejectedValue(new Error('plain boom'));
+      spawnOrg();
+      const status = await screen.findByRole('status');
+      expect(status.textContent).toContain('plain boom');
+    });
+
+    it('stringifies a rejection that is neither typed nor an Error', async () => {
+      mockPublish.mockRejectedValue('raw rejection text');
+      spawnOrg();
+      const status = await screen.findByRole('status');
+      expect(status.textContent).toContain('raw rejection text');
+    });
+  });
+});
+
+/*
+ * Coverage ceiling, measured (DevToolbar.tsx, 113/114 statements, 50/52
+ * branches over this suite):
+ *
+ *   :292 `if (!sessionToken || spawning) return;` repeats the button's own
+ *        `disabled={!sessionToken || spawning}` (DevToolbar.tsx:434-441), so the
+ *        exact state that would take the early return is the state in which no
+ *        click event fires.
+ *   :428 `currentTheme?.label ?? theme` — THEMES (DevToolbar.tsx:72-75) carries
+ *        both members of the Theme union, so find() always resolves and the
+ *        nullish arm exists only for a theme key the union does not have.
+ */

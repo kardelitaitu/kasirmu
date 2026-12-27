@@ -332,7 +332,11 @@ pub async fn delete_exchange_rate_scoped(
 
 /// Return the latest exchange rate for a pair effective on/before
 /// effective_date in the session store (CUR-04). Enforces SETTINGS_READ; when
-/// no date is supplied the store business date is used, per ADR #48.
+/// no date is supplied the store business date is used, per ADR #48. A
+/// supplied date must be a real YYYY-MM-DD date (CUR-05): the repository
+/// compares dates as strings, so a malformed as-of would otherwise select
+/// a rate by sort order — "garbage" after every real date, "" before all
+/// of them — instead of refusing.
 pub async fn get_latest_exchange_rate_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
@@ -343,6 +347,11 @@ pub async fn get_latest_exchange_rate_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SETTINGS_READ)
         .await?;
+    if let Some(date) = &effective_date {
+        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
+            BridgeError::Invalid(format!("effective_date: must be YYYY-MM-DD, got {date}"))
+        })?;
+    }
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()

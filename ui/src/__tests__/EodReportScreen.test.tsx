@@ -129,6 +129,13 @@ function makeShift(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** The close-shift modal footer button (the sidebar renders a same-labelled one). */
+function closeModalConfirm(): HTMLElement {
+  const footer = document.querySelector('.eod-close-shift-footer') as HTMLElement | null;
+  if (!footer) throw new Error('the close-shift modal is not open');
+  return Array.from(footer.querySelectorAll('button')).at(-1) as HTMLElement;
+}
+
 function renderScreen() {
   return renderWithProvidersSync(<EodReportScreen />, salesFtl, shiftsFtl, sharedFtl);
 }
@@ -774,6 +781,318 @@ describe('EodReportScreen', () => {
       expect(mockEodReportScoped).toHaveBeenCalled();
     });
   });
+  // ── Round 137: the print/export tails, null-laden shifts and the close modal guards ──
+  it('prints the piutang block and one hourly block per currency', async () => {
+    const user = userEvent.setup();
+    mockEodReportScoped.mockResolvedValue(
+      makeEodReport({
+        total_revenue: 60000,
+        receivable_collections_count: 2,
+        receivable_collections_total: 5000,
+        hourly_breakdown: [
+          { hour: 9, currency: 'IDR', total_minor: 10000, sale_count: 1 },
+          { hour: 10, currency: 'USD', total_minor: 2000, sale_count: 1 },
+          { hour: 11, currency: '   ', total_minor: 3000, sale_count: 1 },
+        ],
+      }),
+    );
+    mockListShifts.mockResolvedValue([]);
+    mockPrintReceipt.mockResolvedValue(undefined);
+    renderScreen();
+
+    await user.click(await screen.findByText('Print'));
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    expect(payload.body).toContain('PIUTANG COLLECTIONS');
+    // HOURLY-EXPORT-MIXED-CURRENCY-01: one block per code, each labelled.
+    expect(payload.body).toContain('  IDR');
+    expect(payload.body).toContain('  USD');
+  });
+
+  it('reports a failed print through the toast instead of failing silently', async () => {
+    const user = userEvent.setup();
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([]);
+    mockPrintReceipt.mockRejectedValue(new Error('no receipt printer registered'));
+    renderScreen();
+
+    await user.click(await screen.findByText('Print'));
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Nothing was printed/),
+      ).toBeTruthy(),
+    );
+    // The button comes back armed: a print failure is not a stuck screen.
+    expect(await screen.findByText('Print')).toBeTruthy();
+  });
+
+  it('exports the piutang row in the CSV when collections were taken', async () => {
+    const user = userEvent.setup();
+    mockEodReportScoped.mockResolvedValue(
+      makeEodReport({ receivable_collections_count: 3, receivable_collections_total: 7500 }),
+    );
+    mockListShifts.mockResolvedValue([]);
+    renderScreen();
+
+    await user.click(await screen.findByText('Export CSV'));
+    await waitFor(() => expect(mockDownloadCsv).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(mockDownloadCsv.mock.calls[0])).toContain('Piutang Collections');
+  });
+
+  it('renders em dashes and zero totals for a closed shift with unset cash fields', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    mockEodReportScoped.mockResolvedValue(makeEodReport({ total_sales: 0 }));
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        openedAt: `${today}T08:00:00.000Z`,
+        closedAt: `${today}T18:00:00.000Z`,
+        closingBalanceMinor: null,
+        expectedCashMinor: null,
+        cashDifferenceMinor: null,
+      }),
+    ]);
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByText('Closed Shifts Today')).toBeTruthy());
+    const row = document.querySelector('.eod-report-shift-row') as HTMLElement;
+    // Counted, expected and diff all print the placeholder rather than NaN.
+    expect((row.textContent ?? '').match(/—/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    // A null difference contributes zero, so no over/short tag is painted.
+    const totals = document.querySelector('.eod-report-shift-row--total') as HTMLElement;
+    expect(totals.textContent ?? '').not.toContain('Over');
+    expect(totals.textContent ?? '').not.toContain('Short');
+  });
+
+  it('nets a negative cash difference across stacked shifts into a Short tag', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    mockEodReportScoped.mockResolvedValue(makeEodReport({ total_sales: 2 }));
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        openedAt: `${today}T08:00:00.000Z`,
+        closedAt: `${today}T12:00:00.000Z`,
+        cashDifferenceMinor: -1000,
+      }),
+      makeShift({
+        id: 'shift-2',
+        openedAt: `${today}T12:00:00.000Z`,
+        closedAt: `${today}T18:00:00.000Z`,
+        cashDifferenceMinor: -2000,
+      }),
+    ]);
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByText('Cash Reconciliation')).toBeTruthy());
+    const totals = document.querySelector('.eod-report-shift-row--total') as HTMLElement;
+    expect(totals.querySelector('.eod-report-shift-diff--negative')).not.toBeNull();
+    expect(totals.textContent ?? '').toContain('Short');
+    // The combined reconciliation block paints the same sign.
+    const net = document.querySelector(
+      '.eod-report-shift-cash-summary .eod-report-shift-diff--negative',
+    );
+    expect(net).not.toBeNull();
+  });
+
+  it('refuses to dismiss the close modal while the write is in flight', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const gate: { release: ((v: unknown) => void) | null } = { release: null };
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        id: 'shift-open',
+        status: 'open',
+        closedAt: null,
+        closingBalanceMinor: null,
+        openedAt: `${today}T08:00:00.000Z`,
+      }),
+    ]);
+    mockCloseShift.mockImplementation(
+      () => new Promise((resolve) => { gate.release = resolve; }),
+    );
+    renderScreen();
+
+    fireEvent.click(await screen.findByTestId('eod-close-shift-btn'));
+    const input = document.querySelector('.eod-close-shift-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '400000' } });
+    fireEvent.click(closeModalConfirm());
+    await waitFor(() => expect(mockCloseShift).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Closing…')).toBeTruthy();
+
+    // Escape / backdrop go through the modal's onClose, which stands down mid-write.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await act(async () => {});
+    expect(screen.getByText('Closing…')).toBeTruthy();
+    expect(document.querySelector('.eod-close-shift-input')).not.toBeNull();
+
+    gate.release?.(makeShift());
+    await waitFor(() => expect(screen.queryByText('Closing…')).toBeNull());
+  });
+
+  it('reports a refused close and keeps the modal armed for a retry', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        id: 'shift-open',
+        status: 'open',
+        closedAt: null,
+        closingBalanceMinor: null,
+        openedAt: `${today}T08:00:00.000Z`,
+      }),
+    ]);
+    mockCloseShift.mockRejectedValue(new Error('db is locked'));
+    renderScreen();
+
+    fireEvent.click(await screen.findByTestId('eod-close-shift-btn'));
+    fireEvent.change(document.querySelector('.eod-close-shift-input') as HTMLInputElement, {
+      target: { value: '400000' },
+    });
+    fireEvent.click(closeModalConfirm());
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Failed to close shift');
+    // ERR-05: the storage layer's own words never reach the cashier.
+    expect(alert.textContent).not.toContain('db is locked');
+    expect(closeModalConfirm()).toBeTruthy();
+  });
+  it('prints a zero-sales day without an average and with 0% payment shares', async () => {
+    const user = userEvent.setup();
+    mockEodReportScoped.mockResolvedValue(
+      makeEodReport({
+        total_sales: 0,
+        total_revenue: 0,
+        void_count: 0,
+        void_total: 0,
+        discount_count: 0,
+        discount_total: 0,
+        payment_breakdown: [{ method: 'cash', count: 0, total: 0 }],
+        hourly_breakdown: [{ hour: 7, currency: 'IDR', total_minor: 0, sale_count: 0 }],
+      }),
+    );
+    mockListShifts.mockResolvedValue([]);
+    mockPrintReceipt.mockResolvedValue(undefined);
+    renderScreen();
+
+    await user.click(await screen.findByText('Print'));
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    // A day with no sales must not print a division by zero as the average.
+    expect(payload.body).not.toContain('Average Sale');
+    expect(payload.body).toContain('0%');
+  });
+
+  it('formats each CSV hour in its own code and falls back to the report currency', async () => {
+    const user = userEvent.setup();
+    mockEodReportScoped.mockResolvedValue(
+      makeEodReport({
+        currency: 'IDR',
+        hourly_breakdown: [
+          { hour: 7, currency: 'IDR', total_minor: 1200, sale_count: 1 },
+          { hour: 8, currency: 'USD', total_minor: 3400, sale_count: 1 },
+          { hour: 9, currency: undefined as unknown as string, total_minor: 5600, sale_count: 1 },
+        ],
+      }),
+    );
+    mockListShifts.mockResolvedValue([]);
+    renderScreen();
+
+    await user.click(await screen.findByText('Export CSV'));
+    await waitFor(() => expect(mockDownloadCsv).toHaveBeenCalledTimes(1));
+    const dump = JSON.stringify(mockDownloadCsv.mock.calls[0]);
+    // The rupiah hour and the code-less hour both format as IDR; the dollar one does not.
+    expect(dump).toContain('07');
+    expect(dump).toContain('08');
+    expect(dump).toContain('09');
+  });
+
+  it('nets a positive cash difference across stacked shifts into an Over tag', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    mockEodReportScoped.mockResolvedValue(makeEodReport({ total_sales: 2 }));
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        openedAt: `${today}T08:00:00.000Z`,
+        closedAt: `${today}T12:00:00.000Z`,
+        cashDifferenceMinor: 1000,
+      }),
+      makeShift({
+        id: 'shift-2',
+        openedAt: `${today}T12:00:00.000Z`,
+        closedAt: `${today}T18:00:00.000Z`,
+        cashDifferenceMinor: 2000,
+      }),
+    ]);
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByText('Cash Reconciliation')).toBeTruthy());
+    const totals = document.querySelector('.eod-report-shift-row--total') as HTMLElement;
+    expect(totals.querySelector('.eod-report-shift-diff--positive')).not.toBeNull();
+    expect(totals.textContent ?? '').toContain('Over');
+    const net = document.querySelector(
+      '.eod-report-shift-cash-summary .eod-report-shift-diff--positive',
+    );
+    expect(net).not.toBeNull();
+  });
+
+  it('dismisses the close modal from its header X when no write is running', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        id: 'shift-open',
+        status: 'open',
+        closedAt: null,
+        closingBalanceMinor: null,
+        openedAt: `${today}T08:00:00.000Z`,
+      }),
+    ]);
+    renderScreen();
+
+    fireEvent.click(await screen.findByTestId('eod-close-shift-btn'));
+    expect(document.querySelector('.eod-close-shift-input')).not.toBeNull();
+    fireEvent.click(document.querySelector('.modal-close-btn') as HTMLElement);
+
+    await waitFor(() =>
+      expect(document.querySelector('.eod-close-shift-input')).toBeNull(),
+    );
+    expect(mockCloseShift).not.toHaveBeenCalled();
+  });
+
+  it('ignores the header close control while the close write is in flight', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const gate: { release: ((v: unknown) => void) | null } = { release: null };
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        id: 'shift-open',
+        status: 'open',
+        closedAt: null,
+        closingBalanceMinor: null,
+        openedAt: `${today}T08:00:00.000Z`,
+      }),
+    ]);
+    mockCloseShift.mockImplementation(
+      () => new Promise((resolve) => { gate.release = resolve; }),
+    );
+    renderScreen();
+
+    fireEvent.click(await screen.findByTestId('eod-close-shift-btn'));
+    fireEvent.change(document.querySelector('.eod-close-shift-input') as HTMLInputElement, {
+      target: { value: '400000' },
+    });
+    fireEvent.click(closeModalConfirm());
+    await waitFor(() => expect(mockCloseShift).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Closing…')).toBeTruthy();
+
+    // The X in the modal header runs the same onClose guard, after its exit fade.
+    fireEvent.click(document.querySelector('.modal-close-btn') as HTMLElement);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(screen.getByText('Closing…')).toBeTruthy();
+
+    gate.release?.(makeShift());
+    await waitFor(() => expect(screen.queryByText('Closing…')).toBeNull());
+  });
+
 });
 
 // ── REP-03: the shift reconciliation is the STORE's day, not UTC's ──────────

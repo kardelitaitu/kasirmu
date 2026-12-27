@@ -12,7 +12,7 @@
 //
 // This file drives the LIVE hook. It is the coverage the old file only appeared to give.
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useCartResize } from '@/features/sales/hooks/useCartResize';
 import {
@@ -151,3 +151,101 @@ describe('useCartResize persists the width', () => {
     expect(before === null || Number(before) >= 0).toBe(true);
   });
 });
+
+// ── The input-shape and frame arms (round 116) ───────────────────────
+//
+// Dark because every case above hand-built `{ cancelable: false }`, dispatched MouseEvents
+// (which always carry a numeric clientX) and stopped the drag synchronously, so the touch
+// reader, the null-coordinate reader and the requestAnimationFrame coalescer never ran.
+describe('useCartResize input shapes and the frame coalescer (round 116)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('prevents the default only on a cancelable start event', () => {
+    const { current } = renderResize();
+    const preventDefault = vi.fn();
+
+    act(() => {
+      current.startResize({ cancelable: true, preventDefault } as never);
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+
+    act(() => { window.dispatchEvent(new MouseEvent('mouseup')); });
+    const untouched = vi.fn();
+    act(() => {
+      current.startResize({ cancelable: false, preventDefault: untouched } as never);
+    });
+    expect(untouched).not.toHaveBeenCalled();
+    act(() => { window.dispatchEvent(new MouseEvent('mouseup')); });
+  });
+
+  it('reads a touch drag and persists on touchend', () => {
+    const { current } = renderResize();
+    act(() => { current.startResize({ cancelable: false } as never); });
+
+    act(() => {
+      const move = new Event('touchmove');
+      Object.defineProperty(move, 'touches', { value: [{ clientX: 700 }] });
+      window.dispatchEvent(move);
+    });
+    act(() => { window.dispatchEvent(new Event('touchend')); });
+
+    expect(Number(localStorage.getItem(KEY))).toBe(clampCartWidth(300, window.innerWidth));
+    expect(document.body.classList.contains('is-resizing')).toBe(false);
+  });
+
+  it('ignores an event that carries no coordinate at all', () => {
+    localStorage.setItem(KEY, '500');
+    const { current } = renderResize();
+    act(() => { current.startResize({ cancelable: false } as never); });
+
+    act(() => { window.dispatchEvent(new Event('mousemove')); });
+    act(() => {
+      const move = new Event('touchmove');
+      Object.defineProperty(move, 'touches', { value: [] });
+      window.dispatchEvent(move);
+    });
+    act(() => { window.dispatchEvent(new Event('touchend')); });
+
+    expect(localStorage.getItem(KEY)).toBe('500');
+  });
+
+  it('schedules exactly one frame for a burst of moves and writes it when the frame runs', async () => {
+    const realRaf = window.requestAnimationFrame.bind(window);
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
+    try {
+      const result = renderResize();
+      act(() => { result.current.startResize({ cancelable: false } as never); });
+
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: 600 }));
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: 650 }));
+      });
+      // The second move must ride the frame the first one scheduled.
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await new Promise<void>((resolve) => { realRaf(() => resolve()); });
+      });
+
+      // The LAST pointer position won, and the frame wrote it.
+      expect(Number(localStorage.getItem(KEY))).toBe(clampCartWidth(350, window.innerWidth));
+      // Read through the LIVE result: destructuring `current` earlier pins the INITIAL
+      // render's object, which never changes when the hook sets state.
+      expect(result.current.cartWidth).toBe(clampCartWidth(350, window.innerWidth));
+
+      act(() => { window.dispatchEvent(new MouseEvent('mouseup')); });
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+});
+
+// CEILING, measured: useCartResize.ts:72 `if (lastClientXRef.current === null ||
+// !posScreenRef.current) return;` cannot fire. applyWidthFromPointer is reached only
+// from stopResize when rafId is non-null (which requires a move that already stored a
+// clientX, :106) or from the frame it scheduled. The no-ref operand is refused earlier:
+// onPointerMove itself returns on `!posScreenRef.current` (:103), so that pointer never
+// schedules a frame for stopResize to flush. Measured by attempting both shapes.
+

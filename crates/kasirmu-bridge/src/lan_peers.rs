@@ -122,6 +122,15 @@ fn enrolment_refusal(error: EnrolmentError) -> BridgeError {
     BridgeError::Invalid(error.to_string())
 }
 
+/// The spelling the audit trail and logs name a peer by. Enrolment
+/// accepts a padded uppercase key and pins the canonical lowercase
+/// form, so the recorded target must be that same canonical form or
+/// an operator searching the trail by the pinned key misses the
+/// decision that installed it.
+fn canonical_peer_key(key: &str) -> String {
+    key.trim().to_lowercase()
+}
+
 /// List LAN peers pending pin approval.
 ///
 /// Prunes expired entries (and any row whose key is already pinned)
@@ -196,7 +205,7 @@ pub async fn approve_lan_peer_scoped(
                         &session.user_id,
                         SECURITY_ACTION_LAN_PEER_APPROVED,
                         "success",
-                        args.key.to_lowercase(),
+                        canonical_peer_key(&args.key),
                         None::<String>,
                     ),
                     ctx.debug_upgrade,
@@ -204,19 +213,22 @@ pub async fn approve_lan_peer_scoped(
             }
             tracing::info!(
                 actor = %session.user_id,
-                peer_key = %args.key.to_lowercase(),
+                peer_key = %canonical_peer_key(&args.key),
                 already_pinned = outcome == ApproveOutcome::AlreadyPinned,
                 "LAN peer pin approved; takes effect on next desktop start"
             );
             Ok(to_dtos(pending))
         }
         Err(error) => {
-            // The refusal may have pruned expired rows; persist that
-            // pruning so the stored list matches what was judged.
+            // Prune expired rows before persisting: some refusals
+            // (a full pin list, a malformed key) return before the
+            // enrolment helper prunes, and the contract is that
+            // expired entries are pruned on every read/write.
+            prune_expired_pending(&mut pending, now_secs());
             let _ = persist_pending(&db, &pending);
             tracing::warn!(
                 actor = %session.user_id,
-                peer_key = %args.key.to_lowercase(),
+                peer_key = %canonical_peer_key(&args.key),
                 error = %error,
                 "LAN peer pin approval refused"
             );
@@ -252,19 +264,23 @@ pub async fn reject_lan_peer_scoped(
                     &session.user_id,
                     SECURITY_ACTION_LAN_PEER_REJECTED,
                     "success",
-                    args.key.to_lowercase(),
+                    canonical_peer_key(&args.key),
                     None::<String>,
                 ),
                 ctx.debug_upgrade,
             );
             tracing::info!(
                 actor = %session.user_id,
-                peer_key = %args.key.to_lowercase(),
+                peer_key = %canonical_peer_key(&args.key),
                 "LAN peer enrolment rejected"
             );
             Ok(to_dtos(pending))
         }
         Err(error) => {
+            // As on approve: a malformed key returns before the
+            // enrolment helper prunes, so prune here or the expired
+            // rows survive a write the contract says prunes them.
+            prune_expired_pending(&mut pending, now_secs());
             let _ = persist_pending(&db, &pending);
             Err(enrolment_refusal(error))
         }

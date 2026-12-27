@@ -319,3 +319,135 @@ async fn fiscal_upsert_refuses_entity_outside_assignment_scope() {
         "settings:edit in one location must not reconfigure another entity's series: {result:?}"
     );
 }
+
+// ── Slice 29e: fiscal fault doors ───────────────────────────────────
+//
+// The slice-10 sweep pinned gates and the scoped CRUD, but no fault
+// ever reached a fiscal door: the `store db lock` arm of all seven
+// scoped doors and the query-error closing lines were unexercised.
+// A fault swallowed as "no series configured" would present a
+// broken store as one with no statutory numbering.
+
+/// Every scoped fiscal door with valid arguments, normalised to
+/// `Result<(), BridgeError>` so one assertion shape covers all seven.
+async fn s29e_all_fiscal_doors(
+    tb: &crate::testing::TestBridge,
+    read: &str,
+    edit: &str,
+    process: &str,
+    view: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = tb.ctx();
+    vec![
+        (
+            "get_document_number_sequence",
+            get_document_number_sequence_scoped(&ctx, read, SEEDED_ENTITY, "invoice")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "upsert_document_number_sequence",
+            upsert_document_number_sequence_scoped(
+                &ctx,
+                edit,
+                &upsert_args(SEEDED_ENTITY, "invoice", 4, "never"),
+            )
+            .await,
+        ),
+        (
+            "list_document_number_sequences",
+            list_document_number_sequences_scoped(&ctx, read)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_document_number_sequences_for_entity",
+            list_document_number_sequences_for_entity_scoped(&ctx, read, SEEDED_ENTITY)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_fiscal_schemes",
+            list_fiscal_schemes_scoped(&ctx, read).await.map(|_| ()),
+        ),
+        (
+            "issue_tax_invoice",
+            issue_tax_invoice_scoped(&ctx, process, "sale-x")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_sale_statutory_number",
+            get_sale_statutory_number_scoped(&ctx, view, "sale-x")
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+async fn s29e_fiscal_tokens(tb: &crate::testing::TestBridge) -> (String, String, String, String) {
+    use kasirmu_core::permissions;
+    (
+        tb.token_granting(permissions::SETTINGS_READ).await,
+        tb.token_granting(permissions::SETTINGS_EDIT).await,
+        tb.token_granting(permissions::SALES_PROCESS).await,
+        tb.token_granting(permissions::SALES_VIEW).await,
+    )
+}
+
+#[tokio::test]
+async fn s29e_poisoned_store_lock_is_internal_for_every_fiscal_door() {
+    let tb = crate::testing::TestBridge::new();
+    let (read, edit, process, view) = s29e_fiscal_tokens(&tb).await;
+    // Control: the same setup answers before the poison.
+    assert!(
+        list_document_number_sequences_scoped(&tb.ctx(), &read)
+            .await
+            .is_ok()
+    );
+    let store_conn = tb.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    let doors = s29e_all_fiscal_doors(&tb, &read, &edit, &process, &view).await;
+    assert_eq!(doors.len(), 7, "every scoped fiscal door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29e_broken_store_tables_refuse_not_empty_for_every_fiscal_door() {
+    // With the fiscal tables gone, every scoped door faults as a Core
+    // (Db) error. An Ok(None)/Ok(empty) here would present a broken
+    // store DB as one with no statutory numbering configured.
+    let tb = crate::testing::TestBridge::new();
+    let (read, edit, process, view) = s29e_fiscal_tokens(&tb).await;
+    {
+        let store_conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS document_number_sequences;
+             DROP TABLE IF EXISTS fiscal_schemes;
+             DROP TABLE IF EXISTS sales;
+             DROP TABLE IF EXISTS locations;",
+        )
+        .unwrap();
+    }
+    let doors = s29e_all_fiscal_doors(&tb, &read, &edit, &process, &view).await;
+    assert_eq!(doors.len(), 7, "every scoped fiscal door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken store tables must fault as Core: {result:?}"
+        );
+    }
+}

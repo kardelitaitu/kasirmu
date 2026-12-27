@@ -1,8 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import inventoryFtl from '@/locales/inventory.ftl?raw';
+import sharedFtl from '@/locales/shared.ftl?raw';
 
 // ── Mocks ─────────────────────────────────────────────────────────
 
@@ -17,12 +18,36 @@ vi.mock('@/api/products', () => ({
   listProductsScoped: vi.fn(),
 }));
 
-vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({
-    sessionToken: 'mock-session-token',
-    currentInstanceId: 'inst-1',
-  }),
-}));
+// A mutable session so a case can take the token away MID-LIFE and prove the
+// handler guards see it: the store notifies, useSyncExternalStore re-renders.
+const ws = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = { sessionToken: 'mock-session-token' as string | null };
+  return {
+    state,
+    set(token: string | null) {
+      state.sessionToken = token;
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    get: () => state.sessionToken,
+  };
+});
+
+vi.mock('@/contexts/WorkspaceContext', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useWorkspace: () => ({
+      sessionToken: useSyncExternalStore(ws.subscribe, ws.get, ws.get),
+      currentInstanceId: 'inst-1',
+    }),
+  };
+});
 
 import ThresholdConfigScreen from '@/features/inventory/ThresholdConfigScreen';
 import {
@@ -255,5 +280,279 @@ describe('ThresholdConfigScreen', () => {
     fireEvent.click(confirmBtn);
 
     await waitFor(() => expect(mockDeleteThreshold).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('ThresholdConfigScreen — the guards around the writes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ws.set('mock-session-token');
+    mockLocations.mockResolvedValue(locations);
+    mockThresholds.mockResolvedValue(thresholds);
+    mockListProducts.mockResolvedValue(products);
+    mockSetThreshold.mockResolvedValue(undefined);
+    mockDeleteThreshold.mockResolvedValue(undefined);
+  });
+
+  async function mount() {
+    await renderWithProviders(<ThresholdConfigScreen />, inventoryFtl, sharedFtl);
+    await waitFor(() => expect(document.querySelector('.threshold-table')).not.toBeNull());
+  }
+
+  function dialogForm(): HTMLFormElement {
+    const form = document.querySelector('.threshold-dialog');
+    expect(form).not.toBeNull();
+    return form as HTMLFormElement;
+  }
+
+  it('reads nothing and keeps its loading region when there is no session', async () => {
+    ws.set(null);
+    await renderWithProviders(<ThresholdConfigScreen />, inventoryFtl, sharedFtl);
+
+    expect(mockListProducts).not.toHaveBeenCalled();
+    expect(mockThresholds).not.toHaveBeenCalled();
+    // The screen cannot read without a token; it stays on its loading region
+    // rather than rendering an empty table that would read as "no thresholds".
+    expect(screen.getByText(/Loading products/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByText('+ Add Threshold'));
+    // With nothing loaded the dialog still opens, on an EMPTY product list: the
+    // pre-select has to skip rather than reach into an absent first product.
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    const productSelect = document.querySelector('#dialog-product') as HTMLSelectElement;
+    expect(productSelect.options.length).toBe(0);
+  });
+
+  it('toasts when the read fails', async () => {
+    mockListProducts.mockRejectedValue(new Error('backend exploded'));
+    await renderWithProviders(<ThresholdConfigScreen />, inventoryFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getByText('Failed to load threshold data')).toBeInTheDocument());
+  });
+
+  it('opens the edit dialog with the row it was clicked from', async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    await user.click(screen.getAllByText('Edit')[0]!);
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+    // th-1: SKU-001 at loc-1 with a threshold of 10, enabled.
+    expect(screen.getByDisplayValue('10')).toBeInTheDocument();
+    const product = document.querySelector('#dialog-product') as HTMLSelectElement;
+    expect(product.value).toBe('SKU-001');
+    // The key fields of an existing row cannot be re-pointed from the dialog.
+    expect(product).toBeDisabled();
+    expect(document.querySelector('#dialog-location')).toBeDisabled();
+
+    await user.click(screen.getByText('Save'));
+    await waitFor(() =>
+      expect(mockSetThreshold).toHaveBeenCalledWith('mock-session-token', 'SKU-001', 'loc-1', 10, true),
+    );
+  });
+
+  it('writes the location and enabled flag picked in the add dialog', async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    await user.click(screen.getByText('+ Add Threshold'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+    await user.selectOptions(document.querySelector('#dialog-location') as HTMLSelectElement, 'loc-1');
+    await user.click(document.querySelector('.threshold-checkbox-label input') as HTMLInputElement);
+    await user.click(screen.getByText('Save'));
+
+    await waitFor(() =>
+      expect(mockSetThreshold).toHaveBeenCalledWith('mock-session-token', 'SKU-001', 'loc-1', 5, false),
+    );
+  });
+
+  it('refuses a fractional or negative threshold before writing', async () => {
+    const user = userEvent.setup();
+    await mount();
+    await user.click(screen.getByText('+ Add Threshold'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+    fireEvent.change(document.querySelector('#dialog-qty') as HTMLInputElement, { target: { value: '1.5' } });
+    fireEvent.submit(dialogForm());
+    await waitFor(() =>
+      expect(screen.getByText('Threshold must be a valid non-negative integer')).toBeInTheDocument(),
+    );
+    expect(mockSetThreshold).not.toHaveBeenCalled();
+
+    fireEvent.change(document.querySelector('#dialog-qty') as HTMLInputElement, { target: { value: '-3' } });
+    fireEvent.submit(dialogForm());
+    await waitFor(() => expect(mockSetThreshold).not.toHaveBeenCalled());
+    // The dialog stays open so the number can be corrected.
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('keeps the dialog open and toasts when the write fails', async () => {
+    const user = userEvent.setup();
+    mockSetThreshold.mockRejectedValue(new Error('conflict'));
+    await mount();
+    await user.click(screen.getByText('+ Add Threshold'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+    await user.click(screen.getByText('Save'));
+    await waitFor(() => expect(screen.getByText('Failed to save threshold')).toBeInTheDocument());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('toasts when the delete fails', async () => {
+    const user = userEvent.setup();
+    mockDeleteThreshold.mockRejectedValue(new Error('gone'));
+    await mount();
+
+    await user.click(screen.getAllByText('Delete')[0]!);
+    await waitFor(() => expect(screen.getByTestId('confirm-dialog-confirm')).toBeInTheDocument());
+    await user.click(screen.getByTestId('confirm-dialog-confirm'));
+
+    await waitFor(() => expect(screen.getByText('Failed to delete threshold')).toBeInTheDocument());
+  });
+
+  it('closes the delete confirmation without writing when cancelled', async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    await user.click(screen.getAllByText('Delete')[0]!);
+    await waitFor(() => expect(screen.getByTestId('confirm-dialog-cancel')).toBeInTheDocument());
+    await user.click(screen.getByTestId('confirm-dialog-cancel'));
+
+    await waitFor(() => expect(screen.queryByTestId('confirm-dialog-confirm')).toBeNull());
+    expect(mockDeleteThreshold).not.toHaveBeenCalled();
+  });
+
+  it('closes the configure dialog without writing when cancelled', async () => {
+    const user = userEvent.setup();
+    await mount();
+    await user.click(screen.getByText('+ Add Threshold'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+    const cancel = Array.from(document.querySelectorAll('.threshold-dialog button')).find(
+      (b) => b.textContent?.trim() === 'Cancel',
+    );
+    expect(cancel).toBeTruthy();
+    await user.click(cancel as HTMLElement);
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(mockSetThreshold).not.toHaveBeenCalled();
+  });
+
+  it('writes once when the form is submitted twice in one tick', async () => {
+    const user = userEvent.setup();
+    await mount();
+    await user.click(screen.getByText('+ Add Threshold'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+    // The setter is an upsert keyed by (product, location), so a replay cannot
+    // double-write the row -- but the second call closes the dialog again and
+    // reloads, which lands on top of the save that worked.
+    const form = dialogForm();
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    await waitFor(() => expect(mockSetThreshold).toHaveBeenCalledTimes(1));
+  });
+
+  it('pages a list longer than one page and comes back', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      id: 'th-' + String(i),
+      product_id: 'SKU-001',
+      location_id: 'loc-1',
+      threshold: i,
+      enabled: true,
+      created_at: '',
+      updated_at: '',
+    }));
+    mockThresholds.mockResolvedValue(many);
+    const user = userEvent.setup();
+    await mount();
+
+    const rows = () => document.querySelectorAll('.threshold-table tbody tr').length;
+    expect(rows()).toBe(50);
+
+    await user.click(screen.getByLabelText('Next page'));
+    await waitFor(() => expect(rows()).toBe(10));
+
+    await user.click(screen.getByLabelText('Previous page'));
+    await waitFor(() => expect(rows()).toBe(50));
+  });
+
+  it('filters to the global fallback rows only', async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    await user.selectOptions(screen.getByRole('combobox', { name: /filter by location/i }), 'global');
+
+    await waitFor(() => {
+      // th-2 is the only row with no location, and it is SKU-002's.
+      const cells = Array.from(document.querySelectorAll('.threshold-table tbody tr td:first-child')).map(
+        (c) => c.textContent,
+      );
+      expect(cells).toEqual(['SKU-002']);
+    });
+  });
+
+  it('refuses the writes once the session is gone', async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    await user.click(screen.getByText('+ Add Threshold'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+    // The token lapses while the dialog is open: saving must be a no-op.
+    act(() => ws.set(null));
+    fireEvent.submit(dialogForm());
+    await waitFor(() => expect(mockSetThreshold).not.toHaveBeenCalled());
+
+    // And the row's Delete must not even open its confirmation.
+    await user.click(screen.getAllByText('Delete')[0]!);
+    expect(screen.queryByTestId('confirm-dialog-confirm')).toBeNull();
+    expect(mockDeleteThreshold).not.toHaveBeenCalled();
+  });
+
+  it('refuses a delete already waiting for confirmation once the session is gone', async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    await user.click(screen.getAllByText('Delete')[0]!);
+    await waitFor(() => expect(screen.getByTestId('confirm-dialog-confirm')).toBeInTheDocument());
+
+    // The token lapses between opening the confirmation and confirming it.
+    act(() => ws.set(null));
+    await user.click(screen.getByTestId('confirm-dialog-confirm'));
+
+    expect(mockDeleteThreshold).not.toHaveBeenCalled();
+  });
+
+  it('edits the global fallback row without inventing a location', async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    const rows = Array.from(document.querySelectorAll('.threshold-table tbody tr'));
+    const globalRow = rows.find((r) => r.textContent?.includes('Global (All Locations)'));
+    expect(globalRow).toBeTruthy();
+    const edit = Array.from(globalRow!.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Edit',
+    );
+    await user.click(edit as HTMLElement);
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+    // th-2 has no location: the dialog must open on the Global option, not on a
+    // location id picked up from a neighbouring row.
+    expect((document.querySelector('#dialog-location') as HTMLSelectElement).value).toBe('');
+    expect((document.querySelector('#dialog-qty') as HTMLInputElement).value).toBe('5');
+  });
+
+  it('names a row whose product and location are both gone', async () => {
+    mockThresholds.mockResolvedValue([
+      { id: 'th-orphan', product_id: 'GHOST-SKU', location_id: 'loc-gone', threshold: 2, enabled: true, created_at: '', updated_at: '' },
+    ]);
+    await mount();
+
+    // A threshold whose product was deleted still has to be readable — and
+    // deletable — so both sides fall back to a named placeholder.
+    expect(screen.getByText('Unknown Product')).toBeInTheDocument();
+    expect(screen.getByText('Global (All Locations)')).toBeInTheDocument();
   });
 });

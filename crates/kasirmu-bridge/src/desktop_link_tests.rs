@@ -2,7 +2,8 @@
 
 use super::*;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
+use std::time::Instant;
 
 /// The state every test flow expects the server to echo back.
 const EXPECTED_STATE: &str = "expected-state-value";
@@ -237,7 +238,7 @@ fn wait_for_callback_gives_up_at_the_deadline() {
     let started = Instant::now();
     let outcome = listener.wait_for_callback(Duration::from_millis(120));
     assert!(
-        matches!(outcome, Err(BridgeError::Internal(ref m)) if m.contains("timed out")),
+        matches!(outcome, Err(LoopbackError::Internal(ref m)) if m.contains("timed out")),
         "{outcome:?}"
     );
     assert!(
@@ -794,12 +795,12 @@ fn slice22d_bind_refuses_empty_state_and_uri_port_agree() {
     // expected state is no state at all — `state=` would match it — so
     // the constructor must refuse it rather than bind an open door.
     assert!(
-        matches!(LoopbackListener::bind(""), Err(BridgeError::Invalid(_))),
+        matches!(LoopbackListener::bind(""), Err(LoopbackError::Invalid(_))),
         "an empty expected state must refuse to bind"
     );
     assert!(matches!(
         LoopbackListener::bind_with_handoff(BrowserHandoff::CloseWindow, ""),
-        Err(BridgeError::Invalid(_))
+        Err(LoopbackError::Invalid(_))
     ));
     let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     assert_eq!(
@@ -1153,7 +1154,7 @@ fn slice22d_serve_and_write_response_doors() {
         .shutdown(std::net::Shutdown::Write)
         .expect("shutdown write");
     match write_response(&mut server, "200 OK", "body") {
-        Err(BridgeError::Internal(msg)) => assert!(msg.contains("loopback response"), "{msg}"),
+        Err(LoopbackError::Internal(msg)) => assert!(msg.contains("loopback response"), "{msg}"),
         other => panic!("a dead stream must fault, got {other:?}"),
     }
 }
@@ -1166,7 +1167,7 @@ fn slice22d_zero_timeout_and_failure_handoff_page() {
     let started = Instant::now();
     let outcome = listener.wait_for_callback(Duration::ZERO);
     assert!(
-        matches!(outcome, Err(BridgeError::Internal(ref m)) if m.contains("timed out")),
+        matches!(outcome, Err(LoopbackError::Internal(ref m)) if m.contains("timed out")),
         "{outcome:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -1188,4 +1189,1248 @@ fn slice22d_zero_timeout_and_failure_handoff_page() {
     assert_eq!(outcome, LinkCallback::Error("busy".into()));
     assert!(!response.contains("kasirmu://"), "{response}");
     assert!(response.contains("already in progress"), "{response}");
+}
+
+// ── Slice 26b: desktop-link doors ───────────────────────────────────
+
+#[test]
+fn slice26b_parse_refuses_duplicated_code_and_reason() {
+    // A duplicated `state` is refused because it is ambiguous which
+    // value the server meant; a duplicated code or reason is the same
+    // ambiguity one parameter over. Last-wins would let whoever can
+    // append a second parameter choose which code the flow spends.
+    for line in [
+        "GET /?link_code=first&link_code=second&state=expected-state-value HTTP/1.1",
+        "GET /?link_code=same&link_code=same&state=expected-state-value HTTP/1.1",
+        "GET /?link_error=busy&link_error=conflict&state=expected-state-value HTTP/1.1",
+        "GET /?link_error=busy&link_error=busy&state=expected-state-value HTTP/1.1",
+    ] {
+        assert_eq!(
+            parse_callback_target(line, EXPECTED_STATE),
+            None,
+            "for {line:?}"
+        );
+    }
+    // An empty twin is not ambiguity: it carries no value to choose
+    // between, so the one real value still lands (either order).
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=real&link_code=&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Code("real".into()))
+    );
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_error=&link_error=busy&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Error("busy".into()))
+    );
+    // Empty code beside a real reason is a failed flow, not a code.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=&link_error=busy&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Error("busy".into()))
+    );
+}
+
+#[test]
+fn slice26b_parse_accepts_only_a_get_redirect() {
+    // The licence server answers with a 302 the browser follows as a
+    // GET. Any other method on the loopback port is some other local
+    // process talking, and it does not get to end the wait even if it
+    // somehow learned the state.
+    for line in [
+        "POST /?link_code=abc&state=expected-state-value HTTP/1.1",
+        "HEAD /?link_code=abc&state=expected-state-value HTTP/1.1",
+        "PUT /?link_error=busy&state=expected-state-value HTTP/1.1",
+        "get /?link_code=abc&state=expected-state-value HTTP/1.1",
+        "XYZ /?link_code=abc&state=expected-state-value HTTP/1.1",
+    ] {
+        assert_eq!(
+            parse_callback_target(line, EXPECTED_STATE),
+            None,
+            "for {line:?}"
+        );
+    }
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=abc&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Code("abc".into()))
+    );
+}
+
+#[test]
+fn slice26b_parse_query_shape_edges() {
+    // Keys are matched as sent: the server emits plain keys, so a
+    // percent-encoded key is a different (unknown) parameter, not the
+    // code in disguise.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link%5Fcode=abc&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        None
+    );
+    // `;` is not a separator here: the state value swallows the rest
+    // and no longer equals this flow's, so the callback refuses.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=abc;state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        None
+    );
+    // A fragment is never sent by a browser; glued onto the state it
+    // makes the state foreign.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=abc&state=expected-state-value#frag HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        None
+    );
+    // Absolute-form targets (a proxy-shaped request line) still carry
+    // the same query and are read the same way.
+    assert_eq!(
+        parse_callback_target(
+            "GET http://127.0.0.1/?link_code=abc&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Code("abc".into()))
+    );
+    // `+` in the state decodes to a space, so a state whose literal
+    // text contains `+` only matches percent-encoded — the form
+    // encoding the server actually emits.
+    assert_eq!(
+        parse_callback_target("GET /?link_code=abc&state=a+b HTTP/1.1", "a b"),
+        Some(LinkCallback::Code("abc".into()))
+    );
+    assert_eq!(
+        parse_callback_target("GET /?link_code=abc&state=a+b HTTP/1.1", "a+b"),
+        None
+    );
+    assert_eq!(
+        parse_callback_target("GET /?link_code=abc&state=a%2Bb HTTP/1.1", "a+b"),
+        Some(LinkCallback::Code("abc".into()))
+    );
+}
+
+#[test]
+fn slice26b_decode_component_malformed_escapes() {
+    // A `%` that does not start a valid escape is data and passes
+    // through; the byte after it is then read on its own merits.
+    assert_eq!(decode_component("%%32"), "%2");
+    assert_eq!(decode_component("%2G"), "%2G");
+    assert_eq!(decode_component("%G2"), "%G2");
+    assert_eq!(decode_component("%u1234"), "%u1234");
+    assert_eq!(decode_component("trailing+"), "trailing ");
+    assert_eq!(decode_component("%0a%0D"), "\n\r");
+}
+
+/// Serve one raw request through `serve` and return outcome + response.
+fn s26b_serve_once(request: &[u8]) -> (Option<LinkCallback>, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    client.write_all(request).expect("write");
+    client
+        .shutdown(std::net::Shutdown::Write)
+        .expect("shutdown write");
+    let (server, _) = listener.accept().expect("accept");
+    let outcome = serve(
+        server,
+        BrowserHandoff::CloseWindow,
+        Duration::from_secs(5),
+        EXPECTED_STATE,
+    );
+    let mut response = String::default();
+    let _ = client.read_to_string(&mut response);
+    (outcome, response)
+}
+
+#[test]
+fn slice26b_serve_request_line_cap_boundary() {
+    // The cap is on the buffered line: a line that fits (newline
+    // included) is parsed, one byte past it is refused 414 without
+    // the outcome being read out of a truncated request.
+    let prefix = "GET /?link_code=abc&state=expected-state-value&pad=";
+    let suffix = " HTTP/1.1\r\n";
+    let pad_to = |total: usize| -> Vec<u8> {
+        let pad = total - prefix.len() - suffix.len();
+        format!("{prefix}{}{suffix}", "x".repeat(pad)).into_bytes()
+    };
+    let (outcome, response) = s26b_serve_once(&pad_to(MAX_REQUEST_LINE_BYTES as usize));
+    assert_eq!(outcome, Some(LinkCallback::Code("abc".into())));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+    // One byte past the cap is still the newline's own byte: the line
+    // is complete, so it parses rather than refusing a whole request.
+    let (outcome, response) = s26b_serve_once(&pad_to(MAX_REQUEST_LINE_BYTES as usize + 1));
+    assert_eq!(outcome, Some(LinkCallback::Code("abc".into())));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+    let (outcome, response) = s26b_serve_once(&pad_to(MAX_REQUEST_LINE_BYTES as usize + 2));
+    assert_eq!(outcome, None, "an over-cap line yields no outcome");
+    assert!(
+        response.starts_with("HTTP/1.1 414"),
+        "an over-cap line is refused, got: {response}"
+    );
+}
+
+#[test]
+fn slice26b_serve_invalid_utf8_and_vanished_browser() {
+    // Non-UTF-8 junk on the port is a 404 and no outcome; it must not
+    // panic the serve thread or end the wait (the listener-level
+    // survival is pinned by the favicon/foreign-state tests).
+    let (outcome, response) = s26b_serve_once(&[0xff, 0xfe, b'\r', b'\n', b'\r', b'\n']);
+    assert_eq!(outcome, None);
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+
+    // A browser that delivers the callback and vanishes before reading
+    // the page must not lose the code it already handed over.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    {
+        let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        client
+            .write_all(
+                b"GET /?link_code=abc&state=expected-state-value HTTP/1.1\r\nHost: x\r\n\r\n",
+            )
+            .expect("write");
+        // Drop without reading: the response write races a dead peer.
+    }
+    let (server, _) = listener.accept().expect("accept");
+    let outcome = serve(
+        server,
+        BrowserHandoff::CloseWindow,
+        Duration::from_secs(5),
+        EXPECTED_STATE,
+    );
+    assert_eq!(outcome, Some(LinkCallback::Code("abc".into())));
+}
+
+#[test]
+fn slice26b_first_terminal_callback_wins() {
+    // The wait is one-shot: the first genuine outcome ends it. A
+    // second callback arriving afterwards cannot rewrite a failure
+    // into a success (or the reverse) for the wizard.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let client = std::thread::spawn(move || {
+        let first = send(
+            port,
+            "/?link_error=access_denied&state=expected-state-value",
+        );
+        // The listener is gone after the first outcome; this may be
+        // refused or reset, and either is fine — it must not land.
+        let second = std::panic::catch_unwind(move || {
+            send(port, "/?link_code=late&state=expected-state-value")
+        });
+        (first, second)
+    });
+    let outcome = listener
+        .wait_for_callback(Duration::from_secs(5))
+        .expect("callback");
+    let (first, _second) = client.join().expect("client thread");
+    assert_eq!(outcome, LinkCallback::Error("access_denied".into()));
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+}
+
+#[tokio::test]
+async fn slice26b_link_device_never_reflects_a_crafted_reason() {
+    // The module invariant is that the query is never reflected. A
+    // reason is server vocabulary, but the value on the wire is
+    // whatever arrived: a crafted one carrying newlines must not be
+    // echoed into the error the wizard shows (and logs), or the
+    // loopback port becomes a log-forging door.
+    let (stub, server) = stub_server(1, Box::new(|_, request| s22d_start_response(request)));
+    let outcome = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, "/?link_error=forged%0A2026-01-01%20ERROR%20pwned");
+            async { Ok(()) }
+        },
+    )
+    .await;
+    server.join().expect("stub thread");
+    match outcome {
+        Err(BridgeError::Invalid(message)) => {
+            assert!(
+                !message.contains("forged") && !message.contains("pwned"),
+                "a crafted reason must not reflect: {message:?}"
+            );
+            assert!(!message.contains('\n'), "{message:?}");
+            assert!(message.contains("not completed"), "{message}");
+        }
+        other => panic!("a refused flow must be Invalid, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn slice26b_link_device_consume_rate_limit_is_not_retried() {
+    // 429 is the server asking for less traffic: retrying the consume
+    // three more times is the opposite of the answer, so it surfaces
+    // at once as a validation like the spent-code 400.
+    let (stub, server) = stub_server(
+        2,
+        Box::new(|i, request| {
+            if i == 0 {
+                s22d_start_response(request)
+            } else {
+                (
+                    "HTTP/1.1 429 Too Many Requests".to_string(),
+                    "slow down".to_string(),
+                )
+            }
+        }),
+    );
+    let outcome = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, "/?link_code=code-1");
+            async { Ok(()) }
+        },
+    )
+    .await;
+    let seen = server.join().expect("stub thread");
+    assert_eq!(seen.len(), 2, "start + exactly one consume, no retry");
+    match outcome {
+        Err(BridgeError::Core { sub_kind, message }) => {
+            assert!(matches!(sub_kind, kasirmu_core::CoreErrorKind::Validation));
+            assert!(message.contains("slow down"), "{message}");
+        }
+        other => panic!("a rate limit must surface as validation, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn slice26b_link_device_pre_activation_and_code_escaping() {
+    // An empty api key is the pre-activation door: both legs declare
+    // `pre_activation` and send no bearer credential. The code the
+    // browser carried is JSON-escaped on the consume leg, so a quote
+    // decoded out of the callback cannot break the request body.
+    let (stub, server) = stub_server(
+        2,
+        Box::new(|i, request| {
+            if i == 0 {
+                s22d_start_response(request)
+            } else {
+                (ok_status(), s22d_account_body())
+            }
+        }),
+    );
+    let account = link_device(
+        &stub,
+        "",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, "/?link_code=a%22b%5Cc");
+            async { Ok(()) }
+        },
+    )
+    .await
+    .expect("a completed pre-activation link");
+    let seen = server.join().expect("stub thread");
+    assert_eq!(account.tenant_id, "t-1");
+    for (leg, request) in seen.iter().enumerate() {
+        assert!(
+            request.contains(r#""pre_activation":true"#),
+            "leg {leg} must declare pre-activation: {request}"
+        );
+        assert!(
+            !request.to_ascii_lowercase().contains("authorization:"),
+            "leg {leg} must not send a credential it does not have: {request}"
+        );
+    }
+    assert!(
+        seen[1].contains(r#""link_code":"a\"b\\c""#),
+        "the code must arrive JSON-escaped: {}",
+        seen[1]
+    );
+}
+
+#[tokio::test]
+async fn slice26b_link_device_opener_error_kind_is_preserved() {
+    // The opener's refusal reaches the wizard as the opener phrased
+    // it: an Invalid from the shell is not re-wrapped as a transport
+    // Internal, which would send the merchant to check the network
+    // for a browser problem.
+    let (stub, server) = stub_server(1, Box::new(|_, request| s22d_start_response(request)));
+    let outcome = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |_| async {
+            Err(BridgeError::Invalid(
+                "no default browser configured".to_string(),
+            ))
+        },
+    )
+    .await;
+    server.join().expect("stub thread");
+    match outcome {
+        Err(BridgeError::Invalid(message)) => {
+            assert!(message.contains("no default browser"), "{message}");
+        }
+        other => panic!("the opener error kind must survive, got {other:?}"),
+    }
+}
+
+// ── Slice 27a: desktop-link doors ───────────────────────────────────
+
+#[test]
+fn slice27a_parse_request_line_without_a_target() {
+    // A request line that stops after the method carries no target
+    // and therefore no callback: it is answered and ignored like a
+    // favicon fetch, never a panic on the missing token.
+    for line in [
+        "GET",
+        "GET ",
+        "GET\r\n",
+        "GET  HTTP/1.1",
+        "GET /? HTTP/1.1",
+        "GET /?&&& HTTP/1.1",
+    ] {
+        assert_eq!(
+            parse_callback_target(line, EXPECTED_STATE),
+            None,
+            "for {line:?}"
+        );
+    }
+    // Keys are case-sensitive: a capitalised lookalike is an unknown
+    // parameter, not the code or the state in disguise.
+    for line in [
+        "GET /?Link_code=abc&state=expected-state-value HTTP/1.1",
+        "GET /?link_code=abc&STATE=expected-state-value HTTP/1.1",
+        "GET /?link_code=abc&State=expected-state-value HTTP/1.1",
+    ] {
+        assert_eq!(
+            parse_callback_target(line, EXPECTED_STATE),
+            None,
+            "for {line:?}"
+        );
+    }
+    // A duplicated state refuses even when one copy is empty and the
+    // other is this flow's: which one the server meant is ambiguous.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=abc&state=&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        None
+    );
+    // An empty key is just an unknown parameter and does not shadow
+    // the real pair beside it.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?=x&link_code=abc&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Code("abc".into()))
+    );
+}
+
+#[test]
+fn slice27a_decode_component_escape_boundaries() {
+    // An escape ending exactly at the end of the component decodes;
+    // a truncated one at the end passes through byte for byte.
+    assert_eq!(decode_component("%41%42"), "AB");
+    assert_eq!(decode_component("ab%20"), "ab ");
+    assert_eq!(decode_component("ab%2"), "ab%2");
+    assert_eq!(decode_component("ab%"), "ab%");
+    // `+` is a space and `%2B` is a literal plus, side by side.
+    assert_eq!(decode_component("+%2B+"), " + ");
+    // A multi-byte UTF-8 escape sequence reassembles whole.
+    assert_eq!(decode_component("%e2%82%ac"), "\u{20ac}");
+}
+
+#[test]
+fn slice27a_serve_with_no_time_remaining() {
+    // The remaining budget can already be spent when a connection is
+    // served. A request that has fully arrived is still read and
+    // answered — the io timeout floors at a millisecond rather than
+    // refusing a callback the browser already delivered.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    client
+        .write_all(b"GET /?link_code=abc&state=expected-state-value HTTP/1.1\r\nHost: x\r\n\r\n")
+        .expect("write");
+    client
+        .shutdown(std::net::Shutdown::Write)
+        .expect("shutdown write");
+    let (server, _) = listener.accept().expect("accept");
+    let outcome = serve(
+        server,
+        BrowserHandoff::CloseWindow,
+        Duration::ZERO,
+        EXPECTED_STATE,
+    );
+    assert_eq!(outcome, Some(LinkCallback::Code("abc".into())));
+    let mut response = String::default();
+    let _ = client.read_to_string(&mut response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+    // A silent peer with no budget left is dropped promptly, not
+    // parked on a blocking read past the wait's deadline.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    let (server, _) = listener.accept().expect("accept");
+    let started = Instant::now();
+    let outcome = serve(
+        server,
+        BrowserHandoff::CloseWindow,
+        Duration::ZERO,
+        EXPECTED_STATE,
+    );
+    assert_eq!(outcome, None);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "a silent peer must not park the serve thread"
+    );
+    let mut response = String::default();
+    let _ = client.read_to_string(&mut response);
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+}
+
+/// Drives one refused flow carrying `reason` and returns the error
+/// message the wizard would show.
+async fn s27a_reason_message(reason: &str) -> String {
+    let (stub, server) = stub_server(1, Box::new(|_, request| s22d_start_response(request)));
+    let target = format!("/?link_error={reason}");
+    let outcome = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, &target);
+            async { Ok(()) }
+        },
+    )
+    .await;
+    server.join().expect("stub thread");
+    match outcome {
+        Err(BridgeError::Invalid(message)) => message,
+        other => panic!("a refused flow must be Invalid, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn slice27a_link_device_reason_token_boundaries() {
+    // A token-shaped reason is shown to the wizard; anything else is
+    // reported as unknown so the query is never reflected. The
+    // boundary is exact: 64 token characters show, 65 do not.
+    let at_cap = "a".repeat(64);
+    let message = s27a_reason_message(&at_cap).await;
+    assert!(
+        message.contains(&at_cap),
+        "a 64-character token is shown: {message}"
+    );
+    let past_cap = "a".repeat(65);
+    let message = s27a_reason_message(&past_cap).await;
+    assert!(
+        message.contains("(unknown)") && !message.contains(&past_cap),
+        "a 65-character token is not reflected: {message}"
+    );
+    // Digits, hyphens and underscores are token characters.
+    let message = s27a_reason_message("busy-2_retry").await;
+    assert!(
+        message.contains("busy-2_retry"),
+        "a hyphen/underscore token is shown: {message}"
+    );
+    // A dot is not: a dotted value is not server vocabulary and
+    // must not reach the wizard or the log verbatim.
+    let message = s27a_reason_message("busy.retry").await;
+    assert!(
+        message.contains("(unknown)") && !message.contains("busy.retry"),
+        "a dotted reason is not reflected: {message}"
+    );
+}
+
+#[tokio::test]
+async fn slice27a_consume_validation_after_a_transient_stops_retrying() {
+    // The retry loop re-checks the error kind on every attempt: a
+    // transient 500 earns one retry, and the 400 that follows is
+    // terminal — the spent code is not presented a third time.
+    let (stub, server) = stub_server(
+        3,
+        Box::new(|i, request| match i {
+            0 => s22d_start_response(request),
+            1 => (
+                "HTTP/1.1 500 Internal Server Error".to_string(),
+                "boom".to_string(),
+            ),
+            _ => (
+                "HTTP/1.1 400 Bad Request".to_string(),
+                "code spent".to_string(),
+            ),
+        }),
+    );
+    let outcome = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, "/?link_code=code-1");
+            async { Ok(()) }
+        },
+    )
+    .await;
+    let seen = server.join().expect("stub thread");
+    assert_eq!(
+        seen.len(),
+        3,
+        "start + transient consume + terminal consume"
+    );
+    match outcome {
+        Err(BridgeError::Core { sub_kind, message }) => {
+            assert!(matches!(sub_kind, kasirmu_core::CoreErrorKind::Validation));
+            assert!(message.contains("code spent"), "{message}");
+        }
+        other => panic!("the terminal validation must surface, got {other:?}"),
+    }
+}
+
+// ── Slice 29a: desktop-link fault arms ──────────────────────────────
+
+#[test]
+fn slice29a_listener_debug_never_prints_the_expected_state() {
+    // The expected state is the secret that separates the licence
+    // server's redirect from any local process that finds the port.
+    // A derived Debug would print it into any log line that formats
+    // the listener, handing the secret to whoever reads the log.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let shown = format!("{listener:?}");
+    assert!(
+        !shown.contains(EXPECTED_STATE),
+        "the state must not appear in Debug output: {shown}"
+    );
+    assert!(
+        shown.contains(&listener.port().to_string()),
+        "the port is still diagnosable: {shown}"
+    );
+}
+
+#[test]
+fn slice29a_wait_with_an_absurd_timeout_still_takes_the_callback() {
+    // `Instant::now() + timeout` panics on overflow, so a caller
+    // passing an absurd duration would crash the wait (and, through
+    // spawn_blocking, the whole link flow) instead of simply waiting.
+    // The deadline saturates; the genuine callback still lands.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let client =
+        std::thread::spawn(move || send(port, "/?link_code=abc&state=expected-state-value"));
+    let outcome = listener
+        .wait_for_callback(Duration::MAX)
+        .expect("callback under a saturated deadline");
+    assert_eq!(outcome, LinkCallback::Code("abc".into()));
+    let _ = client.join();
+}
+
+#[test]
+fn slice29a_bind_at_refuses_non_loopback_and_taken_ports() {
+    // The bind seam enforces loopback itself: a future caller
+    // passing an off-host address gets a refusal, not a credential
+    // listener reachable from the network.
+    for addr in ["192.0.2.1:0", "0.0.0.0:0", "[::]:0"] {
+        let addr: std::net::SocketAddr = addr.parse().expect("addr");
+        assert!(
+            matches!(
+                LoopbackListener::bind_at(addr, BrowserHandoff::CloseWindow, EXPECTED_STATE),
+                Err(LoopbackError::Invalid(_))
+            ),
+            "non-loopback {addr} must refuse"
+        );
+    }
+    // IPv6 loopback is loopback and binds.
+    let v6: std::net::SocketAddr = "[::1]:0".parse().expect("addr");
+    let listener = LoopbackListener::bind_at(v6, BrowserHandoff::CloseWindow, EXPECTED_STATE)
+        .expect("::1 is loopback");
+    assert!(listener.port() > 0);
+    drop(listener);
+
+    // A taken loopback port faults as Internal naming the bind —
+    // never as a listener on some other port the redirect URI does
+    // not name.
+    let first = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let taken = std::net::SocketAddr::from(([127, 0, 0, 1], first.port()));
+    match LoopbackListener::bind_at(taken, BrowserHandoff::CloseWindow, EXPECTED_STATE) {
+        Err(LoopbackError::Internal(msg)) => {
+            assert!(msg.contains("could not bind"), "{msg}")
+        }
+        other => panic!("a taken port must fault Internal, got {other:?}"),
+    }
+    // Empty state refuses at the seam too, before any bind.
+    assert!(matches!(
+        LoopbackListener::bind_at(taken, BrowserHandoff::CloseWindow, ""),
+        Err(LoopbackError::Invalid(_))
+    ));
+}
+
+#[test]
+fn slice29a_transient_accept_errors_do_not_end_the_wait() {
+    // Per-connection accept events continue the wait; listener
+    // failures still abort it. A reset-before-accept from one junk
+    // connection must not kill the sign-in.
+    use std::io::ErrorKind;
+    for kind in [
+        ErrorKind::WouldBlock,
+        ErrorKind::Interrupted,
+        ErrorKind::ConnectionAborted,
+    ] {
+        assert!(is_transient_accept_error(kind), "{kind:?} is transient");
+    }
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::AddrInUse,
+        ErrorKind::AddrNotAvailable,
+        ErrorKind::InvalidInput,
+        ErrorKind::Other,
+    ] {
+        assert!(!is_transient_accept_error(kind), "{kind:?} is fatal");
+    }
+}
+
+#[test]
+fn slice29a_callback_deadline_saturates_and_clone_debug_shapes() {
+    let now = Instant::now();
+    assert!(callback_deadline(Duration::MAX) > now);
+    assert!(callback_deadline(Duration::ZERO) <= Instant::now());
+    let soon = callback_deadline(Duration::from_secs(5));
+    assert!(soon > now && soon <= now + Duration::from_secs(6));
+
+    // The outcome/handoff value shapes the shells match on.
+    let code = LinkCallback::Code("abc".into());
+    assert_eq!(code.clone(), code);
+    assert!(format!("{code:?}").contains("Code"));
+    let handoff = BrowserHandoff::DeepLink("kasirmu://return");
+    assert_eq!(handoff, BrowserHandoff::DeepLink("kasirmu://return"));
+    assert!(format!("{handoff:?}").contains("DeepLink"));
+    assert_ne!(BrowserHandoff::CloseWindow, handoff);
+}
+
+// ── Slice 30a: desktop-link OS-fault doors ─────────────────────
+//
+// The remaining uncovered arms were all faults a healthy socket
+// does not produce on demand: the bound-address read, the
+// non-blocking setup, a fatal accept, the serve preparation
+// steps, the bind inside link_device, and the blocking wait's
+// join. Each now sits behind a minimal private seam over the
+// io::Result (or the supplied result), so the refusal each arm
+// owes is pinned here instead of claimed.
+
+#[test]
+fn s30a_bound_port_and_listener_setup_faults_are_internal() {
+    // The happy arms name the port actually bound and pass setup.
+    let addr: SocketAddr = "127.0.0.1:43210".parse().expect("addr");
+    assert_eq!(bound_port(Ok(addr)).expect("port"), 43210);
+    assert!(listener_setup(Ok(())).is_ok());
+
+    // A failed address read faults Internal naming the read —
+    // never a guessed port the redirect URI would then lie about.
+    let err = bound_port(Err(std::io::Error::other("address gone")))
+        .expect_err("a failed address read must refuse");
+    assert!(
+        matches!(&err, LoopbackError::Internal(m)
+            if m.contains("loopback address") && m.contains("address gone")),
+        "got {err:?}"
+    );
+
+    // A failed non-blocking setup refuses the wait rather than
+    // blocking past the deadline on a listener that cannot be
+    // polled.
+    let err = listener_setup(Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "cannot poll",
+    )))
+    .expect_err("a failed setup must refuse the wait");
+    assert!(
+        matches!(&err, LoopbackError::Internal(m)
+            if m.contains("loopback listener setup") && m.contains("cannot poll")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s30a_accept_step_classifies_fatal_transient_and_serve() {
+    // Per-connection events retry: one junk connection's reset
+    // must not kill a sign-in the browser is about to complete.
+    for kind in [
+        std::io::ErrorKind::WouldBlock,
+        std::io::ErrorKind::Interrupted,
+        std::io::ErrorKind::ConnectionAborted,
+    ] {
+        assert!(
+            matches!(
+                accept_step(Err(std::io::Error::new(kind, "junk"))),
+                AcceptStep::Retry
+            ),
+            "{kind:?} must retry"
+        );
+    }
+
+    // A listener failure is fatal and named, so the wait answers
+    // Internal instead of spinning to the deadline on a dead
+    // listener or claiming a timeout that did not happen.
+    match accept_step(Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "listener dead",
+    ))) {
+        AcceptStep::Fatal(LoopbackError::Internal(msg)) => {
+            assert!(
+                msg.contains("loopback accept failed") && msg.contains("listener dead"),
+                "{msg}"
+            );
+        }
+        _ => panic!("a fatal accept error must classify Fatal"),
+    }
+
+    // A real accepted connection is served, carrying the stream.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let _peer = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let accepted = listener.accept().expect("accept");
+    assert!(matches!(accept_step(Ok(accepted)), AcceptStep::Serve(_)));
+}
+
+#[test]
+fn s30a_serve_preparation_faults_answer_nothing() {
+    // Each preparation step faults in turn. Both answer None —
+    // the wait continues — and neither writes a page: a
+    // connection that could not even be prepared must not be
+    // told an outcome the flow does not have.
+    for fault in ["set_blocking", "clone"] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let mut peer = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        peer.write_all(
+            format!(
+                "GET /?link_code=abc&state={EXPECTED_STATE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .expect("write");
+        let (stream, _) = listener.accept().expect("accept");
+        let outcome = match fault {
+            "set_blocking" => serve_with(
+                stream,
+                BrowserHandoff::CloseWindow,
+                Duration::from_secs(5),
+                EXPECTED_STATE,
+                |_| Err(std::io::Error::other("cannot block")),
+                |s| s.try_clone(),
+            ),
+            _ => serve_with(
+                stream,
+                BrowserHandoff::CloseWindow,
+                Duration::from_secs(5),
+                EXPECTED_STATE,
+                |s| s.set_nonblocking(false),
+                |_| Err(std::io::Error::other("cannot clone")),
+            ),
+        };
+        assert_eq!(outcome, None, "{fault}: a preparation fault ends nothing");
+        let mut response = String::new();
+        let _ = peer.read_to_string(&mut response);
+        assert!(
+            response.is_empty(),
+            "{fault}: no page may be written, got {response:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s30a_await_callback_join_failure_and_passthrough() {
+    // A wait task that dies faults Internal naming the task —
+    // the flow refuses instead of hanging or fabricating a
+    // callback.
+    let err = await_callback(tokio::task::spawn_blocking(|| {
+        panic!("s30a deliberate wait-task death")
+    }))
+    .await
+    .expect_err("a dead wait task must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("loopback task failed")),
+        "got {err:?}"
+    );
+
+    // A completed wait passes its outcome through untouched, in
+    // both directions.
+    let outcome = await_callback(tokio::task::spawn_blocking(|| {
+        Ok(LinkCallback::Code("abc".into()))
+    }))
+    .await
+    .expect("a completed wait passes through");
+    assert_eq!(outcome, LinkCallback::Code("abc".into()));
+    let err = await_callback(tokio::task::spawn_blocking(|| {
+        Err(BridgeError::Invalid("refused".into()))
+    }))
+    .await
+    .expect_err("a refused wait passes through");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m == "refused"),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30a_link_device_bind_failure_never_starts_or_opens() {
+    // A failed bind refuses before the flow is recorded
+    // server-side or a browser is opened: the opener must never
+    // run, and the bind fault surfaces as itself.
+    let err = link_device_with_listener(
+        "http://127.0.0.1:1",
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        |_url: String| async { panic!("the browser must not open on a failed bind") },
+        EXPECTED_STATE.to_string(),
+        Err(BridgeError::Internal(
+            "could not bind the loopback listener: taken".into(),
+        )),
+    )
+    .await
+    .expect_err("a failed bind must refuse the flow");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("could not bind")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s30a_consume_retry_is_logged_with_its_attempt() {
+    // The retry warn is the only trace a transient consume
+    // failure leaves; with a subscriber installed it must name
+    // the attempt that failed, so a support log can tell a
+    // first-try blip from an exhausted flow.
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Visitor(Vec<String>);
+            impl tracing::field::Visit for Visitor {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push(format!("{}={value:?}", field.name()));
+                }
+            }
+            let mut visitor = Visitor(Vec::new());
+            event.record(&mut visitor);
+            self.0.lock().unwrap().push(visitor.0.join(" "));
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    let (stub, server) = stub_server(
+        3,
+        Box::new(|i, request| match i {
+            0 => s22d_start_response(request),
+            1 => (
+                "HTTP/1.1 500 Internal Server Error".to_string(),
+                "boom".to_string(),
+            ),
+            _ => (ok_status(), s22d_account_body()),
+        }),
+    );
+    let capture = Capture::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let account = tracing::subscriber::with_default(capture.clone(), || {
+        runtime.block_on(link_device(
+            &stub,
+            "key-abc",
+            "mach-1",
+            Duration::from_secs(5),
+            BrowserHandoff::CloseWindow,
+            |url: String| {
+                fake_browser(&url, "/?link_code=code-1");
+                async { Ok(()) }
+            },
+        ))
+    })
+    .expect("the retry still lands the account");
+    let seen = server.join().expect("stub thread");
+    assert_eq!(account.tenant_id, "t-1");
+    assert_eq!(seen.len(), 3, "start + failed consume + retried consume");
+    let logged = capture.0.lock().unwrap().join("\n");
+    assert!(
+        logged.contains("consume_desktop_link attempt 1 failed"),
+        "the failed attempt is logged by number: {logged}"
+    );
+}
+
+// ── Slice 31a: desktop-link fault propagation ──────────────────────
+//
+// Slice 30a pinned the fault classification behind seams over the
+// io::Result; the propagation through the bind and the wait
+// themselves was still unexercised — a healthy listener neither
+// fails its bound-address read, refuses non-blocking setup, nor
+// produces a fatal accept error on demand. Those steps now sit
+// behind fn-pointer seams on the bind and the wait, so each fault
+// is driven through the door that owes the refusal. The reason
+// sanitisation, the callback verdict and the blocking-wait spawn
+// are likewise pinned directly, not only through a stubbed flow.
+
+#[test]
+fn s31a_bind_address_fault_refuses_the_bind_itself() {
+    // Through the seam with the real read, the bind hands out the
+    // port actually bound and the URI names it.
+    let listener = LoopbackListener::bind_at_with(
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        BrowserHandoff::CloseWindow,
+        EXPECTED_STATE,
+        TcpListener::local_addr,
+    )
+    .expect("bind through the seam");
+    assert!(listener.port() > 0, "an ephemeral port must be reported");
+    assert_eq!(
+        listener.redirect_uri(),
+        format!("http://127.0.0.1:{}", listener.port())
+    );
+    drop(listener);
+
+    // A failed bound-address read refuses the bind as Internal
+    // naming the read — never a listener whose redirect URI names
+    // a guessed port the browser would be sent to instead.
+    let err = LoopbackListener::bind_at_with(
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        BrowserHandoff::CloseWindow,
+        EXPECTED_STATE,
+        |_| Err(std::io::Error::other("address gone")),
+    )
+    .expect_err("a failed address read must refuse the bind");
+    assert!(
+        matches!(&err, LoopbackError::Internal(m)
+            if m.contains("loopback address") && m.contains("address gone")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s31a_wait_setup_fault_refuses_even_with_a_callback_queued() {
+    // A genuine callback is already queued when the wait starts.
+    // A failed non-blocking setup still refuses the wait as
+    // itself: proceeding would block past the deadline on a
+    // listener that cannot be polled, and answering the queued
+    // callback would claim a wait that never ran.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let mut peer = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    peer.write_all(
+        format!("GET /?link_code=abc&state={EXPECTED_STATE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .as_bytes(),
+    )
+    .expect("write");
+    peer.set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    // The browser retries the redirect a moment later. The refusal
+    // is final either way: a wait that wrongly proceeded past the
+    // failed setup would serve one of these callbacks and report a
+    // code, and a refused wait leaves the retry nowhere to land.
+    let retry = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = stream.write_all(
+                format!(
+                    "GET /?link_code=abc&state={EXPECTED_STATE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            response
+        } else {
+            String::new()
+        }
+    });
+
+    let started = Instant::now();
+    let err = listener
+        .wait_for_callback_with(
+            Duration::from_secs(30),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "cannot poll",
+                ))
+            },
+            TcpListener::accept,
+        )
+        .expect_err("a failed setup must refuse the wait");
+    assert!(
+        matches!(&err, LoopbackError::Internal(m)
+            if m.contains("loopback listener setup") && m.contains("cannot poll")),
+        "got {err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the setup fault refuses promptly, not at the deadline"
+    );
+    // Neither the queued callback nor the retry was served a page.
+    let mut response = String::new();
+    let _ = peer.read_to_string(&mut response);
+    assert!(
+        !response.contains("200 OK"),
+        "no page may be written by a refused wait, got {response:?}"
+    );
+    let retry_response = retry.join().expect("retry thread");
+    assert!(
+        !retry_response.contains("200 OK"),
+        "the retry must not be served either, got {retry_response:?}"
+    );
+}
+
+#[test]
+fn s31a_wait_fatal_accept_refuses_instead_of_timing_out() {
+    // A fatal accept error ends the wait as Internal naming the
+    // accept failure — promptly, not by spinning to the deadline
+    // and reporting a timeout that did not happen. The browser
+    // never returning and the listener dying are different
+    // failures and the wizard is told which one occurred.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let started = Instant::now();
+    let err = listener
+        .wait_for_callback_with(
+            Duration::from_secs(30),
+            |listener| listener.set_nonblocking(true),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "listener dead",
+                ))
+            },
+        )
+        .expect_err("a fatal accept must refuse the wait");
+    assert!(
+        matches!(&err, LoopbackError::Internal(m)
+            if m.contains("loopback accept failed") && m.contains("listener dead")),
+        "got {err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the fatal accept refuses promptly, not at the deadline"
+    );
+}
+
+#[test]
+fn s31a_shown_reason_and_callback_code_never_reflect_a_crafted_reason() {
+    // Token-shaped reasons are shown exactly; the boundary is the
+    // server vocabulary's shape, not its current contents.
+    assert_eq!(shown_reason("access_denied"), "access_denied");
+    assert_eq!(shown_reason("busy-2_retry"), "busy-2_retry");
+    let at_cap = "a".repeat(64);
+    assert_eq!(shown_reason(&at_cap), at_cap.as_str());
+    // Anything else is unknown: empty, past the cap, or carrying a
+    // character no server token carries — the query is never
+    // reflected into the wizard or a log line.
+    let past_cap = "a".repeat(65);
+    for crafted in [
+        "",
+        past_cap.as_str(),
+        "busy.retry",
+        "busy retry",
+        "busy\nretry",
+        "<script>",
+        "caf\u{e9}",
+    ] {
+        assert_eq!(shown_reason(crafted), "unknown", "for {crafted:?}");
+    }
+
+    // The callback verdict: a code passes through to be spent, a
+    // reason refuses as Invalid naming only the shown token.
+    assert_eq!(
+        callback_code(LinkCallback::Code("abc".into())).expect("a code passes"),
+        "abc"
+    );
+    let err = callback_code(LinkCallback::Error("busy".into())).expect_err("a reason refuses");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m == "the sign-in was not completed (busy)"),
+        "got {err:?}"
+    );
+    let err = callback_code(LinkCallback::Error("<script>".into()))
+        .expect_err("a crafted reason refuses");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("(unknown)") && !m.contains("script")),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s31a_spawn_callback_wait_delivers_the_outcome_and_the_timeout() {
+    // The spawned wait carries the caller's listener and timeout:
+    // a genuine callback lands through it, and a silent browser
+    // times out on the caller's budget, not a substituted one.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let client =
+        std::thread::spawn(move || send(port, "/?link_code=abc&state=expected-state-value"));
+    let outcome = await_callback(spawn_callback_wait(listener, Duration::from_secs(5)))
+        .await
+        .expect("the spawned wait delivers the callback");
+    assert_eq!(outcome, LinkCallback::Code("abc".into()));
+    let _ = client.join();
+
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let started = Instant::now();
+    let err = await_callback(spawn_callback_wait(listener, Duration::from_millis(50)))
+        .await
+        .expect_err("a silent browser times out");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("timed out")),
+        "got {err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the caller's timeout governs the spawned wait"
+    );
 }

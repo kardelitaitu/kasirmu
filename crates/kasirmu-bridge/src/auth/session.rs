@@ -25,8 +25,8 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 use super::{
-    CreateSessionResult, SessionContextDto, insert_session, insert_session_at,
-    record_security_event,
+    Argon2PinVerifier, CreateSessionResult, PinVerifier, SessionContextDto, insert_session,
+    insert_session_at, record_security_event,
 };
 
 /// Bounded lifetime of an impersonation session, in seconds.
@@ -109,7 +109,7 @@ pub fn invalidate_all_sessions(ctx: &BridgeCtx<'_>) -> usize {
 /// Verbatim port of AppState::invalidate_session, including the warn-on-
 /// poison text: the caller gets false rather than an error, and the single
 /// invalidation never fails a command.
-fn invalidate_session(ctx: &BridgeCtx<'_>, token: &str) -> bool {
+pub(super) fn invalidate_session(ctx: &BridgeCtx<'_>, token: &str) -> bool {
     let mut store = match ctx.sessions.write() {
         Ok(s) => s,
         Err(e) => {
@@ -131,7 +131,13 @@ fn invalidate_session(ctx: &BridgeCtx<'_>, token: &str) -> bool {
 /// to fail closed as well; relying on the two to agree silently was the real
 /// hazard, and this now refuses at the source.
 fn now_ts() -> Option<i64> {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
+    now_ts_at(SystemTime::now())
+}
+
+/// [`now_ts`] over a supplied clock reading, so the pre-epoch refusal
+/// is testable without moving the system clock.
+pub(super) fn now_ts_at(now: SystemTime) -> Option<i64> {
+    match now.duration_since(UNIX_EPOCH) {
         Ok(d) => i64::try_from(d.as_secs()).ok(),
         Err(e) => {
             tracing::error!(
@@ -141,6 +147,29 @@ fn now_ts() -> Option<i64> {
             None
         }
     }
+}
+
+/// The STAFF-06 timing-mask seed for a supplied clock reading.
+///
+/// Normally the sub-second nanoseconds of the reading; on a pre-epoch
+/// clock the seed degrades to a process-local counter that still
+/// differs per attempt (see the call site for why a constant would
+/// defeat the mask). Split out so that fallback is testable without
+/// moving the system clock.
+pub(super) fn timing_mask_nanos_at(now: SystemTime) -> u32 {
+    now.duration_since(UNIX_EPOCH).map_or_else(
+        |_| {
+            tracing::warn!("system clock is before the UNIX epoch; timing mask seeded without it");
+            // A CONSTANT would defeat the mask, which is this line's whole purpose,
+            // so fall back to a process-local counter that still differs per attempt.
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static FALLBACK_SEQ: AtomicU32 = AtomicU32::new(0);
+            FALLBACK_SEQ
+                .fetch_add(2654435761, Ordering::Relaxed)
+                .wrapping_mul(0x9E37_79B9)
+        },
+        |d| d.subsec_nanos(),
+    )
 }
 
 /// Check a username before the PIN step (STAFF-06).
@@ -177,19 +206,7 @@ pub async fn check_username(
     // Unlike the
     // `now_ts` helper below, this one does NOT propagate an error — see the note
     // there for why the two sites legitimately differ.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or_else(|_| {
-            tracing::warn!("system clock is before the UNIX epoch; timing mask seeded without it");
-            // A CONSTANT would defeat the mask, which is this line's whole purpose,
-            // so fall back to a process-local counter that still differs per attempt.
-            use std::sync::atomic::{AtomicU32, Ordering};
-            static FALLBACK_SEQ: AtomicU32 = AtomicU32::new(0);
-            FALLBACK_SEQ
-                .fetch_add(2654435761, Ordering::Relaxed)
-                .wrapping_mul(0x9E37_79B9)
-        });
+    let nanos = timing_mask_nanos_at(std::time::SystemTime::now());
     let delay_ms: u64 = 50 + (nanos % 151) as u64;
 
     // Scope the DB lock so Store<'_> (which is not Send) is dropped
@@ -327,32 +344,67 @@ pub fn session_keepalive(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<SessionKeepaliveResult, BridgeError> {
+    session_keepalive_with_clock(ctx, session_token, &now_ts)
+}
+
+/// [`session_keepalive`] with the clock read injected, so the
+/// pre-epoch refusal arm is reachable from a test without moving the
+/// system clock. The read is a closure, not a value, so it still
+/// happens at the same point in the sequence: after the unknown /
+/// expired token refusals, which keep their `InvalidSession` answer
+/// (and the eviction) even when the clock is unreadable.
+///
+/// The seam is a trait object, not a generic `impl FnOnce`, on
+/// purpose: a generic seam monomorphises a second copy of the door
+/// for every test closure, and the production copy's refusal arms
+/// (unreadable clock, faulting verifier, poisoned mint) then read
+/// as uncovered lines no test can reach. One shared body means the
+/// arms the tests drive are the arms production runs. The same
+/// applies to the switch and impersonation seams below. `+ Sync`
+/// is load-bearing: the async doors' futures must stay `Send`
+/// for the Tauri command handlers that await them.
+pub(super) fn session_keepalive_with_clock(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    now_ts: &(dyn Fn() -> Option<i64> + Sync),
+) -> Result<SessionKeepaliveResult, BridgeError> {
     let mut store = ctx
         .sessions
         .write()
         .map_err(|e| BridgeError::Internal(format!("session store lock poisoned: {e}")))?;
 
-    let expired = match store.get(session_token) {
-        Some(session) => session.is_expired(),
+    // One lookup under the write lock: the entry checked for
+    // expiry is the entry refreshed, so there is no second
+    // lookup whose missing arm would have to guess. The clock
+    // read stays after the unknown/expired refusals and before
+    // the mutation, so an unreadable clock leaves the stored
+    // expiry untouched.
+    let mut expired = false;
+    let expires_at = match store.get_mut(session_token) {
         None => return Err(BridgeError::InvalidSession),
+        Some(entry) if entry.is_expired() => {
+            expired = true;
+            None
+        }
+        Some(entry) => {
+            let Some(now_ts) = now_ts() else {
+                return Err(BridgeError::Internal(
+                    "system clock is before the UNIX epoch; refusing to refresh a session expiry"
+                        .into(),
+                ));
+            };
+            let expires_at = if ctx.session_ttl_seconds > 0 {
+                Some(now_ts + ctx.session_ttl_seconds)
+            } else {
+                None
+            };
+            entry.expires_at = expires_at;
+            expires_at
+        }
     };
     if expired {
         store.remove(session_token);
         return Err(BridgeError::InvalidSession);
-    }
-
-    let Some(now_ts) = now_ts() else {
-        return Err(BridgeError::Internal(
-            "system clock is before the UNIX epoch; refusing to refresh a session expiry".into(),
-        ));
-    };
-    let expires_at = if ctx.session_ttl_seconds > 0 {
-        Some(now_ts + ctx.session_ttl_seconds)
-    } else {
-        None
-    };
-    if let Some(entry) = store.get_mut(session_token) {
-        entry.expires_at = expires_at;
     }
 
     tracing::debug!(ttl_seconds = %ctx.session_ttl_seconds, "session keepalive");
@@ -394,6 +446,48 @@ pub async fn switch_organization(
     session_token: &str,
     org_id: &str,
     pin: &str,
+) -> Result<CreateSessionResult, BridgeError> {
+    switch_organization_with_clock(ctx, session_token, org_id, pin, &now_ts).await
+}
+
+/// [`switch_organization`] with the clock read injected, so the
+/// pre-epoch refusal arm is reachable from a test without moving the
+/// system clock. The read is a closure, not a value, so it still
+/// happens after every check and before the old token is
+/// invalidated: a clock fault refuses the switch with the live
+/// session intact.
+pub(super) async fn switch_organization_with_clock(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    org_id: &str,
+    pin: &str,
+    now_ts: &(dyn Fn() -> Option<i64> + Sync),
+) -> Result<CreateSessionResult, BridgeError> {
+    switch_organization_with_clock_and_verifier(
+        ctx,
+        session_token,
+        org_id,
+        pin,
+        now_ts,
+        &Argon2PinVerifier,
+    )
+    .await
+}
+
+/// [`switch_organization_with_clock`] with the PIN verifier
+/// injected, mirroring `staff_login_with`: the production
+/// verifier answers `Ok(false)` for every malformed hash, so
+/// its library-fault arm cannot be driven through a stored row,
+/// and a faulting verifier must refuse the switch as `Internal`
+/// with the old token live — never as a wrong PIN, never as a
+/// pass.
+pub(super) async fn switch_organization_with_clock_and_verifier(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    org_id: &str,
+    pin: &str,
+    now_ts: &(dyn Fn() -> Option<i64> + Sync),
+    verifier: &dyn PinVerifier,
 ) -> Result<CreateSessionResult, BridgeError> {
     // 1. Resolve + authenticate the current session.
     let current = ctx.resolve_session(session_token)?;
@@ -437,8 +531,7 @@ pub async fn switch_organization(
         let user = store
             .get_user(&user_id)?
             .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
-        let valid = kasirmu_core::auth::verify_pin(pin, &user.pin_hash)
-            .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))?;
+        let valid = verifier.verify(pin, &user.pin_hash)?;
         if !valid {
             tracing::warn!(
                 user_id = %user_id,
@@ -456,14 +549,20 @@ pub async fn switch_organization(
         (org_name, user.role_id)
     };
 
-    // 6. INVALIDATE the old token FIRST, then mint the new session.
-    invalidate_session(ctx, session_token);
-
+    // The mint timestamp is read BEFORE the old token dies: a clock
+    // fault must refuse the switch with the live session intact, the
+    // same posture every check above takes. Only the mint itself may
+    // strand the old token, and only because the alternative — both
+    // tokens live — is the leak this sequence exists to close.
     let Some(now_ts) = now_ts() else {
         return Err(BridgeError::Internal(
             "system clock is before the UNIX epoch; refusing to mint a switched session".into(),
         ));
     };
+
+    // 6. INVALIDATE the old token FIRST, then mint the new session.
+    invalidate_session(ctx, session_token);
+
     let token = insert_session(
         ctx,
         &user_id,
@@ -555,6 +654,21 @@ pub async fn impersonate_user_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     target_user_id: &str,
+) -> Result<CreateSessionResult, BridgeError> {
+    impersonate_user_scoped_with_clock(ctx, session_token, target_user_id, &now_ts).await
+}
+
+/// [`impersonate_user_scoped`] with the clock read injected, so the
+/// pre-epoch refusal arm is reachable from a test without moving the
+/// system clock. The read is a closure, not a value, so it still
+/// happens after the capability / target / tenant-scope checks and
+/// before the audit event and the mint: a clock fault records
+/// nothing and mints nothing.
+pub(super) async fn impersonate_user_scoped_with_clock(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    target_user_id: &str,
+    now_ts: &(dyn Fn() -> Option<i64> + Sync),
 ) -> Result<CreateSessionResult, BridgeError> {
     // 1. Resolve and authenticate the operator's own session.
     let operator = ctx.resolve_session(session_token)?;

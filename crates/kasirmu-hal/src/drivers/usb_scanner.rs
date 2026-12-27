@@ -289,6 +289,50 @@ fn on_read_error(error: rusb::Error, scan: &mut HidScanAccumulator) -> (PollStep
     }
 }
 
+/// The poll read loop, extracted from the `spawn_blocking` closure so the
+/// deadline / slicing / error rules are testable with a scripted reader
+/// instead of USB hardware. `read` performs one interrupt transfer into
+/// the report buffer with the given timeout. The `bool` says the caller
+/// must drop the device handle (it vanished mid-poll).
+fn poll_loop<F>(
+    scan: &mut HidScanAccumulator,
+    total_timeout: Duration,
+    mut read: F,
+) -> (Result<Option<Barcode>, HalError>, bool)
+where
+    F: FnMut(&mut [u8; 8], Duration) -> Result<usize, rusb::Error>,
+{
+    let deadline = std::time::Instant::now() + total_timeout;
+    let read_timeout = Duration::from_millis(50);
+
+    loop {
+        if std::time::Instant::now() >= deadline {
+            return (Ok(scan.finish_partial()), false);
+        }
+
+        let mut buf = [0u8; 8];
+        let timeout = std::cmp::min(
+            read_timeout,
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        );
+
+        match read(&mut buf, timeout) {
+            Ok(_) => {
+                if let Some(code) = scan.feed_report(&buf) {
+                    return (Ok(Some(code)), false);
+                }
+            }
+            Err(e) => {
+                let (step, drop_handle) = on_read_error(e, scan);
+                match step {
+                    PollStep::Continue => {}
+                    PollStep::Done(outcome) => return (outcome, drop_handle),
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------
@@ -368,51 +412,29 @@ impl BarcodeScanner for UsbHidBarcodeScanner {
         spawn_blocking(move || {
             let mut guard = handle_arc.blocking_lock();
             let mut scan = scan_arc.blocking_lock();
-            if guard.is_none() {
-                return Err(HalError::NotFound("not connected".into()));
-            }
             // A code completed behind another in one report is served
-            // before touching the device again.
+            // before touching the device again — and before the
+            // not-connected refusal: it is already-decoded data, so a
+            // disconnect that dropped the handle must not strand it.
             if let Some(code) = scan.take_queued() {
                 return Ok(Some(code));
             }
-
-            let deadline = std::time::Instant::now() + total_timeout;
-            let read_timeout = Duration::from_millis(50);
-
-            loop {
-                if std::time::Instant::now() >= deadline {
-                    return Ok(scan.finish_partial());
-                }
-
-                let mut buf = [0u8; 8];
-                let timeout = std::cmp::min(
-                    read_timeout,
-                    deadline.saturating_duration_since(std::time::Instant::now()),
-                );
-
-                let result = match guard.as_mut() {
-                    Some(handle) => handle.read_interrupt(ep_in, &mut buf, timeout),
-                    None => return Err(HalError::NotFound("not connected".into())),
-                };
-                match result {
-                    Ok(_) => {
-                        if let Some(code) = scan.feed_report(&buf) {
-                            return Ok(Some(code));
-                        }
-                    }
-                    Err(e) => {
-                        let (step, drop_handle) = on_read_error(e, &mut scan);
-                        if drop_handle {
-                            *guard = None;
-                        }
-                        match step {
-                            PollStep::Continue => {}
-                            PollStep::Done(outcome) => return outcome,
-                        }
-                    }
-                }
+            if guard.is_none() {
+                return Err(HalError::NotFound("not connected".into()));
             }
+
+            let (outcome, drop_handle) = {
+                let Some(handle) = guard.as_mut() else {
+                    return Err(HalError::NotFound("not connected".into()));
+                };
+                poll_loop(&mut scan, total_timeout, |buf, timeout| {
+                    handle.read_interrupt(ep_in, buf, timeout)
+                })
+            };
+            if drop_handle {
+                *guard = None;
+            }
+            outcome
         })
         .await
         .map_err(|e| HalError::Usb(format!("spawn_blocking join error: {e}")))?

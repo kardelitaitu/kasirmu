@@ -190,6 +190,20 @@ Lua scripts run in a hardened sandbox:
   errors again. Nested invocations share the outermost counter and the
   tightest deadline.
 - **Memory limit**: the Lua VM is capped at 10 MiB (prevents memory exhaustion)
+- **Hook caps**: one plugin may register at most 128 hooks via
+  `oz.register_hook` (across all events) and 128 callbacks via `oz.on`;
+  the VM memory limit does not bound these Rust-side registries, so
+  registrations past the cap are refused. Re-registering an identical
+  `oz.register_hook` (event, function name) pair is an idempotent no-op,
+  even at the cap
+- **Fail-loud bindings**: the `oz` bindings never silently drop a call.
+  If an internal registry lock is poisoned (a prior panic while it was
+  held), `oz.apply_discount`, `oz.register_hook`, `oz.on` and `oz.off`
+  raise a Lua error naming the poisoned lock instead of returning as
+  if the discount, hook, callback or unsubscribe had taken effect.
+  The pending-discount queue behind `oz.apply_discount` is likewise
+  bounded: at 64 queued discounts, further calls are refused with a
+  "queue is full" error
 - **Isolated environments**: each plugin loads into its own `_ENV`, with `_G`
   pointed at that environment — a plugin writing `_G.foo = ...` cannot affect
   any other plugin
@@ -332,5 +346,5 @@ cargo test -p kasirmu-plugin --lib
 | Hook not firing | `oz.register_hook` needs `cart:read`; check the event name and function name |
 | Legacy hook never called | The plugin lacks the hook's permission (`validate_order`: `cart:read`, `apply_discount`: `cart:write`, `calc_line_tax`: `tax:write` — `tax:read` is not enough); declare it and have the operator grant it |
 
-> last audited 08-12-26 by docs-auditor
+> last audited 27-12-26 by docs-auditor
 

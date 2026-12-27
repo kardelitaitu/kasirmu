@@ -302,7 +302,12 @@ function SecurityTrailScreenContent() {
         </p>
       )}
 
-      {!loading && !error && entries.length > 0 && (
+      {/* LOAD-MORE-REFUSAL-KEEPS-ROWS-01: this gate deliberately does NOT test
+          `error`. `load()` clears the rows before setting its error, so a failed
+          FIRST read renders the banner alone; `loadMore()` does not, and a refused
+          older page must not blank the events already on screen. The empty state
+          above still refuses to claim 'no events' while an error is showing. */}
+      {!loading && entries.length > 0 && (
         <div className="audit-log-table-wrap">
           <table className="audit-log-table" aria-label={requiredLocalized(l10n, 'audit-log-table-label')}>
             <thead>

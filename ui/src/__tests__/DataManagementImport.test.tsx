@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import DataManagementScreen from '@/features/settings/DataManagementScreen';
 
@@ -467,5 +467,45 @@ describe('DataManagement — import summary honesty', () => {
     await confirmImportDialog(user);
     await waitFor(() => expect(screen.getByTestId('spinner')).toBeInTheDocument());
     expect(document.querySelector('.data-mgmt-dry-run')).toBeNull();
+  });
+
+  it('reveals and re-hides the decryption password from the eye toggle', async () => {
+    const user = userEvent.setup();
+    render(<DataManagementScreen />);
+    await waitFor(() => expect(screen.getByText('Import')).toBeInTheDocument());
+    await clickTab('Import');
+    await user.click(screen.getByText('Browse files…'));
+    await waitFor(() => expect(screen.getByText('Analyse backup file')).toBeInTheDocument());
+    const input = document.getElementById('import-password') as HTMLInputElement;
+    expect(input.type).toBe('password');
+    const toggle = document.querySelector('.data-mgmt-password-toggle') as HTMLElement;
+    await user.click(toggle);
+    expect(input.type, 'the eye reveals the password').toBe('text');
+    await user.click(toggle);
+    expect(input.type, 'and hides it again').toBe('password');
+  });
+
+  it('keeps the import on its confirmation when the operator cancels it', async () => {
+    const user = userEvent.setup();
+    render(<DataManagementScreen />);
+    await waitFor(() => expect(screen.getByText('Import')).toBeInTheDocument());
+    await clickTab('Import');
+    await user.click(screen.getByText('Browse files…'));
+    await waitFor(() => expect(screen.getByText('Analyse backup file')).toBeInTheDocument());
+    await user.type(screen.getByLabelText('Decryption password'), 'password123');
+    await user.click(screen.getByText('Analyse file'));
+    await waitFor(() => expect(screen.getByText('Preview import')).toBeInTheDocument());
+    await user.click(screen.getByText('Start import'));
+    // The confirm dialog lives OUTSIDE the import panel (DataManagementScreen.tsx:118-125),
+    // so its Cancel is the only thing that keeps a stray tap from rewriting the store.
+    // NOTE: this file mocks @/components/Button, which drops the ConfirmDialog's
+    // data-testid props, so the footer controls are addressed by their label text.
+    const before = mockImportData.mock.calls.length;
+    // The panel's own Cancel is on screen too (the analyse step), so the dialog's
+    // footer is addressed inside the overlay.
+    const overlay = document.querySelector('.modal-overlay') as HTMLElement;
+    await user.click(within(overlay).getByText('Cancel'));
+    await waitFor(() => expect(document.querySelector('.modal-overlay')).toBeNull());
+    expect(mockImportData.mock.calls.length, 'cancelling writes nothing').toBe(before);
   });
 });

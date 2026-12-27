@@ -1134,3 +1134,171 @@ async fn slice13_locations_validation_refusals_preserve_state() {
             .is_none()
     );
 }
+
+// ── Slice 29e: location fault doors ─────────────────────────────────
+//
+// The slice-13 sweep pinned gates and CRUD, but no fault ever reached
+// a location door: the `store db lock` arm of all nine scoped doors,
+// the query-error closing lines, and the delete door's
+// database-file-removal failure arm were unexercised. A fault
+// swallowed as an empty location list would present a broken store
+// as a tenant with no branches.
+
+/// Every scoped location door with valid arguments, normalised to
+/// `Result<(), BridgeError>` so one assertion shape covers all nine.
+/// The session store is `default` (the slice13 shape), and every
+/// write names the seeded primary so the resource gate passes and
+/// the fault under test is the one that answers.
+async fn s29e_all_location_doors(
+    tb: &TestBridge,
+    read: &str,
+    edit: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = tb.ctx();
+    vec![
+        (
+            "list_locations",
+            list_locations_scoped(&ctx, read).await.map(|_| ()),
+        ),
+        (
+            "get_location_profile",
+            get_location_profile_scoped(&ctx, read, "default")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_primary_location_scoped",
+            get_primary_location_scoped(&ctx, read).await.map(|_| ()),
+        ),
+        (
+            "create_location_profile",
+            create_location_profile_scoped(&ctx, edit, &slice13_create_args("loc-s29e"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update_location_profile",
+            update_location_profile_scoped(
+                &ctx,
+                edit,
+                &slice13_update_args("default", "S29E", "UTC"),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "set_primary_location",
+            set_primary_location_scoped(&ctx, edit, "default")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "delete_location_profile",
+            delete_location_profile_scoped(&ctx, edit, "default").await,
+        ),
+        (
+            "get_location_ticket_prefix",
+            get_location_ticket_prefix_scoped(&ctx, read, "default")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "set_location_ticket_prefix",
+            set_location_ticket_prefix_scoped(&ctx, edit, "default", "S29E")
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s29e_poisoned_store_lock_is_internal_for_every_location_door() {
+    let (tb, read, edit) = slice13_bridge_seeded();
+    // Control: the same setup answers before the poison.
+    assert!(list_locations_scoped(&tb.ctx(), &read).await.is_ok());
+    let store_conn = tb.db_manager().open_store("default").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    let doors = s29e_all_location_doors(&tb, &read, &edit).await;
+    assert_eq!(doors.len(), 9, "every scoped location door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29e_broken_store_tables_refuse_not_empty_for_every_location_door() {
+    // With the location and subscription tables gone, every scoped
+    // door faults as a Core (Db) error — never an empty branch list,
+    // and the create door writes no profile behind the fault.
+    let (tb, read, edit) = slice13_bridge_seeded();
+    {
+        let store_conn = tb.db_manager().open_store("default").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS locations;
+             DROP TABLE IF EXISTS tenant_subscription;",
+        )
+        .unwrap();
+    }
+    let doors = s29e_all_location_doors(&tb, &read, &edit).await;
+    assert_eq!(doors.len(), 9, "every scoped location door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken store tables must fault as Core: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29e_delete_profile_with_unsafe_id_deletes_row_and_touches_no_file() {
+    // A profile row whose id cannot name a store database (hand-edited
+    // or legacy data): the row delete stands, the database-file
+    // removal refuses the unsafe id before any filesystem call, and
+    // the door still answers Ok — the profile is gone either way, and
+    // no file outside the data directory was ever a candidate.
+    let (tb, read, edit) = slice13_bridge_seeded();
+    let hostile_id = "loc..s29e";
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO locations (id, name) VALUES (?1, 'Hostile')",
+            [hostile_id],
+        )
+        .unwrap();
+    }
+    delete_location_profile_scoped(&tb.ctx(), &edit, hostile_id)
+        .await
+        .expect("the row delete stands even when file removal refuses the id");
+    let after = list_locations_scoped(&tb.ctx(), &read).await.unwrap();
+    assert!(
+        !after.iter().any(|l| l.id == hostile_id),
+        "the hostile profile row must be gone: {after:?}"
+    );
+}
+
+#[tokio::test]
+async fn s29e_broken_global_db_is_core_not_none_for_primary_location() {
+    // The unscoped primary read: a broken global DB faults as Core.
+    // Ok(None) would present it as a tenant with no primary branch.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE locations;")
+        .unwrap();
+    let tb = TestBridge::new().with_conn(conn);
+    let result = get_primary_location(&tb.ctx()).await;
+    assert!(
+        matches!(result, Err(BridgeError::Core { .. })),
+        "a broken global DB must fault as Core, not read as no primary: {result:?}"
+    );
+}

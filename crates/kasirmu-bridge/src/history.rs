@@ -437,9 +437,10 @@ pub struct EodReport {
     /// separately either way.
     #[serde(default)]
     pub totals_by_currency: Vec<EodCurrencyTotal>,
-    /// True when the business day held completed sales in more than one
-    /// currency, so a consumer can say so instead of presenting the headline
-    /// slice as the whole day.
+    /// True when the business day's money (completed sales, voids or
+    /// receivable collections) spanned more than one currency, so a
+    /// consumer can say so instead of presenting the headline slice as
+    /// the whole day.
     #[serde(default)]
     pub mixed_currency: bool,
 }
@@ -574,20 +575,38 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeEr
             .cmp(&a.total_minor)
             .then_with(|| a.currency.cmp(&b.currency))
     });
-    let mixed_currency = slices.len() > 1;
-    let headline = slices.first().cloned();
-
     // A day can settle piutang without ringing a single sale. The headline is
     // the currency carrying the day's money, and on a sales-free day that is
     // the collections' currency — otherwise the fallback would pick USD and
-    // then filter the very collections the sheet exists to show.
+    // then filter the very collections the sheet exists to show. A void-only
+    // slice does not carry the day's money either: it headlines only when
+    // there are no collections, or when it shares their currency, so a
+    // voided USD sale cannot filter an IDR collection off the sheet.
+    let collection_currency = collections
+        .iter()
+        .max_by_key(|c| c.total_minor)
+        .map(|c| c.currency.clone());
+    let headline = slices
+        .iter()
+        .find(|s| s.sale_count > 0)
+        .cloned()
+        .or_else(|| match &collection_currency {
+            Some(currency) => slices.iter().find(|s| &s.currency == currency).cloned(),
+            None => slices.first().cloned(),
+        });
     let currency = match &headline {
         Some(slice) => slice.currency.clone(),
-        None => collections
-            .iter()
-            .max_by_key(|c| c.total_minor)
-            .map(|c| c.currency.clone())
-            .unwrap_or_else(|| "USD".into()),
+        None => collection_currency.clone().unwrap_or_else(|| "USD".into()),
+    };
+    // The sheet is mixed when the day's money — takings, voids or
+    // collections — spans more than one currency, so a consumer never
+    // presents the headline slice as the whole day.
+    let mixed_currency = {
+        let mut currencies: Vec<&str> = slices.iter().map(|s| s.currency.as_str()).collect();
+        currencies.extend(collections.iter().map(|c| c.currency.as_str()));
+        currencies.sort_unstable();
+        currencies.dedup();
+        currencies.len() > 1
     };
 
     // Payment breakdown — the same rows the totals are summed from, narrowed

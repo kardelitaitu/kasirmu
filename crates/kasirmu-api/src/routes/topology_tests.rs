@@ -1727,3 +1727,537 @@ async fn publish_diff_summary_and_malformed_previous_diagram() {
     assert_eq!(json["revision"], 2);
     assert_eq!(json["summary"]["created"], 1);
 }
+
+// ── Secret redaction in Debug (check-secret-debug gate) ───────────────
+//
+// The step-up PIN and the revision signature are credentials: a stray
+// `{:?}` in a log line must never print them. These pins fail if any of
+// the three hand-written Debug impls is replaced by a derive or the
+// redacted field is wired to the real value.
+
+#[test]
+fn publish_request_debug_redacts_the_step_up_pin() {
+    let request = TopologyPublishRequest {
+        branch_id: "branch-redact".into(),
+        org_id: Some("org-redact".into()),
+        base_revision: Some(7),
+        change_note: Some("note-redact".into()),
+        nodes: vec![serde_json::json!({"id": "node-redact"})],
+        wires: vec![],
+        envelope: None,
+        step_up_pin: Some("pin-sentinel-918273".into()),
+    };
+    let rendered = format!("{request:?}");
+    assert!(
+        !rendered.contains("pin-sentinel-918273"),
+        "step-up PIN leaked into Debug output: {rendered}"
+    );
+    assert!(
+        rendered.contains("step_up_pin: \"<redacted>\""),
+        "{rendered}"
+    );
+    // Non-secret fields stay visible so logs remain diagnosable.
+    assert!(rendered.contains("branch-redact"), "{rendered}");
+    assert!(rendered.contains("org-redact"), "{rendered}");
+    assert!(rendered.contains("note-redact"), "{rendered}");
+}
+
+#[test]
+fn publish_response_debug_redacts_the_signature() {
+    let response = TopologyPublishResponse {
+        id: "rev-redact".into(),
+        branch_id: "branch-redact".into(),
+        revision: 8,
+        base_revision: Some(7),
+        published_at: "2026-12-27T00:00:00Z".into(),
+        published_by: "publisher-redact".into(),
+        key_id: "key-redact".into(),
+        signature: "sig-sentinel-564738".into(),
+        change_note: "note-redact".into(),
+        summary: TopologyDiffSummary::default(),
+    };
+    let rendered = format!("{response:?}");
+    assert!(
+        !rendered.contains("sig-sentinel-564738"),
+        "signature leaked into Debug output: {rendered}"
+    );
+    assert!(rendered.contains("signature: \"<redacted>\""), "{rendered}");
+    assert!(rendered.contains("rev-redact"), "{rendered}");
+    assert!(rendered.contains("key-redact"), "{rendered}");
+    assert!(rendered.contains("publisher-redact"), "{rendered}");
+}
+
+#[test]
+fn revision_item_debug_redacts_the_signature() {
+    let item = TopologyRevisionItem {
+        id: "rev-redact".into(),
+        branch_id: "branch-redact".into(),
+        revision: 8,
+        base_revision: Some(7),
+        change_note: "note-redact".into(),
+        diagram: Some("diagram-redact".into()),
+        workspace_creations: 1,
+        workspace_updates: 2,
+        workspace_archives: 3,
+        node_count: 4,
+        wire_count: 5,
+        contract_schema_version: 1,
+        pinned: true,
+        published_at: "2026-12-27T00:00:00Z".into(),
+        published_by: "publisher-redact".into(),
+        tenant_id: "tenant-redact".into(),
+        org_id: "org-redact".into(),
+        actor: "actor-redact".into(),
+        key_id: Some("key-redact".into()),
+        signature: Some("sig-sentinel-102938".into()),
+    };
+    let rendered = format!("{item:?}");
+    assert!(
+        !rendered.contains("sig-sentinel-102938"),
+        "signature leaked into Debug output: {rendered}"
+    );
+    assert!(rendered.contains("signature: \"<redacted>\""), "{rendered}");
+    assert!(rendered.contains("tenant-redact"), "{rendered}");
+    assert!(rendered.contains("actor-redact"), "{rendered}");
+    assert!(rendered.contains("diagram-redact"), "{rendered}");
+}
+
+// ── DB-error arms: previous-diagram decode ───────────────────────────
+//
+// A type-corrupt stored diagram (BLOB where TEXT belongs) is not the
+// same as a malformed JSON string. Plan fails closed with a bare
+// `database_error` (no internal detail in the body) rather than
+// diffing against empty and reporting every workspace as a create.
+// Publish keeps the availability stance pinned for malformed JSON
+// above: an unreadable previous diagram diffs against empty and the
+// revision still advances. The asymmetry is deliberate in the current
+// code; these pins make any change to either side a conscious act.
+
+#[tokio::test]
+async fn plan_fails_closed_when_previous_diagram_has_wrong_type() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-blob-diagram", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-blob-diagram");
+    let body = serde_json::json!({
+        "branch_id": "loc-blob-diagram", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-blob-diagram"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET diagram = x'00ff' \
+             WHERE branch_id = 'loc-blob-diagram'",
+            [],
+        )
+        .unwrap();
+    }
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/plan",
+            Some("tenant-blob-diagram"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "database_error");
+    assert!(
+        json.get("message").is_none(),
+        "DB error body must not leak internals: {json}"
+    );
+}
+
+#[tokio::test]
+async fn publish_tolerates_null_and_blob_previous_diagram() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-prev-diagram", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-prev-diagram");
+    let publish = |base_revision: Option<i64>| {
+        serde_json::json!({
+            "branch_id": "loc-prev-diagram",
+            "nodes": nodes,
+            "wires": wires,
+            "base_revision": base_revision
+        })
+        .to_string()
+    };
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-prev-diagram"),
+            Some(&publish(None)),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // NULL (deflated) then BLOB (type-corrupt) previous diagrams both
+    // diff against empty: the one workspace reads as a fresh create
+    // and the revision still advances, matching the malformed-JSON pin.
+    for (diagram_sql, base) in [("NULL", 1), ("x'00ff'", 2)] {
+        {
+            let conn = db.lock().await;
+            conn.execute(
+                &format!(
+                    "UPDATE topology_revisions SET diagram = {diagram_sql} \
+                     WHERE branch_id = 'loc-prev-diagram' AND revision = {base}"
+                ),
+                [],
+            )
+            .unwrap();
+        }
+        let resp = app
+            .clone()
+            .oneshot(authed_req(
+                "POST",
+                "/api/v1/topology/publish",
+                Some("tenant-prev-diagram"),
+                Some(&publish(Some(base))),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED, "diagram={diagram_sql}");
+        let json = body_json(resp).await;
+        assert_eq!(json["revision"], base + 1);
+        assert_eq!(json["summary"]["created"], 1, "diagram={diagram_sql}");
+    }
+}
+
+// ── DB-error arms: publish transaction lifecycle ─────────────────────
+//
+// Publish writes the revision and its audit record in one transaction.
+// If the transaction cannot start or cannot commit, the handler must
+// answer 500 and leave neither row behind — a 201 whose revision
+// rolled back would tell the caller a signed revision exists when
+// terminals can never pull it.
+
+#[tokio::test]
+async fn publish_transaction_start_failure_is_500_and_writes_nothing() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-tx-start", "pro", 2);
+        // Leave the shared connection inside an open transaction: the
+        // handler's own BEGIN then fails, as it would if a previous
+        // borrower leaked transaction state onto the connection.
+        conn.execute_batch("BEGIN").unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-tx-start");
+    let body = serde_json::json!({
+        "branch_id": "loc-tx-start", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-tx-start"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "transaction_start_failed");
+    assert!(
+        json.get("message").is_none(),
+        "DB error body must not leak internals: {json}"
+    );
+
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("ROLLBACK").unwrap();
+        let revisions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        let audits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'topology.publish'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(revisions, 0, "a refused publish writes no revision");
+        assert_eq!(audits, 0, "a refused publish writes no audit record");
+    }
+
+    // Once the leaked transaction is gone the same publish succeeds:
+    // the refusal left no wedged state behind.
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-tx-start"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(body_json(resp).await["revision"], 1);
+}
+
+#[tokio::test]
+async fn publish_commit_failure_is_500_and_revision_rolls_back() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-tx-commit", "pro", 2);
+        // A deferred foreign key planted by trigger: the revision and
+        // audit inserts succeed inside the transaction, and only the
+        // COMMIT discovers the violation — the one publish failure
+        // that cannot be seen until the very end.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE commit_trap_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE commit_trap_child (
+                 parent_id INTEGER REFERENCES commit_trap_parent(id)
+                     DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER commit_trap AFTER INSERT ON topology_revisions
+             BEGIN
+                 INSERT INTO commit_trap_child VALUES (424242);
+             END;",
+        )
+        .unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-tx-commit");
+    let body = serde_json::json!({
+        "branch_id": "loc-tx-commit", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-tx-commit"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "transaction_commit_failed");
+    assert!(
+        json.get("message").is_none(),
+        "DB error body must not leak internals: {json}"
+    );
+
+    {
+        let conn = db.lock().await;
+        let revisions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        let audits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'topology.publish'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(revisions, 0, "a failed commit rolls the revision back");
+        assert_eq!(audits, 0, "a failed commit rolls the audit record back");
+        conn.execute_batch(
+            "DROP TRIGGER commit_trap;
+             DROP TABLE commit_trap_child;
+             DROP TABLE commit_trap_parent;",
+        )
+        .unwrap();
+    }
+
+    // The branch is still at base: the retry publishes revision 1,
+    // not a phantom revision 2 over a rolled-back row.
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-tx-commit"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(body_json(resp).await["revision"], 1);
+}
+
+// ── DB-error arms: eligibility fallback and pull schema drift ────────
+//
+// Eligibility has two sources: the subscription row, then the
+// tenant-plan fallback. An unreadable fallback must answer 500
+// `eligibility_check_failed`, never collapse into the 403 plan gate
+// (which would tell a paying tenant to upgrade during an outage) and
+// never into admission. The same holds for a subscription row whose
+// columns hold the wrong type: corruption is a server error, not a
+// tier decision.
+
+#[tokio::test]
+async fn eligibility_fallback_read_failure_is_500_not_a_plan_gate_refusal() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        // No subscription row for the tenant, so eligibility reaches
+        // the tenant-plan fallback — which is unreadable.
+        conn.execute("DROP TABLE tenant_plans", []).unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-elig-fallback");
+    let body = serde_json::json!({
+        "branch_id": "loc-elig-fallback", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    for uri in ["/api/v1/topology/plan", "/api/v1/topology/publish"] {
+        let resp = app
+            .clone()
+            .oneshot(authed_req(
+                "POST",
+                uri,
+                Some("tenant-fallback"),
+                Some(&body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+        let json = body_json(resp).await;
+        assert_eq!(json["error"], "eligibility_check_failed", "{uri}");
+        assert!(
+            json.get("message").is_none(),
+            "DB error body must not leak internals: {json}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn eligibility_type_corrupt_subscription_row_is_500() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-blob-tier", "pro", 2);
+        seed_tenant_plan(&conn, "tenant-text-cap", "pro", 2);
+        // BLOB tier_key and TEXT max_locations survive column affinity
+        // and fail only when decoded into String / i64.
+        conn.execute(
+            "UPDATE tenant_subscription SET tier_key = x'70726f' \
+             WHERE tenant_id = 'tenant-blob-tier'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tenant_subscription SET max_locations = 'many' \
+             WHERE tenant_id = 'tenant-text-cap'",
+            [],
+        )
+        .unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-corrupt-sub");
+    let body = serde_json::json!({
+        "branch_id": "loc-corrupt-sub", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    for tenant in ["tenant-blob-tier", "tenant-text-cap"] {
+        let resp = app
+            .clone()
+            .oneshot(authed_req(
+                "POST",
+                "/api/v1/topology/plan",
+                Some(tenant),
+                Some(&body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{tenant}");
+        assert_eq!(
+            body_json(resp).await["error"],
+            "eligibility_check_failed",
+            "{tenant}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pull_fails_closed_when_revisions_table_drops_after_first_pull() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-pull-drift", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-pull-drift");
+    let body = serde_json::json!({
+        "branch_id": "loc-pull-drift", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-pull-drift"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // First pull succeeds and caches the prepared statement.
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-pull-drift",
+            Some("tenant-pull-drift"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(resp).await["revisions"].as_array().unwrap().len(),
+        1
+    );
+
+    // The table vanishes under the cached statement (schema drift /
+    // botched migration). The next pull must fail closed with a bare
+    // database_error — an empty 200 would tell the terminal it is
+    // caught up and strand it on a stale topology forever.
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE topology_revisions", []).unwrap();
+    }
+    let resp = app
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-pull-drift",
+            Some("tenant-pull-drift"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "database_error");
+    assert!(
+        json.get("message").is_none(),
+        "DB error body must not leak internals: {json}"
+    );
+}

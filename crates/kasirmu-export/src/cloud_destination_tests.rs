@@ -102,7 +102,7 @@ fn cloud_export_config_serde_roundtrip() {
 #[test]
 fn bundle_to_ndjson_empty_bundle() {
     let bundle = sample_bundle();
-    let rows = bundle_to_ndjson(&bundle);
+    let rows = bundle_to_ndjson(&bundle).unwrap();
     assert!(rows.is_empty(), "empty bundle should produce no rows");
 }
 

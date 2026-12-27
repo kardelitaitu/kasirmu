@@ -56,12 +56,30 @@ pub async fn store_linked_terminal(
             "the link reply claimed a credential without one".to_string(),
         ));
     };
+    if terminal_id.trim().is_empty() || device_secret.trim().is_empty() {
+        // An empty half is the same contract violation spelled
+        // differently: storing it would enable sync under a blank
+        // identity the daemon can never authenticate. The secret is
+        // only checked for blankness — a non-blank one is stored
+        // byte-for-byte below, padding included.
+        return Err(BridgeError::Internal(
+            "the link reply claimed a credential without one".to_string(),
+        ));
+    }
     let server_url = {
         let conn = ctx.lock_global().await;
-        Settings::set_sync_terminal_id(&conn, terminal_id)?;
-        Settings::set_sync_terminal_secret(&conn, device_secret)?;
-        Settings::set_sync_enabled(&conn, true)?;
-        Settings::get_sync_server_url(&conn)?.unwrap_or_default()
+        // One transaction for the whole credential: a fault on the
+        // secret or enabled write must not strand a terminal id with
+        // no secret (or a secret with sync still off) — a half-linked
+        // install the daemon can never authenticate, earned by a link
+        // reply that no longer exists to retry from.
+        let tx = conn.unchecked_transaction()?;
+        Settings::set_sync_terminal_id(&tx, terminal_id)?;
+        Settings::set_sync_terminal_secret(&tx, device_secret)?;
+        Settings::set_sync_enabled(&tx, true)?;
+        let server_url = Settings::get_sync_server_url(&tx)?.unwrap_or_default();
+        tx.commit()?;
+        server_url
     };
 
     if !server_url.is_empty() {
@@ -143,9 +161,18 @@ pub fn validate_sync_target(server_url: Option<&str>, enabled: bool) -> Result<(
             "enabling sync requires a server URL (for example https://sync.example.com)".into(),
         ));
     };
-    let absolute_http = (url.starts_with("http://") && url.len() > "http://".len())
-        || (url.starts_with("https://") && url.len() > "https://".len());
-    if !absolute_http {
+    // Parse, do not prefix-match: "https://?tenant=1" has something
+    // after the scheme and no host at all, and a credential-bearing
+    // URL would persist a password in the settings row while the
+    // transport quietly sends it as basic auth. Both saved as
+    // "configured" under the prefix check and failed every cycle.
+    let usable = reqwest::Url::parse(url).is_ok_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some_and(|host| !host.is_empty())
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+    });
+    if !usable {
         return Err(BridgeError::Invalid(format!(
             "enabling sync requires an absolute http(s) server URL, got {url:?}"
         )));
@@ -288,14 +315,40 @@ fn validate_pg_target(args: &UpdatePgSyncSettingsArgs) -> Result<(), BridgeError
             missing.join(", ")
         )));
     }
+    // Presence is not usability: a host/dbname/user carrying inner
+    // whitespace or control characters is stored trimmed-but-verbatim
+    // and handed to the transport, which can never connect with it —
+    // the same silent "on" the presence check exists to refuse.
+    for (label, value) in [
+        ("host", args.host.as_deref()),
+        ("database name", args.dbname.as_deref()),
+        ("user", args.user.as_deref()),
+    ] {
+        if value.is_some_and(|value| {
+            value
+                .trim()
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        }) {
+            return Err(BridgeError::Invalid(format!(
+                "PostgreSQL {label} must not contain whitespace"
+            )));
+        }
+    }
     if let Some(port) = args
         .port
         .as_deref()
         .map(str::trim)
         .filter(|port| !port.is_empty())
     {
-        match port.parse::<u16>() {
-            Ok(parsed) if parsed > 0 => {}
+        // Digits only: u16 parsing accepts a leading "+", which the
+        // transport then receives verbatim as the port spelling.
+        match port
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| port.parse::<u16>())
+        {
+            Some(Ok(parsed)) if parsed > 0 => {}
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "PostgreSQL port must be 1-65535, got {port:?}"
@@ -1102,19 +1155,34 @@ fn bounded_conflict_client() -> reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .unwrap_or_else(|e| {
-                    tracing::error!(
-                        error = %e,
-                        "could not build bounded HTTP client for sync conflicts; falling back to an unbounded client"
-                    );
-                    reqwest::Client::new()
-                })
+            or_unbounded_conflict_client(
+                reqwest::Client::builder()
+                    .connect_timeout(std::time::Duration::from_secs(10))
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build(),
+            )
         })
         .clone()
+}
+
+/// The bounded client, or — when the builder itself fails (a TLS
+/// backend that will not initialise) — a plain client rather than a
+/// panic inside a UI command. The fallback loses the timeouts, which
+/// is why it is logged at error level; it keeps the conflict queue
+/// reachable on a machine whose TLS stack is broken in a way the
+/// bounded builder trips over. Split out as a free function so the
+/// failure arm the production builder never takes in tests is the
+/// arm the tests pin (the `probe_resolved_sync_url` pattern).
+fn or_unbounded_conflict_client<E: std::fmt::Display>(
+    built: Result<reqwest::Client, E>,
+) -> reqwest::Client {
+    built.unwrap_or_else(|e| {
+        tracing::error!(
+            error = %e,
+            "could not build bounded HTTP client for sync conflicts; falling back to an unbounded client"
+        );
+        reqwest::Client::new()
+    })
 }
 
 /// The configured sync server URL and API key, from the database the
@@ -1245,6 +1313,24 @@ pub fn conflict_resolve_outcome(status: reqwest::StatusCode) -> Result<bool, Bri
     )))
 }
 
+/// Percent-encode one URL path segment: everything outside the
+/// unreserved set becomes %XX, so a caller-supplied id containing
+/// `/`, `?` or `#` stays one segment naming one conflict row
+/// instead of addressing a different endpoint under the stored
+/// bearer key.
+fn encode_path_segment(segment: &str) -> String {
+    let mut encoded = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
 /// Record a manager's decision on a conflict (scoped). Returns
 /// `false` when the row was not open; every other refusal is an `Err`.
 pub async fn resolve_sync_conflict_scoped(
@@ -1261,7 +1347,10 @@ pub async fn resolve_sync_conflict_scoped(
     };
 
     let mut request = bounded_conflict_client()
-        .post(format!("{base}/api/sync/conflicts/{}/resolve", args.id))
+        .post(format!(
+            "{base}/api/sync/conflicts/{}/resolve",
+            encode_path_segment(&args.id)
+        ))
         .json(&serde_json::json!({ "resolution": args.resolution }));
     if let Some(key) = key {
         request = request.bearer_auth(key);

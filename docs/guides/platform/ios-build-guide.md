@@ -149,7 +149,7 @@ workflow's own header (`.github/workflows/attic/ios.yml.bak:13-19`: `APPLE_TEAM_
 `APPLE_CERT_PASSWORD`, `KEYCHAIN_PASSWORD`) and are the manifest for whoever
 restores it. For the local route, the values stay on the macOS host: Xcode's
 keychain plus the provisioning profile below. The only release workflow that runs
-is desktop-only by design — see `.github/workflows/release.yml:24`, where `android.yml.bak` is named as never part of it.
+is desktop-only by design — see `.github/workflows/release.yml:24`, where `Mobile` is named as never part of it (Android ships from the live `android.yml`; iOS has no live workflow).
 
 ## 4. Building for Simulator
 
@@ -179,10 +179,12 @@ find gen/apple -name "*.ipa" 2>/dev/null
 
 ### CI build
 
-**There is no iOS CI to trigger.** The repository has five live workflows — `android.yml`,
-`dev-ci.yml`, `docker-digest-drift.yml`, `release.yml`, `website.yml` — and none of them builds
+**There is no iOS CI to trigger.** The repository has eight live workflows — `android.yml`,
+`cli-package-dev.yml`, `dev-ci.yml`, `docker-digest-drift.yml`, `fuzz-nightly.yml`,
+`release.yml`, `website-visual-baselines.yml`, `website.yml` — and none of them builds
 iOS. `ios.yml` was retired to `.github/workflows/attic/ios.yml.bak`, and `release.yml:24`
-states *"Mobile (android.yml.bak / ios.yml.bak). Never part of this file."* The six iOS secrets
+states mobile is *"Never part of this file"* (Android ships from `android.yml`; iOS has
+no live workflow and an IPA is attached by hand). The six iOS secrets
 documented in §3 are therefore provisioned for a future workflow and consumed by no live one.
 Build locally with `cargo tauri ios build` (§4) until an iOS workflow is restored.
 

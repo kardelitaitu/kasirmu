@@ -7,6 +7,95 @@ use super::*;
 
 use std::sync::Arc;
 
+// ── Fake-server request reader ────────────────────────────────────
+//
+// Every loopback server in this file reads its request through this
+// helper. A single socket `read()` is not a request: TCP may deliver
+// the headers and body in separate segments (the large-backlog push
+// flaked exactly that way — one 16 KiB read, a body cut mid-string,
+// and a JSON parse failure in the fake server rather than the code
+// under test). The reader therefore waits until the header block is
+// complete AND the declared body has fully arrived — Content-Length
+// bytes, or the terminating chunk for a chunked body — before the
+// server answers. EOF or a stalled peer returns what arrived, so a
+// genuinely incomplete request fails the test's own assertions on
+// the captured bytes instead of hanging the suite.
+
+/// Whether `raw` holds one complete HTTP request: a terminated
+/// header block plus its whole declared body.
+fn http_request_complete(raw: &[u8]) -> bool {
+    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let headers = String::from_utf8_lossy(&raw[..split]);
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    for line in headers.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if name.trim().eq_ignore_ascii_case("content-length") && content_length.is_none() {
+            // An unparsable length can never be satisfied by counting;
+            // only EOF (the caller closing) ends such a request.
+            let Ok(parsed) = value.parse::<usize>() else {
+                return false;
+            };
+            content_length = Some(parsed);
+        } else if name.trim().eq_ignore_ascii_case("transfer-encoding")
+            && value.to_ascii_lowercase().contains("chunked")
+        {
+            chunked = true;
+        }
+    }
+    let body = &raw[split + 4..];
+    if chunked {
+        return chunked_body_complete(body);
+    }
+    body.len() >= content_length.unwrap_or(0)
+}
+
+/// Whether a chunked body ends with its terminating zero chunk
+/// (trailers, if any, closed by the final empty line).
+fn chunked_body_complete(body: &[u8]) -> bool {
+    let mut pos = 0;
+    loop {
+        let Some(line_end) = body[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return false;
+        };
+        let size_line = String::from_utf8_lossy(&body[pos..pos + line_end]);
+        let size_text = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_text, 16) else {
+            return false;
+        };
+        pos += line_end + 2;
+        if size == 0 {
+            let trailers = &body[pos..];
+            return trailers.starts_with(b"\r\n") || trailers.windows(4).any(|w| w == b"\r\n\r\n");
+        }
+        if body.len() < pos + size + 2 || &body[pos + size..pos + size + 2] != b"\r\n" {
+            return false;
+        }
+        pos += size + 2;
+    }
+}
+
+/// Read one complete HTTP request from a fake-server socket.
+async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+
+    let mut raw = Vec::new();
+    let mut buf = [0_u8; 8192];
+    while !http_request_complete(&raw) {
+        match tokio::time::timeout(std::time::Duration::from_secs(30), socket.read(&mut buf)).await
+        {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+            Ok(Ok(n)) => raw.extend_from_slice(&buf[..n]),
+        }
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
 // ── C49: the push path CALLS the shared ordering rule ────────────
 //
 // The three comparator tests that used to live here are gone on purpose: the
@@ -29,7 +118,7 @@ use std::sync::Arc;
 async fn sync_run_scoped_pushes_critical_before_an_earlier_low_item() {
     use kasirmu_core::offline::SyncPriority;
     use kasirmu_core::permissions;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     // Fake push server: accept one request, capture the body, accept every item.
@@ -39,9 +128,7 @@ async fn sync_run_scoped_pushes_critical_before_an_earlier_low_item() {
         let Ok((mut socket, _)) = listener.accept().await else {
             return String::default();
         };
-        let mut buffer = vec![0_u8; 64 * 1024];
-        let read = socket.read(&mut buffer).await.unwrap_or(0);
-        let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+        let request = read_http_request(&mut socket).await;
         let body =
             r#"{"results":[{"outcome":"accepted"},{"outcome":"accepted"},{"outcome":"accepted"}]}"#;
         let response = format!(
@@ -114,7 +201,7 @@ async fn sync_run_scoped_pushes_critical_before_an_earlier_low_item() {
 async fn sync_run_scoped_drains_large_backlog_in_bounded_batches() {
     use kasirmu_core::offline::SyncPriority;
     use kasirmu_core::permissions;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -127,9 +214,7 @@ async fn sync_run_scoped_drains_large_backlog_in_bounded_batches() {
             let Ok((mut socket, _)) = listener.accept().await else {
                 break;
             };
-            let mut buffer = vec![0_u8; 128 * 1024];
-            let read = socket.read(&mut buffer).await.unwrap_or(0);
-            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let request = read_http_request(&mut socket).await;
             let body_start = request.find("\r\n\r\n").expect("complete HTTP request") + 4;
             let body = &request[body_start..];
             let items: Vec<kasirmu_core::offline::OfflineQueueItem> =
@@ -493,7 +578,7 @@ async fn request_token_sends_admin_key_header_when_provided() {
     // ADR sync-auth-hardening P2: a gated server (OZ_ADMIN_KEY set)
     // only mints tokens when the request carries the matching
     // X-Admin-Key header. Pin the wire contract here.
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -504,9 +589,7 @@ async fn request_token_sends_admin_key_header_when_provided() {
         let Ok((mut socket, _)) = listener.accept().await else {
             return;
         };
-        let mut buffer = vec![0_u8; 16 * 1024];
-        let n = socket.read(&mut buffer).await.unwrap_or(0);
-        let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+        let request = read_http_request(&mut socket).await;
         *captured_server.lock().await = Some(request);
         let body = r#"{"token":{"token":"jwt-1","expires_at":null,"token_id":"u1"}}"#;
         let response = format!(
@@ -1185,15 +1268,14 @@ async fn store_linked_terminal_stores_credentials_and_enables_sync() {
 
 #[tokio::test]
 async fn store_linked_terminal_mints_token_when_server_url_configured() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         if let Ok((mut socket, _)) = listener.accept().await {
-            let mut buffer = vec![0_u8; 4096];
-            let _ = socket.read(&mut buffer).await;
+            let _ = read_http_request(&mut socket).await;
             let body = r#"{"token":{"token":"jwt-token-minted-xyz"}}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1810,7 +1892,7 @@ fn slice11_sync_conflict_outcome_mapping_refusals() {
 
 #[tokio::test]
 async fn slice11_sync_conflicts_loopback_list_resolve_and_refusals() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     // Four sequential answers: list ok, resolve ok, list plan-gated,
@@ -1834,30 +1916,7 @@ async fn slice11_sync_conflicts_loopback_list_resolve_and_refusals() {
             let Ok((mut socket, _)) = listener.accept().await else {
                 break;
             };
-            let mut raw = Vec::new();
-            let mut buf = vec![0_u8; 8192];
-            loop {
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                if let Some(split) = text.find("\r\n\r\n") {
-                    let content_length = text[..split]
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    if text.len() >= split + 4 + content_length {
-                        break;
-                    }
-                }
-            }
-            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            requests.push(read_http_request(&mut socket).await);
             let response = format!(
                 "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -2068,7 +2127,7 @@ async fn slice11_store_linked_terminal_issued_without_halves_refuses() {
 async fn s17_server(
     responses: Vec<(u16, String)>,
 ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2081,30 +2140,7 @@ async fn s17_server(
             let Ok(Ok((mut socket, _))) = accepted else {
                 break;
             };
-            let mut raw = Vec::new();
-            let mut buf = vec![0_u8; 8192];
-            loop {
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                if let Some(split) = text.find("\r\n\r\n") {
-                    let content_length = text[..split]
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    if raw.len() >= split + 4 + content_length {
-                        break;
-                    }
-                }
-            }
-            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            requests.push(read_http_request(&mut socket).await);
             let reason = match code {
                 200 => "OK",
                 401 => "Unauthorized",
@@ -3292,7 +3328,7 @@ async fn s20b_sync_pull_backup_failure_refuses_before_apply() {
 
 #[tokio::test]
 async fn s20b_sync_run_refresh_then_config_disabled_leaves_queue() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     // Push answers AuthExpired; during the refresh the operator
@@ -3320,30 +3356,7 @@ async fn s20b_sync_run_refresh_then_config_disabled_leaves_queue() {
             let Ok(Ok((mut socket, _))) = accepted else {
                 break;
             };
-            let mut raw = Vec::new();
-            let mut buf = vec![0_u8; 8192];
-            loop {
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                if let Some(split) = text.find("\r\n\r\n") {
-                    let content_length = text[..split]
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    if raw.len() >= split + 4 + content_length {
-                        break;
-                    }
-                }
-            }
-            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            requests.push(read_http_request(&mut socket).await);
             if code == 200 {
                 // The refresh is in flight: disable sync underneath it.
                 let conn = rusqlite::Connection::open(&store_db).unwrap();
@@ -3399,7 +3412,7 @@ async fn s21b_hooked_server(
     hook_at: usize,
     hook: impl FnOnce() + Send + 'static,
 ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3413,30 +3426,7 @@ async fn s21b_hooked_server(
             let Ok(Ok((mut socket, _))) = accepted else {
                 break;
             };
-            let mut raw = Vec::new();
-            let mut buf = vec![0_u8; 8192];
-            loop {
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                if let Some(split) = text.find("\r\n\r\n") {
-                    let content_length = text[..split]
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    if raw.len() >= split + 4 + content_length {
-                        break;
-                    }
-                }
-            }
-            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            requests.push(read_http_request(&mut socket).await);
             if index == hook_at
                 && let Some(hook) = hook.take()
             {
@@ -4528,15 +4518,14 @@ async fn s23a_conflict_list_truncated_body_is_a_read_failure() {
     // A body that ends before its Content-Length is a transport
     // failure, not an empty conflict queue: a manager must never be
     // told "no conflicts" because the answer was cut off.
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         if let Ok((mut socket, _)) = listener.accept().await {
-            let mut buf = vec![0_u8; 4096];
-            let _ = socket.read(&mut buf).await;
+            let _ = read_http_request(&mut socket).await;
             // Promise 100 bytes, send 2, then close.
             let _ = socket
                 .write_all(
@@ -4912,4 +4901,1381 @@ async fn s24a_probe_without_a_url_answers_not_configured_and_no_auth_verdict() {
     let requests = server.await.unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /health "), "{}", requests[0]);
+}
+
+// ── Slice 29b: sync target/credential spelling and conflict-id doors ──
+//
+// The enabled-target validators checked shape by prefix, so a
+// hostless or credential-bearing URL and a whitespace-bearing PG
+// host saved as "configured" and failed every cycle invisibly.
+// The linked-terminal door accepted empty halves of an issued
+// credential. And the conflict resolve interpolated its id into
+// the request path raw, so a crafted id could address a different
+// endpoint under the stored bearer key.
+
+#[test]
+fn s29b_enabling_sync_requires_a_real_host_without_credentials() {
+    for bad in [
+        "https://?tenant=1",
+        "https://#frag",
+        "http://a b",
+        "http://:8080",
+        "https://host:99999",
+        "http://[::1",
+        "https://user:pass@sync.example.com",
+    ] {
+        let err = validate_sync_target(Some(bad), true)
+            .expect_err("an unusable enabled target must refuse");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{bad:?}: {err:?}");
+        // Disabled saves stay permissive: the operator may be mid-edit.
+        assert!(validate_sync_target(Some(bad), false).is_ok(), "{bad:?}");
+    }
+    for good in [
+        "http://127.0.0.1:8080",
+        "https://sync.example.com",
+        " https://sync.example.com/prefix ",
+    ] {
+        assert!(
+            validate_sync_target(Some(good), true).is_ok(),
+            "{good:?} is a usable target"
+        );
+    }
+}
+
+#[test]
+fn s29b_enabling_pg_sync_refuses_whitespace_bearing_fields() {
+    let conn = crate::testing::temp_conn();
+    let args = |host: &str, port: &str, dbname: &str, user: &str| UpdatePgSyncSettingsArgs {
+        enabled: true,
+        host: Some(host.into()),
+        port: Some(port.into()),
+        dbname: Some(dbname.into()),
+        user: Some(user.into()),
+        password: None,
+        require_tls: None,
+    };
+    for bad in [
+        args("db host", "5432", "kasir", "sync"),
+        args("db.example.com", "+5432", "kasir", "sync"),
+        args("db.example.com", "54 32", "kasir", "sync"),
+        args("db.example.com", "5432", "kasir db", "sync"),
+        args("db.example.com", "5432", "kasir", "sync user"),
+    ] {
+        let err = update_pg_sync_settings_data(&conn, &bad)
+            .expect_err("a whitespace-bearing PG target must refuse while enabled");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    }
+    assert!(
+        !run_get_pg_sync_settings(&conn).unwrap().enabled,
+        "no refused save enabled PG sync"
+    );
+    // Control: the same shape with clean fields saves.
+    update_pg_sync_settings_data(&conn, &args("db.example.com", "5432", "kasir", "sync"))
+        .expect("a clean PG target saves");
+    assert!(run_get_pg_sync_settings(&conn).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn s29b_store_linked_terminal_empty_halves_refuse() {
+    // issued:true with an empty half is the same server contract
+    // violation as a missing half: storing it would enable sync
+    // under a blank identity the daemon can never authenticate.
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    for (terminal_id, device_secret) in [
+        ("", "secret-s29b"),
+        ("term-s29b", ""),
+        ("   ", "secret-s29b"),
+        ("term-s29b", "   "),
+    ] {
+        let cred = kasirmu_core::desktop_link::TerminalCredential {
+            issued: true,
+            terminal_id: Some(terminal_id.into()),
+            device_secret: Some(device_secret.into()),
+            reason: None,
+        };
+        let err = store_linked_terminal(&ctx, Some(&cred))
+            .await
+            .expect_err("an issued credential with an empty half must refuse");
+        assert!(matches!(err, BridgeError::Internal(_)), "{err:?}");
+    }
+    let global = ctx.lock_global().await;
+    assert!(
+        !Settings::is_sync_enabled(&global).unwrap(),
+        "a refused credential must not enable sync"
+    );
+    assert_eq!(Settings::get_sync_terminal_id(&global).unwrap(), None);
+}
+
+#[tokio::test]
+async fn s29b_conflict_resolve_encodes_the_id_as_one_path_segment() {
+    // The id is caller-supplied and the request carries the stored
+    // bearer key: interpolated raw, "a/b?admin=1" or "../tokens"
+    // would address a different endpoint than the conflict row.
+    // Encoded as one segment, the server sees the id and only the id.
+    let (url, server) = s17_server(vec![(200, "{}".to_string()), (200, "{}".to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        Settings::set_sync_api_key(&global, "key-s29b").unwrap();
+    }
+    for id in ["a/b?admin=1#frag", "../tokens"] {
+        assert!(
+            resolve_sync_conflict_scoped(
+                &ctx,
+                &manage,
+                ResolveSyncConflictArgs {
+                    id: id.into(),
+                    resolution: "local".into(),
+                },
+            )
+            .await
+            .unwrap(),
+            "{id:?} resolves as a conflict id, not a path"
+        );
+    }
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[0].starts_with("POST /api/sync/conflicts/a%2Fb%3Fadmin%3D1%23frag/resolve "),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /api/sync/conflicts/..%2Ftokens/resolve "),
+        "{}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn s29b_partial_terminal_credentials_never_present_half_a_login() {
+    // Only one half stored (a half-finished link, a cleared secret):
+    // the refresh must fall back to the label-only mint, never
+    // present a client_id without its secret or the reverse. Both
+    // the push and pull twins carry the same credential read.
+    for half in ["id-only", "secret-only"] {
+        let (url, server) = s17_server(vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (500, r#"{"error":"mint down"}"#.to_string()),
+        ])
+        .await;
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s17_configure(&bridge, &url, Some("stale-key"), true);
+        {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            if half == "id-only" {
+                Settings::set_sync_terminal_id(&db, "term-s29b").unwrap();
+            } else {
+                Settings::set_sync_terminal_secret(&db, "secret-s29b").unwrap();
+            }
+        }
+        let result = sync_run_scoped(&bridge.ctx(), &manage).await.unwrap();
+        assert_eq!((result.synced, result.failed), (0, 0), "{half}: {result:?}");
+        assert_eq!(s17_pending(&bridge), 1, "{half}: the item stays queued");
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2, "{half}: push + mint, no retry");
+        assert!(
+            !requests[1].contains("client_id") && !requests[1].contains("secret-s29b"),
+            "{half}: half a credential must not be presented: {}",
+            requests[1]
+        );
+    }
+
+    // Pull twin, id-only.
+    let (url, server) = s17_server(vec![
+        (401, r#"{"error":"token_expired"}"#.to_string()),
+        (500, r#"{"error":"mint down"}"#.to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s29b").unwrap();
+    }
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let result = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            result.products_pulled,
+            result.tax_rates_pulled,
+            result.users_pulled
+        ),
+        (0, 0, 0),
+        "{result:?}"
+    );
+    assert!(result.error.is_some(), "{result:?}");
+    assert_eq!(
+        s17_backup_count(&bridge),
+        0,
+        "a failed fetch retains no backup"
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "snapshot + mint, no retry");
+    assert!(
+        !requests[1].contains("client_id"),
+        "half a credential must not be presented: {}",
+        requests[1]
+    );
+}
+
+// ── Slice 30b: sync fault doors ─────────────────────────────────────
+//
+// The slice-23a sweep broke the whole settings table, which only ever
+// faults the FIRST write/read of each door. The arms behind it — the
+// API-key and PG password/TLS writes, the linked-terminal secret and
+// enabled writes, the refresh-phase credential/persist/retry-config
+// reads — had never faulted. A fault there swallowed or half-applied
+// would leave a configuration nobody chose: a new URL under an old
+// key, a terminal id with no secret, a push reported synced while
+// its queue never moved.
+
+/// Fault every write of one settings key, leaving the others writable.
+fn s30b_fail_setting_key(conn: &Connection, key: &str) {
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER s30b_boom_ins BEFORE INSERT ON settings \
+         WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 's30b boom {key}'); END; \
+         CREATE TRIGGER s30b_boom_upd BEFORE UPDATE ON settings \
+         WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 's30b boom {key}'); END;"
+    ))
+    .unwrap();
+}
+
+fn s30b_unfail_setting_key(conn: &Connection) {
+    conn.execute_batch("DROP TRIGGER s30b_boom_ins; DROP TRIGGER s30b_boom_upd;")
+        .unwrap();
+}
+
+#[test]
+fn s30b_settings_saves_fault_at_each_write_roll_back() {
+    // Every write position of both saves, faulted one at a time: the
+    // save must refuse naming the fault and the stored configuration
+    // must remain exactly the old one — no prefix of the new save may
+    // land. The transaction-begin arm is pinned too: a save attempted
+    // inside an already-open transaction refuses rather than joining
+    // (and being rolled back by) somebody else's unit of work.
+    let conn = crate::testing::temp_conn();
+    let sync_args = |url: &str, key: &str, enabled: bool| UpdateSyncSettingsArgs {
+        server_url: Some(url.into()),
+        api_key: Some(key.into()),
+        enabled,
+    };
+    update_sync_settings_data(
+        &conn,
+        &sync_args("https://old.example.com", "old-key", false),
+    )
+    .unwrap();
+    for key in ["sync_server_url", "sync_api_key", "sync_enabled"] {
+        s30b_fail_setting_key(&conn, key);
+        let err = update_sync_settings_data(
+            &conn,
+            &sync_args("https://new.example.com", "new-key", true),
+        )
+        .expect_err("a faulted write must fail the whole save");
+        assert!(
+            format!("{err:?}").contains(&format!("s30b boom {key}")),
+            "{key}: {err:?}"
+        );
+        s30b_unfail_setting_key(&conn);
+        assert_eq!(
+            Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+            Some("https://old.example.com"),
+            "{key}: the URL write must roll back"
+        );
+        assert_eq!(
+            Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+            Some("old-key"),
+            "{key}: the key write must roll back"
+        );
+        assert!(
+            !Settings::is_sync_enabled(&conn).unwrap(),
+            "{key}: the enabled write must roll back"
+        );
+    }
+    conn.execute_batch("BEGIN").unwrap();
+    let err = update_sync_settings_data(
+        &conn,
+        &sync_args("https://new.example.com", "new-key", true),
+    )
+    .expect_err("a save inside an open transaction must refuse");
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        format!("{err:?}").contains("transaction"),
+        "the refusal names the transaction fault: {err:?}"
+    );
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://old.example.com"),
+        "the refused save wrote nothing"
+    );
+
+    // PG twin: seven write positions, same contract. The password and
+    // require_tls writes sit last, so a fault there is exactly the
+    // half-saved target (new host, old password, TLS stripped) the
+    // single transaction exists to prevent.
+    let pg_args = |tag: &str, enabled: bool, tls: bool| UpdatePgSyncSettingsArgs {
+        enabled,
+        host: Some(format!("{tag}-host")),
+        port: Some("5432".into()),
+        dbname: Some(format!("{tag}-db")),
+        user: Some(format!("{tag}-user")),
+        password: Some(format!("{tag}-pass")),
+        require_tls: Some(tls),
+    };
+    update_pg_sync_settings_data(&conn, &pg_args("old", false, true)).unwrap();
+    for key in [
+        "pg_sync.enabled",
+        "pg_sync.host",
+        "pg_sync.port",
+        "pg_sync.dbname",
+        "pg_sync.user",
+        "pg_sync.password",
+        "pg_sync.require_tls",
+    ] {
+        s30b_fail_setting_key(&conn, key);
+        let err = update_pg_sync_settings_data(&conn, &pg_args("new", true, false))
+            .expect_err("a faulted PG write must fail the whole save");
+        assert!(
+            format!("{err:?}").contains(&format!("s30b boom {key}")),
+            "{key}: {err:?}"
+        );
+        s30b_unfail_setting_key(&conn);
+        let dto = run_get_pg_sync_settings(&conn).unwrap();
+        assert!(!dto.enabled, "{key}: enabled rolled back");
+        assert_eq!(dto.host.as_deref(), Some("old-host"), "{key}");
+        assert_eq!(dto.dbname.as_deref(), Some("old-db"), "{key}");
+        assert_eq!(dto.user.as_deref(), Some("old-user"), "{key}");
+        assert!(dto.require_tls, "{key}: TLS requirement survived");
+        assert_eq!(
+            Settings::get_pg_sync_password(&conn).unwrap().as_deref(),
+            Some("old-pass"),
+            "{key}: password rolled back"
+        );
+    }
+    conn.execute_batch("BEGIN").unwrap();
+    let err = update_pg_sync_settings_data(&conn, &pg_args("new", true, false))
+        .expect_err("a PG save inside an open transaction must refuse");
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        format!("{err:?}").contains("transaction"),
+        "the refusal names the transaction fault: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30b_pg_require_tls_corrupt_value_refuses_not_defaults() {
+    // require_tls is the one boolean whose false direction is unsafe:
+    // a corrupt stored value must refuse the read, never default to
+    // "no TLS" and let the daemon connect in the clear.
+    let conn = crate::testing::temp_conn();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('pg_sync.require_tls', 'yes')",
+        [],
+    )
+    .unwrap();
+    let err = run_get_pg_sync_settings(&conn)
+        .expect_err("a corrupt require_tls value must refuse, not default");
+    assert!(
+        format!("{err:?}").contains("require_tls"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+    // Control: the two spellings the writer produces read back exactly.
+    conn.execute(
+        "UPDATE settings SET value = '1' WHERE key = 'pg_sync.require_tls'",
+        [],
+    )
+    .unwrap();
+    assert!(run_get_pg_sync_settings(&conn).unwrap().require_tls);
+    conn.execute(
+        "UPDATE settings SET value = '0' WHERE key = 'pg_sync.require_tls'",
+        [],
+    )
+    .unwrap();
+    assert!(!run_get_pg_sync_settings(&conn).unwrap().require_tls);
+
+    // The scoped door surfaces the same refusal instead of a DTO.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('pg_sync.require_tls', 'yes') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+    }
+    let err = get_pg_sync_settings_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("the scoped PG read must refuse a corrupt require_tls");
+    assert!(
+        format!("{err:?}").contains("require_tls"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30b_store_linked_terminal_late_fault_stores_nothing() {
+    // The credential store is three writes (id, secret, enabled). A
+    // fault on the second or third must not strand a prefix: a
+    // terminal id with no secret (or a secret with sync still off)
+    // is a half-linked install the daemon can never authenticate,
+    // and the link reply that earned the credential is gone.
+    for key in ["sync_terminal_secret", "sync_enabled"] {
+        let bridge = crate::testing::TestBridge::new();
+        let ctx = bridge.ctx();
+        {
+            let global = ctx.lock_global().await;
+            s30b_fail_setting_key(&global, key);
+        }
+        let cred = kasirmu_core::desktop_link::TerminalCredential {
+            issued: true,
+            terminal_id: Some("term-s30b".into()),
+            device_secret: Some("secret-s30b".into()),
+            reason: None,
+        };
+        let err = store_linked_terminal(&ctx, Some(&cred))
+            .await
+            .expect_err("a faulted credential write must surface");
+        assert!(
+            format!("{err:?}").contains(&format!("s30b boom {key}")),
+            "{key}: {err:?}"
+        );
+        let global = ctx.lock_global().await;
+        s30b_unfail_setting_key(&global);
+        assert_eq!(
+            Settings::get_sync_terminal_id(&global).unwrap(),
+            None,
+            "{key}: no terminal id may strand without its secret"
+        );
+        assert_eq!(
+            Settings::get_sync_terminal_secret(&global).unwrap(),
+            None,
+            "{key}: no secret may strand from a refused store"
+        );
+        assert!(
+            !Settings::is_sync_enabled(&global).unwrap(),
+            "{key}: a refused store must not enable sync"
+        );
+        drop(global);
+        // Control: the same credential stores cleanly once the fault
+        // is gone, so the refusal above was the fault, not the shape.
+        assert!(
+            store_linked_terminal(&ctx, Some(&cred)).await.unwrap(),
+            "{key}: control store succeeds"
+        );
+    }
+}
+
+#[test]
+fn s30b_prune_undeletable_backup_is_kept_and_not_fatal() {
+    // Rotation runs after a pull that already succeeded: a stale
+    // backup that cannot be removed (read-only directory) is a
+    // disk-space nuisance, never a reason to fail the pull — and it
+    // must not be reported as removed while it still sits there.
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, _scratch) = unique_backup_dir();
+    let store_db = store_db_in(&dir, "store-a");
+    let stale = write_backup(&store_db, "20260101000000");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let removed = prune_pre_pull_backups(&store_db, 0, None);
+    assert!(
+        removed.is_empty(),
+        "an undeletable backup is not reported removed: {removed:?}"
+    );
+    assert!(stale.exists(), "the stuck backup is still on disk");
+    // Control: once the directory is writable the same prune removes it.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let removed = prune_pre_pull_backups(&store_db, 0, None);
+    assert_eq!(removed, vec![stale.clone()]);
+    assert!(!stale.exists());
+}
+
+/// Seed a ciphertext-shaped terminal secret that decrypts under no
+/// derivation, beside a readable terminal id.
+fn s30b_seed_corrupt_terminal_secret(bridge: &crate::testing::TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    Settings::set_sync_terminal_id(&db, "term-s30b").unwrap();
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES ('sync_terminal_secret', \
+         'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn s30b_sync_refresh_corrupt_terminal_secret_surfaces() {
+    // After a 401 the refresh reads the terminal credential. A
+    // corrupt stored secret must surface as a fault — never be
+    // presented to the mint, never read as "no credential" (which
+    // would silently downgrade to a label-only mint), and never
+    // report a sync that did not happen. Push and pull twins.
+    let (url, server) = s17_server(vec![(401, r#"{"error":"token_expired"}"#.to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), true);
+    s30b_seed_corrupt_terminal_secret(&bridge);
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("a corrupt terminal secret must fault the push cycle");
+    assert!(
+        format!("{err:?}").contains("sync_terminal_secret"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+    assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+    assert_eq!(
+        server.await.unwrap().len(),
+        1,
+        "no mint is attempted with a corrupt secret"
+    );
+
+    let (url, server) = s17_server(vec![(401, r#"{"error":"token_expired"}"#.to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    s30b_seed_corrupt_terminal_secret(&bridge);
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let err = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .expect_err("a corrupt terminal secret must fault the pull cycle");
+    assert!(
+        format!("{err:?}").contains("sync_terminal_secret"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+    assert_eq!(s17_backup_count(&bridge), 0, "no backup is stranded");
+    assert_eq!(
+        server.await.unwrap().len(),
+        1,
+        "no mint is attempted with a corrupt secret"
+    );
+}
+
+#[tokio::test]
+async fn s30b_sync_refresh_persist_fault_surfaces_and_keeps_old_key() {
+    // The mint succeeded but persisting the fresh key faults: the
+    // cycle must surface the fault and stop — retrying with a key
+    // that was never stored, or reporting the queue drained, would
+    // both be lies. The old key remains the stored one.
+    for pull in [false, true] {
+        let (url, server) = s17_server(vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (200, r#"{"token":{"token":"fresh-s30b-key"}}"#.to_string()),
+        ])
+        .await;
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s17_configure(&bridge, &url, Some("stale-key"), !pull);
+        s24a_seed_terminal_credentials(&bridge);
+        {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            s30b_fail_setting_key(&db, "sync_api_key");
+        }
+        let ctx = bridge.ctx();
+        let err = if pull {
+            let main_db = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap()
+                .with_file_name("main.db");
+            sync_pull_scoped(
+                &ctx,
+                &manage,
+                SyncPullArgs {
+                    confirm_destructive: true,
+                },
+                &main_db,
+            )
+            .await
+            .map(|_| ())
+            .expect_err("a persist fault must fault the pull cycle")
+        } else {
+            sync_run_scoped(&ctx, &manage)
+                .await
+                .map(|_| ())
+                .expect_err("a persist fault must fault the push cycle")
+        };
+        assert!(
+            format!("{err:?}").contains("s30b boom sync_api_key"),
+            "pull={pull}: {err:?}"
+        );
+        assert_eq!(
+            server.await.unwrap().len(),
+            2,
+            "pull={pull}: push/fetch + mint, no retry past the fault"
+        );
+        assert_eq!(
+            s17_stored_key(&bridge).as_deref(),
+            Some("stale-key"),
+            "pull={pull}: the old key remains stored"
+        );
+        if pull {
+            assert_eq!(s17_backup_count(&bridge), 0, "no backup is stranded");
+        } else {
+            assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+        }
+    }
+}
+
+#[tokio::test]
+async fn s30b_sync_refresh_retry_config_fault_surfaces() {
+    // The fresh key persists, but the stored config becomes
+    // unreadable before the retry read (here a trigger corrupts the
+    // key row the persist just wrote). The retry must not proceed
+    // on a config it cannot read, and the fault must surface rather
+    // than be reported as the original 401 or a drained queue.
+    for pull in [false, true] {
+        let (url, server) = s17_server(vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (200, r#"{"token":{"token":"fresh-s30b-key"}}"#.to_string()),
+        ])
+        .await;
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s17_configure(&bridge, &url, Some("stale-key"), !pull);
+        s24a_seed_terminal_credentials(&bridge);
+        {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER s30b_corrupt_key_ins AFTER INSERT ON settings \
+                 WHEN NEW.key = 'sync_api_key' BEGIN \
+                 UPDATE settings SET value = \
+                 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' \
+                 WHERE key = 'sync_api_key'; END; \
+                 CREATE TRIGGER s30b_corrupt_key_upd AFTER UPDATE ON settings \
+                 WHEN NEW.key = 'sync_api_key' BEGIN \
+                 UPDATE settings SET value = \
+                 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' \
+                 WHERE key = 'sync_api_key'; END;",
+            )
+            .unwrap();
+        }
+        let ctx = bridge.ctx();
+        let err = if pull {
+            let main_db = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap()
+                .with_file_name("main.db");
+            sync_pull_scoped(
+                &ctx,
+                &manage,
+                SyncPullArgs {
+                    confirm_destructive: true,
+                },
+                &main_db,
+            )
+            .await
+            .map(|_| ())
+            .expect_err("an unreadable retry config must fault the pull cycle")
+        } else {
+            sync_run_scoped(&ctx, &manage)
+                .await
+                .map(|_| ())
+                .expect_err("an unreadable retry config must fault the push cycle")
+        };
+        assert!(
+            format!("{err:?}").contains("sync_api_key"),
+            "pull={pull}: the refusal names the corrupt setting: {err:?}"
+        );
+        assert_eq!(
+            server.await.unwrap().len(),
+            2,
+            "pull={pull}: push/fetch + mint, no retry on an unreadable config"
+        );
+        if pull {
+            assert_eq!(s17_backup_count(&bridge), 0, "no backup is stranded");
+        } else {
+            assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+        }
+    }
+}
+
+// ── Slice 31d: sync doors — fake-server framing, remaining faults ──
+//
+// The slice-30 measurement left sync.rs at 861/873 lines: the only
+// wholly unexecuted lines were the bounded-conflict-client build
+// fallback, and the uncovered regions were fault arms no scenario
+// had reached — revocation at the credentials/backup phases, plain
+// (unencrypted) settings rows holding a non-text value, a commit
+// that itself fails, and a linked-terminal store attempted inside
+// an already-open transaction. The same measurement also flaked on
+// a fake server that read its request with a single socket read;
+// every server in this file now reads through `read_http_request`,
+// pinned directly below.
+
+#[tokio::test]
+async fn s31d_fake_server_reads_requests_split_across_packets() {
+    // The framing contract every fake server in this file relies on:
+    // a request is complete only when its headers AND its declared
+    // body have arrived, however TCP segments them. Each case keeps
+    // the client socket open while the server reads, so a reader
+    // that waits for EOF (or answers after one segment) fails here
+    // rather than flaking a sync assertion elsewhere.
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn serve_one() -> (String, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_request(&mut socket).await
+        });
+        (addr, handle)
+    }
+
+    // Content-Length body larger than the read buffer, delivered in
+    // pieces, with the header terminator itself split across writes.
+    let (addr, server) = serve_one().await;
+    let mut client = TcpStream::connect(&addr).await.unwrap();
+    let body = "x".repeat(20_000);
+    client
+        .write_all(
+            format!(
+                "POST /api/sync/push HTTP/1.1\r\nContent-Length: {}\r",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    client
+        .write_all(format!("\n\r\n{}", &body[..9_000]).as_bytes())
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    client.write_all(&body.as_bytes()[9_000..]).await.unwrap();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("a split request must complete without EOF")
+        .unwrap();
+    assert!(
+        request.ends_with(&body),
+        "the whole declared body arrived: {} bytes captured",
+        request.len()
+    );
+    drop(client);
+
+    // No body declared: the header block alone completes the
+    // request, again without waiting for the client to close.
+    let (addr, server) = serve_one().await;
+    let mut client = TcpStream::connect(&addr).await.unwrap();
+    client
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .await
+        .unwrap();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("a bodyless request must complete at its headers")
+        .unwrap();
+    assert!(request.starts_with("GET /health "), "{request:?}");
+    drop(client);
+
+    // Chunked body, split inside a chunk and before the terminator.
+    let (addr, server) = serve_one().await;
+    let mut client = TcpStream::connect(&addr).await.unwrap();
+    client
+        .write_all(b"POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel")
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    client.write_all(b"lo\r\n0\r\n\r\n").await.unwrap();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("a split chunked request must complete without EOF")
+        .unwrap();
+    assert!(
+        request.ends_with("5\r\nhello\r\n0\r\n\r\n"),
+        "the whole chunked body arrived: {request:?}"
+    );
+    drop(client);
+
+    // A body that never completes: EOF returns the partial request
+    // promptly, so the owning test fails on its captured bytes
+    // instead of hanging the suite.
+    let (addr, server) = serve_one().await;
+    let mut client = TcpStream::connect(&addr).await.unwrap();
+    client
+        .write_all(b"POST /x HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc")
+        .await
+        .unwrap();
+    client.shutdown().await.unwrap();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("EOF must end an incomplete request")
+        .unwrap();
+    assert!(request.ends_with("abc"), "{request:?}");
+    drop(client);
+
+    // An unparsable Content-Length can never be counted out; EOF is
+    // the only end, and what arrived is still returned verbatim.
+    let (addr, server) = serve_one().await;
+    let mut client = TcpStream::connect(&addr).await.unwrap();
+    client
+        .write_all(b"POST /x HTTP/1.1\r\nContent-Length: nope\r\n\r\nabc")
+        .await
+        .unwrap();
+    client.shutdown().await.unwrap();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("EOF must end a request with an unparsable length")
+        .unwrap();
+    assert!(request.ends_with("abc"), "{request:?}");
+}
+
+#[tokio::test]
+async fn s31d_conflict_client_build_failure_falls_back_to_a_usable_client() {
+    // A TLS backend that will not initialise must not panic inside
+    // the conflict commands: the fallback is a plain client, and it
+    // must actually work — a fallback that cannot reach the server
+    // would turn a builder fault into a dead conflict queue. The
+    // bounded arm is pinned beside it so the helper cannot silently
+    // swap which client a successful build returns.
+    let (url, server) = s17_server(vec![
+        (200, r#"{"status":"ok"}"#.to_string()),
+        (200, r#"{"status":"ok"}"#.to_string()),
+    ])
+    .await;
+    let fallback = or_unbounded_conflict_client::<&str>(Err("tls backend unavailable"));
+    let response = fallback
+        .get(format!("{url}/health"))
+        .send()
+        .await
+        .expect("the fallback client must reach the server");
+    assert!(response.status().is_success(), "{}", response.status());
+
+    let bounded = or_unbounded_conflict_client::<&str>(Ok(bounded_conflict_client()));
+    let response = bounded
+        .get(format!("{url}/health"))
+        .send()
+        .await
+        .expect("the bounded client must reach the server");
+    assert!(response.status().is_success(), "{}", response.status());
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests.iter().all(|r| r.starts_with("GET /health ")),
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn s31d_session_revoked_at_credentials_and_backup_phases_stops_cycle() {
+    // Revocation landing one phase earlier than the s23a scenarios:
+    // during the 401 itself, before the terminal credentials are
+    // read (push and pull), and during a successful snapshot fetch,
+    // before the pre-pull backup. No mint may be attempted for a
+    // dead session, and no backup or apply may run under one.
+    for pull in [false, true] {
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        let sessions = bridge.sessions();
+        let revoked = manage.clone();
+        let (url, server) = s21b_hooked_server(
+            vec![(401, r#"{"error":"token_expired"}"#.to_string())],
+            0,
+            move || {
+                sessions.write().unwrap().remove(&revoked);
+            },
+        )
+        .await;
+        s17_configure(&bridge, &url, Some("stale-key"), !pull);
+        s24a_seed_terminal_credentials(&bridge);
+        let ctx = bridge.ctx();
+        let err = if pull {
+            let main_db = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap()
+                .with_file_name("main.db");
+            sync_pull_scoped(
+                &ctx,
+                &manage,
+                SyncPullArgs {
+                    confirm_destructive: true,
+                },
+                &main_db,
+            )
+            .await
+            .map(|_| ())
+            .expect_err("a revoked session must stop the pull before the mint")
+        } else {
+            sync_run_scoped(&ctx, &manage)
+                .await
+                .map(|_| ())
+                .expect_err("a revoked session must stop the run before the mint")
+        };
+        assert!(
+            matches!(err, BridgeError::InvalidSession),
+            "pull={pull}: {err:?}"
+        );
+        assert_eq!(
+            server.await.unwrap().len(),
+            1,
+            "pull={pull}: the 401 only, no mint for a dead session"
+        );
+        assert_eq!(
+            s17_stored_key(&bridge).as_deref(),
+            Some("stale-key"),
+            "pull={pull}: the stored key is untouched"
+        );
+        if pull {
+            assert_eq!(s17_backup_count(&bridge), 0, "no backup is stranded");
+        } else {
+            assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+        }
+    }
+
+    // Backup phase: the snapshot arrived, but the session died
+    // while it was in flight.
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S31D-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[],"users":[]}"#;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let sessions = bridge.sessions();
+    let revoked = manage.clone();
+    let (url, server) = s21b_hooked_server(vec![(200, snapshot.to_string())], 0, move || {
+        sessions.write().unwrap().remove(&revoked);
+    })
+    .await;
+    s17_configure(&bridge, &url, Some("key-1"), false);
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let err = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .expect_err("a revoked session must stop the pull before its backup");
+    assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    assert_eq!(server.await.unwrap().len(), 1, "one snapshot fetch");
+    assert_eq!(
+        s17_backup_count(&bridge),
+        0,
+        "no backup is taken under a dead session"
+    );
+    let landed: i64 = {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'S31D-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(landed, 0, "the snapshot is not applied");
+}
+
+/// Store a non-text (blob) value under a settings key: the shape a
+/// corrupted or foreign-written settings row takes. Plain getters
+/// must refuse it, never read it as absent or as a default.
+fn s31d_blob_setting(conn: &Connection, key: &str) {
+    conn.execute(
+        &format!(
+            "INSERT INTO settings (key, value) VALUES ('{key}', x'00ff') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        ),
+        [],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn s31d_blob_corrupt_plain_settings_refuse_not_default() {
+    // The encrypted settings already fail closed on a corrupt value
+    // (s23a/s30b). The plain rows beside them — PG target fields,
+    // the sync-enabled flag, the terminal id, the server URL — read
+    // through the same typed getter, and a blob there must surface
+    // as a fault at every door that reads it: read as absent, a PG
+    // target would silently lose its host, sync would read disabled
+    // over a configured install, and a refresh would present half a
+    // credential.
+    for key in [
+        "pg_sync.host",
+        "pg_sync.port",
+        "pg_sync.dbname",
+        "pg_sync.user",
+    ] {
+        let conn = crate::testing::temp_conn();
+        update_pg_sync_settings_data(
+            &conn,
+            &UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: Some("old-host".into()),
+                port: Some("5432".into()),
+                dbname: Some("old-db".into()),
+                user: Some("old-user".into()),
+                password: Some("old-pass".into()),
+                require_tls: Some(true),
+            },
+        )
+        .unwrap();
+        s31d_blob_setting(&conn, key);
+        let err = run_get_pg_sync_settings(&conn)
+            .expect_err("a blob PG target field must refuse, not read as absent");
+        assert!(
+            format!("{err:?}").contains("Blob"),
+            "{key}: the refusal names the corrupt value type: {err:?}"
+        );
+        // Control: a text value under the same key reads back.
+        conn.execute(
+            &format!("UPDATE settings SET value = 'restored' WHERE key = '{key}'"),
+            [],
+        )
+        .unwrap();
+        let dto = run_get_pg_sync_settings(&conn).unwrap();
+        let field = match key {
+            "pg_sync.host" => dto.host.as_deref(),
+            "pg_sync.port" => dto.port.as_deref(),
+            "pg_sync.dbname" => dto.dbname.as_deref(),
+            _ => dto.user.as_deref(),
+        };
+        assert_eq!(field, Some("restored"), "{key}: control read succeeds");
+    }
+
+    // The sync-enabled flag through the scoped settings door.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, "https://sync.example.com", Some("key-1"), false);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        s31d_blob_setting(&db, "sync_enabled");
+    }
+    let err = get_sync_settings_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("a blob sync-enabled flag must refuse, not read disabled");
+    assert!(format!("{err:?}").contains("Blob"), "{err:?}");
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_enabled(&db, true).unwrap();
+    }
+    let dto = get_sync_settings_scoped(&bridge.ctx(), &manage)
+        .await
+        .unwrap();
+    assert!(dto.enabled, "control: the repaired flag reads enabled");
+
+    // The terminal id at the refresh credentials read, both cycles:
+    // the secret beside it is valid, so only the id read can fault.
+    for pull in [false, true] {
+        let (url, server) =
+            s17_server(vec![(401, r#"{"error":"token_expired"}"#.to_string())]).await;
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s17_configure(&bridge, &url, Some("stale-key"), !pull);
+        {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            Settings::set_sync_terminal_secret(&db, "secret-s31d").unwrap();
+            s31d_blob_setting(&db, "sync_terminal_id");
+        }
+        let ctx = bridge.ctx();
+        let err = if pull {
+            let main_db = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap()
+                .with_file_name("main.db");
+            sync_pull_scoped(
+                &ctx,
+                &manage,
+                SyncPullArgs {
+                    confirm_destructive: true,
+                },
+                &main_db,
+            )
+            .await
+            .map(|_| ())
+            .expect_err("a blob terminal id must fault the pull cycle")
+        } else {
+            sync_run_scoped(&ctx, &manage)
+                .await
+                .map(|_| ())
+                .expect_err("a blob terminal id must fault the push cycle")
+        };
+        assert!(format!("{err:?}").contains("Blob"), "pull={pull}: {err:?}");
+        assert_eq!(
+            server.await.unwrap().len(),
+            1,
+            "pull={pull}: no mint is attempted past the corrupt id"
+        );
+        if pull {
+            assert_eq!(s17_backup_count(&bridge), 0, "no backup is stranded");
+        } else {
+            assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+        }
+    }
+
+    // The server URL read inside the linked-terminal transaction:
+    // the credential writes precede it, so its fault must roll the
+    // whole store back rather than strand a half-linked install.
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        s31d_blob_setting(&global, "sync_server_url");
+    }
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s31d".into()),
+        device_secret: Some("secret-s31d".into()),
+        reason: None,
+    };
+    let err = store_linked_terminal(&ctx, Some(&cred))
+        .await
+        .expect_err("a blob server URL must fault the credential store");
+    assert!(format!("{err:?}").contains("Blob"), "{err:?}");
+    {
+        let global = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get_sync_terminal_id(&global).unwrap(),
+            None,
+            "no terminal id may strand from the refused store"
+        );
+        assert_eq!(
+            Settings::get_sync_terminal_secret(&global).unwrap(),
+            None,
+            "no secret may strand from the refused store"
+        );
+        assert!(
+            !Settings::is_sync_enabled(&global).unwrap(),
+            "a refused store must not enable sync"
+        );
+        Settings::set_sync_server_url(&global, "").unwrap();
+    }
+    assert!(
+        store_linked_terminal(&ctx, Some(&cred)).await.unwrap(),
+        "control: the same credential stores once the URL row is repaired"
+    );
+}
+
+/// Arm a deferred foreign-key violation that only the COMMIT of
+/// the next settings save can trip: a trigger on the save's last
+/// write inserts a row referencing a settings key that does not
+/// exist, deferrable until commit. Returns nothing; disarm with
+/// `s31d_disarm_commit_fault`.
+fn s31d_arm_commit_fault(conn: &Connection, last_write_key: &str) {
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys = ON; \
+         CREATE TABLE s31d_commit_fk (\
+             k TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED); \
+         CREATE TRIGGER s31d_commit_ins AFTER INSERT ON settings \
+             WHEN NEW.key = '{last_write_key}' \
+             BEGIN INSERT INTO s31d_commit_fk VALUES ('s31d-missing-key'); END; \
+         CREATE TRIGGER s31d_commit_upd AFTER UPDATE ON settings \
+             WHEN NEW.key = '{last_write_key}' \
+             BEGIN INSERT INTO s31d_commit_fk VALUES ('s31d-missing-key'); END;"
+    ))
+    .unwrap();
+}
+
+fn s31d_disarm_commit_fault(conn: &Connection) {
+    conn.execute_batch(
+        "DROP TRIGGER s31d_commit_ins; DROP TRIGGER s31d_commit_upd; \
+         DROP TABLE s31d_commit_fk;",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn s31d_commit_fault_rolls_back_settings_and_linked_terminal_saves() {
+    // Every write of a save can succeed and the commit still fail
+    // (a deferred constraint, a full disk at flush). That failure
+    // must surface and leave the old configuration exactly as it
+    // was — reporting a save the database rolled back is how an
+    // operator ends up syncing against a target nobody chose.
+    let conn = crate::testing::temp_conn();
+    let sync_args = |url: &str, key: &str, enabled: bool| UpdateSyncSettingsArgs {
+        server_url: Some(url.into()),
+        api_key: Some(key.into()),
+        enabled,
+    };
+    update_sync_settings_data(
+        &conn,
+        &sync_args("https://old.example.com", "old-key", false),
+    )
+    .unwrap();
+    s31d_arm_commit_fault(&conn, "sync_enabled");
+    let err = update_sync_settings_data(
+        &conn,
+        &sync_args("https://new.example.com", "new-key", true),
+    )
+    .expect_err("a failed commit must fail the whole save");
+    assert!(
+        format!("{err:?}").contains("FOREIGN KEY"),
+        "the refusal names the commit fault: {err:?}"
+    );
+    s31d_disarm_commit_fault(&conn);
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://old.example.com"),
+        "the URL write rolled back with the commit"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("old-key"),
+        "the key write rolled back with the commit"
+    );
+    assert!(
+        !Settings::is_sync_enabled(&conn).unwrap(),
+        "the enabled write rolled back with the commit"
+    );
+    update_sync_settings_data(
+        &conn,
+        &sync_args("https://new.example.com", "new-key", true),
+    )
+    .unwrap();
+    assert!(
+        Settings::is_sync_enabled(&conn).unwrap(),
+        "control save lands"
+    );
+
+    // PG twin, faulted at its last write (require_tls).
+    let pg_args = |tag: &str, enabled: bool, tls: bool| UpdatePgSyncSettingsArgs {
+        enabled,
+        host: Some(format!("{tag}-host")),
+        port: Some("5432".into()),
+        dbname: Some(format!("{tag}-db")),
+        user: Some(format!("{tag}-user")),
+        password: Some(format!("{tag}-pass")),
+        require_tls: Some(tls),
+    };
+    update_pg_sync_settings_data(&conn, &pg_args("old", false, true)).unwrap();
+    s31d_arm_commit_fault(&conn, "pg_sync.require_tls");
+    let err = update_pg_sync_settings_data(&conn, &pg_args("new", true, false))
+        .expect_err("a failed commit must fail the whole PG save");
+    assert!(
+        format!("{err:?}").contains("FOREIGN KEY"),
+        "the refusal names the commit fault: {err:?}"
+    );
+    s31d_disarm_commit_fault(&conn);
+    let dto = run_get_pg_sync_settings(&conn).unwrap();
+    assert!(!dto.enabled, "enabled rolled back with the commit");
+    assert_eq!(dto.host.as_deref(), Some("old-host"));
+    assert!(dto.require_tls, "the TLS requirement survived the rollback");
+    assert_eq!(
+        Settings::get_pg_sync_password(&conn).unwrap().as_deref(),
+        Some("old-pass"),
+        "the password rolled back with the commit"
+    );
+
+    // Linked-terminal twin: the credential store's commit fails, so
+    // no half of the credential may remain.
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        s31d_arm_commit_fault(&global, "sync_enabled");
+    }
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s31d".into()),
+        device_secret: Some("secret-s31d".into()),
+        reason: None,
+    };
+    let err = store_linked_terminal(&ctx, Some(&cred))
+        .await
+        .expect_err("a failed commit must fail the credential store");
+    assert!(
+        format!("{err:?}").contains("FOREIGN KEY"),
+        "the refusal names the commit fault: {err:?}"
+    );
+    {
+        let global = ctx.lock_global().await;
+        s31d_disarm_commit_fault(&global);
+        assert_eq!(Settings::get_sync_terminal_id(&global).unwrap(), None);
+        assert_eq!(Settings::get_sync_terminal_secret(&global).unwrap(), None);
+        assert!(!Settings::is_sync_enabled(&global).unwrap());
+    }
+    assert!(
+        store_linked_terminal(&ctx, Some(&cred)).await.unwrap(),
+        "control: the same credential stores once the fault is disarmed"
+    );
+}
+
+#[tokio::test]
+async fn s31d_store_linked_terminal_inside_open_transaction_refuses() {
+    // The credential store opens its own transaction; attempted
+    // inside somebody else's, it must refuse rather than join a
+    // unit of work whose rollback would silently un-store the
+    // credential the link reply earned (the settings-save twin is
+    // pinned in s30b).
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        global.execute_batch("BEGIN").unwrap();
+    }
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s31d".into()),
+        device_secret: Some("secret-s31d".into()),
+        reason: None,
+    };
+    let err = store_linked_terminal(&ctx, Some(&cred))
+        .await
+        .expect_err("a credential store inside an open transaction must refuse");
+    assert!(
+        format!("{err:?}").contains("transaction"),
+        "the refusal names the transaction fault: {err:?}"
+    );
+    {
+        let global = ctx.lock_global().await;
+        global.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(Settings::get_sync_terminal_id(&global).unwrap(), None);
+        assert_eq!(Settings::get_sync_terminal_secret(&global).unwrap(), None);
+        assert!(!Settings::is_sync_enabled(&global).unwrap());
+    }
+    assert!(
+        store_linked_terminal(&ctx, Some(&cred)).await.unwrap(),
+        "control: the same credential stores outside the transaction"
+    );
 }

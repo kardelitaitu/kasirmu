@@ -105,9 +105,9 @@ check-then-act window is closed):
 
 | Bound | Where | Rejects |
 |---|---|---|
-| Cumulative MONEY | `crates/kasirmu-core/src/db/refunds.rs:132` (guard) / `:136` (message) | `refund total X exceeds refundable balance Y for sale Z` |
-| Cumulative QUANTITY | `crates/kasirmu-core/src/db/refunds.rs:265` | `refund qty X exceeds refundable quantity Y for line L` |
-| Per-line MONEY | `crates/kasirmu-core/src/db/refunds.rs:343` | `refund line total X exceeds the Y minor units refundable` |
+| Cumulative MONEY (cash/debt split) | `crates/kasirmu-core/src/db/refunds.rs:297` (guard) / `:304` (message) | `refund total X would pay out Y in cash, but sale Z collected ...; kasbon can only be cancelled` |
+| Cumulative QUANTITY | `crates/kasirmu-core/src/db/refunds.rs:437` (guard) / `:441` (message) | `refund qty X exceeds refundable quantity Y for line L` |
+| Per-line MONEY | `crates/kasirmu-core/src/db/refunds.rs:515` (guard) / `:519` (message) | `refund line total X exceeds the Y minor units refundable` |
 
 The quantity bound exists because the money bound bounds VALUE, never UNITS: a
 cheap enough refund can be repeated for units forever while the running money

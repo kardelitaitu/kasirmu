@@ -15,7 +15,21 @@ vi.mock('@/utils/logged-invoke', () => ({
   loggedInvoke: (cmd: string, args?: Record<string, unknown>) => mockInvoke(cmd, args),
 }));
 
-import { openProductImagesScoped } from '@/api/browser';
+// openExternalUrl's webview route is a DYNAMIC import of the opener plugin, so
+// the mock has to exist before the first call. The factory reads openUrlMock
+// only when the import resolves, which keeps it safe with a plain const.
+const openUrlMock = vi.fn();
+vi.mock('@tauri-apps/plugin-opener', () => ({
+  openUrl: (...args: unknown[]) => openUrlMock(...args),
+}));
+
+import {
+  dashboardActivationUrl,
+  openDashboardActivation,
+  openExternalUrl,
+  openProductImagesOnTablet,
+  openProductImagesScoped,
+} from '@/api/browser';
 
 describe('browser.ts IPC contract', () => {
   let openSpy: ReturnType<typeof vi.spyOn>;
@@ -80,5 +94,82 @@ describe('browser.ts IPC contract', () => {
   it('never rejects — a failed IPC is absorbed by the fallback', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('boom'));
     await expect(openProductImagesScoped('tok_br', 'SKU-002')).resolves.toBe(false);
+  });
+
+  // The webview route had never run. 'openUrl' is what the tablet actually uses
+  // — window.open is silently discarded there (wry 0.55.1 has no multi-window
+  // support), which is exactly the divergence the fallback hides — so the two
+  // branches must be told apart: plugin succeeded (no window.open at all) and
+  // plugin refused (warn, then window.open).
+  it('opens through the opener plugin inside a webview, never window.open', async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: { invoke: unknown } }).__TAURI_INTERNALS__ = {
+      invoke: () => Promise.resolve(null),
+    };
+    openUrlMock.mockResolvedValue(undefined);
+    try {
+      await openExternalUrl('https://ozpos.my.id/en/pricing');
+      expect(openUrlMock).toHaveBeenCalledWith('https://ozpos.my.id/en/pricing');
+      expect(openSpy).not.toHaveBeenCalled();
+    } finally {
+      delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
+  });
+
+  it('falls back to window.open, with a warning, when the plugin refuses', async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: { invoke: unknown } }).__TAURI_INTERNALS__ = {
+      invoke: () => Promise.resolve(null),
+    };
+    openUrlMock.mockRejectedValue(new Error('opener denied by scope'));
+    try {
+      await openExternalUrl('https://ozpos.my.id/en/pricing');
+      expect(warnSpy).toHaveBeenCalledWith(
+        'openUrl unavailable, falling back to window.open',
+        expect.any(Error),
+      );
+      expect(openSpy).toHaveBeenCalledWith(
+        'https://ozpos.my.id/en/pricing',
+        '_blank',
+        'noopener,noreferrer',
+      );
+    } finally {
+      delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
+  });
+
+  it('routes the tablet product-image door and falls back on refusal', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await expect(openProductImagesOnTablet('tok_br', 'SKU-003')).resolves.toBe(true);
+    expect(mockInvoke).toHaveBeenLastCalledWith('open_product_images', {
+      sessionToken: 'tok_br',
+      sku: 'SKU-003',
+    });
+
+    mockInvoke.mockRejectedValueOnce(new Error('unregistered'));
+    await expect(openProductImagesOnTablet('tok_br', 'SKU 4')).resolves.toBe(false);
+    expect(warnSpy).toHaveBeenCalledWith(
+      'open_product_images unavailable, using window.open fallback',
+      expect.any(Error),
+    );
+    expect(openSpy).toHaveBeenCalledWith(
+      'https://www.google.com/search?tbm=isch&q=SKU%204',
+      '_blank',
+      'noopener,noreferrer',
+    );
+  });
+
+  it('builds the localized activation link and opens it', () => {
+    expect(dashboardActivationUrl('id')).toBe('https://ozpos.my.id/id/login?next=/id/account');
+    expect(dashboardActivationUrl(null)).toBe('https://ozpos.my.id/en/login?next=/en/account');
+    // An unknown locale must never build /undefined/login.
+    expect(dashboardActivationUrl('fr', 'id')).toBe(
+      'https://ozpos.my.id/id/login?next=/id/account',
+    );
+
+    openDashboardActivation('id');
+    expect(openSpy).toHaveBeenCalledWith(
+      'https://ozpos.my.id/id/login?next=/id/account',
+      '_blank',
+      'noopener,noreferrer',
+    );
   });
 });

@@ -3065,3 +3065,134 @@ fn non_loopback_bind_requires_both_secrets() {
     assert!(validate_bind_secrets(lan, Some("  "), Some("admin")).is_err());
     validate_bind_secrets(lan, Some("secret"), Some("admin")).unwrap();
 }
+
+/// `OZ_CORS_ORIGINS=*` is the explicit dev opt-in: any origin is
+/// allowed. It must take the allow-any arm, not be treated as a
+/// literal origin named "*" that no browser ever sends.
+#[tokio::test]
+async fn cors_star_allows_any_origin() {
+    let mut state = AppState::test(fresh_conn());
+    state.cors_origins = vec!["*".to_string()];
+    let resp = router(state)
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .header("Origin", "http://anything.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap()),
+        Some("*")
+    );
+}
+
+/// A blank `OZ_CORS_ORIGINS` parses to an empty allowlist — fail
+/// closed: no origin receives CORS headers, while the request
+/// itself is still served for non-browser clients.
+#[tokio::test]
+async fn cors_empty_allowlist_denies_every_origin() {
+    let mut state = AppState::test(fresh_conn());
+    state.cors_origins = Vec::new();
+    let resp = router(state)
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .header("Origin", "https://kasir.mu")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers().get("access-control-allow-origin").is_none(),
+        "empty allowlist must deny every cross-origin request"
+    );
+}
+
+// ── router_with_openapi audit sink wiring ─────────────────────────────
+
+/// The audit middleware is unit-tested in `api_audit_tests`, but the
+/// `Some(sink)` arm that actually layers it onto the protected routes in
+/// `router_with_openapi` was exercised by no test in this crate (the
+/// desktop local API is the only production caller, and its coverage
+/// counts there, not here). Pin the wiring end to end: an authenticated
+/// creation is recorded with its created id, while an unauthenticated
+/// write (401, auth outermost) and an authenticated read record nothing.
+#[tokio::test]
+async fn router_with_audit_sink_records_authenticated_writes_only() {
+    use std::sync::Mutex as StdMutex;
+
+    #[derive(Default)]
+    struct Collector(StdMutex<Vec<api_audit::ApiWriteEvent>>);
+    impl api_audit::AuditSink for Collector {
+        fn record(&self, event: &api_audit::ApiWriteEvent) {
+            self.0.lock().unwrap().push(event.clone());
+        }
+    }
+
+    let sink = Arc::new(Collector::default());
+    let state = AppState::test(fresh_conn());
+    let app = router_with_openapi(
+        state,
+        None,
+        Some(sink.clone() as Arc<dyn api_audit::AuditSink>),
+    );
+    let token = auth::create_token("audit-wiring", Some(1), Some("default"), None).unwrap();
+    let body =
+        r#"{"sku":"AUDIT-001","name":"Audited","price":{"minor_units":100,"currency":"USD"}}"#;
+
+    // Unauthenticated write: auth refuses before the audit layer runs.
+    let resp = app
+        .clone()
+        .oneshot(post_json("/api/v1/products", body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        sink.0.lock().unwrap().is_empty(),
+        "a 401 must not become a write-audit event"
+    );
+
+    // Authenticated creation: recorded once, naming the created row, and
+    // the response body still reaches the caller intact.
+    let resp = app
+        .clone()
+        .oneshot(auth_post_json("/api/v1/products", &token.token, body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    let created_id = json["id"].as_str().expect("created id").to_string();
+    {
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.len(), 1, "exactly one audited write: {events:?}");
+        assert_eq!(events[0].method, "POST");
+        assert_eq!(events[0].path, "/api/v1/products");
+        assert_eq!(events[0].status, 201);
+        assert_eq!(events[0].token_label.as_deref(), Some("audit-wiring"));
+        assert_eq!(
+            events[0].resource_id.as_deref(),
+            Some(created_id.as_str()),
+            "the event must name the row the creation made"
+        );
+    }
+
+    // Authenticated read: not a write, records nothing.
+    let resp = app
+        .oneshot(auth_get("/api/v1/products", &token.token))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        sink.0.lock().unwrap().len(),
+        1,
+        "a GET must not add a write-audit event"
+    );
+}

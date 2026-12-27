@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=25 h2-closed=565 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 16 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=16 h2-partial=25 h2-closed=567 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -18287,3 +18287,47 @@ difference, i.e. the same clock, and the zone replay caught it as vacuous.
 **Follow-ups.** The retail close modal still has no double-submit latch of its own beyond the closingShift state it shares with the POS copy (the round-82/83 lesson: state lands a render late); its counted-cash input is still `type=number` (the KASBON-AMOUNT-GROUPING-01 residual class) and takes minor-ish plain digits; a shift closed BEFORE this fix keeps no stored breakdown beyond expectedCashMinor.
 
 **Addendum (2026-12-25, round 125):** the first follow-up above said the retail close handler relies on React state for re-entry. MEASURED WRONG: ui/src/features/retail/RetailPosScreen.tsx:1250-1252 already takes `if (closingShiftRef.current) return; closingShiftRef.current = true;` before the first await and releases it in the handler's finally, the same shape `handleOpenShift` uses with `openingShiftRef`. The latch is a synchronous ref, so a double tap cannot dispatch two `closeShiftScoped` calls. What remains open from this entry is only the input UNIT (counted cash is a `type=number` field taking plain digits, the KASBON-AMOUNT-GROUPING-01 residual class) and the fact that a shift closed before this fix keeps only `expectedCashMinor` persisted, not the five-term breakdown.
+
+## WS-SUITE-RED-RLS-NEGATIVE-CONTROL-01 - a hardcoded table count turned the workspace suite red for a day (FIXED 2026-12-27 round 114, testing lane, 97347dc64)
+
+**Defect.** `apps/cloud-server/src/db_tests.rs` builds an in-process negative control for `RlsPosture::from_facts` from five literal `31`s (protected/expected/policy/enabled/granted), then asserts `owner_verdict == BypassedByOwnerRole { total: 31 }`. Commit bfd5604fe ("keep the runtime RLS set and cutover grants in step with image_refs", 2026-12-26 14:22) added `image_refs` to `EXPECTED_RLS_TABLES`, making it 32, and did not touch the fixture. `from_facts` then saw `expected_tables_present = 31` against `expected = 32` and answered `IncompletePolicySet { present: 31, actual: 31, expected: 32 }`, so the assertion failed:
+
+    assertion `left == right` failed
+      left: IncompletePolicySet { present: 31, actual: 31, expected: 32 }
+     right: BypassedByOwnerRole { total: 31 }
+
+**Blast radius.** The control does not read the database, so the failure is DETERMINISTIC - it reddened the whole `kasirmu-cloud` binary on every host and every Postgres, and therefore HEAD's workspace suite since 2026-12-26 14:22. Because coverage is coupled to suite greenness (`cargo llvm-cov` aborts on any failing test), it also blocked the repo's own coverage-floors gate: the CI job and the local probe both stop at the first failing test and cancel the rest (`nextest` ran 6,428 of 15,116 before giving up), so no workspace `coverage-probe.json` could ever be produced.
+
+**Repair.** The count is now derived from the set the verdict reads: `let n = EXPECTED_RLS_TABLES.len() as u32;` feeds all five fields and all four assertions. The negative control keeps its purpose (each verdict must vary with the facts) and can no longer drift when the set grows. Verified: `cargo nextest run -p kasirmu-cloud --all-features` is 825/825 green against a fresh database.
+
+**Why it was not caught.** The control lives in a `pg-tests`-gated integration test whose failure the local agents only see when they run the workspace suite, and `dev-ci.yml` has no job that runs the cloud binary's integration tests on a fresh Postgres with `--all-features` (the coverage-floors job is the one that does, and it had never produced a report). The unit-level `db_rls_tests.rs` was already correct because it derives from `EXPECTED_RLS_TABLES.len()` - the two files disagreed and only one was exercised.
+
+**Follow-up (owner: whoever next adds a table).** Adding a table to `EXPECTED_RLS_TABLES` now needs no fixture edit; adding a POLICY variant still does, because the strict-count query pins exactly one policy per table.
+
+## DESKTOP-GATE-CENSUS-PIN-DRIFT-01 - a scoped-read gate landed without its census pin, turning the shell suite red (FIXED 2026-12-27 round 115, testing lane, da2335c7d)
+
+**Defect.** `apps/desktop-tauri/tests/gate_audit.rs` pins a per-module census of gate calls. `desktop_command_census_matches_pin` merges the shell's `src/commands` directory with `crates/kasirmu-bridge/src`, so a gate call added in the BRIDGE moves the desktop row. Commit 239aac782 ("fix(categories,images): close scope and temp-link side entrances", 2026-12-27 01:52) added a second `require_session_permission` call at `crates/kasirmu-bridge/src/categories.rs:158` and did not update the row, which still read 4. The census then reported:
+
+    gate-census drift: 1 of 72 pinned rows disagree.
+      module               drift
+      categories           count    pin 4, source 5
+
+**Blast radius.** `kasirmu-app` is the desktop shell crate. Its suite has been red since 01:52 on 2026-12-27, which is a third, independent reason the workspace coverage probe could not exist: each of the three defects either fails a test (llvm-cov aborts) or leaves the report partial. Locally the shell suite is almost never run, because the habit every lane has inherited is `cargo llvm-cov nextest --workspace --exclude kasirmu-app --exclude kasirmu-mobile` - and `.github/workflows/dev-ci.yml` has not run that exclusion since 2026-12-26, when both shells gained floors and were folded into the canonical report.
+
+**Repair.** The desktop row is re-pinned 4 -> 5 with the reason recorded in the pin table, and the TABLET row was left at 4 (its own module did not change; a first pass at this repair bumped the wrong constant because the two rows carried near-identical comment blocks, which is exactly the kind of drift the pin exists to make visible). `cargo nextest run -p kasirmu-app --all-features census` is 16/16 green.
+
+**Why it was not caught.** Two layers of habit: local runs exclude the shells, and the census only runs when the shell crate is compiled. Nothing in the gate set grades `apps/*-tauri/tests` outside the crate's own suite, so a pin left stale by a bridge edit is invisible until somebody runs the shell tests - which, until this round, nobody did.
+
+## PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)
+
+**Defect.** The generated schema `crates/kasirmu-core/migrations/20260813_init.pg.sql` declares the SQLite 0/1 flags as `BIGINT` (`is_default` at :2479, `is_active` at :2483, and the whole reconcile array at :951; the generator rule is `INTEGER -> BIGINT` at `scripts/db/generate-pg-migration.py:19`), and three unique partial indexes compare those flags to an integer literal: `WHERE is_default = 1` at :2497, :2503 and :2508.
+
+The `$oz_reconcile$` block (:1263-:1445) converges columns ADDITIVELY only: it adds a column the table lacks, and raises one to NOT NULL, but it never converges a column TYPE. A database provisioned by an earlier schema revision therefore keeps `tax_rates.is_default boolean`, and `CREATE UNIQUE INDEX ... WHERE is_default = 1` raises SQLSTATE 42883 `operator does not exist: boolean = integer`. Because `apply_pg_schema` sends the whole file through one `batch_execute` (one implicit transaction, apps/cloud-server/src/db.rs:364-372), the entire migration rolls back and the service cannot start.
+
+**Evidence.** (1) The shared dev database holds both generations at once: `products.is_active`, `tax_rates.is_default` and `tax_rates.is_inclusive` are `boolean`, while `terminals.is_active` is `bigint` (queried from `information_schema.columns`). (2) Applying the file to that database inside `BEGIN; ... ROLLBACK;` fails at psql file line 2500 with 42883, hint `You might need to add explicit type casts`. (3) Applying the same file to a FRESH database succeeds, and `cargo nextest run -p kasirmu-cloud --all-features pg_integration_connect_and_create_tables` passes against it - so the failure is the existing-database path, not the file text.
+
+**Severity.** High for upgrades, invisible in CI. The `dev-ci.yml` coverage-floors job starts a fresh Postgres service, so it can never observe this; locally it surfaced only because the workspace coverage run executed the `pg-tests`-gated integration test against the long-lived dev container, where it was the ONE failing test of 5,890 before nextest cancelled the remaining 9,225 (2026-12-27, HEAD dea790daa). It also blocked the Rust coverage gate outright: no workspace `coverage-probe.json` had ever been produced.
+
+**Why still open.** Either repair is a migrations-owner change and both touch a GENERATED file: a type-convergence pass in the reconcile block (`ALTER COLUMN ... TYPE bigint USING (is_default::int)::bigint`), or predicates that both generations satisfy. The generator (`scripts/db/generate-pg-migration.py`) must emit whichever is chosen, because pre-commit step 5 and `dev-ci.yml#static-gates` fail on PG schema drift.
+
+**Workaround used by the testing lane.** Point `OZ_TEST_PG_URL` at a freshly created database in the same container (`oz_cov_probe`) for the coverage probe; `scripts/db/reset-dev-pg.sh` converges the shared dev database the same way. Neither repairs an existing deployment.

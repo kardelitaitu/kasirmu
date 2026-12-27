@@ -234,6 +234,13 @@ export default function KasbonSettlementModal({
   // (receivables.rs:381-394), so the replay is REFUSED — and the catch below reports
   // 'Failed to write off receivable' over a write-off that landed. No money is lost; the
   // operator is simply told the wrong thing about a receivable they must now reason about.
+  //
+  // ⚠️ The latch is cleared when the dialog OPENS, never in the `finally`.
+  // It used to be cleared there, and the dialog keeps its footer mounted while it
+  // fades out, so a press landing in that window reached the handler again with the
+  // now-free latch and dispatched a SECOND write-off for the same id — measured with
+  // a refused first write, whose `finally` runs before React commits `confirmTarget`
+  // to null. Re-opening from the row is the retry path, and that is where it resets.
   const writeOffPendingRef = useRef(false);
 
   const handleWriteOffConfirmed = async () => {
@@ -255,7 +262,6 @@ export default function KasbonSettlementModal({
         type: 'error',
       });
     } finally {
-      writeOffPendingRef.current = false;
       setWritingOffId(null);
       setConfirmTarget(null);
     }
@@ -413,7 +419,11 @@ export default function KasbonSettlementModal({
                                 type="button"
                                 className="kasbon-btn-writeoff"
                                 disabled={writingOffId === r.id}
-                                onClick={() => setConfirmTarget(r)}
+                                onClick={() => {
+                                  // Fresh latch per confirmation attempt (see the ref's note).
+                                  writeOffPendingRef.current = false;
+                                  setConfirmTarget(r);
+                                }}
                               >
                                 <Localized id="kasbon-modal-action-writeoff">
                                   <span>Write Off</span>

@@ -24,7 +24,7 @@
  * so without the stub a drag is indistinguishable from no drag at all.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { act, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
@@ -957,4 +957,604 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
       expect(document.body.textContent).not.toContain('No other occupied tables with active tabs'),
     );
   });
+});
+
+// ── The event bus, the settings reads, and the refused writes ─────────────
+//
+// The screen subscribes to three Tauri events (tabs:changed,
+// tables:status-changed, tables:deleted) and reads four settings rows. Both
+// surfaces are fire-and-forget in production, which is why nothing above ever
+// exercised them: the event handlers had ZERO executions before this describe,
+// and so did the section/settings failure arms. The bus is mocked here with a
+// controllable registry so the handlers can be fired directly and the
+// unsubscribe-on-unmount arm can be proven by resolving the listener AFTER the
+// tree is gone.
+
+type ListenCallback = (event: { payload: unknown }) => void;
+
+const eventBus = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(event: { payload: unknown }) => void>>(),
+  pending: [] as Array<() => void>,
+  unlisteners: [] as Array<ReturnType<typeof vi.fn>>,
+}));
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: (name: string, cb: (event: { payload: unknown }) => void) => {
+    const set = eventBus.handlers.get(name) ?? new Set<ListenCallback>();
+    set.add(cb);
+    eventBus.handlers.set(name, set);
+    return new Promise<() => void>((resolve) => {
+      eventBus.pending.push(() => {
+        const unlisten = vi.fn(() => {
+          set.delete(cb);
+        });
+        eventBus.unlisteners.push(unlisten);
+        resolve(unlisten);
+      });
+    });
+  },
+  once: () => Promise.resolve(() => {}),
+  emit: () => Promise.resolve(),
+  unlisten: () => Promise.resolve(),
+}));
+
+describe('TableManagementScreen — the event bus, the settings, and the refused writes', () => {
+  beforeEach(() => {
+    resetMemoryLeasesForTest();
+    eventBus.handlers.clear();
+    eventBus.pending.length = 0;
+    eventBus.unlisteners.length = 0;
+    for (const fn of [
+      mockListTables,
+      mockListSections,
+      mockUpdateTableStatus,
+      mockReleaseTable,
+      mockListOpenBills,
+      mockCreateTable,
+      mockUpdateTable,
+      mockDeleteTable,
+      mockGetHeldCart,
+      mockHoldCart,
+      mockDeleteHeldCart,
+      mockPrintSalesReceipt,
+      mockGetSetting,
+      mockSetSetting,
+    ]) {
+      fn.mockReset();
+    }
+    mockListTables.mockResolvedValue([]);
+    mockListSections.mockResolvedValue([]);
+    mockListOpenBills.mockResolvedValue([]);
+    mockGetSetting.mockResolvedValue(null);
+    mockSetSetting.mockResolvedValue(undefined);
+    mockDeleteTable.mockResolvedValue(undefined);
+    mockHoldCart.mockResolvedValue({ id: 'held-new' });
+    mockDeleteHeldCart.mockResolvedValue(undefined);
+    mockUpdateTableStatus.mockImplementation((_token: string, id: string, status: string) =>
+      Promise.resolve(makeTable({ id, status })),
+    );
+    mockReleaseTable.mockImplementation((_token: string, id: string) =>
+      Promise.resolve(makeTable({ id, status: 'cleaning' })),
+    );
+  });
+
+  /** Let every queued listener registration resolve, as the real IPC does a tick after mount. */
+  async function settleListeners() {
+    await act(async () => {
+      for (const resolve of eventBus.pending.splice(0)) resolve();
+    });
+  }
+
+  async function emitEvent(name: string, payload: unknown) {
+    await act(async () => {
+      eventBus.handlers.get(name)?.forEach((cb) => cb({ payload }));
+    });
+  }
+
+  it('patches a table from a status event and drops it from a delete event', async () => {
+    const first = makeTable({ id: 't-1', name: 'Table 1' });
+    const second = makeTable({ id: 't-2', name: 'Table 2', sort_order: 2 });
+    mockListTables.mockResolvedValue([first, second]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 2')).toBeDefined());
+    await settleListeners();
+
+    // A status change from another terminal patches the plan in place — no
+    // reload, so the read count must not move.
+    const listCallsBefore = mockListTables.mock.calls.length;
+    await emitEvent('tables:status-changed', { ...second, status: 'occupied' });
+    expect(document.querySelectorAll('.tables-table--occupied')).toHaveLength(1);
+    expect(mockListTables.mock.calls.length).toBe(listCallsBefore);
+
+    // A payload with no id is not a patch instruction.
+    await emitEvent('tables:status-changed', { name: 'Table 2' });
+    await emitEvent('tables:deleted', {});
+    expect(document.querySelectorAll('.tables-table--occupied')).toHaveLength(1);
+
+    // A delete from another terminal removes the card.
+    await emitEvent('tables:deleted', { id: 't-2' });
+    await waitFor(() => expect(screen.queryByText('Table 2')).toBeNull());
+
+    // And a tab change asks for a fresh read.
+    await emitEvent('tabs:changed', null);
+    await waitFor(() => expect(mockListTables.mock.calls.length).toBeGreaterThan(listCallsBefore));
+  });
+
+  it('unsubscribes from all three events when the screen unmounts mid-registration', async () => {
+    // The listener promises resolve AFTER unmount here: the effect's cleanup has
+    // already run, so each handler must call its unlisten immediately instead of
+    // storing a registration nobody will ever release.
+    const view = renderScreen();
+    // More than three: the subscription effect re-runs when its loader identity
+    // changes, and every run registers its own trio.
+    await waitFor(() => expect(eventBus.pending.length).toBeGreaterThanOrEqual(3));
+
+    view.unmount();
+    await settleListeners();
+    // One macrotask later the .then continuations have run.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // The screen's own three registrations are released: no callback is left on
+    // any of the three channels. (Other components in the render tree register
+    // their own listeners, so the raw count is not the screen's three.)
+    expect(eventBus.handlers.get('tabs:changed')?.size ?? 0).toBe(0);
+    expect(eventBus.handlers.get('tables:status-changed')?.size ?? 0).toBe(0);
+    expect(eventBus.handlers.get('tables:deleted')?.size ?? 0).toBe(0);
+    const released = eventBus.unlisteners.filter((u) => u.mock.calls.length === 1);
+    expect(released.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('reads custom sections from the settings row and keeps only the usable entries', async () => {
+    mockListSections.mockResolvedValue(['Bar']);
+    mockGetSetting.mockImplementation((_token: string, key: string) => {
+      if (key === 'restaurant.table_sections') return Promise.resolve('["Patio","Teras",42,""]');
+      if (key === 'restaurant.print_bill_action') return Promise.resolve('true');
+      if (key === 'restaurant.table_transfer') return Promise.resolve('false');
+      return Promise.resolve(null);
+    });
+    renderScreen();
+
+    // Strings survive; the number and the blank string do not.
+    await waitFor(() => expect(screen.getByText(/Patio/)).toBeDefined());
+    expect(screen.getByText(/Teras/)).toBeDefined();
+    expect(screen.getByText(/Bar/)).toBeDefined();
+    expect(document.body.textContent).not.toContain('42');
+  });
+
+  it('falls back to the Main section when a section read throws before returning', async () => {
+    // The screen guards each read with its own catch, so the only way to reach
+    // the outer catch is a SYNCHRONOUS throw from the scoped wrapper itself.
+    mockListSections.mockImplementation(() => {
+      throw new Error('sections table is locked');
+    });
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByText(/Main/)).toBeDefined());
+  });
+
+  it('treats a refused settings read as follow-the-default and still draws the plan', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    mockListTables.mockResolvedValue([table]);
+    mockGetSetting.mockRejectedValue(new Error('settings read failed'));
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    expect(mockGetSetting).toHaveBeenCalled();
+  });
+
+  it('reports a refused create inside the form and keeps the operator in it', async () => {
+    mockCreateTable.mockRejectedValue(new Error('database is locked'));
+    renderScreen();
+    await waitFor(() => expect(screen.getByTestId('tables-add-table-btn')).toBeDefined());
+
+    await userEvent.click(screen.getByTestId('tables-add-table-btn'));
+    await waitFor(() => expect(document.getElementById('table-modal-name')).not.toBeNull());
+    await userEvent.type(document.getElementById('table-modal-name')!, 'Table 9');
+    await userEvent.click(within(topDialog()).getByText('Save Table'));
+
+    await waitFor(() =>
+      expect(document.querySelector('.tables-action-error-detail')).not.toBeNull(),
+    );
+    expect(document.getElementById('table-modal-name')).not.toBeNull();
+    expect((document.getElementById('table-modal-name') as HTMLInputElement).value).toBe('Table 9');
+  });
+
+  it('reports a refused delete and keeps the table on the plan', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    mockListTables.mockResolvedValue([table]);
+    mockDeleteTable.mockRejectedValue(new Error('database is locked'));
+    await openDetail(table);
+
+    await userEvent.click(await screen.findByTestId('tables-delete-table-btn'));
+    const banner = document.querySelector('.tables-warning-banner')!;
+    await userEvent.click(within(banner as HTMLElement).getByText('Delete'));
+
+    await waitFor(() => expect(document.querySelector('.tables-action-error')).not.toBeNull());
+    expect(document.querySelectorAll('.tables-table')).toHaveLength(1);
+  });
+
+  it('ignores a second status tap while the first write is still in flight', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    mockListTables.mockResolvedValue([table]);
+    let release: ((t: Table) => void) | null = null;
+    mockUpdateTableStatus.mockImplementation(
+      () =>
+        new Promise<Table>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await openDetail(table);
+
+    // The ref guard is taken synchronously, so a double dispatch inside one act
+    // batch can only produce ONE write (state would not have re-rendered yet).
+    await act(async () => {
+      const button = screen.getByText('Mark Reserved');
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    expect(mockUpdateTableStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      release?.(makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' }));
+    });
+  });
+
+  it('moves a tab whose stored cart is unreadable, parking it available when occupied is refused', async () => {
+    const source = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    const dest = makeTable({ id: 't-2', name: 'Table 2', status: 'available', sort_order: 2 });
+    mockListTables.mockResolvedValue([source, dest]);
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: 'not json at all',
+      item_count: 1,
+      total_minor: 25000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+    });
+    // TBL-01: the destination rejects occupied without an active sale.
+    mockUpdateTableStatus
+      .mockRejectedValueOnce(new Error('no active sale'))
+      .mockResolvedValueOnce(makeTable({ id: 't-2', name: 'Table 2', status: 'available' }));
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(await screen.findByTestId('tables-move-table-btn'));
+    await userEvent.click(await screen.findByTestId('tables-move-confirm-btn'));
+
+    await waitFor(() => {
+      // The unreadable cart becomes an empty one carrying the destination name.
+      expect(mockHoldCart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          label: expect.stringContaining('Table 2'),
+          cart_data: expect.stringContaining('"tableNumber":"Table 2"'),
+        }),
+      );
+      expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
+      expect(mockReleaseTable).toHaveBeenCalledWith(MOCK_SESSION_TOKEN, 't-1');
+      expect(mockUpdateTableStatus).toHaveBeenNthCalledWith(1, MOCK_SESSION_TOKEN, 't-2', 'occupied');
+      expect(mockUpdateTableStatus).toHaveBeenNthCalledWith(2, MOCK_SESSION_TOKEN, 't-2', 'available');
+    });
+    await waitFor(() => expect(document.body.textContent).toContain('Moved Tab from'));
+  });
+
+  it('merges two tabs whose stored carts are both unreadable', async () => {
+    const source = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    const other = makeTable({ id: 't-2', name: 'Table 2', status: 'occupied', sort_order: 2 });
+    mockListTables.mockResolvedValue([source, other]);
+    mockListOpenBills.mockResolvedValue([
+      makeBill({ id: 'bill-1', label: 'Table 1' }),
+      makeBill({ id: 'bill-2', label: 'Table 2', total_minor: 10000 }),
+    ]);
+    mockGetHeldCart.mockImplementation((id: string) =>
+      Promise.resolve({
+        id,
+        label: id === 'bill-1' ? 'Table 1' : 'Table 2',
+        cart_data: 'broken',
+        item_count: 1,
+        total_minor: id === 'bill-1' ? 25000 : 10000,
+        currency: 'IDR',
+        created_at: '2026-10-12T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+        deduction_location_id: null,
+      }),
+    );
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
+    await userEvent.click(await screen.findByTestId('tables-merge-confirm-btn'));
+
+    await waitFor(() => {
+      // Both carts parse to {} — the merge still writes the destination tab with
+      // no lines and the summed total, rather than aborting on the malformed JSON.
+      expect(mockHoldCart).toHaveBeenCalledWith(
+        expect.objectContaining({ total_minor: 35000, bill_type: 'open_bill' }),
+      );
+      expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
+    });
+    await waitFor(() => expect(document.body.textContent).toContain('Merged Table'));
+  });
+
+// ── Round 151: arrange shapes, section chips and the cancel twin ─────────
+
+describe('TableManagementScreen — arrange shapes and section chips (round 151)', () => {
+  beforeEach(() => {
+    resetMemoryLeasesForTest();
+    for (const fn of [
+      mockListTables,
+      mockListSections,
+      mockUpdateTableStatus,
+      mockReleaseTable,
+      mockListOpenBills,
+      mockCreateTable,
+      mockUpdateTable,
+      mockDeleteTable,
+      mockGetHeldCart,
+      mockHoldCart,
+      mockDeleteHeldCart,
+      mockPrintSalesReceipt,
+      mockGetSetting,
+      mockSetSetting,
+    ]) {
+      fn.mockReset();
+    }
+    mockListTables.mockResolvedValue([]);
+    mockListSections.mockResolvedValue([]);
+    mockListOpenBills.mockResolvedValue([]);
+    mockHoldCart.mockResolvedValue({ id: 'new-held-id' });
+    mockDeleteHeldCart.mockResolvedValue(undefined);
+    mockPrintSalesReceipt.mockResolvedValue({ printed: true });
+    mockGetSetting.mockResolvedValue(null);
+    mockSetSetting.mockResolvedValue(undefined);
+    mockUpdateTableStatus.mockImplementation((_token: string, id: string, status: string) =>
+      Promise.resolve(makeTable({ id, status })),
+    );
+    mockReleaseTable.mockImplementation((_token: string, id: string) =>
+      Promise.resolve(makeTable({ id, status: 'cleaning' })),
+    );
+    mockCreateTable.mockImplementation((table: Table) =>
+      Promise.resolve(makeTable({ ...table, id: 't-new' })),
+    );
+    mockUpdateTable.mockImplementation((table: Table) => Promise.resolve(table));
+    mockDeleteTable.mockResolvedValue(undefined);
+  });
+
+  /** The section strip button whose label span carries this exact text. */
+  function sectionChip(name: string): HTMLElement {
+    const chip = Array.from(document.querySelectorAll<HTMLElement>('.tables-section-btn')).find(
+      (btn) => btn.querySelector('.tables-section-label')?.textContent === name,
+    );
+    if (!chip) throw new Error('no section chip labelled ' + name);
+    return chip;
+  }
+
+  it('reshapes an arranged table into a rectangle and then a booth, with the contract floors', async () => {
+    // Rectangle floors width at 16 and caps height at 12; booth floors 18x14.
+    const table = makeTable({ shape: 'circle', width: 8, height: 8 });
+    await enterArrangeWithSelection(table);
+
+    await userEvent.click(screen.getByTestId('tables-arrange-shape-rectangle'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 't-1', shape: 'rectangle', width: 16, height: 8 }),
+      ),
+    );
+
+    await userEvent.click(screen.getByTestId('tables-arrange-shape-booth'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 't-1', shape: 'booth', width: 18, height: 14 }),
+      ),
+    );
+  });
+
+  it('re-squares a wide rectangle when it is switched to a circle', async () => {
+    // (34 + 24) / 2 = 29, which the 18 ceiling clamps; both axes take the result.
+    const table = makeTable({ shape: 'rectangle', width: 34, height: 24 });
+    await enterArrangeWithSelection(table);
+
+    await userEvent.click(screen.getByTestId('tables-arrange-shape-circle'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 't-1', shape: 'circle', width: 18, height: 18 }),
+      ),
+    );
+  });
+
+  it('keeps a circle square when its size is stepped on one axis only', async () => {
+    const table = makeTable({ shape: 'circle', width: 8, height: 8 });
+    await enterArrangeWithSelection(table);
+    // The selection itself persists the unchanged position once; the step is the next write.
+    mockUpdateTable.mockClear();
+
+    await userEvent.click(screen.getByTestId('tables-arrange-width-inc'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 't-1', width: 10, height: 10 }),
+      ),
+    );
+  });
+
+  it('reports a refused shape change without echoing the backend text', async () => {
+    const table = makeTable({ shape: 'circle', width: 8, height: 8 });
+    await enterArrangeWithSelection(table);
+    mockUpdateTable.mockRejectedValueOnce(new Error('database is locked'));
+
+    await userEvent.click(screen.getByTestId('tables-arrange-shape-rectangle'));
+
+    await waitFor(() => expect(document.body.textContent).toContain('Could not update this table.'));
+    expect(document.body.textContent).not.toContain('database is locked');
+  });
+
+  it('reports a refused size step the same way', async () => {
+    const table = makeTable({ shape: 'rectangle', width: 10, height: 10 });
+    await enterArrangeWithSelection(table);
+    mockUpdateTable.mockRejectedValueOnce(new Error('disk full'));
+
+    await userEvent.click(screen.getByTestId('tables-arrange-height-inc'));
+
+    await waitFor(() => expect(document.body.textContent).toContain('Could not update this table.'));
+  });
+
+  it('moves the active chip when the section under it is renamed', async () => {
+    mockListSections.mockResolvedValue(['Main', 'Patio']);
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1' }),
+      makeTable({ id: 't-2', name: 'Table 2', section: 'Patio', sort_order: 2 }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+
+    await userEvent.click(sectionChip('Patio'));
+    await waitFor(() => expect(sectionChip('Patio').className).toContain('active'));
+
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await userEvent.click(await screen.findByTestId('tables-rename-section-Patio'));
+    const editRow = document.querySelector('.tables-manage-section-edit-row') as HTMLElement;
+    expect(editRow).not.toBeNull();
+    fireEvent.change(within(editRow).getByRole('textbox'), { target: { value: 'Terrace' } });
+    await userEvent.click(within(editRow).getByText('Save'));
+
+    // The table in the renamed section travels with it, and the setting records the new list.
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't-2', section: 'Terrace' }),
+      ),
+    );
+    await waitFor(() =>
+      expect(mockSetSetting).toHaveBeenCalledWith(
+        MOCK_SESSION_TOKEN,
+        'restaurant.table_sections',
+        JSON.stringify(['Main', 'Terrace']),
+      ),
+    );
+    // The chip the operator was standing on follows the rename instead of clearing.
+    await waitFor(() => expect(sectionChip('Terrace').className).toContain('active'));
+  });
+
+  it('returns the board to every table from the All chip', async () => {
+    mockListSections.mockResolvedValue(['Main', 'Patio']);
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1' }),
+      makeTable({ id: 't-2', name: 'Table 2', section: 'Patio', sort_order: 2 }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+
+    await userEvent.click(sectionChip('Patio'));
+    await waitFor(() => expect(screen.queryByText('Table 1')).toBeNull());
+    expect(screen.getByText('Table 2')).toBeDefined();
+
+    await userEvent.click(sectionChip('All'));
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    expect(screen.getByText('Table 2')).toBeDefined();
+  });
+
+  it('does not open the detail panel from a right-click while arranging', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    await enterArrangeWithSelection(table);
+
+    fireEvent.contextMenu(screen.getByText('Table 1').closest('button')!);
+
+    await waitFor(() => expect(document.querySelector('.tables-detail')).toBeNull());
+  });
+
+  it('ends a cancelled drag with the unchanged position written once', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    await enterArrangeWithSelection(table);
+    mockUpdateTable.mockClear();
+    const button = screen.getByText('Table 1').closest('button')!;
+
+    fireEvent.pointerDown(button, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerCancel(button, { clientX: 100, clientY: 100, pointerId: 1 });
+
+    // A touch driver that takes the pointer away mid-drag must settle the table where
+    // it already was, not leave the drop half-applied.
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't-1', pos_x: 10, pos_y: 20 }),
+      ),
+    );
+    expect(mockUpdateTable).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles a cancelled resize at the size the table already had', async () => {
+    const table = makeTable({ shape: 'rectangle', width: 8, height: 8 });
+    const handle = await enterArrangeWithSelection(table);
+    mockUpdateTable.mockClear();
+
+    fireEvent.pointerDown(handle, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerCancel(handle, { clientX: 100, clientY: 100, pointerId: 1 });
+
+    // A touch driver that withdraws the pointer mid-resize settles the size the table
+    // already had instead of leaving the drag half-applied.
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't-1', width: 8, height: 8 }),
+      ),
+    );
+    expect(mockUpdateTable).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the board when a section read and its custom-sections setting both fail', async () => {
+    // TBL-09: sections are stable metadata loaded independently of the table page, so
+    // either read failing must leave the floor plan working rather than blank it.
+    mockListSections.mockRejectedValue(new Error('no session'));
+    mockGetSetting.mockRejectedValue(new Error('no session'));
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1' })]);
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    expect(document.querySelector('.tables-error')).toBeNull();
+  });
+
+  it('drops a load failure that belongs to a superseded read', async () => {
+    const first: { reject: ((err: Error) => void) | null } = { reject: null };
+    mockListTables.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          first.reject = reject;
+        }),
+    );
+    mockListSections.mockResolvedValue(['Main', 'Patio']);
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-2', name: 'Table 2', section: 'Patio', sort_order: 2 }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(sectionChip('Patio')).toBeDefined());
+
+    // The section switch starts a second read; it answers first.
+    await userEvent.click(sectionChip('Patio'));
+    await waitFor(() => expect(screen.getByText('Table 2')).toBeDefined());
+
+    await act(async () => {
+      first.reject?.(new Error('database is locked'));
+      await Promise.resolve();
+    });
+
+    // The abandoned read's failure must not repaint an error over the good one.
+    expect(document.querySelector('.tables-error')).toBeNull();
+    expect(screen.getByText('Table 2')).toBeDefined();
+  });
+
+  it('opens a reserved table whose held cart carries no cart data', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    // The row exists but the payload has no cart_data: nothing to hydrate from, and
+    // refusing to open would strand the operator on a table they must seat.
+    mockGetHeldCart.mockResolvedValue({ id: 'bill-1', label: 'Table 1' });
+    await openDetail(table);
+
+    expect(await screen.findByTestId('tables-seat-guests-btn')).toBeDefined();
+    expect(document.body.textContent).not.toContain('Could not read this reservation');
+  });
+});
 });

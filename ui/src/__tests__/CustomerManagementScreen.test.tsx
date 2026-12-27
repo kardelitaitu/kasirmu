@@ -898,6 +898,422 @@ describe('CustomerManagementScreen', () => {
     expect(screen.getByLabelText('Email')).not.toHaveAttribute('aria-invalid');
   });
 
+
+  // ── Failure and edge arms (round 51) ───────────────────────────
+  //
+  // Each case below exists because the STATEMENT MAP showed a body that had
+  // never executed in any suite — not because the visible behaviour looked
+  // untested. Where an arm is unreachable by construction it is listed in the
+  // ceiling note at the end of this block instead of being faked.
+
+  it('pages through the customer list and back to the first page', async () => {
+    const user = userEvent.setup();
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      id: 'cust-' + String(i),
+      name: 'Paged ' + String(i).padStart(2, '0'),
+      email: null,
+      phone: null,
+      notes: '',
+    }));
+    mockListCustomers.mockResolvedValue(many);
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+
+    // LIST_PAGE_SIZE is 50 (src/utils/list-policy.ts:20), so 60 rows = 2 pages.
+    await waitFor(() => {
+      expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Paged 59')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(screen.getByText('2 / 2')).toBeInTheDocument();
+    expect(screen.getByText('Paged 59')).toBeInTheDocument();
+    expect(screen.queryByText('Paged 00')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    expect(screen.getByText('Paged 00')).toBeInTheDocument();
+  });
+
+  it('reports a failed search as unknown instead of an empty result', async () => {
+    const user = userEvent.setup();
+    mockSearchCustomers.mockRejectedValue(new Error('search offline'));
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+
+    await user.type(screen.getByPlaceholderText(/search by name/i), 'ali');
+
+    await waitFor(() => {
+      expect(screen.getByText('Failed to load customers')).toBeInTheDocument();
+    });
+    // A read that never answered must not claim "no matches" (a confident
+    // negative) and must not keep printing an old total as current.
+    expect(screen.queryByText('No customers match your search.')).toBeNull();
+    expect(screen.queryByText(/Showing \d+ of \d+ customers/)).toBeNull();
+  });
+
+  it('ignores a stale search page that lands after a newer one', async () => {
+    const user = userEvent.setup();
+    const box: { release: ((v: unknown) => void) | null } = { release: null };
+    const held = new Promise((resolve) => { box.release = resolve; });
+    mockSearchCustomers.mockImplementationOnce(() => held as never);
+    mockSearchCustomers.mockResolvedValue({ items: [sampleCustomers[2]], total: 1 });
+
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+
+    const input = screen.getByPlaceholderText(/search by name/i);
+    await user.type(input, 'a');
+    await waitFor(() => {
+      expect(mockSearchCustomers).toHaveBeenCalledTimes(1);
+    });
+    await user.type(input, 'b');
+    await waitFor(() => {
+      expect(mockSearchCustomers).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('Carol')).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      box.release?.({ items: [sampleCustomers[1]], total: 1 });
+    });
+    // The abandoned page must not repaint the table or the total.
+    await waitFor(() => {
+      expect(screen.queryByText('Bob')).toBeNull();
+    });
+    expect(screen.getByText('Carol')).toBeInTheDocument();
+  });
+
+  it('drops a stale list read that FAILS after a newer list landed', async () => {
+    const user = userEvent.setup();
+    const box: { reject: ((e: unknown) => void) | null } = { reject: null };
+    const held = new Promise((_resolve, reject) => { box.reject = reject; });
+    mockListCustomers.mockImplementationOnce(() => held as never);
+    mockListCustomers.mockResolvedValue(sampleCustomers);
+    mockCreateCustomer.mockResolvedValue({});
+
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await user.click(screen.getByText('Add Customer'));
+    await user.type(await screen.findByPlaceholderText(/jane smith/i), 'Dana');
+    await user.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+    await act(async () => {
+      box.reject?.(new Error('stale store'));
+    });
+    // The first (abandoned) read failing says nothing about the store the
+    // operator is looking at now.
+    expect(screen.queryByText('Failed to load customers')).toBeNull();
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+  });
+
+  it('keeps the modal and its typed value when the save is refused', async () => {
+    const user = userEvent.setup();
+    mockCreateCustomer.mockRejectedValue(new Error('boom'));
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByText('Add Customer'));
+    await user.type(await screen.findByPlaceholderText(/jane smith/i), 'Dana');
+    await user.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Failed to save customer')).toBeInTheDocument();
+    });
+    expect(screen.getByPlaceholderText(/jane smith/i)).toHaveValue('Dana');
+    expect(mockCreateCustomer).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the delete dialog open while the delete is still in flight', async () => {
+    const user = userEvent.setup();
+    const box: { release: ((v: unknown) => void) | null } = { release: null };
+    const held = new Promise((resolve) => { box.release = resolve; });
+    mockDeleteCustomer.mockImplementation(() => held as never);
+
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Delete Alice' }));
+    await user.click(await screen.findByTestId('confirm-dialog-confirm'));
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-dialog-confirm')).toBeDisabled();
+    });
+
+    // Escape reaches the dialog's own onClose -> closeDelete, which must refuse
+    // while the write owns the row: unmounting the spinner mid-write would leave
+    // the operator with no idea whether the customer survived.
+    // The Escape must be dispatched INSIDE the dialog: the focus trap listens on
+    // the panel, so a document-level keydown never reaches it.
+    await act(async () => {
+      fireEvent.keyDown(screen.getByTestId('confirm-dialog-confirm'), { key: 'Escape' });
+    });
+
+    // Modal releases its close only AFTER the 300 ms exit fade
+    // (useExitAnimation, called with 300 at src/components/Modal.tsx:77), so
+    // the guard is exercised only by a write that outlives the fade -- which is
+    // exactly the race it was written for. Waiting is the point of the case.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(screen.getByTestId('confirm-dialog-confirm')).toBeInTheDocument();
+
+    await act(async () => {
+      box.release?.(null);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('confirm-dialog-confirm')).toBeNull();
+    });
+  });
+
+  it('ignores a stale history read that FAILS after the dialog moved on', async () => {
+    const user = userEvent.setup();
+    const box: { reject: ((e: unknown) => void) | null } = { reject: null };
+    const held = new Promise((_resolve, reject) => { box.reject = reject; });
+    mockGetHistory.mockImplementationOnce(() => held as never);
+    mockGetHistory.mockResolvedValue({
+      customer: sampleCustomers[1],
+      loyalty: null,
+      sales: [],
+      sales_total: 0,
+    });
+
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: 'View history for Alice' }));
+    await user.click(screen.getByRole('button', { name: 'View history for Bob' }));
+    await waitFor(() => {
+      expect(screen.getByText('No sales yet.')).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      box.reject?.(new Error('late failure'));
+    });
+    expect(screen.queryByText('Failed to load history')).toBeNull();
+    expect(screen.getByText('No sales yet.')).toBeInTheDocument();
+  });
+
+  it('surfaces a second retry failure and drops a retry that outlived the dialog', async () => {
+    const user = userEvent.setup();
+    mockGetHistory.mockRejectedValueOnce(new Error('first'));
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'View history for Alice' }));
+    await waitFor(() => {
+      expect(screen.getByText('Failed to load history')).toBeInTheDocument();
+    });
+
+    // The retry may fail too: the error card must come back, not a spinner.
+    mockGetHistory.mockRejectedValueOnce(new Error('retry'));
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => {
+      expect(screen.getByText('Failed to load history')).toBeInTheDocument();
+    });
+
+    // A third attempt still in flight when the dialog closes must not paint the
+    // closed dialog and must not throw.
+    const box: { release: ((v: unknown) => void) | null } = { release: null };
+    const held = new Promise((resolve) => { box.release = resolve; });
+    mockGetHistory.mockImplementationOnce(() => held as never);
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Customer history')).toBeNull();
+    });
+
+    await act(async () => {
+      box.release?.({ customer: sampleCustomers[0], loyalty: null, sales: [], sales_total: 0 });
+    });
+    expect(screen.queryByText('Customer history')).toBeNull();
+    expect(screen.queryByText('No sales yet.')).toBeNull();
+  });
+
+  it('closes the history dialog when the overlay itself is pressed', async () => {
+    const user = userEvent.setup();
+    mockGetHistory.mockResolvedValue({
+      customer: sampleCustomers[0],
+      loyalty: null,
+      sales: [],
+      sales_total: 0,
+    });
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: 'View history for Alice' }));
+    await waitFor(() => {
+      expect(screen.getByText('Customer history')).toBeInTheDocument();
+    });
+
+    const overlay = document.querySelector('.customer-mgmt-overlay');
+    expect(overlay).not.toBeNull();
+    fireEvent.mouseDown(overlay!);
+    await waitFor(() => {
+      expect(screen.queryByText('Customer history')).toBeNull();
+    });
+  });
+
+  it('opens and closes the kasbon settlement modal from the row action', async () => {
+    const user = userEvent.setup();
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'View kasbon for Alice' }));
+    await waitFor(() => {
+      expect(screen.getByText('Kasbon / Accounts Receivable')).toBeInTheDocument();
+    });
+
+    const closeBtn = document.querySelector('.kasbon-modal-close-btn');
+    expect(closeBtn).not.toBeNull();
+    await user.click(closeBtn as HTMLElement);
+    await waitFor(() => {
+      expect(screen.queryByText('Kasbon / Accounts Receivable')).toBeNull();
+    });
+  });
+
+  it('prints an unparsable sale date verbatim instead of an empty cell', async () => {
+    const user = userEvent.setup();
+    mockGetHistory.mockResolvedValue({
+      customer: sampleCustomers[0],
+      loyalty: null,
+      sales: [
+        {
+          id: 'sale-1',
+          total_minor: 5000,
+          currency: 'IDR',
+          created_at: 'not-a-date',
+          status: 'completed',
+        },
+      ],
+      sales_total: 5000,
+    });
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: 'View history for Alice' }));
+    await waitFor(() => {
+      expect(screen.getByText('not-a-date')).toBeInTheDocument();
+    });
+    expect(screen.getByText('completed')).toBeInTheDocument();
+  });
+
+
+  it('drops a stale search that FAILS after a newer page landed', async () => {
+    const user = userEvent.setup();
+    const box: { reject: ((e: unknown) => void) | null } = { reject: null };
+    const held = new Promise((_resolve, reject) => { box.reject = reject; });
+    mockSearchCustomers.mockImplementationOnce(() => held as never);
+    mockSearchCustomers.mockResolvedValue({ items: [sampleCustomers[2]], total: 1 });
+
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+
+    const input = screen.getByPlaceholderText(/search by name/i);
+    await user.type(input, 'a');
+    await waitFor(() => {
+      expect(mockSearchCustomers).toHaveBeenCalledTimes(1);
+    });
+    await user.type(input, 'b');
+    await waitFor(() => {
+      expect(mockSearchCustomers).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('Carol')).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      box.reject?.(new Error('abandoned'));
+    });
+    // The abandoned read failing must not overwrite the live page with an error.
+    expect(screen.queryByText('Failed to load customers')).toBeNull();
+    expect(screen.getByText('Carol')).toBeInTheDocument();
+  });
+
+  it('creates a customer with email and notes when they are given', async () => {
+    const user = userEvent.setup();
+    mockCreateCustomer.mockResolvedValue({});
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByText('Add Customer'));
+    await user.type(await screen.findByPlaceholderText(/jane smith/i), 'Dana');
+    await user.type(screen.getByLabelText('Email'), 'dana@example.com');
+    await user.type(screen.getByLabelText('Notes'), 'Prefers delivery');
+    await user.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => {
+      expect(mockCreateCustomer).toHaveBeenCalledWith('session-1', {
+        name: 'Dana',
+        email: 'dana@example.com',
+        notes: 'Prefers delivery',
+      });
+    });
+  });
+
+  it('drops a retry that FAILS after the history dialog closed', async () => {
+    const user = userEvent.setup();
+    mockGetHistory.mockRejectedValueOnce(new Error('first'));
+    renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'View history for Alice' }));
+    await waitFor(() => {
+      expect(screen.getByText('Failed to load history')).toBeInTheDocument();
+    });
+
+    const box: { reject: ((e: unknown) => void) | null } = { reject: null };
+    const held = new Promise((_resolve, reject) => { box.reject = reject; });
+    mockGetHistory.mockImplementationOnce(() => held as never);
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Customer history')).toBeNull();
+    });
+
+    await act(async () => {
+      box.reject?.(new Error('late retry failure'));
+    });
+    // Nothing was repainted, and the closed dialog stayed closed.
+    expect(screen.queryByText('Customer history')).toBeNull();
+    expect(screen.queryByText('Failed to load history')).toBeNull();
+  });
+
+  // Coverage ceiling, measured (round 51): the remaining uncovered statements
+  // in CustomerManagementScreen.tsx are unreachable by construction, not by
+  // lack of harness:
+  //  - :57 and :72 (validateEmail/validatePhone returning true for an EMPTY
+  //    field) — both callers guard with form.<field>.trim() first
+  //    (:84, :87), so a non-empty trimmed value is the only way in.
+  //  - :331 (retryHistory with no target) — the Retry button renders only
+  //    inside the historyError block, which requires historyTarget.
+  //  - :370-371 (blank name on save) — the Create/Save button is disabled
+  //    while the name trims empty (:1571-ish gate).
+  //  - :425 (confirmDelete with no target) — the Confirm button lives in the
+  //    dialog that unmounts when deleteTarget clears.
+  //  - :950 (formatSaleTotal catch) — formatMoney from '@/types/domain'
+  //    (:539-618) cannot throw for a well-formed Money: every currency falls
+  //    back to exponent 2 (minorUnitExponent, :327-328) and the Intl locale is
+  //    the bundle's own.
+
   // ── CUST-08: 44px touch targets ─────────────────────────────────
 
   it('declares guaranteed 44px touch targets for row action buttons (CUST-08)', () => {

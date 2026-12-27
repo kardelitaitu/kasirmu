@@ -130,3 +130,7 @@ pub async fn create_user(
         updated_at: now,
     })
 }
+
+#[cfg(test)]
+#[path = "users_tests.rs"]
+mod tests;

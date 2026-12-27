@@ -436,3 +436,223 @@ describe('shared analytics cache', () => {
     expect(analyticsDataCache.size).toBe(0);
   });
 });
+
+// ── Round 126: the corrupt-snapshot and eviction paths ─────────────
+describe('TtlCache — persistence corners (round 126)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('discards corrupt JSON, a wrong version and a non-array entry list', () => {
+    const bad = memStorage();
+    bad.store.set(ANALYTICS_CACHE_STORAGE_KEY, '{not json');
+    new TtlCache<string>(60_000, 10, bad.api);
+    expect(bad.store.size).toBe(1);
+
+    const versioned = memStorage();
+    versioned.store.set(ANALYTICS_CACHE_STORAGE_KEY, JSON.stringify({ version: 99, entries: [] }));
+    const v = new TtlCache<string>(60_000, 10, versioned.api);
+    expect(v.get('anything')).toBeUndefined();
+
+    const notArray = memStorage();
+    notArray.store.set(ANALYTICS_CACHE_STORAGE_KEY, JSON.stringify({ version: ANALYTICS_CACHE_VERSION, entries: 'nope' }));
+    expect(new TtlCache<string>(60_000, 10, notArray.api).get('anything')).toBeUndefined();
+  });
+
+  it('keeps the good rows of a snapshot that also carries malformed ones', () => {
+    const { store, api } = memStorage();
+    const good = { value: 'kept', expiresAt: Date.now() + 60_000 };
+    store.set(ANALYTICS_CACHE_STORAGE_KEY, JSON.stringify({
+      version: ANALYTICS_CACHE_VERSION,
+      savedAt: Date.now(),
+      entries: [
+        ['good', good],
+        ['bad-shape', 'not-an-object'],
+        [42, good],
+        ['no-expiry', { value: 'x' }],
+        ['no-value', { expiresAt: Date.now() + 1000 }],
+        ['good-2', { value: 'also', expiresAt: Date.now() + 60_000 }],
+      ],
+    }));
+    const cache = new TtlCache<string>(60_000, 10, api);
+    expect(cache.get('good')?.value).toBe('kept');
+    expect(cache.get('good-2')?.value).toBe('also');
+    expect(cache.hydration().restored).toBeGreaterThanOrEqual(2);
+  });
+
+  it('evicts the oldest entry once the cache is over capacity', () => {
+    const cache = new TtlCache<string>(60_000, 2);
+    cache.set('a', '1');
+    cache.set('b', '2');
+    cache.set('c', '3');
+    expect(cache.get('a')).toBeUndefined();
+    expect(cache.get('b')?.value).toBe('2');
+    expect(cache.get('c')?.value).toBe('3');
+    expect(cache.metrics().totals.evictions).toBeGreaterThanOrEqual(1);
+  });
+
+  it('works with no persistence at all', () => {
+    const cache = new TtlCache<string>();
+    cache.set('a', '1');
+    expect(cache.get('a')?.value).toBe('1');
+    cache.clear();
+    expect(cache.get('a')).toBeUndefined();
+  });
+});
+
+describe('analytics-cache — hydration bounds and the sessionStorage adapter (round 153)', () => {
+  it('stops hydrating once the snapshot would exceed the entry cap', () => {
+    const { store, api } = memStorage();
+    const snap = {
+      version: ANALYTICS_CACHE_VERSION,
+      savedAt: 0,
+      entries: [
+        ['a', { value: 1, expiresAt: Date.now() + 60_000 }],
+        ['b', { value: 2, expiresAt: Date.now() + 60_000 }],
+        ['c', { value: 3, expiresAt: Date.now() + 60_000 }],
+      ],
+    };
+    store.set(ANALYTICS_CACHE_STORAGE_KEY, JSON.stringify(snap));
+    const cache = new TtlCache<number>(60_000, 1, api as never, ANALYTICS_CACHE_STORAGE_KEY, ANALYTICS_CACHE_VERSION);
+    expect(cache.size).toBe(1);
+    expect(cache.hydration().restored).toBe(1);
+    expect(cache.get('a')?.value).toBe(1);
+    expect(cache.get('b')).toBeUndefined();
+  });
+
+  it('enumerates a real Storage through key(i), restores snapshots and logs the warm count', async () => {
+    const seeded = {
+      version: 1,
+      savedAt: 0,
+      entries: [['card:x:retail:daily::', { value: { n: 1 }, expiresAt: Date.now() + 60_000 }]],
+    };
+    const values = new Map<string, string>([
+      ['oz-analytics-cache-v1-retail', JSON.stringify(seeded)],
+      ['unrelated-key', 'ignored'],
+    ]);
+    const fakeStorage = {
+      get length() { return values.size; },
+      key: (i: number) => [...values.keys()][i] ?? null,
+      getItem: (k: string) => values.get(k) ?? null,
+      setItem: (k: string, v: string) => { values.set(k, v); },
+      removeItem: (k: string) => { values.delete(k); },
+      clear: () => { values.clear(); },
+    };
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    Object.defineProperty(globalThis, 'sessionStorage', { value: fakeStorage, configurable: true });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    try {
+      vi.resetModules();
+      const fresh = await import('@/features/analytics/analytics-cache');
+      expect(fresh.analyticsDataCache.hydration().restored).toBe(1);
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('hydrated 1 entries'));
+    } finally {
+      info.mockRestore();
+      if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+      else delete (globalThis as Record<string, unknown>)['sessionStorage'];
+      vi.resetModules();
+    }
+  });
+
+  it('builds a cache with no persistence when reading sessionStorage throws', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      get() { throw new Error('sandboxed storage'); },
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import('@/features/analytics/analytics-cache');
+      expect(fresh.analyticsDataCache.hydration().restored).toBe(0);
+      fresh.analyticsDataCache.set('k', 1);
+      expect(fresh.analyticsDataCache.get('k')?.value).toBe(1);
+      fresh.clearAnalyticsCache();
+      expect(fresh.analyticsDataCache.size).toBe(0);
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+      else delete (globalThis as Record<string, unknown>)['sessionStorage'];
+      vi.resetModules();
+    }
+  });
+
+  it('treats a defined-but-empty sessionStorage binding as no persistence', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    Object.defineProperty(globalThis, 'sessionStorage', { value: undefined, configurable: true });
+    try {
+      vi.resetModules();
+      const fresh = await import('@/features/analytics/analytics-cache');
+      expect(fresh.analyticsDataCache.hydration().restored).toBe(0);
+      fresh.analyticsDataCache.set('a', 1);
+      expect(fresh.analyticsDataCache.size).toBe(1);
+      fresh.clearAnalyticsCache();
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+      else delete (globalThis as Record<string, unknown>)['sessionStorage'];
+      vi.resetModules();
+    }
+  });
+
+  it('skips a null key(i) while enumerating, and survives a storage whose length throws', async () => {
+    const seeded = { version: 1, savedAt: 0, entries: [['card:x:retail:daily::', { value: 1, expiresAt: Date.now() + 60_000 }]] };
+    const values = new Map<string, string>([['oz-analytics-cache-v1-retail', JSON.stringify(seeded)]]);
+    const hostile = {
+      get length(): number { throw new Error('detached storage'); },
+      key: () => null,
+      getItem: (k: string) => values.get(k) ?? null,
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    };
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    Object.defineProperty(globalThis, 'sessionStorage', { value: hostile, configurable: true });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    try {
+      vi.resetModules();
+      const fresh = await import('@/features/analytics/analytics-cache');
+      // Enumeration failed, so only the base key was consulted and nothing was restored.
+      expect(fresh.analyticsDataCache.hydration().restored).toBe(0);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      info.mockRestore();
+      if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+      else delete (globalThis as Record<string, unknown>)['sessionStorage'];
+      vi.resetModules();
+    }
+  });
+
+  it('drops a null enumeration slot instead of hydrating an empty storage key', async () => {
+    const seeded = { version: 1, savedAt: 0, entries: [['card:x:retail:daily::', { value: 9, expiresAt: Date.now() + 60_000 }]] };
+    const values = new Map<string, string>([['oz-analytics-cache-v1-retail', JSON.stringify(seeded)]]);
+    let call = 0;
+    const storage = {
+      get length() { return 2; },
+      key: () => (call++ === 0 ? 'oz-analytics-cache-v1-retail' : null),
+      getItem: (k: string) => values.get(k) ?? null,
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    };
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    Object.defineProperty(globalThis, 'sessionStorage', { value: storage, configurable: true });
+    try {
+      vi.resetModules();
+      const fresh = await import('@/features/analytics/analytics-cache');
+      expect(fresh.analyticsDataCache.hydration().restored).toBe(1);
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+      else delete (globalThis as Record<string, unknown>)['sessionStorage'];
+      vi.resetModules();
+    }
+  });
+
+  /*
+   * Ceilings, proven rather than assumed:
+   * analytics-cache.ts:168 -- snapshotKeys' no-persistence return. hydrate() is
+   *   its only caller and the constructor calls hydrate() only when a
+   *   persistence object exists.
+   * analytics-cache.ts:196 -- hydrateFrom's no-persistence return is inside the
+   *   loop over snapshotKeys(), which is empty without persistence.
+   * analytics-cache.ts:335 -- evictIfNeeded's oldest === undefined break: the
+   *   while condition guarantees a key exists, so Map iteration cannot yield
+   *   undefined there.
+   */
+});

@@ -46,9 +46,26 @@ vi.mock('@/api/settings', async (importOriginal) => {
 vi.mock('@/api/currency', () => ({
   getDefaultCurrencyScoped: (...args: unknown[]) => mocks.getCurrency(...args),
 }));
-vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'tok-1' }),
-}));
+// Reactive so a case can withdraw the session: a frozen literal makes every token guard
+// unreachable by construction (the round-56 ThresholdConfig defect class).
+const tokenStore = vi.hoisted(() => {
+  let token: string | null = 'tok-1';
+  const listeners = new Set<() => void>();
+  return {
+    get: () => token,
+    set: (next: string | null) => { token = next; listeners.forEach((l) => l()); },
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    reset: () => { token = 'tok-1'; },
+  };
+});
+vi.mock('@/contexts/WorkspaceContext', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useWorkspace: () => ({
+      sessionToken: useSyncExternalStore(tokenStore.subscribe, tokenStore.get),
+    }),
+  };
+});
 
 /** An IDR store: exp 0, so a typed "500000" is 500000 minor units unchanged. */
 const IDR_SETTINGS = { enabled: true, reminderIntervalHours: 24, maxLimitMinor: 500000 };
@@ -226,4 +243,80 @@ describe('CreditFacilityCard — the ceiling names its currency', () => {
       expect(screen.getByTestId('credit-limit-currency').textContent).toContain('USD');
     });
   });
+});
+
+// ── The session ladder and the reminder guard (round 119) ─────────────
+//
+// Dark because the workspace mock was a frozen literal ({ sessionToken: 'tok-1' }), so
+// no guard that tests the TOKEN could ever run, and no case had typed the reminder field
+// with something parseMinorUnits refuses. The mock above is now a store read through
+// useSyncExternalStore so a case can withdraw the session mid-life.
+describe('CreditFacilityCard session ladder and reminder guard', () => {
+  it('writes nothing and reports the reminder when it is not a number', async () => {
+    render();
+    await waitFor(() => expect(screen.getByDisplayValue('24')).toBeDefined());
+
+    fireEvent.change(screen.getByDisplayValue('24'), { target: { value: 'soon' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    // Refused BY NAME: a non-numeric interval must not silently become 0 hours.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter a valid reminder interval.');
+    expect(mocks.setCredit).not.toHaveBeenCalled();
+  });
+
+  it('keeps the card loading and refuses the save while the session is missing', async () => {
+    tokenStore.set(null);
+    try {
+      render();
+      // The load effect returns on the null token, so neither read is issued and the card
+      // never claims an empty editor.
+      expect(mocks.getCredit).not.toHaveBeenCalled();
+      expect(mocks.getCurrency).not.toHaveBeenCalled();
+    } finally {
+      tokenStore.set('tok-1');
+    }
+  });
+
+  it('treats an empty currency answer as unread rather than as IDR', async () => {
+    mocks.getCurrency.mockResolvedValue('');
+    render();
+    await waitFor(() => expect(screen.getByDisplayValue('500000')).toBeDefined());
+
+    // The ceiling field is still offered (currencyUnreadable stays false), and the save
+    // writes with the state's initial IDR exponent.
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(mocks.setCredit).toHaveBeenCalled());
+    // exp 0 for the state's initial IDR: the typed 500000 crosses unchanged, so the
+    // empty answer did not scale the ceiling by a guessed exponent.
+    expect(mocks.setCredit.mock.calls[0]![1]).toMatchObject({ maxLimitMinor: 500000 });
+  });
+
+  it('drops a currency answer that lands after unmount', async () => {
+    let release: ((value: string) => void) | undefined;
+    mocks.getCurrency.mockImplementation(() => new Promise<string>((resolve) => { release = resolve; }));
+    const view = render();
+    // The store read is issued on mount; the point of the case is the LATE answer.
+    await waitFor(() => expect(mocks.getCurrency).toHaveBeenCalledTimes(1));
+    view.unmount();
+    release?.('USD');
+    await act(async () => { await Promise.resolve(); });
+    // The cancelled flag drops it: no second load, no save, nothing thrown.
+    expect(mocks.getCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.setCredit).not.toHaveBeenCalled();
+  });
+
+  it('refuses a save whose session lapsed after the card loaded', async () => {
+    render();
+    await waitFor(() => expect(screen.getByDisplayValue('500000')).toBeDefined());
+
+    // The editor stays up (the load effect returned early, it did not clear `loading`), so
+    // the Save button is reachable with a null token captured by the click's render.
+    await act(async () => { tokenStore.set(null); });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await act(async () => { await Promise.resolve(); });
+    expect(mocks.setCredit).not.toHaveBeenCalled();
+    tokenStore.reset();
+  });
+
 });

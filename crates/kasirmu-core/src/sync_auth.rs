@@ -492,6 +492,17 @@ pub async fn request_token(_url: &str, _admin_key: Option<&str>) -> TokenResult 
     }
 }
 
+/// Whether a minted/refreshed key value is a usable credential.
+///
+/// A blank or whitespace/control-bearing value can never be
+/// presented by a later cycle (the transport construction gate
+/// refuses every such shape), and a blank value would let a retry
+/// ride unauthenticated — so it is not a key at all, however the
+/// mint answered. Mirrors the platform-sync refresh door.
+fn refreshed_key_is_usable(key: &str) -> bool {
+    !key.is_empty() && !key.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// Request a fresh token from the server (ADR sync-auth-hardening P1).
 ///
 /// Async-only — performs no DB work, so callers can run it before taking
@@ -509,14 +520,31 @@ pub async fn request_refresh_token(
         );
         return None;
     }
-    token.token
+    // A 200 mint carrying a garbled token value has not minted a
+    // usable credential: hand back no fresh key, so the caller
+    // neither persists it over the stored key nor retries on it.
+    // The value itself is never logged.
+    let key = token.token.filter(|key| refreshed_key_is_usable(key));
+    if key.is_none() {
+        tracing::warn!("token refresh minted an unusable key — sync stays on the stored key");
+    }
+    key
 }
 
 /// Persist a freshly requested API key (ADR sync-auth-hardening P1).
 ///
 /// Synchronous write; callers hold the DB lock only for this call so the
 /// guard never crosses an await point and Tauri command futures stay `Send`.
+/// A blank or whitespace/control-bearing key is refused by name and the
+/// stored key is left untouched.
 pub fn persist_refreshed_api_key(conn: &Connection, key: &str) -> Result<(), CoreError> {
+    if !refreshed_key_is_usable(key) {
+        return Err(CoreError::Validation {
+            field: "sync_api_key",
+            message: "refreshed sync API key is blank or carries whitespace/control characters"
+                .into(),
+        });
+    }
     crate::settings::Settings::set_sync_api_key(conn, key)?;
     tracing::info!("refreshed sync API key after auth rejection");
     Ok(())

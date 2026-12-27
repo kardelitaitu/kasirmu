@@ -160,3 +160,76 @@ describe('kdsStationPrefs', () => {
     expect(readExpoStation('')).toBe('');
   });
 });
+// ── Round 109: the roving-focus edges and the backdrop dismissal ──
+//
+// The suite proved ArrowDown/ArrowUp from a FOCUSED row and Escape. That left the
+// Home/End bounds, the both-direction fallback from NO row focused, the Right/Left
+// twins and the backdrop click unexecuted.
+describe('StationSelectorModal - roving focus edges', () => {
+  it('Home and End jump to the first and last row', () => {
+    renderModal();
+    const all = screen.getByTestId('kds-station-option-all');
+    const fry = screen.getByTestId('kds-station-option-fry');
+    fry.focus();
+
+    fireEvent.keyDown(fry, { key: 'Home' });
+    expect(all).toHaveFocus();
+
+    fireEvent.keyDown(all, { key: 'End' });
+    expect(fry).toHaveFocus();
+  });
+
+  it('moves in from BOTH ends when no row holds focus', () => {
+    renderModal();
+    const all = screen.getByTestId('kds-station-option-all');
+    const fry = screen.getByTestId('kds-station-option-fry');
+
+    // The dialog itself takes focus on open, so current is -1: Down starts at the
+    // top and Up wraps to the bottom.
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(all, { key: 'ArrowDown' });
+    expect(all).toHaveFocus();
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(all, { key: 'ArrowUp' });
+    expect(fry).toHaveFocus();
+  });
+
+  it('treats Right and Left as the same axis as Down and Up', () => {
+    renderModal();
+    const all = screen.getByTestId('kds-station-option-all');
+    const grill = screen.getByTestId('kds-station-option-grill');
+    all.focus();
+
+    fireEvent.keyDown(all, { key: 'ArrowRight' });
+    expect(grill).toHaveFocus();
+
+    fireEvent.keyDown(grill, { key: 'ArrowLeft' });
+    expect(all).toHaveFocus();
+  });
+
+  it('leaves an unbound key alone, including its default action', () => {
+    renderModal();
+    const all = screen.getByTestId('kds-station-option-all');
+    const grill = screen.getByTestId('kds-station-option-grill');
+    all.focus();
+
+    const event = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true });
+    all.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(grill).not.toHaveFocus();
+    expect(all).toHaveFocus();
+  });
+
+  it('closes on a backdrop press but not on a press inside the panel', () => {
+    const props = renderModal();
+
+    fireEvent.click(screen.getByTestId('kds-station-dialog'));
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    const backdrop = document.querySelector('.kds-expo-modal-backdrop') as HTMLElement;
+    fireEvent.click(backdrop);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+});

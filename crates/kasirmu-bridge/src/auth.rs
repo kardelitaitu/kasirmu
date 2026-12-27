@@ -715,9 +715,19 @@ struct Argon2PinVerifier;
 
 impl PinVerifier for Argon2PinVerifier {
     fn verify(&self, pin: &str, phc_hash: &str) -> Result<bool, BridgeError> {
-        kasirmu_core::auth::verify_pin(pin, phc_hash)
-            .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))
+        pin_verification(kasirmu_core::auth::verify_pin(pin, phc_hash))
     }
+}
+
+/// Maps a PIN-verification library result onto the bridge error
+/// shape: a library fault is `Internal`, never a mismatch a
+/// caller could read as "wrong PIN" and never a pass. Split over
+/// the result so the fault arm is reachable in a test — the
+/// production verifier answers `Ok(false)` for every malformed
+/// hash, so no stored row can drive it today, and the arm must
+/// stay pinned against the day the library gains a real failure.
+fn pin_verification<E: std::fmt::Display>(result: Result<bool, E>) -> Result<bool, BridgeError> {
+    result.map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))
 }
 
 /// Settings key holding one account's registered device ids as a JSON array.
@@ -810,11 +820,17 @@ pub async fn create_session(
     ctx: &BridgeCtx<'_>,
     args: &CreateSessionArgs,
 ) -> Result<CreateSessionResult, BridgeError> {
-    // H-3: Validate required fields BEFORE any side effects.
+    // H-3: Validate required fields BEFORE any side effects. The
+    // terminal claim is required too: a blank one used to stand as
+    // the session device identity whenever the shell had resolved
+    // none, minting a session bound to no terminal at all.
     if args.store_id.is_empty() || args.instance_id.is_empty() || args.user_id.is_empty() {
         return Err(BridgeError::Invalid(
             "store_id, instance_id, and user_id must not be empty".into(),
         ));
+    }
+    if args.terminal_id.trim().is_empty() {
+        return Err(BridgeError::Invalid("terminal_id must not be empty".into()));
     }
 
     // H-3: Verify the picker ticket to authenticate the caller's identity.
@@ -1359,8 +1375,8 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
         // `crates/kasirmu-core/src/subscription.rs:340-347`, "the guard would then compare the OS clock
         // against itself and pass"), and every core caller fails CLOSED on that
         // error — `is_within_grace_period_for_connection` -> `false`,
-        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:941`;
-        // grace at `:650`).
+        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:988`;
+        // grace at `:697`).
         // The `.unwrap_or_else(|_| Utc::now())` here undid that at the outermost
         // caller, where a tenant with a rolled-back OS clock would never enter the
         // window and the re-auth verdict would never reach the device.

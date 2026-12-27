@@ -1178,6 +1178,29 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
         "re-install must not stack a second hook"
     );
 
+    // A `String` payload (the `panic!("{}", ..)` shape) is recorded
+    // sanitized, exactly like a `&str` payload.
+    let handle = std::thread::Builder::new()
+        .name("off15-string-panicker".into())
+        .spawn(|| std::panic::panic_any(String::from("off15 string boom Bearer off15stringsecret")))
+        .unwrap();
+    assert!(handle.join().is_err());
+    let second_content = std::fs::read_to_string(second.join("crash_telemetry.log")).unwrap();
+    assert!(
+        !second_content.contains("off15stringsecret"),
+        "string-payload secret leaked: {second_content}"
+    );
+    let decoded: CrashReport =
+        serde_json::from_str(second_content.lines().nth(1).unwrap()).unwrap();
+    assert!(
+        decoded
+            .message
+            .contains("off15 string boom Bearer [REDACTED]"),
+        "the String payload must be the recorded message: {}",
+        decoded.message
+    );
+    assert!(decoded.message.contains("off15-string-panicker"));
+
     // A non-string payload is recorded as the opaque marker, and a
     // None directory degrades to stderr instead of failing.
     install_panic_hook(None);
@@ -1186,4 +1209,341 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
 
     // Remove our hook so a shared-process runner is left clean.
     let _ = std::panic::take_hook();
+}
+
+// ── slice 28a: archive fault arms, second-stage DB failures, panic payload ──
+//
+// The uncovered residue was every `?` on a zip stage, the second queue
+// prepare, the audit last-event read, and the panic hook's `String`
+// payload arm. A budget-limited writer (the generic sink seam) fails
+// each archive stage in turn; malformed queue/audit tables fail each
+// read stage through the export door itself.
+
+/// A `Write + Seek` sink that accepts `budget` bytes in total and then
+/// reports `ENOSPC`, the shape a full disk presents mid-archive.
+struct BudgetWriter {
+    budget: u64,
+    len: u64,
+    pos: u64,
+}
+
+impl BudgetWriter {
+    fn new(budget: usize) -> Self {
+        Self {
+            budget: budget as u64,
+            len: 0,
+            pos: 0,
+        }
+    }
+}
+
+impl std::io::Write for BudgetWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // The budget is a file-size ceiling: rewrites of already-written
+        // ranges (the zip local-header patch) still fit, growth past
+        // the ceiling reports ENOSPC like a full disk.
+        if self.pos >= self.budget {
+            return Err(std::io::Error::from_raw_os_error(28));
+        }
+        let n = ((self.budget - self.pos) as usize).min(buf.len());
+        self.pos += n as u64;
+        self.len = self.len.max(self.pos);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl std::io::Seek for BudgetWriter {
+    fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = match from {
+            std::io::SeekFrom::Start(n) => n,
+            std::io::SeekFrom::Current(d) => self.pos.saturating_add_signed(d),
+            std::io::SeekFrom::End(d) => self.len.saturating_add_signed(d),
+        };
+        Ok(self.pos)
+    }
+}
+
+fn fixed_reports() -> (
+    SystemInfoDiagnostic,
+    SyncDiagnosticReport,
+    AuditDiagnosticReport,
+) {
+    (
+        SystemInfoDiagnostic {
+            app_name: "kasirmu-app".into(),
+            app_version: "0.0.44".into(),
+            rust_version: "1.80".into(),
+            target: "x86_64".into(),
+            exported_at: "2026-12-27T00:00:00Z".into(),
+            terminal_id: Some("term-s28a".into()),
+            storage_available_bytes: 1_000_000,
+            storage_total_bytes: 2_000_000,
+            is_low_space: false,
+        },
+        SyncDiagnosticReport {
+            pending_count: 1,
+            synced_count: 2,
+            failed_count: 0,
+            recent_failures: Vec::new(),
+        },
+        AuditDiagnosticReport {
+            total_events: 3,
+            last_event_at: Some("2026-12-27T00:00:00Z".into()),
+        },
+    )
+}
+
+/// Every archive stage failure surfaces as an `Internal` naming that
+/// stage — a disk that fills while writing system/sync/audit/logs or
+/// while finalizing must never read as a successful export. Sweeping
+/// the byte budget walks the failure point through the whole archive;
+/// the set of stage messages observed must cover all five stages, and
+/// a budget that fits the archive succeeds with the entry order intact.
+#[test]
+fn s28a_archive_write_failure_names_its_stage_at_every_budget() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-budget");
+    let logs = scratch.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    write_log(&logs, "app-1.log", "hello Bearer s28asecret", 10);
+    let (sys_info, sync_rep, audit_rep) = fixed_reports();
+    let options = zip::write::FileOptions::<()>::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    let mut stages = std::collections::BTreeSet::new();
+    let mut succeeded_at = None;
+    for budget in (0..4096usize).step_by(8) {
+        let zip = zip::ZipWriter::new(BudgetWriter::new(budget));
+        match write_archive_entries(zip, options, &sys_info, &sync_rep, &audit_rep, Some(&logs)) {
+            Ok(files) => {
+                assert_eq!(
+                    files,
+                    vec![
+                        "system_info.json",
+                        "sync_diagnostics.json",
+                        "audit_summary.json",
+                        "logs/app-1.log",
+                    ],
+                    "a fitting budget must pack every entry in order"
+                );
+                succeeded_at = Some(budget);
+                break;
+            }
+            Err(BridgeError::Internal(msg)) => {
+                stages.insert(msg);
+            }
+            Err(other) => panic!("budget {budget}: stage failure must be Internal, got {other:?}"),
+        }
+    }
+    assert!(
+        succeeded_at.is_some(),
+        "some budget within the sweep must fit the whole archive"
+    );
+    for stage in [
+        "system_info.json",
+        "sync_diagnostics.json",
+        "audit_summary.json",
+        "logs/app-1.log",
+        "finalizing zip archive",
+    ] {
+        assert!(
+            stages.iter().any(|m| m.contains(stage)),
+            "no budget failed at stage {stage:?}; observed: {stages:?}"
+        );
+    }
+}
+
+/// The JSON entry helper's own refusals: a value that cannot serialize,
+/// a duplicate entry name, and a sink that dies mid-entry each refuse
+/// as `Internal` naming the entry, and none records the entry as packed.
+#[test]
+fn s28a_write_json_entry_refuses_unserializable_duplicate_and_dead_sink() {
+    struct Unserializable;
+    impl Serialize for Unserializable {
+        fn serialize<S: serde::Serializer>(&self, _s: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("s28a cannot serialize"))
+        }
+    }
+    let options = zip::write::FileOptions::<()>::default();
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut files = Vec::new();
+    let err = write_json_entry(&mut zip, options, "bad.json", &Unserializable, &mut files)
+        .expect_err("an unserializable value must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("serializing bad.json")),
+        "{err:?}"
+    );
+    assert!(files.is_empty(), "a refused entry is not packed: {files:?}");
+
+    write_json_entry(
+        &mut zip,
+        options,
+        "dup.json",
+        &serde_json::json!({"a": 1}),
+        &mut files,
+    )
+    .unwrap();
+    let err = write_json_entry(
+        &mut zip,
+        options,
+        "dup.json",
+        &serde_json::json!({"a": 2}),
+        &mut files,
+    )
+    .expect_err("a duplicate entry name must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("writing dup.json")),
+        "{err:?}"
+    );
+    assert_eq!(
+        files,
+        vec!["dup.json"],
+        "the duplicate is not recorded twice"
+    );
+
+    // A sink with room for the local header but not the entry body:
+    // the payload is large enough that the writer cannot buffer it
+    // whole and defer the failure to finalize time.
+    let mut zip = zip::ZipWriter::new(BudgetWriter::new(1_000));
+    let mut files = Vec::new();
+    let err = write_json_entry(
+        &mut zip,
+        options.compression_method(zip::CompressionMethod::Stored),
+        "body.json",
+        &serde_json::json!({"payload": "x".repeat(100_000)}),
+        &mut files,
+    )
+    .expect_err("a dead sink must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("body.json")),
+        "{err:?}"
+    );
+    assert!(files.is_empty());
+}
+
+/// A duplicate app-log entry is a hard refusal naming the entry, while
+/// a duplicate crash-log entry is skipped silently: the crash log is
+/// best-effort telemetry, the rolling logs are the requested evidence.
+#[test]
+fn s28a_add_log_entries_duplicate_app_log_refuses_crash_log_skips() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-duplog");
+    let logs = scratch.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    write_log(&logs, "app-1.log", "one", 10);
+    write_log(&logs, "app-2.log", "two", 20);
+    write_log(&logs, "app-3.log", "three", 30);
+    write_log(&logs, "crash_telemetry.log", "crash", 40);
+    let options = zip::write::FileOptions::<()>::default();
+
+    // Pre-start the newest app log's entry: the sweep must refuse.
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file::<&str, ()>("logs/app-1.log", options)
+        .unwrap();
+    let mut files = Vec::new();
+    let err = add_log_entries(&mut zip, options, &logs, &mut files)
+        .expect_err("a duplicate app-log entry must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("starting zip entry for logs/app-1.log")),
+        "{err:?}"
+    );
+
+    // Pre-start only the crash entry (not recorded in `files`, so the
+    // always-include step still attempts it): the three app logs pack
+    // and the crash duplicate is skipped without failing the export.
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file::<&str, ()>("logs/crash_telemetry.log", options)
+        .unwrap();
+    let mut files = Vec::new();
+    add_log_entries(&mut zip, options, &logs, &mut files)
+        .expect("a duplicate crash entry must not fail the sweep");
+    assert_eq!(
+        files,
+        vec!["logs/app-1.log", "logs/app-2.log", "logs/app-3.log"],
+        "the skipped crash duplicate is not recorded as packed"
+    );
+}
+
+/// Second-stage read failures fail the export through the door: the
+/// queue counts read fine but the recent-failures prepare fails, a
+/// queue status that does not decode, a failure row whose retry count
+/// does not decode, and an audit table whose last-event read fails.
+/// Each would otherwise serialize as a clean-looking archive.
+#[tokio::test]
+async fn s28a_export_fails_on_second_stage_queue_and_audit_reads() {
+    for (label, ddl) in [
+        (
+            "recent-failures prepare",
+            "DROP TABLE offline_queue; \
+             CREATE TABLE offline_queue (status TEXT); \
+             INSERT INTO offline_queue VALUES ('failed');",
+        ),
+        (
+            "status decode",
+            "DROP TABLE offline_queue; \
+             CREATE TABLE offline_queue (status BLOB); \
+             INSERT INTO offline_queue VALUES (x'80');",
+        ),
+        (
+            "retry-count decode",
+            "DROP TABLE offline_queue; \
+             CREATE TABLE offline_queue (id TEXT, action TEXT, status TEXT, \
+                                         retry_count TEXT, created_at TEXT); \
+             INSERT INTO offline_queue VALUES \
+                 ('q1', 'complete_sale', 'failed', 'abc', '2026-01-01T00:00:00Z');",
+        ),
+        (
+            "audit last-event read",
+            "DROP TABLE audit_log; \
+             CREATE TABLE audit_log (id TEXT); \
+             INSERT INTO audit_log VALUES ('a1');",
+        ),
+    ] {
+        let bridge = diagnostics_state();
+        let token = mint(&bridge, "user-owner", "role-owner");
+        {
+            let ctx = bridge.ctx();
+            let db = ctx.lock_global().await;
+            db.execute_batch(ddl).unwrap();
+        }
+        let (result, _dir, _scratch) = call_export(&bridge, &token).await;
+        let err = result.expect_err(&format!("{label}: a failed read must fail the export"));
+        assert!(
+            matches!(err, BridgeError::Core { .. }),
+            "{label}: the read failure must surface as Core, got {err:?}"
+        );
+    }
+}
+
+/// A bare output filename (no parent component) exports into the
+/// working directory instead of trying to create an empty parent.
+#[tokio::test]
+async fn s28a_export_accepts_a_bare_output_filename() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-bare");
+    let name = format!("s28a-diag-bare-{}.zip", std::process::id());
+    let _ = std::fs::remove_file(&name);
+    let ctx = bridge.ctx();
+    let result = export_diagnostics(
+        &ctx,
+        &token,
+        &name,
+        scratch.path(),
+        None,
+        "kasirmu-app",
+        "0.0.44",
+        "1.80",
+        "x86_64",
+    )
+    .await;
+    let packed = std::path::Path::new(&name).is_file();
+    let _ = std::fs::remove_file(&name);
+    let result = result.expect("a bare filename must export");
+    assert!(packed, "the archive must land in the working directory");
+    assert_eq!(result.path, name);
+    assert_eq!(result.files_included.len(), 3);
 }

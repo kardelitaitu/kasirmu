@@ -25,7 +25,7 @@ use kasirmu_core::CartId;
 use kasirmu_core::db::Store;
 
 /// What the COR-7 replay guard decided for this submission.
-pub(super) enum ReplayVerdict {
+pub(in crate::pos) enum ReplayVerdict {
     /// The attempt already completed: hand back this receipt and touch
     /// nothing.
     Replayed(CompleteSaleResult),
@@ -90,10 +90,26 @@ pub(in crate::pos) fn validated_attempt_id(
 /// discount. Lines are sorted before hashing so mere ordering cannot split
 /// one basket into two identities. Never parses the `resolved` prefix —
 /// the prefix is treated as noise and the contents as the identity.
-pub(super) fn shortfall_basket_key(args: &CompleteSaleWithResolvedShortfallsArgs) -> String {
+pub(in crate::pos) fn shortfall_basket_key(
+    args: &CompleteSaleWithResolvedShortfallsArgs,
+) -> String {
     use sha2::Digest as _;
+    // Every variable-length field is length-prefixed and the optional
+    // line currency carries a discriminant: concatenated raw, field
+    // boundaries are forgeable (a sku absorbing the previous field's
+    // tail hashes the same byte stream) and an absent currency is
+    // indistinguishable from an empty one. The guard runs before
+    // line validation, so crafted spellings reach it — the key must
+    // bind the basket, not a byte stream two baskets can share.
+    // The items2 prefix versions the derivation: stems minted
+    // under the old spelling simply never match again.
+    fn field(hasher: &mut sha2::Sha256, value: &str) {
+        use sha2::Digest as _;
+        hasher.update((value.len() as u64).to_le_bytes());
+        hasher.update(value.as_bytes());
+    }
     let mut hasher = sha2::Sha256::new();
-    hasher.update(args.currency.as_bytes());
+    field(&mut hasher, &args.currency);
     hasher.update(args.total_minor.to_le_bytes());
     hasher.update(args.discount_percent.to_le_bytes());
     let mut lines: Vec<&CartLineData> = args.lines.iter().collect();
@@ -105,13 +121,20 @@ pub(super) fn shortfall_basket_key(args: &CompleteSaleWithResolvedShortfallsArgs
             &b.unit_price_currency,
         ))
     });
+    hasher.update((lines.len() as u64).to_le_bytes());
     for line in lines {
-        hasher.update(line.sku.as_bytes());
+        field(&mut hasher, &line.sku);
         hasher.update(line.qty.to_le_bytes());
         hasher.update(line.unit_price_minor.to_le_bytes());
-        hasher.update(line.unit_price_currency.as_deref().unwrap_or("").as_bytes());
+        match &line.unit_price_currency {
+            Some(currency) => {
+                hasher.update([1_u8]);
+                field(&mut hasher, currency);
+            }
+            None => hasher.update([0_u8]),
+        }
     }
-    format!("items:{}", hex::encode(&hasher.finalize()[..12]))
+    format!("items2:{}", hex::encode(&hasher.finalize()[..12]))
 }
 
 /// Build the re-key stem for one void epoch of an (attempt, basket) pair.
@@ -125,7 +148,7 @@ pub(in crate::pos) fn rekey_stem(attempt: &str, basket_key: &str, epoch: i64) ->
 /// so the count doubles as the next free void epoch. The prefix is compared
 /// with `substr`, never LIKE — attempt ids are client-supplied and `%` or
 /// `_` inside them would be LIKE wildcards.
-pub(super) fn count_rekey_settlements(
+pub(in crate::pos) fn count_rekey_settlements(
     conn: &rusqlite::Connection,
     prefix: &str,
 ) -> Result<i64, BridgeError> {
@@ -175,7 +198,7 @@ pub(super) fn count_rekey_settlements(
 ///
 /// Only the first split's key is consulted: every key of one attempt maps to
 /// the same sale.
-pub(super) fn replay_verdict(
+pub(in crate::pos) fn replay_verdict(
     conn: &rusqlite::Connection,
     attempt_id: Option<&str>,
     basket_key: Option<&str>,

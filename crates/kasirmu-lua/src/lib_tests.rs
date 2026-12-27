@@ -1831,3 +1831,505 @@ fn validate_order_non_string_entry_fails_closed() {
         Err(LuaError::Script(_))
     ));
 }
+
+#[test]
+fn nested_invocation_guards_share_the_outermost_budget() {
+    // Nested invocations (a load inside a hook, an event callback
+    // firing an event) must share the outermost counter and the
+    // tightest deadline: an inner guard neither resets the budget
+    // nor clears it on drop, and a poisoned VM stays poisoned until
+    // the outermost guard unwinds — otherwise an inner abort could
+    // be caught and the outer script would resume with fresh budget.
+    let lua = runtime();
+
+    // Inner load guard (2s) inside an outer hook guard (250ms) must
+    // not loosen the deadline.
+    let outer = lua.invocation_guard();
+    let outer_deadline = lua.state.lock().unwrap().deadline;
+    {
+        let _inner = lua.load_guard();
+        let state = lua.state.lock().unwrap();
+        assert_eq!(state.depth, 2);
+        assert_eq!(
+            state.deadline, outer_deadline,
+            "inner guard must keep the tightest deadline"
+        );
+    }
+    {
+        let state = lua.state.lock().unwrap();
+        assert_eq!(state.depth, 1, "inner drop must not clear the outer guard");
+        assert_eq!(state.deadline, outer_deadline);
+    }
+
+    // A runaway nested load poisons the VM; the poison survives the
+    // inner guard's drop and clears only with the outermost guard.
+    let result = lua.load_str("while true do end");
+    assert!(result.is_err(), "runaway nested load must abort");
+    assert!(
+        lua.state.lock().unwrap().poisoned,
+        "poison must survive until the outermost guard drops"
+    );
+    drop(outer);
+    {
+        let state = lua.state.lock().unwrap();
+        assert_eq!(state.depth, 0);
+        assert!(!state.poisoned);
+        assert!(state.deadline.is_none());
+        assert_eq!(state.instructions, 0);
+    }
+
+    // The runtime is usable again with a fresh budget.
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+#[test]
+fn load_dir_loads_lua_files_in_name_order_and_ignores_others() {
+    // Successful load_dir: only `.lua` files load, in file-name
+    // order, so a later file may build on an earlier file's
+    // definitions at load time. A non-Lua file with invalid Lua in
+    // it must not be read as a script.
+    let dir = std::env::temp_dir().join(format!("kasirmu-lua-load-dir-ok-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.lua"), "helper_value = 41").unwrap();
+    std::fs::write(dir.join("b.lua"), "marker = helper_value + 1").unwrap();
+    std::fs::write(dir.join("c.txt"), "this is not lua !!!").unwrap();
+    std::fs::write(dir.join("d.lua.bak"), "error('must not load')").unwrap();
+
+    let lua = runtime();
+    let result = lua.load_dir(&dir);
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    result.unwrap();
+    assert!(
+        matches!(marker, mlua::Value::Integer(42)),
+        "b.lua must load after a.lua, got {marker:?}"
+    );
+}
+
+#[test]
+fn validate_order_lookup_error_fails_closed_not_as_no_hook() {
+    // Absent validate_order is legitimately "no hook", but a lookup
+    // that ERRORS (hostile __index on the globals table) is a
+    // refusal: reading it as absence would silently skip validation
+    // and let checkout proceed.
+    let lua = runtime();
+    let mt = lua.lua.create_table().unwrap();
+    let index = lua
+        .lua
+        .create_function(|_, _: (mlua::Value, mlua::Value)| {
+            Err::<mlua::Value, _>(mlua::Error::RuntimeError("hostile index".into()))
+        })
+        .unwrap();
+    mt.set("__index", index).unwrap();
+    let globals = lua.lua.globals();
+    globals.set_metatable(Some(mt)).unwrap();
+
+    let result = lua.validate_order(&[], 0, "USD");
+    globals.set_metatable(None).unwrap();
+
+    let err = result.expect_err("lookup error must refuse, not read as no hook");
+    assert!(
+        err.to_string().contains("hostile index"),
+        "refusal must name the lookup failure, got: {err}"
+    );
+    // With the hostile metatable gone, absence is again no hook.
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+#[test]
+fn hostile_result_table_lookups_drop_pricing_fail_safe() {
+    // A pricing hook returning a table whose __index ERRORS on the
+    // fields the parser reads is a half-formed/hostile result: the
+    // whole result must drop fail-safe (None -> DB pricing), never
+    // error the sale and never price from a partially-read table.
+    // Covers percent/rate_bps lookup failure and the label /
+    // is_inclusive lookup failure after a valid first field.
+    for (hook, call) in [
+        (
+            "function apply_discount(_) return setmetatable({}, { __index = function() error('hostile') end }) end",
+            "discount",
+        ),
+        (
+            "function apply_discount(_) return setmetatable({ percent = 10 }, { __index = function() error('hostile') end }) end",
+            "discount",
+        ),
+        (
+            "function calc_line_tax() return setmetatable({}, { __index = function() error('hostile') end }) end",
+            "tax",
+        ),
+        (
+            "function calc_line_tax() return setmetatable({ rate_bps = 100 }, { __index = function() error('hostile') end }) end",
+            "tax",
+        ),
+    ] {
+        let lua = runtime();
+        lua.load_str(hook).unwrap();
+        match call {
+            "discount" => assert!(
+                lua.apply_discount(&[]).unwrap().is_none(),
+                "hostile discount table must yield None: {hook}"
+            ),
+            _ => assert!(
+                lua.calc_line_tax("SKU", 1, 1000, "USD").unwrap().is_none(),
+                "hostile tax table must yield None: {hook}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn invalid_utf8_label_drops_discount_and_validate_entry_fails_closed() {
+    // Lua strings are byte strings: a label/entry that is not valid
+    // UTF-8 cannot cross into Rust. For pricing that drops the
+    // result fail-safe; for validation it must fail CLOSED (Err),
+    // never silently drop the entry and read as "order is valid".
+    let lua = runtime();
+    lua.load_str(r#"function apply_discount(_) return { percent = 10, label = "\xFF" } end"#)
+        .unwrap();
+    assert!(
+        lua.apply_discount(&[]).unwrap().is_none(),
+        "non-UTF-8 label must drop the discount"
+    );
+
+    let lua = runtime();
+    lua.load_str(r#"function validate_order() return { "\xFF" } end"#)
+        .unwrap();
+    assert!(
+        matches!(lua.validate_order(&[], 0, "USD"), Err(LuaError::Script(_))),
+        "non-UTF-8 validation entry must refuse, not be dropped"
+    );
+}
+
+#[test]
+fn load_str_in_env_refuses_when_env_protection_cannot_install() {
+    // The env-isolation contract (_G pinned to the env, metatable
+    // protected) is enforced at load: if either write is refused by
+    // a hostile __newindex, the load must Err rather than run the
+    // plugin in an unprotected env it could escape from.
+    let lua = runtime();
+
+    // _G write refused.
+    let env = lua.lua.create_table().unwrap();
+    let mt = lua.lua.create_table().unwrap();
+    let refuse = lua
+        .lua
+        .create_function(|_, _: (mlua::Value, mlua::Value, mlua::Value)| {
+            Err::<(), _>(mlua::Error::RuntimeError("hostile newindex".into()))
+        })
+        .unwrap();
+    mt.set("__newindex", refuse.clone()).unwrap();
+    env.set_metatable(Some(mt)).unwrap();
+    let err = lua
+        .load_str_in_env("marker = 1", &env)
+        .expect_err("refused _G write must refuse the load");
+    assert!(err.to_string().contains("hostile newindex"), "got: {err}");
+
+    // Metatable-protection write refused: the env metatable itself
+    // carries a refusing metatable, while _G installs fine.
+    let env = lua.lua.create_table().unwrap();
+    let mt = lua.lua.create_table().unwrap();
+    let mt_mt = lua.lua.create_table().unwrap();
+    mt_mt.set("__newindex", refuse).unwrap();
+    mt.set_metatable(Some(mt_mt)).unwrap();
+    env.set_metatable(Some(mt)).unwrap();
+    let err = lua
+        .load_str_in_env("marker = 1", &env)
+        .expect_err("refused __metatable write must refuse the load");
+    assert!(err.to_string().contains("hostile newindex"), "got: {err}");
+    // And nothing was loaded into the env behind the refusal.
+    assert!(matches!(
+        env.raw_get::<mlua::Value>("marker").unwrap(),
+        mlua::Value::Nil
+    ));
+}
+
+#[test]
+fn poisoned_invocation_state_mutex_does_not_brick_the_runtime() {
+    // The budget state sits behind a Mutex shared with the VM hook.
+    // If some holder panics while holding it, the mutex is poisoned;
+    // every lock site recovers via `into_inner` instead of unwrapping,
+    // so a poisoned state must not turn every later invocation (guard
+    // begin, hook tick, guard drop) into a panic that bricks the
+    // runtime for the life of the process.
+    let lua = runtime();
+    let state = Arc::clone(&lua.state);
+    let poisoner = std::thread::spawn(move || {
+        let _held = state.lock().unwrap();
+        panic!("poison the invocation-state mutex");
+    });
+    assert!(poisoner.join().is_err(), "poisoner thread must panic");
+    assert!(
+        lua.state.lock().is_err(),
+        "state mutex must actually be poisoned for this pin to mean anything"
+    );
+
+    // A script long enough to tick the budget hook several times
+    // still runs to completion and computes the right answer.
+    lua.load_str("local s = 0 for i = 1, 5000 do s = s + i end poison_probe = s")
+        .unwrap();
+    assert_eq!(
+        lua.lua.globals().get::<i64>("poison_probe").unwrap(),
+        12_502_500
+    );
+
+    // And a later hook invocation still works after the poisoned
+    // guard unwound.
+    lua.load_str("function validate_order(_, _, _) return { 'still alive' } end")
+        .unwrap();
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec!["still alive".to_string()]
+    );
+}
+
+#[test]
+fn oversized_line_data_refuses_instead_of_silently_dropping_the_discount() {
+    // Handing the cart lines to the VM allocates inside the 10 MiB
+    // cap. A line whose sku alone exceeds the cap cannot be built;
+    // that allocation failure must surface as a Script error, never
+    // as `Ok(None)` ("no discount"), which would silently reprice
+    // the sale at full price behind an infrastructure failure. The
+    // hook itself must not run on a half-built lines table.
+    let lua = runtime();
+    lua.load_str(
+        "discount_calls = 0 \
+         function apply_discount(_) discount_calls = discount_calls + 1 \
+           return { percent = 10 } end",
+    )
+    .unwrap();
+    let lines = vec![CartLineData {
+        sku: "x".repeat(11 * 1024 * 1024),
+        qty: 1,
+        unit_price_minor: 100,
+        currency: "USD".into(),
+    }];
+    let err = lua
+        .apply_discount(&lines)
+        .expect_err("oversized line data must refuse, not drop to no-discount");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "allocation failure must be a Script error, got: {err}"
+    );
+    assert_eq!(
+        lua.lua.globals().get::<i64>("discount_calls").unwrap(),
+        0,
+        "hook must not run when its lines table could not be built"
+    );
+}
+
+#[test]
+fn load_str_in_env_without_an_index_chain_refuses_and_defines_nothing() {
+    // The documented env contract is a table chaining __index to
+    // the sandboxed globals. A bare env (no metatable at all) cannot
+    // even resolve the sandbox wrapper's pcall, so the load must
+    // refuse fail-closed: Err, no hook left in the env, and nothing
+    // leaked into the shared globals behind the error.
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    assert!(env.metatable().is_none(), "env must start metatable-free");
+
+    let err = lua
+        .load_str_in_env(
+            "function validate_order(_, _, _) return { 'env only' } end",
+            &env,
+        )
+        .expect_err("a bare env without an __index chain must refuse the load");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "bare-env refusal must be a Script error, got: {err}"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>("validate_order").unwrap(),
+            mlua::Value::Nil
+        ),
+        "no hook may stay live in the env behind the refusal"
+    );
+    assert!(
+        matches!(
+            lua.lua
+                .globals()
+                .raw_get::<mlua::Value>("validate_order")
+                .unwrap(),
+            mlua::Value::Nil
+        ),
+        "env definitions must not leak into the shared globals"
+    );
+}
+
+/// A pricing hook that raises is a plugin bug and must surface as
+/// `Err(LuaError::Script)`, not silently degrade to the fail-safe
+/// `Ok(None)` that an absent or non-function hook gets: degrading
+/// would price the sale from DB rates while the merchant believes
+/// their discount/tax plugin ran. Both global pricing doors pin
+/// this, with the plugin's own message preserved for diagnosis.
+#[test]
+fn pricing_hook_that_raises_surfaces_script_error_not_no_hook() {
+    let lua = runtime();
+    lua.load_str("function apply_discount(lines) error('discount plugin exploded') end")
+        .unwrap();
+    let err = lua
+        .apply_discount(&[])
+        .expect_err("a raising apply_discount hook must refuse, not read as no hook");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "raising discount hook must be a Script error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("discount plugin exploded"),
+        "the plugin's message must survive for diagnosis, got: {err}"
+    );
+
+    let lua = runtime();
+    lua.load_str(
+        "function calc_line_tax(sku, qty, unit_price_minor, currency) \
+           error('tax plugin exploded') end",
+    )
+    .unwrap();
+    let err = lua
+        .calc_line_tax("SKU-1", 1, 100, "USD")
+        .expect_err("a raising calc_line_tax hook must refuse, not read as no hook");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "raising tax hook must be a Script error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("tax plugin exploded"),
+        "the plugin's message must survive for diagnosis, got: {err}"
+    );
+}
+
+/// The per-plugin env pricing door must refuse the same way the
+/// global door does when the lines table cannot be built (here an
+/// oversized SKU exhausts the VM memory cap): `Err`, and the hook
+/// never runs on a partial or empty substitute table.
+#[test]
+fn apply_discount_in_env_refuses_when_lines_table_cannot_be_built() {
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
+    lua.load_str_in_env(
+        "discount_calls = 0 \
+         function apply_discount(lines) discount_calls = discount_calls + 1 end",
+        &env,
+    )
+    .unwrap();
+    let lines = vec![CartLineData {
+        sku: "x".repeat(11 * 1024 * 1024),
+        qty: 1,
+        unit_price_minor: 100,
+        currency: "USD".into(),
+    }];
+    let err = lua
+        .apply_discount_in_env(&env, &lines)
+        .expect_err("oversized line data must refuse, not drop to no-discount");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "allocation failure must be a Script error, got: {err}"
+    );
+    assert_eq!(
+        env.get::<i64>("discount_calls").unwrap(),
+        0,
+        "hook must not run when its lines table could not be built"
+    );
+}
+
+/// Validation must fail CLOSED when the lines table cannot be
+/// built: an oversized SKU exhausting the VM memory cap must
+/// surface `Err(LuaError::Script)` from both validate doors, never
+/// the empty error list that means "order is valid" — that would
+/// let checkout proceed past house rules precisely when the cart
+/// is too large to hand to the plugin. The hook must not run on a
+/// partial or empty substitute table either.
+#[test]
+fn validate_order_refuses_when_lines_table_cannot_be_built() {
+    let oversized = || {
+        vec![CartLineData {
+            sku: "x".repeat(11 * 1024 * 1024),
+            qty: 1,
+            unit_price_minor: 100,
+            currency: "USD".into(),
+        }]
+    };
+
+    let lua = runtime();
+    lua.load_str(
+        "validate_calls = 0 \
+         function validate_order(lines, total_minor, currency) \
+           validate_calls = validate_calls + 1 return {} end",
+    )
+    .unwrap();
+    let err = lua
+        .validate_order(&oversized(), 100, "USD")
+        .expect_err("oversized line data must refuse, not read as order-valid");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "allocation failure must be a Script error, got: {err}"
+    );
+    assert_eq!(
+        lua.lua.globals().get::<i64>("validate_calls").unwrap(),
+        0,
+        "hook must not run when its lines table could not be built"
+    );
+
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
+    lua.load_str_in_env(
+        "validate_calls = 0 \
+         function validate_order(lines, total_minor, currency) \
+           validate_calls = validate_calls + 1 return {} end",
+        &env,
+    )
+    .unwrap();
+    let err = lua
+        .validate_order_in_env(&env, &oversized(), 100, "USD")
+        .expect_err("oversized line data must refuse via the env door too");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "allocation failure must be a Script error, got: {err}"
+    );
+    assert_eq!(
+        env.get::<i64>("validate_calls").unwrap(),
+        0,
+        "env hook must not run when its lines table could not be built"
+    );
+}
+
+/// A validate hook that raises through the per-plugin env door
+/// (the one the plugin manager calls at checkout) must refuse the
+/// sale with the plugin's message preserved, exactly as the
+/// global door does — never an empty list reading as order-valid.
+#[test]
+fn validate_order_in_env_hook_that_raises_fails_closed() {
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
+    lua.load_str_in_env(
+        "function validate_order(lines, total_minor, currency) \
+           error('house rule plugin exploded') end",
+        &env,
+    )
+    .unwrap();
+    let err = lua
+        .validate_order_in_env(&env, &[], 0, "USD")
+        .expect_err("a raising validate hook must refuse, not read as order-valid");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "raising validate hook must be a Script error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("house rule plugin exploded"),
+        "the plugin's message must survive for diagnosis, got: {err}"
+    );
+}

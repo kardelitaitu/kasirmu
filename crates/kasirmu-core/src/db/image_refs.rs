@@ -150,6 +150,18 @@ impl Store<'_> {
     /// (refcount simply increases).
     pub fn ref_image(&self, tenant_id: &str, hash: &str, bytes: i64) -> Result<(), CoreError> {
         let hash = Hash16::parse(hash)?;
+        // `bytes` is the quota accounting `image_bytes_used` sums: a
+        // negative value would subtract from the tenant's total and mint
+        // headroom, and the column carries no CHECK. Refuse before the
+        // upsert, like the hash grammar above (mirror of the pg
+        // `ref_image` refusal). Zero stays legitimate (an empty upload's
+        // bookkeeping row costs nothing).
+        if bytes < 0 {
+            return Err(CoreError::Validation {
+                field: "bytes",
+                message: "bytes must be ≥ 0".into(),
+            });
+        }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         self.conn.execute(
             "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at)
@@ -378,6 +390,19 @@ impl Store<'_> {
     /// queue, the existing row is kept (no-op).
     pub fn enqueue_image_push(&self, hash: &str, size_bytes: i64) -> Result<(), CoreError> {
         let hash = Hash16::parse(hash)?;
+        // `size_bytes` is the stored size accounting for the pending
+        // upload (producer: the transcoded WebP's byte length) and the
+        // column carries no CHECK: a negative value is corrupt accounting
+        // that any sum over the queue would subtract. Refuse before the
+        // insert — including the INSERT OR IGNORE duplicate path, which
+        // would otherwise silently accept it (mirror of the `ref_image`
+        // bytes refusal). Zero stays legitimate (empty bookkeeping row).
+        if size_bytes < 0 {
+            return Err(CoreError::Validation {
+                field: "size_bytes",
+                message: "size_bytes must be ≥ 0".into(),
+            });
+        }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         self.conn.execute(
             "INSERT OR IGNORE INTO image_push_queue (hash, size_bytes, next_attempt_at, enqueued_at)
@@ -412,14 +437,24 @@ impl Store<'_> {
     /// Record a push attempt for a hash. On success the row is deleted; on
     /// failure the attempt counter is bumped and `next_attempt_at` is set
     /// with AWS full-jitter backoff: delay = uniform(1, min(30 min, 60 s *
-    /// 2^attempts)). After 8 attempts the entry is dead-lettered (deleted).
+    /// 2^attempts)). The failure that would take the counter past 8
+    /// dead-letters the entry (deleted) instead of bumping it.
     ///
-    /// IMG-WORKER-RACE-01: the failure bump is a read-modify-write and runs
-    /// inside ONE immediate transaction, so two retry workers racing the same
-    /// hash cannot both read attempts=N and both write N+1 - a silent lost
-    /// update that under-counts the backoff schedule.
+    /// IMG-WORKER-RACE-01: the bump is ONE atomic `UPDATE ... SET
+    /// attempts = attempts + 1`, jitter included, so there is no
+    /// read-modify-write window for two retry workers racing the same hash
+    /// to both read attempts=N and both write N+1 - a silent lost update
+    /// that under-counts the backoff schedule. It replaces a
+    /// `BEGIN IMMEDIATE` read-modify-write that was already correct but
+    /// held the write lock across a SELECT, a jitter draw, and an UPDATE;
+    /// under the coverage job's saturated runner that longer lock hold,
+    /// queued eight deep behind FULL-synchronous commits, could push a
+    /// waiter past its 5 s `busy_timeout`. That failure was never a lost
+    /// update - the waiter got `database is locked` and the counter still
+    /// equalled the number of workers that landed - but the race test
+    /// counted both alike. The single statement holds the write lock only
+    /// for its own commit, and the test now reports which failure it saw.
     pub fn mark_push_attempt(&self, hash: &str, success: bool) -> Result<(), CoreError> {
-        use rand::RngExt;
         if success {
             self.conn.execute(
                 "DELETE FROM image_push_queue WHERE hash = ?1",
@@ -427,73 +462,66 @@ impl Store<'_> {
             )?;
             return Ok(());
         }
-        // IMG-WORKER-RACE-01: the read and the write must be serialized against
-        // the other retry workers on this hash. Two workers each run their own
-        // statements, so an unlocked read lets both read attempts=N and both
-        // write N+1 - a silent lost update that under-counts the backoff
-        // schedule. BEGIN IMMEDIATE, not the deferred default: the write lock
-        // has to exist BEFORE the counter is read, or a second worker can still
-        // read the pre-bump value while this one holds the update.
+        // The jitter cap is `min(1800, 60 * 2^attempts)`: at attempts >= 5
+        // the exponential already exceeds the 30-minute cap (60 * 32 =
+        // 1920), so the CASE never shifts by more than 4 and a corrupt
+        // huge/negative count cannot overflow anything. Negative attempts
+        // (a hand-edited row) clamp to the attempts=0 cap, as before.
+        // `random() & i64::MAX` is the non-negative draw; `abs(random())`
+        // would overflow on the single i64::MIN value. The `1 +` lower
+        // bound guarantees the row leaves the immediate due window - a
+        // 0-second draw would spin the retry loop.
         //
-        // Transaction::new_unchecked is spelled rather than
-        // Connection::transaction_with_behavior because Store holds a shared
-        // &Connection and that constructor takes &mut self. new_unchecked takes
-        // the shared reference, fails when a transaction is already open, and
-        // emits the same BEGIN IMMEDIATE.
-        let tx = rusqlite::Transaction::new_unchecked(
-            self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        let attempts: i32 = tx
+        // `typeof(attempts) = 'integer'` keeps a corrupt non-integer
+        // counter (blob/text) out of the arithmetic: SQLite would happily
+        // compute `X'FFFF' + 1 = 1` and silently reset the schedule. Such
+        // a row falls through to the read below, which surfaces the same
+        // `CoreError::Db` the old read-modify-write raised.
+        let bumped = self
+            .conn
             .query_row(
-                "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+                "UPDATE image_push_queue
+                 SET attempts = attempts + 1,
+                     next_attempt_at = strftime(
+                         '%Y-%m-%dT%H:%M:%fZ', 'now',
+                         '+' || (1 + ((random() & 9223372036854775807) % (
+                             CASE
+                                 WHEN attempts <= 0 THEN 60
+                                 WHEN attempts >= 5 THEN 1800
+                                 ELSE 60 << attempts
+                             END
+                         ))) || ' seconds'
+                     )
+                 WHERE hash = ?1 AND attempts < 8 AND typeof(attempts) = 'integer'
+                 RETURNING attempts",
                 rusqlite::params![hash],
-                |r| r.get(0),
+                |r| r.get::<_, i64>(0),
             )
-            .optional()?
-            .unwrap_or(0);
-        let next_attempt = attempts + 1;
-        if next_attempt > 8 {
-            // Dead-letter after 8 attempts — delete and return
-            tx.execute(
-                "DELETE FROM image_push_queue WHERE hash = ?1",
-                rusqlite::params![hash],
-            )?;
-            tx.commit()?;
+            .optional()?;
+        if bumped.is_some() {
             return Ok(());
         }
-        // AWS full-jitter: delay = uniform(1, min(30 min, 60 s * 2^attempts))
-        //
-        // Lower-bounded at 1 second so a failed attempt is guaranteed to move
-        // out of the immediate due window; a 0-second draw would leave `next_attempt_at`
-        // at <= 'now', spinning the retry loop immediately.
-        //
-        // `u32::try_from` rather than `as u32`, and this one is NOT theoretical:
-        // `attempts` is an `i32` column. Under `as u32` a NEGATIVE count (a
-        // corrupt or hand-edited row) wraps to ~4 billion, and `2_i64.pow(..)`
-        // then panics on overflow rather than backing off — turning one bad row
-        // into a crash in the retry path. Clamping at 0 keeps the backoff
-        // monotone and lets the dead-letter rule at 8 attempts do its job.
-        //
-        // The `.min(57)` bound is where `60 * 2^n` still fits `i64` — measured
-        // against the real values rather than estimated: `2^58` fits the
-        // exponent but `60 * 2^58 = 17293822569102704640` exceeds `i64::MAX`,
-        // while `60 * 2^57 = 8646911284551352320` does not. It is not a tuning
-        // choice: the dead-letter rule at 8 attempts means no legitimate row
-        // approaches it, and `limit` below caps the result at 1800 s anyway. It
-        // exists so a hostile `attempts` cannot reach the overflow panic.
-        let attempts = u32::try_from(attempts).unwrap_or(0);
-        let max_base = 60_i64 * 2_i64.pow(attempts.min(57));
-        let limit = max_base.min(1800); // 30 minutes in seconds
-        let delay_secs: i64 = rand::rng().random_range(1..=limit.max(1));
-        let next_at = format!("+{delay_secs} seconds");
-        tx.execute(
-            "UPDATE image_push_queue
-             SET attempts = ?1, next_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2)
-             WHERE hash = ?3",
-            rusqlite::params![next_attempt, next_at, hash],
+        // No row bumped: the hash is absent (a no-op, as before), the
+        // counter already reached 8 (dead-letter it), or the counter is
+        // corrupt. The conditional DELETE keeps the dead-letter atomic
+        // against a racing worker; if it deletes nothing, the read
+        // distinguishes absent (Ok) from corrupt (the Db error reading
+        // the counter as an integer raises).
+        let deleted = self.conn.execute(
+            "DELETE FROM image_push_queue
+             WHERE hash = ?1 AND attempts >= 8 AND typeof(attempts) = 'integer'",
+            rusqlite::params![hash],
         )?;
-        tx.commit()?;
+        if deleted == 0 {
+            let _: Option<i32> = self
+                .conn
+                .query_row(
+                    "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+                    rusqlite::params![hash],
+                    |r| r.get(0),
+                )
+                .optional()?;
+        }
         Ok(())
     }
 

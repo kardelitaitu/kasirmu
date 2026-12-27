@@ -549,7 +549,7 @@ fn user_set_pin_refuses_a_pin_outside_the_length_bounds() {
 
 // ── settings lane ─────────────────────────────────────────────────
 
-use super::settings::{run_get, run_set, validate_setting};
+use super::settings::{run_get, run_list as settings_list, run_set, validate_setting};
 use kasirmu_core::settings::Settings;
 
 #[test]
@@ -640,9 +640,64 @@ fn settings_get_missing_is_not_found() {
     assert_eq!(cli.exit_code(), 3);
 }
 
+/// A blank store name would blank every receipt header, and a currency
+/// code with a digit in it is not an ISO code: both are refused as value
+/// errors before anything is written, not stored and discovered later.
+#[test]
+fn settings_validate_refuses_blank_store_name_and_non_letter_currency() {
+    for (key, value) in [
+        ("store.name", "   "),
+        ("store.name", ""),
+        ("currency.default", "U1D"),
+        ("currency.default", "US$"),
+    ] {
+        let error = validate_setting(key, value).expect_err("an unusable value must be refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        assert!(
+            matches!(cli, CliError::Validation { field: "value", .. }),
+            "{key}={value:?} must be a value refusal: {cli}"
+        );
+    }
+}
+
+/// Free-text editable keys are trimmed at the boundary and may be cleared
+/// outright (an empty footer/address is a legitimate operator choice,
+/// unlike an empty store name); the currency code is trimmed before the
+/// upper-casing the store applies.
+#[test]
+fn settings_validate_trims_free_text_keys_and_allows_clearing_them() {
+    assert_eq!(
+        validate_setting("store.address", "  Jl. Merdeka 1  ").unwrap(),
+        "Jl. Merdeka 1"
+    );
+    assert_eq!(validate_setting("receipt.footer", "   ").unwrap(), "");
+    assert_eq!(
+        validate_setting("currency.default", " idr ").unwrap(),
+        "IDR"
+    );
+}
+
+/// Listing a store with no settings rows is a clean answer, not an error,
+/// and a key pasted with surrounding whitespace still reaches the
+/// allow-list instead of creating a padded typo row.
+#[test]
+fn settings_list_empty_table_and_padded_key_round_trip() {
+    let conn = setup_in_memory_db();
+    conn.execute("DELETE FROM settings", []).unwrap();
+    let store = make_store(&conn);
+    settings_list(&store).unwrap();
+
+    run_set(&store, " store.name ", " Warung Padded ").unwrap();
+    assert_eq!(
+        Settings::get(&conn, "store.name").unwrap().as_deref(),
+        Some("Warung Padded")
+    );
+    settings_list(&store).unwrap();
+}
+
 // ── audit lane ────────────────────────────────────────────────────
 
-use super::audit::run_list as audit_list;
+use super::audit::{AuditJson, run_list as audit_list};
 
 #[test]
 fn audit_list_pages_without_error() {
@@ -683,6 +738,101 @@ fn audit_list_validates_each_filter() {
             other => panic!("expected validation for {field}, got {other:?}"),
         }
     }
+}
+
+/// An empty audit log lists cleanly, and a page that fills exactly to the
+/// limit probes one row past it and reports truncation instead of
+/// silently presenting a partial page as the whole log. The page-size
+/// ceiling itself is accepted.
+#[test]
+fn audit_list_empty_and_truncated_pages_are_ok() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    audit_list(&store, None, None, None, None, None, None, None).unwrap();
+
+    seed_audit_rows(&conn);
+    // 4 rows, limit 2: the probe row exists, so the truncation branch runs.
+    audit_list(&store, Some(2), Some(0), None, None, None, None, None).unwrap();
+    // The ceiling and the last single-row page are both in bounds.
+    audit_list(&store, Some(200), Some(0), None, None, None, None, None).unwrap();
+    audit_list(&store, Some(1), Some(3), None, None, None, None, None).unwrap();
+}
+
+/// Blank filter values mean "no filter" (a shell variable that expanded to
+/// nothing must not become a window matching zero rows), while a malformed
+/// `--until` is refused naming `until`, and the outcome vocabulary stays
+/// the exact lowercase pair the table writes.
+#[test]
+fn audit_list_blank_filters_mean_unfiltered_and_until_is_named() {
+    let conn = setup_in_memory_db();
+    seed_audit_rows(&conn);
+    let store = make_store(&conn);
+    audit_list(
+        &store,
+        None,
+        None,
+        Some("  "),
+        Some(""),
+        None,
+        None,
+        Some(" "),
+    )
+    .unwrap();
+
+    for (until, outcome, field) in [
+        (Some("tomorrow"), None, "until"),
+        (None, Some("SUCCESS"), "outcome"),
+    ] {
+        let error = audit_list(&store, None, None, None, until, None, None, outcome)
+            .expect_err("an invalid filter must be refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        match cli {
+            CliError::Validation { field: got, .. } => assert_eq!(got, field),
+            other => panic!("expected validation for {field}, got {other:?}"),
+        }
+    }
+}
+
+/// System-initiated rows carry no target, and older rows may carry only
+/// half of one: every combination renders instead of panicking or
+/// dropping the row.
+#[test]
+fn audit_list_renders_rows_with_partial_or_missing_targets() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at) VALUES
+            ('aud-t1', 'system', 'system.boot', 'terminal', NULL, '{}', 'success', '2025-01-01T12:00:00.000Z'),
+            ('aud-t2', 'system', 'system.boot', NULL, 'term-1', '{}', 'success', '2025-01-01T12:01:00.000Z'),
+            ('aud-t3', 'system', 'system.boot', NULL, NULL, '{}', 'success', '2025-01-01T12:02:00.000Z');",
+    )
+    .unwrap();
+    let store = make_store(&conn);
+    audit_list(&store, None, None, None, None, None, None, None).unwrap();
+}
+
+/// The details column is TEXT holding JSON; a hand-edited or corrupt row
+/// must still be printable in JSON mode, as the raw string, while a valid
+/// document is re-emitted parsed and null targets stay null.
+#[test]
+fn audit_json_details_fall_back_to_raw_string_when_not_json() {
+    let entry = |details: &str| kasirmu_core::AuditEntry {
+        id: "aud-x".to_string(),
+        user_id: "system".to_string(),
+        action: "system.boot".to_string(),
+        target_type: None,
+        target_id: None,
+        details: details.to_string(),
+        outcome: "success".to_string(),
+        created_at: "2025-01-01T12:00:00.000Z".to_string(),
+    };
+
+    let corrupt = serde_json::to_value(AuditJson::from(&entry("not-json{"))).unwrap();
+    assert_eq!(corrupt["details"], "not-json{");
+    assert!(corrupt["target_type"].is_null());
+    assert!(corrupt["target_id"].is_null());
+
+    let valid = serde_json::to_value(AuditJson::from(&entry("{\"total\":1000}"))).unwrap();
+    assert_eq!(valid["details"]["total"], 1000);
 }
 
 // ── export-csv window ─────────────────────────────────────────────
@@ -732,6 +882,93 @@ fn export_csv_window_writes_the_requested_file_with_a_header() {
         Some("2000-01-01"),
         Some("2000-01-02"),
         Some(path_text),
+    )
+    .unwrap();
+
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(written, "hour,currency,total_minor,sale_count\n");
+}
+
+/// The remaining bound refusals: a lone `--to` is refused like a lone
+/// `--from`, and a malformed `--to` names the `to` field (not `from`), so
+/// an operator fixing the command line is pointed at the right flag.
+#[test]
+fn export_csv_window_rejects_a_lone_to_and_a_malformed_to() {
+    let conn = setup_in_memory_db();
+
+    let lone = super::run_export_window(&conn, "daily-summary", None, Some("2026-01-02"), None)
+        .expect_err("a lone --to must be refused");
+    let cli = lone.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "from", .. }));
+
+    let malformed = super::run_export_window(
+        &conn,
+        "daily-summary",
+        Some("2026-01-01"),
+        Some("2026-02-30"),
+        None,
+    )
+    .expect_err("a nonexistent calendar date must be refused");
+    let cli = malformed.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "to", .. }));
+    assert_eq!(cli.exit_code(), 4);
+}
+
+/// Equal bounds are a valid one-day inclusive window: a completed sale on
+/// that date is in the daily-summary file, a sale the day after is not.
+#[test]
+fn export_csv_window_equal_bounds_include_that_day_only() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES ('sale-in', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 '2026-01-01T10:00:00.000Z', '2026-01-01T10:00:00.000Z'),
+                ('sale-out', 'u1', 'completed', 2200, 'cash', 'USD', 1, 2200, 0,
+                 '2026-01-02T10:00:00.000Z', '2026-01-02T10:00:00.000Z');",
+    )
+    .unwrap();
+    let dir = kasirmu_test_support::ScratchDir::new("kasir-export-equal-bounds");
+    let path = dir.path().join("report.csv");
+
+    super::run_export_window(
+        &conn,
+        "daily-summary",
+        Some("2026-01-01"),
+        Some("2026-01-01"),
+        Some(path.to_str().unwrap()),
+    )
+    .unwrap();
+
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with("sale_id,total_minor,currency,line_count,status,created_at\n"),
+        "header first: {written}"
+    );
+    assert!(
+        written.contains("sale-in"),
+        "the day itself is in: {written}"
+    );
+    assert!(
+        !written.contains("sale-out"),
+        "the next day is out: {written}"
+    );
+}
+
+/// `--output` without a window writes today's report to the file (header
+/// included) instead of stdout, creating a missing parent directory.
+#[test]
+fn export_csv_output_without_a_window_writes_todays_file() {
+    let conn = setup_in_memory_db();
+    let dir = kasirmu_test_support::ScratchDir::new("kasir-export-output-only");
+    let path = dir.path().join("nested").join("today.csv");
+
+    super::run_export_window(
+        &conn,
+        "sales-by-hour",
+        None,
+        None,
+        Some(path.to_str().unwrap()),
     )
     .unwrap();
 

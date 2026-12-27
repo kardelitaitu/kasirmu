@@ -14,13 +14,17 @@ import * as hardwareApi from '@/api/hardware';
 // The store's configured currency, as <CurrencyProvider> would publish it. A cashier
 // screen must never name a currency of its own: this module is read for the ONE case
 // where the screen has no money row to take a code from.
-const currencyState = vi.hoisted(() => ({ code: 'IDR' }));
+// `missing` models a screen mounted outside <CurrencyProvider>: the store then has no
+// currency to name, which is the ONE case the modal's own fallback exists for.
+const currencyState = vi.hoisted(() => ({ code: 'IDR', missing: false }));
 // The store's zone, as <WorkspaceProvider> would publish it. Fixed +07:00 so the
 // two STORE-EVENT-STAMP tests below can name the wall clock a +07:00 store reads.
 const storeTzState = vi.hoisted(() => ({ tz: '+07:00' as string | null }));
 vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => storeTzState.tz }));
 vi.mock('@/contexts/CurrencyContext', () => ({
-  useOptionalCurrency: () => ({ currency: currencyState.code, setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+  useOptionalCurrency: () => (currencyState.missing
+    ? null
+    : { currency: currencyState.code, setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
   useCurrency: () => ({ currency: currencyState.code, setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
 }));
 
@@ -531,4 +535,283 @@ describe('KasbonSettlementModal — a refused repayment says why', () => {
     expect(receivablesApi.recordReceivablePaymentScoped).not.toHaveBeenCalled();
     expect(amountInput.getAttribute('aria-invalid')).toBe('true');
   });
+});
+
+describe('KasbonSettlementModal — the drawer controls and the refused writes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    currencyState.code = 'IDR';
+    currencyState.missing = false;
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue(dummyReceivables);
+    vi.spyOn(receivablesApi, 'recordReceivablePaymentScoped').mockResolvedValue(dummy1);
+    vi.spyOn(receivablesApi, 'writeOffReceivableScoped').mockResolvedValue(dummy2);
+  });
+
+  const renderModal = async (onClose = vi.fn()) => {
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal customer={dummyCustomer} sessionToken="mock-token" onClose={onClose} />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+    return onClose;
+  };
+
+  const amountInput = () => {
+    const el = document.querySelector('input#kasbon-pay-amount') as HTMLInputElement | null;
+    if (!el) throw new Error('amount field not found');
+    return el;
+  };
+
+  const openFirstPayment = () => {
+    fireEvent.click(screen.getAllByRole('button', { name: /Pay/i })[0]!);
+    return amountInput();
+  };
+
+  it('reports a failed receivables read instead of claiming the customer owes nothing', async () => {
+    // A refused read lands in the same branch as an empty list, so the modal reads
+    // 'No receivables recorded' — a statement about the balance made from a read that
+    // never answered. The console line is the only way to tell the two apart.
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockRejectedValue(new Error('db locked'));
+    await renderModal();
+
+    await waitFor(() => {
+      expect(consoleSpy).toHaveBeenCalledWith(
+        'Failed to load receivables for customer',
+        'cust-123',
+        expect.any(Error),
+      );
+    });
+    expect(document.querySelector('.kasbon-modal-state')).not.toBeNull();
+    // The refusal is announced as a TOAST as well as leaving the empty state up; the
+    // bundle value wins over the code's fallback, so pin what the operator reads.
+    await waitFor(() => {
+      const toasts = Array.from(document.querySelectorAll('.toast__message'));
+      expect(toasts.some((t) => /No receivables recorded for this customer/.test(t.textContent ?? ''))).toBe(true);
+    });
+    consoleSpy.mockRestore();
+  });
+
+  it('keeps the drawer usable after a refused repayment, and a retry lands', async () => {
+    // The refusal must clear the re-entry ref in `finally`, or the operator's second
+    // attempt is swallowed with no call and no message.
+    const recordSpy = vi.spyOn(receivablesApi, 'recordReceivablePaymentScoped')
+      .mockRejectedValueOnce(new Error('CAS refused'));
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await renderModal();
+    openFirstPayment();
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+    expect(await screen.findByText('Failed to record repayment')).toBeInTheDocument();
+    expect(screen.getByText('Record Repayment')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Confirm Payment/i })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+    await waitFor(() => expect(recordSpy).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Repayment recorded successfully')).toBeInTheDocument();
+    consoleSpy.mockRestore();
+  });
+
+  it('records the payment even when the settlement slip cannot print', async () => {
+    // Printing is the SECOND half of the transaction and is deliberately non-blocking:
+    // a dead printer must not make a recorded repayment look failed.
+    vi.spyOn(hardwareApi, 'printKasbonSettlementSlipScoped').mockRejectedValue(new Error('printer offline'));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await renderModal();
+    openFirstPayment();
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+    expect(await screen.findByText('Could not print receipt (check printer connection)')).toBeInTheDocument();
+    expect(warnSpy).toHaveBeenCalledWith('printKasbonSettlementSlipScoped failed (non-blocking)', expect.any(Error));
+    await waitFor(() => expect(screen.queryByText('Record Repayment')).toBeNull());
+    expect(receivablesApi.recordReceivablePaymentScoped).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
+  });
+
+  it('carries the note and falls back to the receivable id when the reference is blank', async () => {
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue([
+      { ...dummy1, reference: '' },
+    ]);
+    await renderModal();
+    openFirstPayment();
+
+    // The drawer names the same reference the slip will print (the row above shows the
+    // source for a blank reference, so this is the drawer's own fallback).
+    expect(screen.getByText('rec-1')).toBeInTheDocument();
+
+    const note = document.getElementById('kasbon-pay-note') as HTMLInputElement;
+    fireEvent.change(note, { target: { value: '  titip bayar  ' } });
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+    await waitFor(() => {
+      expect(receivablesApi.recordReceivablePaymentScoped).toHaveBeenCalledWith(
+        'mock-token',
+        expect.objectContaining({
+          receivableId: 'rec-1',
+          note: 'titip bayar',
+          amount: { minor_units: 4_000_000, currency: 'IDR' },
+        }),
+      );
+    });
+  });
+
+  it('records a repayment without printing when the print checkbox is cleared', async () => {
+    const printSpy = vi.spyOn(hardwareApi, 'printKasbonSettlementSlipScoped').mockResolvedValue({ printed: true });
+    await renderModal();
+    openFirstPayment();
+
+    const printBox = screen.getByLabelText(/Print Receipt/i);
+    fireEvent.click(printBox);
+    expect(printBox).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+    await waitFor(() => expect(receivablesApi.recordReceivablePaymentScoped).toHaveBeenCalledTimes(1));
+    expect(printSpy).not.toHaveBeenCalled();
+  });
+
+  it('sends the chosen payment method, and the slip agrees with it', async () => {
+    const printSpy = vi.spyOn(hardwareApi, 'printKasbonSettlementSlipScoped').mockResolvedValue({ printed: true });
+    await renderModal();
+    openFirstPayment();
+
+    const method = document.getElementById('kasbon-pay-method') as HTMLSelectElement;
+    fireEvent.change(method, { target: { value: 'qris' } });
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+    await waitFor(() => {
+      expect(receivablesApi.recordReceivablePaymentScoped).toHaveBeenCalledWith(
+        'mock-token',
+        expect.objectContaining({ method: 'qris' }),
+      );
+    });
+    await waitFor(() => {
+      expect(printSpy).toHaveBeenCalledWith(
+        'mock-token',
+        expect.objectContaining({ paymentMethod: 'qris', note: null }),
+      );
+    });
+  });
+
+  it('closes the drawer on Cancel without recording anything', async () => {
+    await renderModal();
+    openFirstPayment();
+    fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+    expect(screen.queryByText('Record Repayment')).toBeNull();
+    expect(receivablesApi.recordReceivablePaymentScoped).not.toHaveBeenCalled();
+  });
+
+  it('closes on a press that lands on the overlay, not on a press inside the panel', async () => {
+    const onClose = await renderModal();
+    const overlay = document.querySelector('.kasbon-modal-overlay') as HTMLElement;
+    fireEvent.mouseDown(document.querySelector('.kasbon-modal') as HTMLElement);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.mouseDown(overlay);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes a debt off once for a double confirm', async () => {
+    let release: ((v: unknown) => void) | undefined;
+    const writeSpy = vi.spyOn(receivablesApi, 'writeOffReceivableScoped').mockImplementation(
+      () => new Promise((resolve) => { release = resolve; }) as never,
+    );
+    await renderModal();
+    fireEvent.click(screen.getAllByRole('button', { name: /Write Off/i })[0]!);
+    const confirm = await screen.findByTestId('confirm-dialog-confirm');
+
+    await act(async () => {
+      fireEvent.click(confirm);
+      confirm.removeAttribute('disabled');
+      fireEvent.click(confirm);
+    });
+
+    expect(writeSpy, 'the confirmation was replayed onto a write-off that already landed').toHaveBeenCalledTimes(1);
+    release?.(dummy2);
+    await waitFor(() => expect(receivablesApi.writeOffReceivableScoped).toHaveBeenCalledTimes(1));
+  });
+
+  it('reports a refused write-off and closes the dialog', async () => {
+    vi.spyOn(receivablesApi, 'writeOffReceivableScoped').mockRejectedValue(new Error('CAS'));
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await renderModal();
+    fireEvent.click(screen.getAllByRole('button', { name: /Write Off/i })[0]!);
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm'));
+
+    expect(await screen.findByText('Failed to write off receivable')).toBeInTheDocument();
+    // The dialog closes in `finally`: leaving it open invites a second confirm.
+    await waitFor(() => expect(screen.queryByTestId('confirm-dialog-confirm')).toBeNull());
+    expect(screen.getByText('SALE-1001')).toBeInTheDocument();
+    consoleSpy.mockRestore();
+  });
+
+  it('names the store currency on an empty tab when the store has no currency context', async () => {
+    currencyState.missing = true;
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue([]);
+    await renderModal();
+    const pill = document.querySelector('.kasbon-modal-total-val');
+    await waitFor(() => expect(pill?.textContent).toBe(formatMoney({ minor_units: 0, currency: 'IDR' })));
+  });
+
+  it('prints a blank reference and a missing due date without inventing values', async () => {
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue([
+      { ...dummy1, reference: '', dueDate: null },
+    ]);
+    await renderModal();
+    // The row still names where the debt came from, and the due cell reads as empty.
+    expect(screen.getByText('pos')).toBeInTheDocument();
+    expect(screen.getByText('\u2014')).toBeInTheDocument();
+  });
+
+  it('closes the write-off dialog on Cancel without writing anything off', async () => {
+    await renderModal();
+    fireEvent.click(screen.getAllByRole('button', { name: /Write Off/i })[0]!);
+    const cancel = await screen.findByTestId('confirm-dialog-cancel');
+    fireEvent.click(cancel);
+    expect(receivablesApi.writeOffReceivableScoped).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId('confirm-dialog-confirm')).toBeNull());
+    expect(screen.getByText('SALE-1001')).toBeInTheDocument();
+  });
+
+  it('refuses a second confirm that lands while the dialog is closing', async () => {
+    // The refusal clears `confirmTarget` and `writingOffId` in the same `finally`, and
+    // the dialog fades out with its footer still mounted. A press that lands in that
+    // window reaches the handler with NO target; without the guard it would write off
+    // whatever id the stale closure still held.
+    const writeSpy = vi.spyOn(receivablesApi, 'writeOffReceivableScoped')
+      .mockRejectedValueOnce(new Error('CAS'));
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await renderModal();
+    fireEvent.click(screen.getAllByRole('button', { name: /Write Off/i })[0]!);
+    const confirm = await screen.findByTestId('confirm-dialog-confirm');
+
+    // The window is the one BEFORE React commits: the refused promise settles, the
+    // handler's `finally` clears everything, and the footer is still bound to the
+    // closure that holds the target. That is the click that used to dispatch a second
+    // write-off. (Measured: once the commit lands, the footer is unmounted, so a press
+    // can never arrive with a null target — see the ceiling note at the end of this
+    // describe for the two guards that keeps dark.)
+    await act(async () => {
+      fireEvent.click(confirm);
+      await Promise.resolve();
+      fireEvent.click(confirm);
+    });
+
+    expect(writeSpy, 'a confirm during the exit fade wrote the debt off a second time').toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('Failed to write off receivable')).toBeInTheDocument();
+    consoleSpy.mockRestore();
+  });
+
+  // ── Ceilings, measured (2026-12-27) ──────────────────────────────────────
+  //
+  // KasbonSettlementModal.tsx:128 `if (!payingTarget) return;` — the repayment form
+  // exists only while `payingTarget` is non-null, and the drawer unmounts in the same
+  // commit that clears it, so no submit can be dispatched without a target.
+  //
+  // KasbonSettlementModal.tsx:247 `if (!confirmTarget) return;` — same shape for the
+  // write-off dialog: ConfirmDialog stops rendering its footer in the commit that sets
+  // `confirmTarget` to null (verified by querying the testid right after the flush). The
+  // reachable race is the PRE-commit window, where the closure still holds the target,
+  // which is what the pending-ref latch above covers.
 });

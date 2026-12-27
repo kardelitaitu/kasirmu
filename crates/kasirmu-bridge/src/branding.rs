@@ -92,6 +92,14 @@ pub fn validate_logo_path(
         )));
     }
 
+    // The logo must be a regular file: a directory (or device/FIFO)
+    // named like an image passes containment and extension but can
+    // never render, and persisting it strands the renderer with a
+    // path that fails silently at display time.
+    if !canonical_path.is_file() {
+        return Err(BridgeError::Invalid("logo path must be a file".into()));
+    }
+
     // Convert back to a string for storage.
     canonical_path
         .to_str()

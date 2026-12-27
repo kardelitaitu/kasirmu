@@ -368,3 +368,7 @@ pub async fn delete_held_cart_scoped(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "hold_orders_tests.rs"]
+mod tests;

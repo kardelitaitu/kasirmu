@@ -408,3 +408,373 @@ async fn slice14_promotions_staff_write_doors_refuse() {
         Err(BridgeError::PermissionDenied(_))
     ));
 }
+
+// ── Slice 28e: apply success, field fidelity, fault arms ───────────
+
+/// Seed a pending sale (2x COFFEE @350 + 1x BAGEL @450 = 1150) into
+/// the session store DB and return its id.
+fn s28e_seed_pending_sale(bridge: &TestBridge) -> String {
+    use kasirmu_core::{Cart, CartLine, Money, Sale, Sku};
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let mut cart = Cart::new(usd);
+    cart.add_line(CartLine::new(
+        Sku::new("COFFEE"),
+        2,
+        Money {
+            minor_units: 350,
+            currency: usd,
+        },
+    ))
+    .unwrap();
+    cart.add_line(CartLine::new(
+        Sku::new("BAGEL"),
+        1,
+        Money {
+            minor_units: 450,
+            currency: usd,
+        },
+    ))
+    .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    assert_eq!(sale.total.minor_units, 1150);
+    let store_conn = bridge.db_manager().open_store("s1").unwrap();
+    let db = store_conn.lock().unwrap();
+    Store::new(&db).create_sale(&sale).unwrap();
+    sale.id
+}
+
+fn s28e_sale_total(bridge: &TestBridge, sale_id: &str) -> i64 {
+    let store_conn = bridge.db_manager().open_store("s1").unwrap();
+    let db = store_conn.lock().unwrap();
+    Store::new(&db)
+        .get_sale(sale_id)
+        .unwrap()
+        .unwrap()
+        .total
+        .minor_units
+}
+
+#[tokio::test]
+async fn s28e_apply_promotion_reduces_total_once_and_lists_application() {
+    // The apply door's success leg: a 10% promotion on an 1150 sale
+    // records a 115 application, the payable total drops to 1035, the
+    // per-sale listing shows exactly that row, and a second apply of
+    // the same promotion refuses without moving the total again.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_state(conn, "tok", "user-owner", "role-owner", "s1");
+    let ctx = bridge.ctx();
+    let created = create_promotion_scoped(&ctx, "tok", &make_promo_args("Ten Off"))
+        .await
+        .unwrap();
+    let sale_id = s28e_seed_pending_sale(&bridge);
+
+    let app = apply_promotion_scoped(&ctx, "tok", &sale_id, &created.id)
+        .await
+        .expect("applying a live promotion to a pending sale succeeds");
+    assert_eq!(app.promotion_id, created.id);
+    assert_eq!(app.sale_id, sale_id);
+    assert_eq!(app.discount_minor, 115, "10% of 1150");
+    assert_eq!(s28e_sale_total(&bridge, &sale_id), 1035);
+
+    let listed = get_sale_promotions_scoped(&ctx, "tok", &sale_id)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, app.id);
+    assert_eq!(listed[0].discount_minor, 115);
+
+    let again = apply_promotion_scoped(&ctx, "tok", &sale_id, &created.id).await;
+    assert!(
+        again.is_err(),
+        "the same promotion must not discount one sale twice: {again:?}"
+    );
+    assert_eq!(
+        s28e_sale_total(&bridge, &sale_id),
+        1035,
+        "a refused re-apply leaves the total where the first apply put it"
+    );
+    assert_eq!(
+        get_sale_promotions_scoped(&ctx, "tok", &sale_id)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "a refused re-apply records no second application row"
+    );
+
+    // An applied promotion cannot be deleted out from under its
+    // application history; the refusal leaves the promotion listed.
+    let deleted = delete_promotion_scoped(&ctx, "tok", &created.id).await;
+    assert!(
+        deleted.is_err(),
+        "deleting an applied promotion must refuse: {deleted:?}"
+    );
+    assert!(
+        get_promotion_scoped(&ctx, "tok", &created.id)
+            .await
+            .unwrap()
+            .is_some(),
+        "the applied promotion survives the refused delete"
+    );
+}
+
+#[tokio::test]
+async fn s28e_create_and_update_carry_every_field_verbatim() {
+    // Every create-args field lands on the stored promotion under its
+    // own name — distinct values throughout, so a swapped pair
+    // (trigger/reward sku, starts/ends, min/reward qty) cannot pass.
+    // Update then rewrites the fields, restamps updated_at, and
+    // leaves created_at alone.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_state(conn, "tok", "user-owner", "role-owner", "s1");
+    let ctx = bridge.ctx();
+    let args = CreatePromotionArgs {
+        name: "Fidelity".into(),
+        description: "every field distinct".into(),
+        promo_type: "buy_x_get_y".into(),
+        value_minor: 77,
+        min_qty: Some(3),
+        trigger_sku: Some("TRIGGER-SKU".into()),
+        reward_sku: Some("REWARD-SKU".into()),
+        reward_qty: Some(2),
+        starts_at: Some("2026-02-01T00:00:00.000Z".into()),
+        ends_at: Some("2026-03-01T00:00:00.000Z".into()),
+        min_order_minor: 4242,
+        category_id: Some("cat-fidelity".into()),
+        active: false,
+    };
+    let created = create_promotion_scoped(&ctx, "tok", &args).await.unwrap();
+    assert_eq!(created.name, "Fidelity");
+    assert_eq!(created.description, "every field distinct");
+    assert_eq!(created.promo_type, "buy_x_get_y");
+    assert_eq!(created.value_minor, 77);
+    assert_eq!(created.min_qty, Some(3));
+    assert_eq!(created.trigger_sku.as_deref(), Some("TRIGGER-SKU"));
+    assert_eq!(created.reward_sku.as_deref(), Some("REWARD-SKU"));
+    assert_eq!(created.reward_qty, Some(2));
+    assert_eq!(
+        created.starts_at.as_deref(),
+        Some("2026-02-01T00:00:00.000Z")
+    );
+    assert_eq!(created.ends_at.as_deref(), Some("2026-03-01T00:00:00.000Z"));
+    assert_eq!(created.min_order_minor, 4242);
+    assert_eq!(created.category_id.as_deref(), Some("cat-fidelity"));
+    assert!(!created.active);
+    assert_eq!(
+        created.created_at, created.updated_at,
+        "a fresh promotion is stamped once"
+    );
+
+    let mut edited = created.clone();
+    edited.name = "Fidelity Edited".into();
+    edited.value_minor = 88;
+    edited.active = true;
+    edited.updated_at = "2020-01-01T00:00:00.000Z".into();
+    let updated = update_promotion_scoped(&ctx, "tok", edited).await.unwrap();
+    assert_eq!(updated.id, created.id);
+    assert_eq!(updated.name, "Fidelity Edited");
+    assert_eq!(updated.value_minor, 88);
+    assert!(updated.active);
+    assert_eq!(updated.trigger_sku.as_deref(), Some("TRIGGER-SKU"));
+    assert_eq!(
+        updated.created_at, created.created_at,
+        "update never rewrites the creation stamp"
+    );
+    assert_ne!(
+        updated.updated_at, "2020-01-01T00:00:00.000Z",
+        "update restamps updated_at instead of trusting the caller"
+    );
+    let fetched = get_promotion_scoped(&ctx, "tok", &created.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.name, "Fidelity Edited");
+    assert_eq!(fetched.updated_at, updated.updated_at);
+}
+
+#[tokio::test]
+async fn s28e_create_only_permission_passes_create_and_no_other_write_door() {
+    // The four write doors gate on four distinct permissions: a
+    // promotions:create-only session creates, and is refused by
+    // update (promotions:edit), delete (promotions:delete) and apply
+    // (promotions:apply) — each refusal before any store write, so
+    // the created promotion survives untouched.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_state(conn, "tok", "user-owner", "role-owner", "s1");
+    let create_only = bridge.token_granting("promotions:create").await;
+    let ctx = bridge.ctx();
+
+    let created = create_promotion_scoped(&ctx, &create_only, &make_promo_args("Create Only"))
+        .await
+        .expect("promotions:create passes the create door");
+    let mut renamed = created.clone();
+    renamed.name = "Renamed By Create Only".into();
+    assert!(
+        matches!(
+            update_promotion_scoped(&ctx, &create_only, renamed).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "promotions:create must not pass the edit door"
+    );
+    assert!(
+        matches!(
+            delete_promotion_scoped(&ctx, &create_only, &created.id).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "promotions:create must not pass the delete door"
+    );
+    assert!(
+        matches!(
+            apply_promotion_scoped(&ctx, &create_only, "sale-x", &created.id).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "promotions:create must not pass the apply door"
+    );
+    let listed = list_promotions_scoped(&ctx, &create_only).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].name, "Create Only",
+        "the refused doors left the promotion untouched"
+    );
+}
+
+fn s28e_promo_literal() -> Promotion {
+    Promotion {
+        id: "promo-s28e".into(),
+        name: "Literal".into(),
+        description: String::new(),
+        promo_type: "percentage".into(),
+        value_minor: 10,
+        min_qty: None,
+        trigger_sku: None,
+        reward_sku: None,
+        reward_qty: None,
+        starts_at: None,
+        ends_at: None,
+        min_order_minor: 0,
+        category_id: None,
+        active: true,
+        created_at: "2026-07-31T00:00:00.000Z".into(),
+        updated_at: "2026-07-31T00:00:00.000Z".into(),
+    }
+}
+
+#[tokio::test]
+async fn s28e_unsafe_store_id_is_internal_for_every_write_door() {
+    // A session store id that would escape the data directory refuses
+    // as Internal at every write door that opens the store directly —
+    // never a file created outside it, never misreported as a denial.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_state(conn, "tok", "user-owner", "role-owner", "../s28e-escape");
+    let ctx = bridge.ctx();
+    let results: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "create",
+            create_promotion_scoped(&ctx, "tok", &make_promo_args("Escape"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_promotion_scoped(&ctx, "tok", s28e_promo_literal())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "delete",
+            delete_promotion_scoped(&ctx, "tok", "promo-s28e").await,
+        ),
+        (
+            "apply",
+            apply_promotion_scoped(&ctx, "tok", "sale-x", "promo-s28e")
+                .await
+                .map(|_| ()),
+        ),
+    ];
+    for (door, result) in results {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s28e_poisoned_store_lock_is_internal_for_every_promotion_door() {
+    // A poisoned store connection is a fault (Internal naming the
+    // lock), never a permission or session refusal and never an
+    // empty list a till would read as "no promotions", on every door
+    // — reads included, despite their deliberate missing gate.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_state(conn, "tok", "user-owner", "role-owner", "s1");
+    let ctx = bridge.ctx();
+    let created = create_promotion_scoped(&ctx, "tok", &make_promo_args("Poison Control"))
+        .await
+        .unwrap();
+    assert_eq!(
+        list_promotions_scoped(&ctx, "tok").await.unwrap().len(),
+        1,
+        "control: the same setup answers before the poison"
+    );
+
+    let store_conn = bridge.db_manager().open_store("s1").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("s28e deliberate poison");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    let results: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "list",
+            list_promotions_scoped(&ctx, "tok").await.map(|_| ()),
+        ),
+        (
+            "get",
+            get_promotion_scoped(&ctx, "tok", &created.id)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create",
+            create_promotion_scoped(&ctx, "tok", &make_promo_args("Poisoned"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_promotion_scoped(&ctx, "tok", created.clone())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "delete",
+            delete_promotion_scoped(&ctx, "tok", &created.id).await,
+        ),
+        (
+            "apply",
+            apply_promotion_scoped(&ctx, "tok", "sale-x", &created.id)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_sale_promotions",
+            get_sale_promotions_scoped(&ctx, "tok", "sale-x")
+                .await
+                .map(|_| ()),
+        ),
+    ];
+    for (door, result) in results {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}

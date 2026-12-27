@@ -386,3 +386,44 @@ describe('kdsRoutingRulesModel — pure helpers', () => {
     expect([...incompleteRowKeys(rows)]).toEqual(['draft-1']);
   });
 });
+
+// ── Round 128: the no-session arm, the move buttons and the invalid mark ──
+describe('KdsRoutingRulesEditor — guards (round 128)', () => {
+  it('reports the load failure without a session and reads nothing', async () => {
+    await renderWithFluent(<KdsRoutingRulesEditor sessionToken="" />, kdsFtl);
+    expect(document.body.textContent).toMatch(/could not load|failed to load/i);
+    expect(callsFor('get_kds_routing_rules_scoped')).toHaveLength(0);
+  });
+
+  it('reorders through the ↑ / ↓ buttons, not just the model helper', async () => {
+    stubIpc([
+      makeRule('a', 1, 'sku', 'SKU-A', 'Grill'),
+      makeRule('b', 2, 'sku', 'SKU-B', 'Fryer'),
+    ]);
+    await renderEditor();
+    const firstValue = () => (document.querySelectorAll('[data-testid^="kds-routing-value-"]')[0] as HTMLInputElement).value;
+    expect(firstValue()).toBe('SKU-A');
+    // One press of ↓ on the first row swaps the pair...
+    await userEvent.click(document.querySelector('[data-testid^="kds-routing-down-"]') as HTMLElement);
+    expect(firstValue()).toBe('SKU-B');
+    // ...and ↑ on the row that moved down puts it back, so both arrows ran.
+    const up = document.querySelectorAll('[data-testid^="kds-routing-up-"]');
+    await userEvent.click(up[up.length - 1] as HTMLElement);
+    expect(firstValue()).toBe('SKU-A');
+    await userEvent.click(screen.getByTestId('kds-routing-save'));
+    await waitFor(() => expect(callsFor('save_kds_routing_rules_scoped')).toHaveLength(1));
+    const rules = callsFor('save_kds_routing_rules_scoped')[0]!['rules'] as Array<Record<string, unknown>>;
+    expect(rules.map((r) => r['matcher_value'])).toEqual(['SKU-A', 'SKU-B']);
+  });
+
+  it('marks the offending input once the cashier submits an incomplete row', async () => {
+    stubIpc([makeRule('a', 1, 'sku', 'SKU-A', 'Grill')]);
+    await renderEditor();
+    const value = document.querySelector('[data-testid^="kds-routing-value-"]') as HTMLInputElement;
+    await userEvent.clear(value);
+    await userEvent.click(screen.getByTestId('kds-routing-save'));
+    await waitFor(() => expect(value.getAttribute('aria-invalid')).toBe('true'));
+    expect(value.className).toContain('kds-routing-input--invalid');
+    expect(callsFor('save_kds_routing_rules_scoped')).toHaveLength(0);
+  });
+});

@@ -1626,6 +1626,13 @@ describe('NodeTopologyEditor — zoom to selection & zoom shortcuts', () => {
     } as never);
     renderEditor();
     await waitFor(() => expect(getNodeCount()).toBe(2));
+    // waitFor observes the DOM commit, not the passive-effect flush: the
+    // window keydown listener is re-registered by an effect closing over
+    // zoomToFit -> nodes, so dispatching before that flush fits the
+    // pre-load retail seed (1080 / 840 = 1.28571) instead of this diagram.
+    // Flush BEFORE mocking the canvas size so the load auto-fit still sees
+    // a zero-sized canvas and Ctrl+0 remains the only fit under test.
+    await act(async () => { await Promise.resolve(); });
     mockCanvasSize(1200, 800);
 
     fireEvent.keyDown(document, { key: '0', ctrlKey: true });
@@ -3023,3 +3030,219 @@ describe('NodeTopologyEditor — touch gesture characterization', () => {
 // time-window coalescing on pasteCascadeRef — it is a monotonic
 // per-paste counter that a fresh Ctrl+C resets, and every paste mints
 // fresh crypto ids, so duplicate cascade ids are structurally impossible.
+
+// ── Restore seed, pan arming and canvas affordances (round 141) ──
+//
+// Every arm below had a trigger no other editor suite produced: a restore
+// seed prop (ADR #46 §5), four of the eight align/distribute modes, the
+// Space pan arming pair, an empty redo stack reached from the keyboard, the
+// disconnect no-op that must not push a history entry, and the three
+// pointer affordances a rendered-but-unpressed canvas never fires.
+
+describe('NodeTopologyEditor — restore seed, pan arming and canvas affordances', () => {
+  beforeEach(() => {
+    mockLoadTopology.mockResolvedValue(null);
+  });
+
+  const restoreSeedFixture = {
+    nodes: [
+      { id: 'r-store', type: 'store', name: 'Restored Branch', x: 120, y: 96 },
+      { id: 'r-ws', type: 'workspace', name: 'Restored POS', x: 480, y: 96, metadata: { typeKey: 'store-pos' } },
+    ],
+    wires: [
+      { id: 'r-w1', from_node_id: 'r-store', to_node_id: 'r-ws', direction: 'one-way', from_port: 'right', to_port: 'left', from_port_id: 'location-out', to_port_id: 'location-in', relationship_type: 'location', label: 'Binds Store' },
+    ],
+  };
+
+  const restoreEditor = () => {
+    const result = renderWithProvidersSync(
+      <NodeTopologyEditor currentTier="plus" restoreSeed={restoreSeedFixture} />,
+      multiStoreFtl,
+      sharedFtl,
+    );
+    openRackPanel('add');
+    return result;
+  };
+
+  const cards = () => [...document.querySelectorAll('.topology-node')] as HTMLElement[];
+  const tops = () => cards().map((n) => parseInt(n.style.top, 10));
+  const lefts = () => cards().map((n) => parseInt(n.style.left, 10));
+  const overlaps = (a: HTMLElement, b: HTMLElement) => {
+    const ax = parseInt(a.style.left, 10);
+    const ay = parseInt(a.style.top, 10);
+    const bx = parseInt(b.style.left, 10);
+    const by = parseInt(b.style.top, 10);
+    return ax < bx + NODE_WIDTH && ax + NODE_WIDTH > bx && ay < by + NODE_HEIGHT && ay + NODE_HEIGHT > by;
+  };
+  const selectPair = () => {
+    const nodes = cards();
+    fireEvent.mouseDown(nodes[0]!, { button: 0 });
+    fireEvent.mouseDown(nodes[1]!, { button: 0, shiftKey: true });
+  };
+  const selectAllThree = () => {
+    const nodes = cards();
+    fireEvent.mouseDown(nodes[0]!, { button: 0 });
+    fireEvent.mouseDown(nodes[1]!, { button: 0, shiftKey: true });
+    fireEvent.mouseDown(nodes[2]!, { button: 0, shiftKey: true });
+  };
+
+  it('adopts a restore seed as an unsaved draft over the pre-restore canvas', async () => {
+    restoreEditor();
+    await waitFor(() => expect(cards().length).toBe(2));
+    expect(screen.getByText('Restored Branch')).toBeInTheDocument();
+    expect(screen.getByText('Restored POS')).toBeInTheDocument();
+    expect(document.querySelectorAll('.wire-group').length).toBe(1);
+    // The seed replaced the applied graph but the baseline is the canvas it
+    // replaced, so the draft reads dirty and carries no undo history.
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    selectFirstNode(); // the rack's edit panel only exists with a selection
+    openRackPanel('edit');
+    // The rack renders Undo only while the history has an entry.
+    expect(screen.queryByText('Undo (Ctrl+Z)')).toBeNull();
+  });
+
+  it('aligns the selection on its vertical centre line', () => {
+    renderEditor();
+    selectPair();
+    fireEvent.click(screen.getByRole('button', { name: 'Align vertical centers' }));
+    // Both selected cards land on ONE centre line; the warehouse keeps its row.
+    // (The line is derived from the cards' own heights, so the contract is the
+    // equality, not a hand-computed pixel value.)
+    expect(tops()[0]).toBe(tops()[1]);
+    expect(tops()[2]).toBe(140);
+  });
+
+  it('aligns the selection on its bottom edge', () => {
+    renderEditor();
+    selectPair();
+    fireEvent.click(screen.getByRole('button', { name: 'Align bottom' }));
+    expect(tops()[0]).toBe(tops()[1]);
+    expect(tops()[2]).toBe(140);
+  });
+
+  it('aligns right edges and settles the stacked card instead of hiding it', () => {
+    renderEditor();
+    selectPair();
+    fireEvent.click(screen.getByRole('button', { name: 'Align right' }));
+    const nodes = cards();
+    expect(lefts()[1]).toBe(380);
+    expect(overlaps(nodes[0]!, nodes[1]!)).toBe(false);
+  });
+
+  it('leaves a pair untouched when asked to distribute horizontally', () => {
+    renderEditor();
+    const before = lefts();
+    selectPair();
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute horizontally' }));
+    // Distribution needs three cards; a pair must not be nudged at all.
+    expect(lefts()).toEqual(before);
+  });
+
+  it('distributes three cards evenly on the horizontal axis', () => {
+    renderEditor();
+    selectAllThree();
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute horizontally' }));
+    const xs = lefts().sort((a, b) => a - b);
+    expect(xs).toEqual([80, 380, 680]);
+    expect(xs[1]! - xs[0]!).toBe(xs[2]! - xs[1]!);
+  });
+
+  it('arms the Space pan from the document and disarms it on keyup', () => {
+    renderEditor();
+    const container = document.querySelector('.node-canvas-container') as HTMLElement;
+    fireEvent.keyDown(document, { code: 'KeyA' });
+    expect(container.className).not.toContain('canvas-space-pan');
+    fireEvent.keyDown(document, { code: 'Space' });
+    expect(container.className).toContain('canvas-space-pan');
+    fireEvent.keyUp(document, { code: 'KeyA' });
+    expect(container.className).toContain('canvas-space-pan');
+    fireEvent.keyUp(document, { code: 'Space' });
+    expect(container.className).not.toContain('canvas-space-pan');
+  });
+
+  it('refuses to arm the Space pan while a control is the target', () => {
+    renderEditor();
+    const rackBtn = document.querySelector('.rack-icon-btn') as HTMLElement;
+    fireEvent.keyDown(rackBtn, { code: 'Space' });
+    const container = document.querySelector('.node-canvas-container') as HTMLElement;
+    expect(container.className).not.toContain('canvas-space-pan');
+  });
+
+  it('ignores a redo shortcut while the redo stack is empty', () => {
+    renderEditor();
+    const before = getNodeCount();
+    fireEvent.keyDown(document, { key: 'y', ctrlKey: true });
+    fireEvent.keyDown(document, { key: 'z', ctrlKey: true, shiftKey: true });
+    expect(getNodeCount()).toBe(before);
+    selectFirstNode();
+    openRackPanel('edit');
+    expect(screen.queryByText('Undo (Ctrl+Z)')).toBeNull();
+  });
+
+  it('disconnects a node, then refuses a second disconnect without a history entry', () => {
+    renderEditor();
+    selectFirstNode();
+    const wiresBefore = getWireCount();
+    const disconnectBtn = () => {
+      const btn = document.querySelector('.topology-node.node-selected .node-action-btn--disconnect');
+      expect(btn).not.toBeNull();
+      return btn as HTMLElement;
+    };
+    fireEvent.click(disconnectBtn());
+    expect(getWireCount()).toBe(wiresBefore - 1);
+    // The card has no wires left: the second press must not push history.
+    fireEvent.click(disconnectBtn());
+    expect(getWireCount()).toBe(wiresBefore - 1);
+    openRackPanel('edit');
+    // Exactly ONE entry for two presses: undo restores the wiring and the
+    // Undo control then disappears (the second press pushed nothing).
+    fireEvent.click(screen.getByText('Undo (Ctrl+Z)'));
+    expect(getWireCount()).toBe(wiresBefore);
+    expect(screen.queryByText('Undo (Ctrl+Z)')).toBeNull();
+  });
+
+  it('closes the tool-rack panel from its own close control', () => {
+    renderEditor();
+    const close = document.querySelector('.rack-panel-close');
+    expect(close).not.toBeNull();
+    fireEvent.click(close as HTMLElement);
+    expect(document.querySelector('.rack-panel-close')).toBeNull();
+  });
+
+  it('keeps the marquee mounted when its own rectangle is pressed', () => {
+    renderEditor();
+    mockCanvasSize(900, 600);
+    const canvas = document.querySelector('.node-canvas-container') as HTMLElement;
+    fireEvent.mouseDown(canvas, { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.mouseMove(canvas, { clientX: 650, clientY: 420 });
+    const marquee = document.querySelector('.topology-marquee') as HTMLElement | null;
+    expect(marquee).not.toBeNull();
+    // The live rectangle swallows its own press: without the stopPropagation
+    // the canvas would start a SECOND drag under the box being drawn.
+    fireEvent.mouseDown(marquee!, { button: 0 });
+    expect(document.querySelector('.topology-marquee')).not.toBeNull();
+  });
+
+  it('leaves a pair untouched when asked to distribute vertically', () => {
+    renderEditor();
+    const before = tops();
+    selectPair();
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute vertically' }));
+    // Same three-card minimum as the horizontal twin: a pair must not move.
+    expect(tops()).toEqual(before);
+  });
+
+  it('closes the apply confirmation without saving', () => {
+    const onSave = vi.fn(async () => ({}));
+    renderEditor({ onSave });
+    selectFirstNode();
+    // One nudge makes the canvas differ from the applied graph so Apply arms.
+    fireEvent.keyDown(document.querySelector('.node-canvas-container') as HTMLElement, { key: 'ArrowRight' });
+    fireEvent.click(screen.getByText('Apply Topology'));
+    const overlay = document.querySelector('.topology-apply-confirm') as HTMLElement | null;
+    expect(overlay).not.toBeNull();
+    fireEvent.click(within(overlay!).getByText('Cancel'));
+    expect(document.querySelector('.topology-apply-confirm')).toBeNull();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});

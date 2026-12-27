@@ -908,3 +908,542 @@ async fn store_terminal_and_lock_helpers_carry_identity() {
         .unwrap();
     assert_eq!(v, 7);
 }
+
+// ── Slice 30d: ctx doors the matrices do not reach ──────────────────
+//
+// publish_event's fire-and-forget contract under a failing and a
+// panicking handler, the revalidation cache's pruning of stale/dead
+// entries on a live re-read, the expired-session eviction clearing
+// the revalidation stamp, and an empty restaurant-POS id degrading
+// to the session store like every other unresolvable binding.
+
+struct S30dFailingHandler {
+    calls: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl foundation::contracts::EventHandler<kasirmu_core::events::SettingsUpdated>
+    for S30dFailingHandler
+{
+    fn handle(
+        &self,
+        event: &kasirmu_core::events::SettingsUpdated,
+    ) -> foundation::contracts::ModuleResult {
+        self.calls.lock().unwrap().push(event.terminal_id.clone());
+        Err(std::io::Error::other("s30d handler failure").into())
+    }
+}
+
+struct S30dPanickingHandler;
+
+impl foundation::contracts::EventHandler<kasirmu_core::events::SettingsUpdated>
+    for S30dPanickingHandler
+{
+    fn handle(
+        &self,
+        _event: &kasirmu_core::events::SettingsUpdated,
+    ) -> foundation::contracts::ModuleResult {
+        panic!("s30d handler panic");
+    }
+}
+
+struct S30dRecordingHandler {
+    calls: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+}
+
+impl foundation::contracts::EventHandler<kasirmu_core::events::SettingsUpdated>
+    for S30dRecordingHandler
+{
+    fn handle(
+        &self,
+        event: &kasirmu_core::events::SettingsUpdated,
+    ) -> foundation::contracts::ModuleResult {
+        self.calls.lock().unwrap().push(event.changed_keys.clone());
+        Ok(())
+    }
+}
+
+/// Publishing is fire-and-forget for the command: a handler that
+/// errors and a handler that panics must neither fail the publish
+/// nor starve the handlers registered after them, and the event
+/// reaches every handler intact.
+#[tokio::test]
+async fn s30d_publish_event_swallows_handler_failure_and_panic() {
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    let failing_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recording_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let kernel = ctx.kernel.lock().await;
+        let bus = kernel.event_bus();
+        bus.subscribe(
+            "settings.updated",
+            Box::new(S30dFailingHandler {
+                calls: failing_calls.clone(),
+            }),
+        );
+        bus.subscribe("settings.updated", Box::new(S30dPanickingHandler));
+        bus.subscribe(
+            "settings.updated",
+            Box::new(S30dRecordingHandler {
+                calls: recording_calls.clone(),
+            }),
+        );
+    }
+
+    // Returns () — there is no error channel for a handler fault to
+    // turn a committed write into a failed response through.
+    ctx.publish_event(&kasirmu_core::events::SettingsUpdated {
+        changed_keys: vec!["store.name".into()],
+        terminal_id: "term-s30d".into(),
+    })
+    .await;
+
+    assert_eq!(*failing_calls.lock().unwrap(), ["term-s30d"]);
+    assert_eq!(
+        *recording_calls.lock().unwrap(),
+        [vec!["store.name".to_string()]],
+        "handlers after a failing/panicking one still run, payload intact"
+    );
+
+    // A second publish still works: the panic did not poison the bus.
+    ctx.publish_event(&kasirmu_core::events::SettingsUpdated {
+        changed_keys: vec!["store.branch".into()],
+        terminal_id: "term-s30d".into(),
+    })
+    .await;
+    assert_eq!(recording_calls.lock().unwrap().len(), 2);
+}
+
+/// On a live re-read the revalidation cache prunes entries that are
+/// stale or whose identity DB is gone, and keeps fresh ones — the
+/// map is bounded by tokens actually being resolved, not by every
+/// token ever seen. The window is set huge so this test's pruning
+/// cannot evict a parallel test's fresh stamp (only entries older
+/// than a day, or dead, are prunable under it).
+#[test]
+fn s30d_revalidation_prunes_stale_and_dead_entries_keeps_fresh() {
+    let bridge = bridge_with_users(&[
+        ("user-owner", "role-owner", 1),
+        ("user-staff", "role-staff", 1),
+    ]);
+    let ctx = bridge.ctx();
+    let _guard = WindowGuard16(set_revalidation_window_for_test(Some(Duration::from_secs(
+        86_400,
+    ))));
+    bridge.sessions().write().unwrap().insert(
+        "s30d-prune-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    assert!(ctx.resolve_session("s30d-prune-token").is_ok());
+
+    let now = Instant::now();
+    let stale_at = now
+        .checked_sub(Duration::from_secs(90_000))
+        .expect("monotonic clock is at least a day old in any test run");
+    let dead_db: Arc<Mutex<Connection>> = Arc::new(Mutex::new(crate::testing::temp_conn()));
+    let dead_weak = Arc::downgrade(&dead_db);
+    let dead_id = Arc::as_ptr(&dead_db) as usize;
+    drop(dead_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let stale_key = (usize::MAX - 30, "s30d-stale".to_string());
+    let dead_key = (dead_id, "s30d-dead".to_string());
+    let fresh_key = (usize::MAX - 31, "s30d-fresh".to_string());
+    {
+        let mut cache = ACCOUNT_REVALIDATION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.insert(
+            stale_key.clone(),
+            ("user-owner".into(), stale_at, Arc::downgrade(ctx.db)),
+        );
+        cache.insert(dead_key.clone(), ("user-owner".into(), now, dead_weak));
+        cache.insert(
+            fresh_key.clone(),
+            ("user-owner".into(), now, Arc::downgrade(ctx.db)),
+        );
+    }
+
+    // Re-pointing the token at another live user forces the re-read
+    // (and therefore the prune) despite the huge window.
+    bridge.sessions().write().unwrap().insert(
+        "s30d-prune-token".into(),
+        session("user-staff", "role-staff", "store-a", "pos", None),
+    );
+    assert_eq!(
+        ctx.resolve_session("s30d-prune-token").unwrap().user_id,
+        "user-staff"
+    );
+
+    let mut cache = ACCOUNT_REVALIDATION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert!(
+        !cache.contains_key(&stale_key),
+        "an entry not refreshed within the window is pruned"
+    );
+    assert!(
+        !cache.contains_key(&dead_key),
+        "an entry whose identity DB is gone is pruned"
+    );
+    assert!(
+        cache.contains_key(&fresh_key),
+        "a fresh entry for a live DB survives the prune"
+    );
+    // Do not leave the synthetic fresh entry behind for other tests.
+    cache.remove(&fresh_key);
+}
+
+/// Expiring a session evicts its revalidation stamp with it: a later
+/// session minted under the same token string must start a fresh
+/// window, not inherit the dead session's stamp (which would let a
+/// re-pointed token skip its first re-read).
+#[test]
+fn s30d_expired_session_eviction_clears_the_revalidation_stamp() {
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    let ctx = bridge.ctx();
+    bridge.sessions().write().unwrap().insert(
+        "s30d-expiry-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    assert!(ctx.resolve_session("s30d-expiry-token").is_ok());
+    let key = (ctx.db_identity(), "s30d-expiry-token".to_string());
+    assert!(
+        ACCOUNT_REVALIDATION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&key),
+        "the first resolve stamps the window"
+    );
+
+    // Expire the session in place; the next resolve evicts it.
+    {
+        let sessions_arc = bridge.sessions();
+        let mut sessions = sessions_arc.write().unwrap();
+        sessions.get_mut("s30d-expiry-token").unwrap().expires_at = Some(1);
+    }
+    assert!(matches!(
+        ctx.resolve_session("s30d-expiry-token"),
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(
+        !bridge
+            .sessions()
+            .read()
+            .unwrap()
+            .contains_key("s30d-expiry-token"),
+        "the expired session is evicted"
+    );
+    assert!(
+        !ACCOUNT_REVALIDATION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&key),
+        "the revalidation stamp is evicted with the session"
+    );
+}
+
+/// An empty restaurant-POS id is an unresolvable binding like any
+/// other: routing degrades to the session's own store instead of
+/// failing the command or opening a store named "".
+#[test]
+fn s30d_empty_restaurant_pos_id_falls_back_to_session_store() {
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    bridge.sessions().write().unwrap().insert(
+        "s30d-empty-resto".into(),
+        SessionContext::new_with_restaurant_pos(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+            Some(String::new()),
+        ),
+    );
+    let (session, conn) = bridge
+        .ctx()
+        .resolve_scope("s30d-empty-resto")
+        .expect("empty restaurant POS id must fall back, not fail");
+    assert_eq!(session.store_id, "store-a");
+    assert_conn_is_store(&bridge, &conn, "store-a", "empty restaurant POS id");
+}
+
+// ── Slice 31c: ctx poison, tracing-field and publish-log doors ──────
+//
+// The slice-30 measurement left ten uncovered lines in ctx.rs: the
+// poison-recovery arms of the revalidation cache lock (three sites),
+// the expired-eviction write-lock poison arm, the revocation
+// write-lock poison arm, the masked-token fields of four tracing
+// events (never evaluated without a subscriber, so never proven
+// masked), the expired-eviction closing arm, and the publish-failure
+// warning (the bus itself never returns Err, so the warning had no
+// drive). The seams are the three small helpers below; every
+// assertion is on the observable outcome, never a log message.
+
+/// Thread-scoped capturing subscriber (same shape as data_tests):
+/// records ordered field name/value pairs per event.
+type S31cEvents = Vec<Vec<(String, String)>>;
+
+#[derive(Clone, Default)]
+struct S31cCapture(Arc<std::sync::Mutex<S31cEvents>>);
+
+impl S31cCapture {
+    fn token_fields(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|fields| fields.iter())
+            .filter(|(name, _)| name == "token")
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+    fn error_fields(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|fields| fields.iter())
+            .filter(|(name, _)| name == "error")
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+}
+
+impl tracing::Subscriber for S31cCapture {
+    fn enabled(&self, _m: &tracing::Metadata) -> bool {
+        true
+    }
+    fn event(&self, ev: &tracing::Event) {
+        struct V(Vec<(String, String)>);
+        impl tracing::field::Visit for V {
+            fn record_str(&mut self, f: &tracing::field::Field, val: &str) {
+                self.0.push((f.name().to_string(), val.to_string()));
+            }
+            fn record_debug(&mut self, f: &tracing::field::Field, val: &dyn std::fmt::Debug) {
+                self.0.push((f.name().to_string(), format!("{val:?}")));
+            }
+        }
+        let mut v = V(Vec::new());
+        ev.record(&mut v);
+        self.0.lock().unwrap().push(v.0);
+    }
+    fn new_span(&self, _s: &tracing::span::Attributes) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _i: &tracing::span::Id, _v: &tracing::span::Record) {}
+    fn record_follows_from(&self, _i: &tracing::span::Id, _f: &tracing::span::Id) {}
+    fn enter(&self, _i: &tracing::span::Id) {}
+    fn exit(&self, _i: &tracing::span::Id) {}
+}
+
+fn s31c_poison<T: Send + Sync + 'static>(lock: Arc<T>, hold: fn(&T)) {
+    let poisoner = std::thread::spawn(move || {
+        hold(&lock);
+        panic!("s31c poison for the test");
+    });
+    assert!(poisoner.join().is_err());
+}
+
+/// A poisoned revalidation-cache lock must recover its value, not
+/// wedge every later resolve: the cache is a revocation backstop,
+/// and a panic elsewhere must not turn it into a mass logout. The
+/// same recovery serves all three cache sites through one helper.
+#[test]
+fn s31c_poisoned_cache_lock_recovers_its_value() {
+    let cache = Arc::new(StdMutex::new(vec!["stamp".to_string()]));
+    // Panic while holding the guard: the mutex is poisoned, and
+    // recovery must still yield the value.
+    s31c_poison(cache.clone(), |m| {
+        let _guard = m.lock().unwrap();
+        std::panic::panic_any("s31c");
+    });
+    let mut guard = lock_poison_recovering(&cache);
+    assert_eq!(guard.as_slice(), ["stamp"]);
+    guard.push("recovered".to_string());
+    drop(guard);
+    assert_eq!(
+        lock_poison_recovering(&cache).as_slice(),
+        ["stamp", "recovered"]
+    );
+}
+
+/// The expired-eviction write door: a poisoned session map refuses
+/// as Internal (a fault), never as InvalidSession (log in again),
+/// and the revocation door degrades to a logged no-op instead of
+/// panicking or claiming the session was removed.
+#[test]
+fn s31c_poisoned_session_write_doors_refuse_and_degrade() {
+    let sessions: Arc<RwLock<HashMap<String, SessionContext>>> =
+        Arc::new(RwLock::new(HashMap::new()));
+    sessions.write().unwrap().insert(
+        "s31c-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    // Healthy doors first: write guard works, revoke removes once.
+    assert!(
+        write_sessions(&sessions)
+            .unwrap()
+            .contains_key("s31c-token")
+    );
+    assert!(revoke_session(&sessions, "s31c-token"));
+    assert!(!revoke_session(&sessions, "s31c-token"));
+
+    sessions.write().unwrap().insert(
+        "s31c-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    s31c_poison(sessions.clone(), |m| {
+        let _guard = m.write().unwrap();
+        std::panic::panic_any("s31c");
+    });
+    assert!(
+        matches!(
+            write_sessions(&sessions),
+            Err(BridgeError::Internal(m)) if m.contains("session store lock poisoned")
+        ),
+        "poisoned eviction write must refuse as Internal"
+    );
+    assert!(
+        !revoke_session(&sessions, "s31c-token"),
+        "poisoned revocation must not claim removal"
+    );
+}
+
+/// Age a token's revalidation stamp past the window so the next
+/// resolve re-reads the identity DB.
+fn s31c_age_stamp(ctx: &BridgeCtx<'_>, token: &str) {
+    let aged = Instant::now()
+        .checked_sub(Duration::from_secs(3600))
+        .expect("monotonic clock is at least an hour old in any test run");
+    ACCOUNT_REVALIDATION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            (ctx.db_identity(), token.to_string()),
+            ("user-owner".into(), aged, Arc::downgrade(ctx.db)),
+        );
+}
+
+/// Every revalidation/expiry tracing event carries the MASKED token,
+/// never the bearer credential: with a subscriber installed (the
+/// only way the fields evaluate at all), the busy-DB deferral, the
+/// unreadable-DB fail-open, the revocation and the expiry eviction
+/// each log `...<tail>` and nothing longer.
+#[test]
+fn s31c_session_events_log_only_the_masked_token() {
+    let _guard = WindowGuard16(set_revalidation_window_for_test(Some(Duration::from_secs(
+        60,
+    ))));
+
+    // Busy identity DB: deferral fails open and logs masked.
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    let busy = "s31c-busy-token-aaaa1111";
+    bridge.sessions().write().unwrap().insert(
+        busy.into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    let ctx = bridge.ctx();
+    assert!(ctx.resolve_session(busy).is_ok());
+    ctx.db
+        .try_lock()
+        .unwrap()
+        .execute("UPDATE users SET is_active = 0 WHERE id = 'user-owner'", [])
+        .unwrap();
+    s31c_age_stamp(&ctx, busy);
+    let capture = S31cCapture::default();
+    {
+        let _sub = tracing::subscriber::set_default(capture.clone());
+        let _held = ctx.db.try_lock().unwrap();
+        assert!(ctx.resolve_session(busy).is_ok(), "busy DB fails open");
+    }
+    assert_eq!(capture.token_fields(), ["...aaaa1111"]);
+
+    // Unreadable users table: fail-open warning logs masked.
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    let unreadable = "s31c-unreadable-token-bbbb2222";
+    bridge.sessions().write().unwrap().insert(
+        unreadable.into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    let ctx = bridge.ctx();
+    assert!(ctx.resolve_session(unreadable).is_ok());
+    ctx.db
+        .try_lock()
+        .unwrap()
+        .execute_batch("ALTER TABLE users RENAME COLUMN is_active TO is_active_gone;")
+        .unwrap();
+    s31c_age_stamp(&ctx, unreadable);
+    let capture = S31cCapture::default();
+    {
+        let _sub = tracing::subscriber::set_default(capture.clone());
+        assert!(
+            ctx.resolve_session(unreadable).is_ok(),
+            "read fault fails open"
+        );
+    }
+    assert_eq!(capture.token_fields(), ["...bbbb2222"]);
+
+    // Deactivated account: revocation logs masked and evicts.
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    let revoked = "s31c-revoked-token-cccc3333";
+    bridge.sessions().write().unwrap().insert(
+        revoked.into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    let ctx = bridge.ctx();
+    assert!(ctx.resolve_session(revoked).is_ok());
+    ctx.db
+        .try_lock()
+        .unwrap()
+        .execute("UPDATE users SET is_active = 0 WHERE id = 'user-owner'", [])
+        .unwrap();
+    s31c_age_stamp(&ctx, revoked);
+    let capture = S31cCapture::default();
+    {
+        let _sub = tracing::subscriber::set_default(capture.clone());
+        assert!(matches!(
+            ctx.resolve_session(revoked),
+            Err(BridgeError::InvalidSession)
+        ));
+    }
+    assert_eq!(capture.token_fields(), ["...cccc3333"]);
+    assert!(!bridge.sessions().read().unwrap().contains_key(revoked));
+
+    // Expired session: eviction logs masked and evicts.
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    let expired = "s31c-expired-token-dddd4444";
+    bridge.sessions().write().unwrap().insert(
+        expired.into(),
+        session("user-owner", "role-owner", "store-a", "pos", Some(1)),
+    );
+    let capture = S31cCapture::default();
+    {
+        let _sub = tracing::subscriber::set_default(capture.clone());
+        assert!(matches!(
+            bridge.ctx().resolve_session(expired),
+            Err(BridgeError::InvalidSession)
+        ));
+    }
+    assert_eq!(capture.token_fields(), ["...dddd4444"]);
+    assert!(!bridge.sessions().read().unwrap().contains_key(expired));
+}
+
+/// The publish-failure warning is the only trace a failed bus
+/// publish leaves (the bus swallows handler faults and never
+/// returns Err today): an Err result must log its error, an Ok
+/// result must log nothing.
+#[test]
+fn s31c_publish_failure_logs_its_error_and_success_is_silent() {
+    let capture = S31cCapture::default();
+    {
+        let _sub = tracing::subscriber::set_default(capture.clone());
+        log_publish_result(Ok(()));
+        assert!(capture.error_fields().is_empty(), "success logs nothing");
+        log_publish_result(Err(std::io::Error::other("s31c publish failure").into()));
+    }
+    let errors = capture.error_fields();
+    assert_eq!(errors.len(), 1, "exactly one failure event: {errors:?}");
+    assert!(errors[0].contains("s31c publish failure"), "{errors:?}");
+}

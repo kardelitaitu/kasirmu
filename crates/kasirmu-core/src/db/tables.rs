@@ -61,6 +61,18 @@ fn validate_table_geometry(table: &Table) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Reject a status string the floor plan cannot render (the same
+/// vocabulary `update_table_status` and the LAN discovery apply enforce).
+fn validate_table_status(table: &Table) -> Result<(), CoreError> {
+    if crate::TableStatus::from_str(&table.status).is_none() {
+        return Err(CoreError::Validation {
+            field: "status",
+            message: "invalid table status".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Read one table row on a connection OR a caller-owned transaction
 /// (`Transaction` derefs to `Connection`).
 /// Free rather than a `Store` method because C18 P1.12's write paths must read
@@ -142,6 +154,17 @@ impl Store<'_> {
         }
         // TBL-08: reject unusable persisted geometry at the boundary.
         validate_table_geometry(table)?;
+        validate_table_status(table)?;
+        // TBL-01: `occupied` is reserved for a table linked to an active
+        // sale, reached only through `assign_table_order`. A new table is
+        // born unseated: creating one already occupied or pre-linked
+        // forges the state that door exists to guard.
+        if table.status == "occupied" || table.active_sale_id.is_some() {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "a new table cannot be occupied or linked to a sale — use assign_table_order_scoped to seat a party".into(),
+            });
+        }
         let active_int: i64 = i64::from(table.active);
         let id = if table.id.is_empty() {
             uuid::Uuid::now_v7().to_string()
@@ -166,7 +189,18 @@ impl Store<'_> {
         })
     }
 
-    /// Update all fields of an existing table.
+    /// Update the floor-plan fields of an existing table.
+    ///
+    /// Status and the active-sale link are NOT floor-plan fields: they
+    /// move only through `update_table_status`, `assign_table_order` and
+    /// `release_table`, each with its own guard. This full-row write
+    /// therefore refuses any payload whose (status, active_sale_id)
+    /// pair differs from the stored row — carrying the pair through
+    /// unchanged (renaming a seated table, moving it on the plan) stays
+    /// valid, including a replicated occupied row whose sale lives on
+    /// the peer. The pair predicate sits in the UPDATE itself, so a
+    /// seating that lands between the caller's read and this write is
+    /// refused rather than silently unseated by the stale payload.
     pub fn update_table(&self, table: &Table) -> Result<Table, CoreError> {
         if table.name.trim().is_empty() {
             return Err(CoreError::Validation {
@@ -182,13 +216,15 @@ impl Store<'_> {
         }
         // TBL-08: reject unusable persisted geometry at the boundary.
         validate_table_geometry(table)?;
+        validate_table_status(table)?;
         let active_int: i64 = i64::from(table.active);
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let rows = self.conn.execute(
             "UPDATE tables SET name = ?1, capacity = ?2, pos_x = ?3, pos_y = ?4,
              shape = ?5, width = ?6, height = ?7, status = ?8,
              active_sale_id = ?9, section = ?10, active = ?11, sort_order = ?12,
-             updated_at = ?13 WHERE id = ?14",
+             updated_at = ?13 WHERE id = ?14 AND status = ?8
+             AND active_sale_id IS ?9",
             params![
                 table.name,
                 table.capacity,
@@ -207,6 +243,16 @@ impl Store<'_> {
             ],
         )?;
         if rows == 0 {
+            // No row matched the id AND the status/link pair. A row that
+            // exists under a different pair is a refused transition, not
+            // a missing table — the caller must use the status,
+            // assign or release door for that move.
+            if self.get_table(&table.id)?.is_some() {
+                return Err(CoreError::Validation {
+                    field: "status",
+                    message: "table status and active sale cannot change through update — use update_table_status_scoped, assign_table_order_scoped or release_table_scoped".into(),
+                });
+            }
             return Err(CoreError::NotFound {
                 entity: "table",
                 id: table.id.clone(),

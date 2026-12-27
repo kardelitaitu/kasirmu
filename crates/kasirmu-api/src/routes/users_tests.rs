@@ -480,3 +480,28 @@ async fn create_user_requires_admin_key_when_configured() {
         "the operator admin key must authorise user creation"
     );
 }
+
+/// Store-error mapping arms the create path cannot reach today
+/// (create_user yields Validation/Conflict): a NotFound must stay a
+/// 404 and an unexpected store failure a 500 whose body does not
+/// leak the internal message to the caller.
+#[tokio::test]
+async fn store_error_response_maps_not_found_and_internal() {
+    let resp = store_error_response(CoreError::NotFound {
+        entity: "user",
+        id: "u-1".into(),
+    });
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let resp = store_error_response(CoreError::Internal(
+        "disk /var/lib/secret.db is corrupt".into(),
+    ));
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(
+        !body.contains("secret.db"),
+        "internal detail must not leak: {body}"
+    );
+    assert!(body.contains("internal error"), "got: {body}");
+}

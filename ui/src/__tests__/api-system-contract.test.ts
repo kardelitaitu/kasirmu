@@ -17,12 +17,25 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { mockInvoke } = vi.hoisted(() => ({
+const { mockInvoke, mockListen, mockSave, mockCachePathFor } = vi.hoisted(() => ({
   mockInvoke: vi.fn(),
+  mockListen: vi.fn(),
+  mockSave: vi.fn(),
+  mockCachePathFor: vi.fn(),
 }));
 
 vi.mock('@/utils/logged-invoke', () => ({
   loggedInvoke: (cmd: string, args?: Record<string, unknown>) => mockInvoke(cmd, args),
+}));
+
+vi.mock('@tauri-apps/api/event', () => ({ listen: mockListen }));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ save: mockSave }));
+
+// file-bridge is mocked down to the two helpers this wrapper uses; its own
+// behaviour (content-URI parsing, cache copy) is graded by its own suite.
+vi.mock('@/api/file-bridge', () => ({
+  cachePathFor: mockCachePathFor,
+  isContentUri: (value: string) => value.startsWith('content://'),
 }));
 
 import {
@@ -34,6 +47,9 @@ import {
   getStorageHealth,
   exportDiagnostics,
   recordCrashReport,
+  onAppReconnect,
+  pickDiagnosticExportPath,
+  notifyMemoryPressure,
 } from '@/api/system';
 
 const VERSION = {
@@ -44,7 +60,12 @@ const VERSION = {
 };
 
 describe('system.ts IPC contract', () => {
-  beforeEach(() => mockInvoke.mockReset());
+  beforeEach(() => {
+    mockInvoke.mockReset();
+    mockListen.mockReset();
+    mockSave.mockReset();
+    mockCachePathFor.mockReset();
+  });
 
   it('ping → ping (no args) and passes "pong" through', async () => {
     mockInvoke.mockResolvedValue('pong');
@@ -148,6 +169,76 @@ describe('system.ts IPC contract', () => {
   it('propagates backend errors', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('session expired'));
     await expect(getVersionScoped('tok_sys')).rejects.toThrow('session expired');
+  });
+
+  // ── Reconnect broadcast ───────────────────────────────────────
+  //
+  // SettingsContext registers this on mount; without it a tablet that resumes
+  // from the background keeps showing the pre-suspend numbers until the user
+  // navigates. The catch arm is the web/dev build, where the event bridge is
+  // absent — it must hand back a callable no-op, not throw during mount.
+
+  it('onAppReconnect subscribes to the reconnect broadcast and forwards it to the handler', async () => {
+    const unlisten = vi.fn();
+    mockListen.mockResolvedValue(unlisten);
+    const handler = vi.fn();
+
+    const release = await onAppReconnect(handler);
+    expect(mockListen).toHaveBeenCalledWith('kasirmu://reconnect', expect.any(Function));
+
+    const cb = mockListen.mock.calls[0]![1] as () => void;
+    cb();
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(release).toBe(unlisten);
+  });
+
+  it('onAppReconnect returns a no-op unsubscribe when the event bridge is unavailable', async () => {
+    mockListen.mockRejectedValueOnce(new Error('event api unavailable'));
+    const handler = vi.fn();
+
+    const release = await onAppReconnect(handler);
+    expect(() => release()).not.toThrow();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('notifyMemoryPressure → notify_memory_pressure with the level and resolves to void', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await expect(notifyMemoryPressure(10)).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenCalledWith('notify_memory_pressure', { level: 10 });
+  });
+
+  it('notifyMemoryPressure propagates a backend rejection', async () => {
+    mockInvoke.mockRejectedValueOnce(new Error('unsupported on desktop'));
+    await expect(notifyMemoryPressure(5)).rejects.toThrow('unsupported on desktop');
+  });
+
+  // ── Diagnostic export destination ─────────────────────────────
+
+  it('pickDiagnosticExportPath returns null when the operator cancels the save dialog', async () => {
+    mockSave.mockResolvedValue(null);
+    await expect(pickDiagnosticExportPath()).resolves.toBeNull();
+    expect(mockSave).toHaveBeenCalledWith({
+      defaultPath: expect.stringMatching(/^kasirmu_diagnostics_\d{4}-\d{2}-\d{2}\.zip$/),
+      filters: [{ name: 'Zip Archive', extensions: ['zip'] }],
+    });
+    expect(mockCachePathFor).not.toHaveBeenCalled();
+  });
+
+  it('pickDiagnosticExportPath returns a plain filesystem path untouched', async () => {
+    mockSave.mockResolvedValue('/Users/merchant/Desktop/diag.zip');
+    await expect(pickDiagnosticExportPath()).resolves.toBe('/Users/merchant/Desktop/diag.zip');
+    expect(mockCachePathFor).not.toHaveBeenCalled();
+  });
+
+  it('pickDiagnosticExportPath redirects a content:// answer to an app cache path', async () => {
+    // Android hands back a content:// document URI, which the archive writer
+    // cannot open directly; the wrapper substitutes a path it can write to.
+    mockSave.mockResolvedValue('content://com.android.providers.downloads/document/42');
+    mockCachePathFor.mockResolvedValue('/data/user/0/mu.kasir/cache/diagnostics-42.zip');
+    await expect(pickDiagnosticExportPath()).resolves.toBe(
+      '/data/user/0/mu.kasir/cache/diagnostics-42.zip',
+    );
+    expect(mockCachePathFor).toHaveBeenCalledWith('diagnostics', '.zip');
   });
 });
 

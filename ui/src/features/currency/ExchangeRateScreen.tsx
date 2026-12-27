@@ -239,7 +239,17 @@ export default function ExchangeRateScreen({ embedded = false }: ExchangeRateScr
     setShowModal(true);
   }, [storeTz]);
 
+  // Re-entry guard for the delete, reset where the dialog OPENS rather than where the
+  // write settles. A replay that lands while the first delete is still in flight used to
+  // dispatch a SECOND deleteExchangeRateScoped for the same id; the row is already gone,
+  // the backend answers NotFound (modules/currency/src/repository.rs:437-450), and the
+  // catch then reports "Failed to delete exchange rate" over a delete that landed. The
+  // same class of defect the Kasbon write-off (round 102) and the shift bar (round 129)
+  // both carried, and the same repair: clear the latch on OPEN, never in the finally block.
+  const deletePendingRef = useRef(false);
+
   const handleDeleteClick = useCallback((rate: ExchangeRateDto) => {
+    deletePendingRef.current = false;
     setDeleteTarget(rate);
   }, []);
 
@@ -285,6 +295,8 @@ export default function ExchangeRateScreen({ embedded = false }: ExchangeRateScr
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTarget) return;
+    if (deletePendingRef.current) return;
+    deletePendingRef.current = true;
     const id = deleteTarget.id;
     setDeleting(id);
     setDeleteTarget(null);

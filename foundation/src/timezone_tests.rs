@@ -76,3 +76,38 @@ fn every_known_zone_resolves_through_the_shared_table() {
         assert_eq!(offset, offset_for_zone(zone), "{zone} resolves differently");
     }
 }
+
+#[test]
+fn an_absurd_or_double_signed_utc_offset_is_none_not_a_panic_or_a_flip() {
+    // A corrupt stored spelling must read as unresolvable (the caller warns
+    // and falls back), never panic on `n * 3600` overflow in debug builds,
+    // wrap to a plausible offset in release, or flip sign: `UTC+-7` used to
+    // parse the `-7` after the prefix and silently mean -07:00, and
+    // `UTC--7` meant +07:00 — the opposite day boundary from the one written.
+    for spelling in [
+        "UTC+1000000",
+        // 268435463 * 3600 wraps i32 to exactly +07:00 when overflow wraps.
+        "UTC+268435463",
+        "UTC-1000000",
+        "GMT+999999999",
+        "UTC+-7",
+        "UTC--7",
+        "GMT-+3",
+        "UTC+24",
+        "UTC-24",
+    ] {
+        assert!(
+            resolve_offset(spelling).is_none(),
+            "{spelling} must be unresolvable, not a guessed offset"
+        );
+    }
+    // The largest real-world spellings still resolve.
+    assert_eq!(
+        resolve_offset("UTC+14").map(|o| o.local_minus_utc()),
+        Some(14 * 3600)
+    );
+    assert_eq!(
+        resolve_offset("UTC-12").map(|o| o.local_minus_utc()),
+        Some(-12 * 3600)
+    );
+}

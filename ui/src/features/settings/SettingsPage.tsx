@@ -75,6 +75,17 @@ function renderSection(key: string) {
  */
 export const PARTIAL_ERROR_TOAST_MS = 2_000;
 
+/**
+ * How long the section focus hand-off waits for a lazily-loaded body.
+ *
+ * A section's screen is a `lazy()` chunk, so the first visit commits with the
+ * Suspense fallback in place and no heading to focus. Twelve frames is far
+ * longer than a chunk takes to resolve on this machine and still short enough
+ * that a section which genuinely has no `<h2>` settles without nudging focus.
+ */
+const HEADING_FOCUS_RETRIES = 12;
+const HEADING_FOCUS_RETRY_MS = 16;
+
 /** Settings hub — sidebar-driven navigation across general, appearance, features, data management, staff, terminals, multi-store, audit, offline queue, shifts, tax, currency, and promotions. */
 export default function SettingsPage() {
   const {
@@ -354,26 +365,50 @@ function SettingsPageContent() {
   const loading = settingsCtx.loading && !initialized;
 
   // Scroll content to top and focus the first heading when navigating sections.
+  //
+  // The section BODY is a lazy chunk, so on the FIRST visit this effect commits
+  // before the chunk resolves and the heading it means to focus does not exist
+  // yet. Measured 2026-12-27: with a single synchronous lookup the hand-off ran
+  // only on the SECOND visit to a section (the first one left focus on the nav
+  // button, so a screen-reader user heard nothing), which is why the heading is
+  // now awaited for a short window instead of being skipped.
   useEffect(() => {
-    const contentEl = document.querySelector<HTMLElement>('.settings-content');
-    if (contentEl) contentEl.scrollTop = 0;
+    let cancelled = false;
+    let attempt = 0;
+    let timer: number | undefined;
 
-    // P60-4f: Move focus to the first heading in the newly rendered section
-    // so screen readers announce the section title and keyboard users can
-    // tab into the section content naturally.
-    const sectionEl = document.querySelector<HTMLElement>('.settings-section-content');
-    if (sectionEl) {
-      const heading = sectionEl.querySelector<HTMLElement>('h2');
-      if (heading) {
-        heading.setAttribute('tabindex', '-1');
-        heading.focus({ preventScroll: true });
-        // Remove tabindex after blur so headings don't remain focusable via Tab
-        heading.addEventListener('blur', function onBlur() {
-          heading.removeAttribute('tabindex');
-          heading.removeEventListener('blur', onBlur);
-        }, { once: true });
+    const focusHeading = () => {
+      if (cancelled) return;
+
+      const contentEl = document.querySelector<HTMLElement>('.settings-content');
+      if (contentEl) contentEl.scrollTop = 0;
+
+      // P60-4f: Move focus to the first heading in the newly rendered section
+      // so screen readers announce the section title and keyboard users can
+      // tab into the section content naturally.
+      const sectionEl = document.querySelector<HTMLElement>('.settings-section-content');
+      const heading = sectionEl?.querySelector<HTMLElement>('h2') ?? null;
+      if (!heading) {
+        if (attempt < HEADING_FOCUS_RETRIES) {
+          attempt += 1;
+          timer = window.setTimeout(focusHeading, HEADING_FOCUS_RETRY_MS);
+        }
+        return;
       }
-    }
+      heading.setAttribute('tabindex', '-1');
+      heading.focus({ preventScroll: true });
+      // Remove tabindex after blur so headings don't remain focusable via Tab
+      heading.addEventListener('blur', function onBlur() {
+        heading.removeAttribute('tabindex');
+        heading.removeEventListener('blur', onBlur);
+      }, { once: true });
+    };
+
+    focusHeading();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [activeSection]);
 
   // ── Save orchestration ───────────────────────────────────────────

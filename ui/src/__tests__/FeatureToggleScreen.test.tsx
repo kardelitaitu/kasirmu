@@ -453,3 +453,102 @@ describe('FeatureToggleScreen', () => {
     expect((call?.[1] as { sessionToken?: string })?.sessionToken).toBe('session-1');
   });
 });
+
+// ── The group-icon switch, the no-op bulk path and the refusal toasts ──
+//
+// Against this file's own suite the screen sat at 107/124 statements: the
+// group-icon switch had only ever seen the five groups in the fixture, the
+// empty-bulk guard and the two refusal toasts were dark, and so was the
+// context-menu affordance on the search field.
+const onePerGroup = [
+  { key: 'core_f', name: 'Core Feature', description: 'core', group: 'Core', enabled: true, dependencies: [] },
+  { key: 'pay_f', name: 'Pay Feature', description: 'pay', group: 'Payments', enabled: true, dependencies: [] },
+  { key: 'prod_f', name: 'Prod Feature', description: 'prod', group: 'Products', enabled: true, dependencies: [] },
+  { key: 'staff_f', name: 'Staff Feature', description: 'staff', group: 'Staff', enabled: true, dependencies: [] },
+  { key: 'hw_f', name: 'Hardware Feature', description: 'hw', group: 'Hardware', enabled: true, dependencies: [] },
+  { key: 'rules_f', name: 'Rules Feature', description: 'rules', group: 'Business Rules', enabled: true, dependencies: [] },
+  { key: 'rest_f', name: 'Restaurant Feature', description: 'rest', group: 'Restaurant', enabled: true, dependencies: [] },
+  { key: 'scale_f', name: 'Scaling Feature', description: 'scale', group: 'Scaling', enabled: true, dependencies: [] },
+  { key: 'rep_f', name: 'Reporting Feature', description: 'rep', group: 'Reporting', enabled: true, dependencies: [] },
+  { key: 'adv_f', name: 'Advanced Feature', description: 'adv', group: 'Advanced', enabled: true, dependencies: [] },
+  { key: 'misc_f', name: 'Misc Feature', description: 'misc', group: 'Miscellaneous', enabled: true, dependencies: [] },
+];
+
+describe('FeatureToggleScreen — group icons, no-op bulk and refusals', () => {
+  it('draws an icon for every group, including one the switch does not know', async () => {
+    mockInvoke.mockResolvedValue({ features: onePerGroup });
+    await renderWithFluent(<ToastProvider><FeatureToggleScreen /></ToastProvider>, settingsFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Core Feature')).toBeInTheDocument(), FAST_WAIT);
+    // GROUP_ORDER holds exactly the ten groups the switch handles, so ten icons
+    // render and the switch's `default` arm is unreachable from the UI. The
+    // eleventh fixture feature is not shown at all — pinned, so a future group
+    // added to the data without a case here fails loudly.
+    expect(document.querySelectorAll('.feature-toggle-group-icon svg')).toHaveLength(10);
+    expect(screen.queryByText('Miscellaneous')).toBeNull();
+    expect(screen.queryByText('Misc Feature')).toBeNull();
+  });
+
+  it('Enable All on a fully-enabled group writes nothing at all', async () => {
+    mockInvoke.mockResolvedValue({ features: onePerGroup });
+    await renderWithFluent(<ToastProvider><FeatureToggleScreen /></ToastProvider>, settingsFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Core Feature')).toBeInTheDocument(), FAST_WAIT);
+    mockInvoke.mockClear();
+    const core = screen.getByRole('heading', { name: /core/i }).closest('.feature-toggle-group') as HTMLElement;
+    fireEvent.click(within(core).getByText(/enable all/i));
+    // A no-op must not even open a bulk transaction.
+    await new Promise((r) => setTimeout(r, 40));
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused single toggle', async () => {
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'set_feature') return Promise.reject(new Error('locked'));
+      return Promise.resolve({ features: onePerGroup });
+    });
+    await renderWithFluent(<ToastProvider><FeatureToggleScreen /></ToastProvider>, settingsFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Core Feature')).toBeInTheDocument(), FAST_WAIT);
+    fireEvent.click(screen.getAllByRole('switch')[0]!);
+    await waitFor(() => expect(screen.getByText('Failed to toggle feature')).toBeInTheDocument(), FAST_WAIT);
+  });
+
+  it('reports a refused bulk toggle', async () => {
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'set_features_bulk') return Promise.reject(new Error('locked'));
+      return Promise.resolve({ features: [{ ...onePerGroup[0], enabled: false }] });
+    });
+    await renderWithFluent(<ToastProvider><FeatureToggleScreen /></ToastProvider>, settingsFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Core Feature')).toBeInTheDocument(), FAST_WAIT);
+    fireEvent.click(screen.getByText(/enable all/i));
+    await waitFor(() => expect(screen.getByText('Failed to toggle feature')).toBeInTheDocument(), FAST_WAIT);
+  });
+
+  it('opens the context menu from the search field', async () => {
+    mockInvoke.mockResolvedValue({ features: onePerGroup });
+    await renderWithFluent(<ToastProvider><FeatureToggleScreen /></ToastProvider>, settingsFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Core Feature')).toBeInTheDocument(), FAST_WAIT);
+    const input = document.querySelector('.feature-toggle-search-input') as HTMLInputElement;
+    fireEvent.contextMenu(input, { clientX: 20, clientY: 30 });
+    // The screen renders the ContextMenu off its own hook state.
+    await waitFor(() => expect(document.querySelector('.ctx-menu')).not.toBeNull(), FAST_WAIT);
+  });
+
+  it('keeps a single flash timer per row when a row is toggled twice quickly', async () => {
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'set_feature') {
+        return Promise.resolve({ features: onePerGroup, auto_enabled: [] });
+      }
+      return Promise.resolve({ features: onePerGroup });
+    });
+    await renderWithFluent(<ToastProvider><FeatureToggleScreen /></ToastProvider>, settingsFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Core Feature')).toBeInTheDocument(), FAST_WAIT);
+    const row = () => document.querySelector('.feature-toggle-item') as HTMLElement;
+    fireEvent.click(screen.getAllByRole('switch')[0]!);
+    await waitFor(() => expect(row().className).toContain('feature-toggle-item--flash-'), FAST_WAIT);
+    // Second toggle inside the 1400 ms flash window replaces the pending timer
+    // instead of leaving two live ones.
+    fireEvent.click(screen.getAllByRole('switch')[0]!);
+    await waitFor(() => expect(row().className).toContain('feature-toggle-item--flash-'), FAST_WAIT);
+    // The replacement timer is the one that clears the class.
+    await waitFor(() => expect(row().className).not.toContain('feature-toggle-item--flash-'), { interval: 20, timeout: 2500 });
+  });
+});

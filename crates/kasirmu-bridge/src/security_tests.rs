@@ -1090,3 +1090,480 @@ fn s21a_join_install_worker_maps_a_panic_to_unavailable() {
         Some("keychain gone")
     );
 }
+
+// ── Slice 26d: install-outcome combos + scoped-door error passthrough ──
+
+/// A refused current key with a parked outgoing key still installs
+/// the parked key as a read candidate BEFORE arming the
+/// confidential-writes requirement, and installs no current key:
+/// rows under the outgoing key stay readable while new writes
+/// refuse the public-constant derivation.
+#[test]
+fn s26d_install_refused_with_parked_key_installs_previous_then_fails_loud() {
+    let (outcome, log) = s21a_install_from(
+        Ok((
+            InstallKeyResolution::RefusedNonDurableKeyring,
+            Some([0x0Bu8; 32]),
+        )),
+        true,
+    );
+    assert_eq!(outcome, InstallKeyOutcome::RefusedNonDurableKeyring);
+    assert_eq!(
+        log,
+        vec!["previous:0b".to_owned(), "require-confidential".to_owned()],
+        "the parked key lands, then writes fail loud, and no current key installs"
+    );
+}
+
+/// `installed_now` reports the CURRENT key's install only: a parked
+/// key that another boot path already installed (its setter returns
+/// false) must not turn a fresh current install into a reported
+/// no-op, or the boot log would claim the key was already there.
+#[test]
+fn s26d_install_ready_reports_current_install_not_the_parked_one() {
+    use kasirmu_security::install_key::InstallKeySource as SecSource;
+
+    let outcome = install_at_rest_key_from(
+        Ok((
+            InstallKeyResolution::Ready {
+                secret: [0x0Au8; 32],
+                source: SecSource::Loaded,
+            },
+            Some([0x0Bu8; 32]),
+        )),
+        |_secret| true,
+        |_secret| false,
+        || panic!("a ready key must not arm the confidential requirement"),
+    );
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: true,
+            source: InstallKeySource::Loaded,
+        }
+    );
+}
+
+/// A keyring READ failure is an error naming the store failure, on
+/// either slot — never a non-durable refusal and never a silent
+/// `None` parked key. The parked-slot failure is the dangerous one:
+/// the current key resolved fine, so a swallowed parked error would
+/// boot with rows under the outgoing key unreadable.
+#[test]
+fn s26d_resolve_at_rest_keys_read_failures_are_errors_on_both_slots() {
+    use kasirmu_security::install_key::{INSTALL_KEY_ENTRY, INSTALL_KEY_PREV_ENTRY};
+
+    struct SlotFailingKeyring {
+        fail_entry: &'static str,
+    }
+    impl Keyring for SlotFailingKeyring {
+        fn get_secret(
+            &self,
+            name: &str,
+        ) -> Result<Option<String>, kasirmu_security::SecurityError> {
+            if name == self.fail_entry {
+                return Err(kasirmu_security::SecurityError::KeyUnavailable(
+                    "store locked".into(),
+                ));
+            }
+            Ok(Some(hex::encode([0x0Au8; 32])))
+        }
+        fn set_secret(
+            &self,
+            _name: &str,
+            _value: &str,
+        ) -> Result<(), kasirmu_security::SecurityError> {
+            Ok(())
+        }
+        fn delete_secret(&self, _name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+            Ok(false)
+        }
+        fn is_durable(&self) -> bool {
+            true
+        }
+    }
+
+    for fail_entry in [INSTALL_KEY_ENTRY, INSTALL_KEY_PREV_ENTRY] {
+        let keyring = SlotFailingKeyring { fail_entry };
+        let err = resolve_at_rest_keys(&keyring)
+            .expect_err("a locked store must not resolve as refusal or absence");
+        assert!(
+            err.contains("store locked"),
+            "the {fail_entry} read failure surfaces verbatim, got: {err}"
+        );
+    }
+}
+
+/// Past the wildcard gate, a door failure passes through verbatim on
+/// both scoped doors — the gate must not convert a keyring failure
+/// into a denial or a fabricated status/rotation.
+#[tokio::test]
+async fn s26d_scoped_doors_pass_door_failures_through_after_the_gate() {
+    let tb = security_bridge("user-owner", "role-owner", true);
+    let ctx = tb.ctx();
+
+    match get_key_rotation_info_scoped_with(&ctx, "tok", async {
+        Err(BridgeError::Internal("keyring unavailable: gone".into()))
+    })
+    .await
+    {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(message, "keyring unavailable: gone");
+        }
+        other => panic!("expected the door failure verbatim, got {other:?}"),
+    }
+    match rotate_encryption_key_scoped_with(&ctx, "tok", async {
+        Err(BridgeError::Internal("keyring unavailable: gone".into()))
+    })
+    .await
+    {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(message, "keyring unavailable: gone");
+        }
+        other => panic!("expected the door failure verbatim, got {other:?}"),
+    }
+}
+
+// ── Slice 27b: the boot install seam end to end ─────────────────────
+//
+// `install_at_rest_key_with` is the whole boot path minus the two
+// effects a test must never perform (the platform keychain, the
+// process-global setters). These drive it with fake builders so the
+// worker thread, join and resolution run for real.
+
+/// Drive `install_at_rest_key_with` with recording setters.
+fn s27b_install_with<C>(create: C) -> (InstallKeyOutcome, Vec<String>)
+where
+    C: FnOnce() -> Result<Box<dyn Keyring>, kasirmu_security::SecurityError> + Send + 'static,
+{
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let current_log = std::rc::Rc::clone(&log);
+    let previous_log = std::rc::Rc::clone(&log);
+    let require_log = std::rc::Rc::clone(&log);
+    let outcome = install_at_rest_key_with(
+        create,
+        move |secret| {
+            current_log
+                .borrow_mut()
+                .push(format!("current:{:02x}", secret[0]));
+            true
+        },
+        move |secret| {
+            previous_log
+                .borrow_mut()
+                .push(format!("previous:{:02x}", secret[0]));
+            true
+        },
+        move || {
+            require_log
+                .borrow_mut()
+                .push("require-confidential".to_owned())
+        },
+    );
+    let log = log.borrow().clone();
+    (outcome, log)
+}
+
+#[test]
+fn s27b_install_with_loads_current_and_parked_keys_through_the_worker() {
+    use kasirmu_security::install_key::{INSTALL_KEY_ENTRY, INSTALL_KEY_PREV_ENTRY};
+
+    // Rotation in flight on the store the builder hands the worker:
+    // both keys resolve on the worker thread and install parked
+    // first, exactly as the boot path would do it.
+    let keyring = kasirmu_security::InMemoryKeyring::new();
+    keyring
+        .set_secret(INSTALL_KEY_ENTRY, &hex::encode([0x0Au8; 32]))
+        .unwrap();
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, &hex::encode([0x0Bu8; 32]))
+        .unwrap();
+    let (outcome, log) = s27b_install_with(move || Ok(Box::new(keyring) as Box<dyn Keyring>));
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: true,
+            source: InstallKeySource::Loaded,
+        }
+    );
+    assert_eq!(
+        log,
+        vec!["previous:0b".to_owned(), "current:0a".to_owned()],
+        "the parked key installs before the current key"
+    );
+}
+
+#[test]
+fn s27b_install_with_generates_once_on_a_durable_store_then_loads_it() {
+    use kasirmu_security::install_key::INSTALL_KEY_ENTRY;
+    use std::sync::Arc;
+
+    // A durable store over a shared in-memory inner, so the entry
+    // the first boot generates is the entry the second boot reads.
+    struct DurableFake {
+        inner: Arc<kasirmu_security::InMemoryKeyring>,
+    }
+    impl Keyring for DurableFake {
+        fn get_secret(
+            &self,
+            name: &str,
+        ) -> Result<Option<String>, kasirmu_security::SecurityError> {
+            self.inner.get_secret(name)
+        }
+        fn set_secret(
+            &self,
+            name: &str,
+            value: &str,
+        ) -> Result<(), kasirmu_security::SecurityError> {
+            self.inner.set_secret(name, value)
+        }
+        fn delete_secret(&self, name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+            self.inner.delete_secret(name)
+        }
+        fn is_durable(&self) -> bool {
+            true
+        }
+    }
+
+    let store = Arc::new(kasirmu_security::InMemoryKeyring::new());
+    let first_store = Arc::clone(&store);
+    let (outcome, first_log) = s27b_install_with(move || {
+        Ok(Box::new(DurableFake { inner: first_store }) as Box<dyn Keyring>)
+    });
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: true,
+            source: InstallKeySource::Generated,
+        },
+        "an absent entry on a durable store generates, once"
+    );
+    assert_eq!(
+        first_log.len(),
+        1,
+        "only the current key installs: {first_log:?}"
+    );
+    let stored = store
+        .get_secret(INSTALL_KEY_ENTRY)
+        .unwrap()
+        .expect("the generated key is stored for the next boot");
+    assert_eq!(stored.len(), 64, "a 256-bit key rides as 64 hex chars");
+
+    // Second boot over the same store: the same key loads, nothing
+    // regenerates, and the stored entry is untouched.
+    let second_store = Arc::clone(&store);
+    let (outcome, second_log) = s27b_install_with(move || {
+        Ok(Box::new(DurableFake {
+            inner: second_store,
+        }) as Box<dyn Keyring>)
+    });
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: true,
+            source: InstallKeySource::Loaded,
+        }
+    );
+    assert_eq!(
+        second_log, first_log,
+        "the second boot installs the same key"
+    );
+    assert_eq!(
+        store.get_secret(INSTALL_KEY_ENTRY).unwrap().as_deref(),
+        Some(stored.as_str()),
+        "a loaded key is never regenerated over"
+    );
+}
+
+#[test]
+fn s27b_install_with_refuses_absent_on_a_non_durable_store_and_fails_loud() {
+    // The H3 refusal through the whole seam: nothing installs, the
+    // confidential-writes requirement arms, and the outcome is the
+    // refusal — not Unavailable, not a generated key.
+    let (outcome, log) = s27b_install_with(|| {
+        Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>)
+    });
+    assert_eq!(outcome, InstallKeyOutcome::RefusedNonDurableKeyring);
+    assert_eq!(log, vec!["require-confidential".to_owned()]);
+}
+
+#[test]
+fn s27b_install_with_builder_failure_and_worker_panic_are_unavailable() {
+    // No keychain at all: Unavailable with the builder's reason,
+    // fail-loud armed, nothing installed — and boot still proceeds.
+    let (outcome, log) = s27b_install_with(|| {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "no secret service".into(),
+        ))
+    });
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Unavailable("key unavailable: no secret service".into())
+    );
+    assert_eq!(log, vec!["require-confidential".to_owned()]);
+
+    // A builder that panics on the worker thread is the same
+    // Unavailable shape with the panic reason, never a boot crash.
+    // (The panic line on stderr is this fake's.)
+    let (outcome, log) = s27b_install_with(|| panic!("scripted builder panic"));
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Unavailable("the keychain worker thread panicked".into())
+    );
+    assert_eq!(log, vec!["require-confidential".to_owned()]);
+}
+
+// ── Slice 28e: key-name pinning + worker cancellation ──────────────
+//
+// The remaining uncovered lines in security.rs are the platform
+// wrappers themselves (`default_keyring`, the two session-free doors,
+// `install_at_rest_key`): each is a one-line delegation to a seam the
+// slices above drive with fakes, and running the real one from a
+// test would reach the operator's keychain (which blocks in an
+// unsigned macOS test binary) or write process-global OnceLock
+// slots. What a test CAN still pin is that the seam logic addresses
+// the right key and survives its caller going away.
+
+/// A keyring that records every (operation, name) it is asked for,
+/// so a door reading or rotating the wrong entry is visible — the
+/// scripted fakes above ignore the name entirely.
+struct RecordingKeyring {
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl RecordingKeyring {
+    fn new() -> Self {
+        Self {
+            calls: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn record(&self, op: &str, name: &str) {
+        self.calls.lock().unwrap().push(format!("{op}:{name}"));
+    }
+}
+
+impl Keyring for RecordingKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        self.record("secret", name);
+        Ok(Some("fake-key".into()))
+    }
+
+    fn set_secret(&self, name: &str, _value: &str) -> Result<(), kasirmu_security::SecurityError> {
+        self.record("set", name);
+        Ok(())
+    }
+
+    fn delete_secret(&self, name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+        self.record("delete", name);
+        Ok(false)
+    }
+
+    fn key_created_at(
+        &self,
+        name: &str,
+    ) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        self.record("created", name);
+        Ok(None)
+    }
+
+    fn rotate_key(
+        &self,
+        name: &str,
+    ) -> Result<kasirmu_security::RotationInfo, kasirmu_security::SecurityError> {
+        self.record("rotate", name);
+        Ok(kasirmu_security::RotationInfo {
+            key_name: name.to_owned(),
+            created_at: "2026-07-31T00:00:00+00:00".into(),
+            key_bytes: 32,
+        })
+    }
+}
+
+#[test]
+fn s28e_status_and_rotate_address_the_encryption_key_by_name() {
+    // Status reads the timestamp then the secret, both under the
+    // encryption key's own name — never a `-prev` archive or another
+    // entry whose presence would fabricate a has_key/age pair.
+    let keyring = RecordingKeyring::new();
+    let status = key_rotation_status(&keyring).unwrap();
+    assert!(status.has_key);
+    assert!(status.created_at.is_none());
+    assert_eq!(
+        keyring.calls.lock().unwrap().clone(),
+        vec![
+            format!("created:{ENCRYPTION_KEY_NAME}"),
+            format!("secret:{ENCRYPTION_KEY_NAME}"),
+        ],
+        "status must read the encryption key entry, timestamp first"
+    );
+
+    // Rotation turns that same entry, and only it.
+    let info = rotate_key(&keyring).unwrap();
+    assert_eq!(info.key_name, ENCRYPTION_KEY_NAME);
+    assert_eq!(
+        keyring.calls.lock().unwrap().last().map(String::as_str),
+        Some(format!("rotate:{ENCRYPTION_KEY_NAME}").as_str()),
+        "rotation must address the encryption key entry"
+    );
+}
+
+#[tokio::test]
+async fn s28e_with_keyring_cancellation_lets_the_worker_finish_quietly() {
+    // The command may be cancelled while the keyring operation is
+    // still running: dropping the awaiting side must neither wedge
+    // the worker nor poison the pipeline for the next call.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let started_in_op = Arc::clone(&started);
+    let finished_in_op = Arc::clone(&finished);
+    let task = tokio::spawn(with_keyring(
+        || Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>),
+        move |_keyring| {
+            started_in_op.store(true, Ordering::SeqCst);
+            // Park until the test has cancelled the awaiting side.
+            let _ = release_rx.recv();
+            finished_in_op.store(true, Ordering::SeqCst);
+            Ok::<(), BridgeError>(())
+        },
+    ));
+
+    for _ in 0..200 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(started.load(Ordering::SeqCst), "the worker must start");
+
+    task.abort();
+    assert!(
+        task.await.is_err(),
+        "the cancelled command reports cancellation, not a result"
+    );
+    release_tx.send(()).unwrap();
+
+    for _ in 0..200 {
+        if finished.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        finished.load(Ordering::SeqCst),
+        "the orphaned worker still runs its operation to completion"
+    );
+
+    // The pipeline itself is unwedged: a fresh call answers normally.
+    let status = with_keyring(
+        || Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>),
+        key_rotation_status,
+    )
+    .await
+    .expect("a later keyring call still runs after a cancellation");
+    assert!(!status.has_key);
+}

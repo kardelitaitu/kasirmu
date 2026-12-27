@@ -10,6 +10,7 @@ import {
 } from '@/contexts/WorkspaceContext';
 import type { LoginSessionDto, CreateSessionResult } from '@/api/staff';
 import type { WorkspaceDto } from '@/api/workspaces';
+import { ToastProvider } from '@/components';
 import { withFluent } from '@/i18n/test-utils';
 import { setShellKind } from '@/utils/shellKind';
 
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   createSession: vi.fn(),
   destroySession: vi.fn(),
   refreshPickerTicket: vi.fn(),
+  switchOrganization: vi.fn(),
   getDeviceId: vi.fn(),
 }));
 
@@ -70,6 +72,10 @@ vi.mock('@/api/staff', () => ({
   // function throws, and the fallback is exactly the path that reads `pickerTicket`. Having it
   // here as a controllable fn is what makes both branches testable.
   refreshPickerTicket: (...args: unknown[]) => mocks.refreshPickerTicket(...args),
+  // The tenant re-scope path (SaaS-3 L194). Absent from this mock until round 87,
+  // which is why switchOrganization had never run: the import was undefined and
+  // every call threw before the provider's own logic was reached.
+  switchOrganization: (...args: unknown[]) => mocks.switchOrganization(...args),
 }));
 
 vi.mock('@/api/system', () => ({
@@ -247,6 +253,10 @@ beforeEach(() => {
   // preserves the existing suite's behaviour while making the other branch reachable.
   mocks.refreshPickerTicket.mockRejectedValue(new Error('no refreshed ticket in this test'));
   mocks.getDeviceId.mockResolvedValue('');
+  mocks.switchOrganization.mockResolvedValue({
+    session_token: 'tok-org-2',
+    context: { orgLabel: 'Acme Holdings' },
+  });
 });
 
 afterEach(() => {
@@ -1040,5 +1050,499 @@ describe('WorkspaceContext', () => {
         log.restore();
       }
     });
+  });
+});
+
+// ── Round 87: the mint's failure surface, the retry lever, the tenant re-scope,
+//    the picker-absent paths and the swap-in-flight skip ─────────────────────
+
+const SESSION_ERROR_COPY =
+  'Could not start the session for this workspace. Check the details and try again.';
+
+function renderWorkspaceHookWithToast(
+  session: LoginSessionDto | null = DEFAULT_SESSION,
+  pickerTicket: string | null = session ? DEFAULT_TICKET : null,
+) {
+  // ToastProvider is what makes `useToastIfAvailable` answer a queue instead of
+  // null, so the failure surface has both halves: the durable `sessionError`
+  // state and the transient toast.
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    withFluent(
+      <MockAuthProvider session={session} pickerTicket={pickerTicket}>
+        <ToastProvider>
+          <WorkspaceProvider>{children}</WorkspaceProvider>
+        </ToastProvider>
+      </MockAuthProvider>,
+    );
+  return renderHook(
+    () => ({ workspace: useWorkspace(), scope: useWorkspaceScope() }),
+    { wrapper },
+  );
+}
+
+describe('WorkspaceContext — the failed mint and the switches around it', () => {
+  it('reports a failed create_session durably, in a toast and on the console', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mocks.createSession.mockRejectedValue(new Error('denied by plan'));
+      const { result } = renderWorkspaceHookWithToast();
+      await waitForLoaded(result);
+
+      act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+      await flushAsync();
+
+      // The durable surface the shell's boot badges render...
+      expect(result.current.workspace.sessionError).toBe(SESSION_ERROR_COPY);
+      // ...and no half-minted token left behind.
+      expect(result.current.workspace.sessionToken).toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        'WorkspaceContext: failed to create session token',
+        expect.any(Error),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('re-mints for the same instance when the operator retries the failure', async () => {
+    mocks.createSession
+      .mockRejectedValueOnce(new Error('stale picker ticket'))
+      .mockResolvedValue(makeSessionResult());
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+    expect(result.current.workspace.sessionError).toBe(SESSION_ERROR_COPY);
+
+    act(() => { result.current.workspace.retrySessionToken?.(); });
+    await flushAsync();
+
+    expect(mocks.createSession).toHaveBeenCalledTimes(2);
+    expect(result.current.workspace.sessionToken).toBe('tok-abc-123');
+    expect(result.current.workspace.sessionError).toBeNull();
+    // The retry replays the SAME instance it failed on, not the picker's first one.
+    const second = mocks.createSession.mock.calls[1]?.[0] as Record<string, unknown>;
+    expect(second['instance_id']).toBe('inst-restaurant');
+  });
+
+  it('does nothing when a retry is asked for before any attempt was made', async () => {
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.retrySessionToken?.(); });
+    await flushAsync();
+
+    // No remembered instance means no replay: a retry lever that minted anyway
+    // would create a session for a workspace the operator never opened.
+    expect(mocks.createSession).not.toHaveBeenCalled();
+  });
+
+  it('switchOrganization refuses without a token and re-scopes with one', async () => {
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    await act(async () => { await result.current.workspace.switchOrganization?.('org-2', '1234'); });
+    expect(mocks.switchOrganization).not.toHaveBeenCalled();
+
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+    expect(result.current.workspace.sessionToken).toBe('tok-abc-123');
+
+    await act(async () => { await result.current.workspace.switchOrganization?.('org-2', '1234'); });
+
+    expect(mocks.switchOrganization).toHaveBeenCalledWith({
+      sessionToken: 'tok-abc-123',
+      orgId: 'org-2',
+      pin: '1234',
+    });
+    // Invalidate-then-mint: the provider never destroys, it adopts the new token
+    // and repaints the display-only org label from the answer's context.
+    expect(mocks.destroySession).not.toHaveBeenCalled();
+    expect(result.current.workspace.sessionToken).toBe('tok-org-2');
+    expect(result.current.workspace.orgLabel).toBe('Acme Holdings');
+  });
+
+  it('switchStore repoints the boot store even when there is no token to retire', async () => {
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+    mocks.listWorkspaces.mockClear();
+
+    act(() => { result.current.workspace.switchStore('store-9'); });
+    await flushAsync();
+
+    expect(mocks.destroySession).not.toHaveBeenCalled();
+    expect(mocks.listWorkspaces).toHaveBeenCalledWith('ticket-abc', 'store-9');
+    expect(result.current.workspace.resolvedStoreId).toBe('store-9');
+    expect(result.current.workspace.loading).toBe(false);
+  });
+
+  it('a store switch with no picker ticket reads nothing and settles', async () => {
+    const { result } = renderWorkspaceHook(DEFAULT_SESSION, null);
+    await flushAsync();
+    mocks.listWorkspaces.mockClear();
+
+    act(() => { result.current.workspace.switchStore('store-9'); });
+    await flushAsync();
+
+    // fetchWorkspaces returns at its first line without a ticket, so the
+    // switch must still clear `loading` through its finally rather than hang.
+    expect(mocks.listWorkspaces).not.toHaveBeenCalled();
+    expect(result.current.workspace.loading).toBe(false);
+  });
+
+  it('clears the screens on an empty answer and on a refused read', async () => {
+    mocks.listWorkspaceScreens.mockResolvedValueOnce([]);
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+    expect(result.current.workspace.workspaceScreens).toEqual([]);
+
+    mocks.listWorkspaceScreens.mockRejectedValueOnce(new Error('screens unavailable'));
+    act(() => { result.current.workspace.setActiveWorkspace('store-pos'); });
+    await flushAsync();
+    expect(result.current.workspace.workspaceScreens).toEqual([]);
+  });
+
+  it('mints against an empty ticket and survives a device-id failure when none arrived', async () => {
+    // No picker ticket at all: the boot effect reads nothing, so the instance has
+    // to be set directly. Both the mint's ticket fallback and the device-id
+    // failure arm sit on this path.
+    mocks.getDeviceId.mockRejectedValue(new Error('IPC unavailable'));
+    const { result } = renderWorkspaceHook(DEFAULT_SESSION, null);
+    await flushAsync();
+
+    act(() => { result.current.workspace.setActiveInstance(STORE_POS); });
+    await flushAsync();
+
+    const mintArgs = mocks.createSession.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(mintArgs['picker_ticket']).toBe('');
+    expect(mintArgs['terminal_id']).toBe('');
+    expect(result.current.workspace.sessionToken).toBe('tok-abc-123');
+
+    // The same two fallbacks inside swapSessionToken.
+    await act(async () => { await result.current.workspace.swapSessionToken('user-2', 'role-2'); });
+    const swapArgs = mocks.createSession.mock.calls[1]?.[0] as Record<string, unknown>;
+    expect(swapArgs['picker_ticket']).toBe('');
+    expect(swapArgs['terminal_id']).toBe('');
+  });
+
+  it('abandons the mint when the screen goes away during the ticket refresh', async () => {
+    let releaseRefresh: ((value: { picker_ticket: string }) => void) | null = null;
+    mocks.refreshPickerTicket.mockImplementationOnce(
+      () => new Promise((resolve) => { releaseRefresh = resolve; }),
+    );
+    const { result, unmount } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+    expect(mocks.createSession).toHaveBeenCalledTimes(1);
+
+    // A second instance with a live token sends the effect through the refresh.
+    act(() => { result.current.workspace.setActiveInstance(STORE_POS); });
+    await flushAsync();
+    unmount();
+
+    await act(async () => {
+      releaseRefresh?.({ picker_ticket: 'ticket-refreshed' });
+      await Promise.resolve();
+    });
+
+    // Cancelled: the refresh answer must not mint a session for an unmounted tree.
+    expect(mocks.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not mint a second session while a hot swap is in flight', async () => {
+    let releaseRefresh: ((value: { picker_ticket: string }) => void) | null = null;
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+    expect(mocks.createSession).toHaveBeenCalledTimes(1);
+
+    mocks.refreshPickerTicket.mockImplementationOnce(
+      () => new Promise((resolve) => { releaseRefresh = resolve; }),
+    );
+    let swap: Promise<void> | null = null;
+    act(() => { swap = result.current.workspace.swapSessionToken('user-2', 'role-2'); });
+
+    // A workspace change lands mid-swap. The token effect must stand down
+    // (isHotSwappingRef) and let the swap own the mint.
+    act(() => { result.current.workspace.setActiveInstance(STORE_POS); });
+    await act(async () => {
+      releaseRefresh?.({ picker_ticket: 'ticket-refreshed' });
+      await Promise.resolve();
+    });
+    await act(async () => { await swap; });
+
+    expect(mocks.createSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears the instance when the chosen key matches nothing in the list', async () => {
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.setActiveWorkspace('kiosk'); });
+
+    // A key the picker never returned must not keep whatever instance was there.
+    expect(result.current.workspace.activeInstance).toBeNull();
+    expect(result.current.workspace.lastWorkspace).toBe('kiosk');
+  });
+
+  it('keeps the selected instance when a refresh empties the list under it', async () => {
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+
+    mocks.listWorkspaces.mockResolvedValueOnce([]);
+    act(() => { result.current.workspace.retry(); });
+    await flushAsync();
+
+    // The sync effect only clears on a cleared KEY; an empty list under a chosen
+    // key leaves the instance in place (pinned so a future change is deliberate).
+    expect(result.current.workspace.availableWorkspaces).toEqual([]);
+    expect(result.current.workspace.activeInstance?.type_key).toBe('restaurant-pos');
+  });
+});
+
+describe('WorkspaceContext — the guards around an unmounted provider', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  it('throws when the hook is used outside a provider', () => {
+    expect(() => renderHook(() => useWorkspace())).toThrow(
+      'useWorkspace must be used within a WorkspaceProvider',
+    );
+  });
+
+  it('clearing the active instance also clears the workspace key and the card memory', async () => {
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+
+    act(() => { result.current.workspace.setActiveInstance(null); });
+    expect(result.current.workspace.activeWorkspace).toBeNull();
+    expect(result.current.workspace.lastWorkspace).toBeNull();
+
+    // And the string convenience setter's null arm.
+    act(() => { result.current.workspace.setActiveWorkspace('store-pos'); });
+    act(() => { result.current.workspace.setActiveWorkspace(null); });
+    expect(result.current.workspace.activeInstance).toBeNull();
+  });
+
+  it('carries the pending org hint into the mint and clears it afterwards', async () => {
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.setPendingOrgId?.('org-9'); });
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+
+    const args = mocks.createSession.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(args['org_id']).toBe('org-9');
+
+    // A routing hint is for ONE mint: the retry lever and later switches must not
+    // replay it, so the provider clears it on success.
+    act(() => { result.current.workspace.setActiveInstance(STORE_POS); });
+    await flushAsync();
+    const nextArgs = mocks.createSession.mock.calls[1]?.[0] as Record<string, unknown>;
+    expect(nextArgs['org_id']).toBeUndefined();
+  });
+
+  it('keeps the org label empty when the re-scope answer has none', async () => {
+    mocks.switchOrganization.mockResolvedValueOnce({
+      session_token: 'tok-org-3',
+      context: {},
+    });
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+
+    await act(async () => { await result.current.workspace.switchOrganization?.('org-3', '9999'); });
+
+    expect(result.current.workspace.sessionToken).toBe('tok-org-3');
+    expect(result.current.workspace.orgLabel).toBeNull();
+  });
+
+  it('surfaces a rejection that carries no detail at all', async () => {
+    mocks.createSession.mockRejectedValue(null);
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+
+    // A null rejection has no errorDetail, so the toast carries the message alone
+    // rather than an empty 'Show detail' drawer.
+    expect(result.current.workspace.sessionError).toBe(SESSION_ERROR_COPY);
+  });
+
+  it('a failed re-mint retires the superseded token and clears the screen token', async () => {
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+    expect(result.current.workspace.sessionToken).toBe('tok-abc-123');
+
+    mocks.createSession.mockRejectedValueOnce(new Error('workspace denied'));
+    act(() => { result.current.workspace.setActiveInstance(STORE_POS); });
+    await flushAsync();
+
+    // The old token was scoped to the PREVIOUS workspace; the UI now shows this
+    // one, so the token cannot survive the failed mint.
+    expect(mocks.destroySession).toHaveBeenCalledWith('tok-abc-123');
+    expect(result.current.workspace.sessionToken).toBeNull();
+    expect(result.current.workspace.sessionError).toBe(SESSION_ERROR_COPY);
+  });
+
+  it('drops a mint that resolves after the provider unmounted', async () => {
+    const mint = deferred<CreateSessionResult>();
+    mocks.createSession.mockReturnValueOnce(mint.promise);
+    const { result, unmount } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    // The mint is issued after the device-id await, so it has to be in flight
+    // (and its handlers attached) BEFORE the unmount for the guard to be the
+    // thing this case exercises.
+    await flushAsync();
+    expect(mocks.createSession).toHaveBeenCalledTimes(1);
+    unmount();
+    await act(async () => {
+      mint.resolve(makeSessionResult({ session_token: 'tok-late' }));
+      await Promise.resolve();
+    });
+
+    // No state write after unmount, and no teardown of a session nobody holds.
+    expect(mocks.destroySession).not.toHaveBeenCalled();
+  });
+
+  it('drops a mint that rejects after the provider unmounted', async () => {
+    const mint = deferred<CreateSessionResult>();
+    mocks.createSession.mockReturnValueOnce(mint.promise);
+    const { result, unmount } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await flushAsync();
+    expect(mocks.createSession).toHaveBeenCalledTimes(1);
+    unmount();
+    await act(async () => {
+      mint.reject(new Error('late denial'));
+      await Promise.resolve();
+    });
+
+    expect(mocks.destroySession).not.toHaveBeenCalled();
+  });
+
+  it('ignores a list read that fails after unmount', async () => {
+    const read = deferred<WorkspaceDto[]>();
+    mocks.listWorkspaces.mockReturnValueOnce(read.promise);
+    const { result, unmount } = renderWorkspaceHook();
+    // The boot effect is already awaiting this read.
+    await waitFor(() => { expect(mocks.listWorkspaces).toHaveBeenCalled(); }, FAST_WAIT);
+    unmount();
+
+    await act(async () => {
+      read.reject(new Error('late failure'));
+      await Promise.resolve();
+    });
+    // Nothing to assert beyond 'it did not throw and no error state survived':
+    // the cancelled catch arm is the subject.
+    expect(result.current.workspace.error).toBeNull();
+  });
+
+  it('ignores a boot resolution that fails after unmount', async () => {
+    const boot = deferred<{ isBound: boolean; storeId: string; instanceId: string | null }>();
+    mocks.resolveBootStore.mockReturnValueOnce(boot.promise);
+    const { result, unmount } = renderWorkspaceHook();
+    await waitFor(() => { expect(mocks.resolveBootStore).toHaveBeenCalled(); }, FAST_WAIT);
+    unmount();
+
+    await act(async () => {
+      boot.reject(new Error('late boot failure'));
+      await Promise.resolve();
+    });
+    expect(result.current.workspace.resolvedStoreId).toBe('default');
+  });
+
+  it('ignores a screens read that fails after unmount', async () => {
+    const screens = deferred<{ screen_key: string; sort_order: number }[]>();
+    const { result, unmount } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    mocks.listWorkspaceScreens.mockReturnValueOnce(screens.promise);
+    act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+    await waitFor(() => { expect(mocks.listWorkspaceScreens).toHaveBeenCalled(); }, FAST_WAIT);
+    unmount();
+
+    await act(async () => {
+      screens.reject(new Error('late screens failure'));
+      await Promise.resolve();
+    });
+    // The catch's own cancelled guard is the subject: no state write after unmount.
+    expect(result.current.workspace.workspaceScreens).toEqual([]);
+  });
+
+  it('reports a failed retirement during a failed re-mint', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { result } = renderWorkspaceHook();
+      await waitForLoaded(result);
+      act(() => { result.current.workspace.setActiveWorkspace('restaurant-pos'); });
+      await flushAsync();
+      expect(result.current.workspace.sessionToken).toBe('tok-abc-123');
+
+      // Both halves fail: the mint is refused AND the superseded token cannot be
+      // retired. The session the server still holds belongs to the PREVIOUS
+      // workspace, so this has to be loud.
+      mocks.destroySession.mockRejectedValueOnce(new Error('teardown refused'));
+      mocks.createSession.mockRejectedValueOnce(new Error('workspace denied'));
+      act(() => { result.current.workspace.setActiveInstance(STORE_POS); });
+      await flushAsync();
+
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('server-side session teardown failed (token re-mint)'),
+        expect.any(Error),
+      );
+      expect(result.current.workspace.sessionError).toBe(SESSION_ERROR_COPY);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('a cleared key with an empty list is still a no-op in the string setter', async () => {
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    mocks.listWorkspaces.mockResolvedValueOnce([]);
+    act(() => { result.current.workspace.retry(); });
+    await flushAsync();
+    expect(result.current.workspace.availableWorkspaces).toEqual([]);
+
+    // key truthy + empty list: neither branch of the sync in the setter applies,
+    // so the previously chosen instance is what stays on screen.
+    act(() => { result.current.workspace.setActiveWorkspace('kiosk'); });
+    expect(result.current.workspace.activeWorkspace).toBe('kiosk');
+  });
+
+  it('falls back to the default store when boot resolution answers an empty store', async () => {
+    mocks.resolveBootStore.mockResolvedValue({ isBound: false, storeId: '', instanceId: null });
+    const { result } = renderWorkspaceHook();
+    await waitForLoaded(result);
+
+    expect(result.current.workspace.resolvedStoreId).toBe('default');
+    expect(mocks.listWorkspaces).toHaveBeenCalledWith('ticket-abc', 'default');
   });
 });

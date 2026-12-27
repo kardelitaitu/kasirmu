@@ -1633,3 +1633,49 @@ async fn an_empty_secret_is_refused_before_binding() {
         "the refusal must name the reason, got: {err}"
     );
 }
+
+/// THE PIN: when the serve task ignores the graceful-shutdown signal,
+/// stop_async must not wait forever — after its bounded window it aborts
+/// the task, so the listener is actually released and a re-bind of the
+/// same port cannot race a zombie server. The drop flag is the evidence
+/// the task future was destroyed, not merely abandoned.
+#[tokio::test]
+async fn stop_async_aborts_a_serve_task_that_ignores_shutdown() {
+    struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (shutdown, _shutdown_rx) = oneshot::channel::<()>();
+    let task = tokio::spawn({
+        let dropped = std::sync::Arc::clone(&dropped);
+        async move {
+            let _flag = DropFlag(dropped);
+            std::future::pending::<()>().await;
+        }
+    });
+    let handle = LocalApiHandle {
+        port: 0,
+        base_url: "http://127.0.0.1:0/api/v1".to_string(),
+        shutdown,
+        task,
+    };
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), handle.stop_async())
+        .await
+        .expect("stop_async must return after its bounded graceful window");
+
+    let aborted = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !dropped.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        aborted.is_ok(),
+        "the stuck serve task must be aborted, not abandoned"
+    );
+}

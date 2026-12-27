@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { ToastProvider } from '@/components/Toast';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import InventoryReportScreen from '@/features/reports/InventoryReportScreen';
 import { HARNESS_SESSION_TOKEN } from '@/__tests__/test-utils/harnessDefaults';
+import { useAdminGate } from '@/contexts/SubscriptionContext';
 import {
   assertCaseDiscriminates,
   discriminatingStoreZone,
@@ -40,6 +41,9 @@ inv-report-csv-header-margin = Margin
 inv-report-csv-header-stock-value = Stock Value
 inv-report-no-results = No results found
 inventory-report-error-load = Failed to load the inventory report. Please try again.
+payment-toast-print-failed = Nothing was printed — check that a printer is set up and reachable
+admin-locked-title = Administrative features locked
+admin-locked-message = Verify your subscription to use this screen.
 `;
 
 // ── mock API functions ─────────────────────────────────────────────────
@@ -561,4 +565,148 @@ describe('InventoryReportScreen', () => {
     expect(args.subtotal.currency).toBe('IDR');
     expect(args.total.currency).toBe('IDR');
   });
+
+  // ── §B lock, stale settlements and the print failure tail (round 140) ──
+  it('locks the whole report while the subscription is not active', () => {
+    vi.mocked(useAdminGate).mockReturnValue({ locked: true, state: 'expired' });
+    try {
+      renderScreen();
+      expect(screen.getByText('Administrative features locked')).toBeTruthy();
+      // A locked report must not spend an IPC call on stock levels it cannot show.
+      expect(mockGetLowStockAlerts).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(useAdminGate).mockReturnValue({ locked: false, state: 'active' });
+    }
+  });
+
+  // The pre-existing stale case could never reach these guards: its second
+  // resolver had already settled, so both answers landed in order. Here every
+  // read stays pending until the case settles it, which is what makes a stale
+  // success, a stale failure and a stale settle observable.
+  it('drops a stale success and a stale failure, then lets the current read win', async () => {
+    const reads: Array<{ resolve: (v: unknown[]) => void; reject: (e: unknown) => void }> = [];
+    mockGetLowStockAlerts.mockReset();
+    mockGetLowStockAlerts.mockImplementation(() => new Promise((resolve, reject) => {
+      reads.push({ resolve, reject });
+    }));
+
+    renderScreen();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await act(async () => {
+      reads[0]!.resolve([buildSampleAlert({ sku: 'A-1', name: 'First Row' })]);
+    });
+    await waitFor(() => expect(screen.getByText('First Row')).toBeTruthy());
+
+    // Threshold 5 starts read 2; threshold 10 starts read 3 and strands read 2.
+    fireEvent.change(screen.getByLabelText('Low stock threshold'), { target: { value: '5' } });
+    await waitFor(() => expect(reads).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText('Low stock threshold'), { target: { value: '10' } });
+    await waitFor(() => expect(reads).toHaveLength(3));
+
+    // A stale SUCCESS must not paint over the read still in flight.
+    await act(async () => {
+      reads[1]!.resolve([buildSampleAlert({ sku: 'B-1', name: 'Stale Row' })]);
+    });
+    expect(screen.queryByText('Stale Row')).toBeNull();
+    expect(screen.getByText('First Row')).toBeTruthy();
+
+    // Threshold 20 strands read 3; a stale FAILURE must stay quiet.
+    fireEvent.change(screen.getByLabelText('Low stock threshold'), { target: { value: '20' } });
+    await waitFor(() => expect(reads).toHaveLength(4));
+    await act(async () => {
+      reads[2]!.reject(new Error('stale boom'));
+    });
+    expect(document.querySelector('.inventory-report-error')).toBeNull();
+    expect(screen.queryByText('stale boom')).toBeNull();
+
+    // The current read still owns the screen.
+    await act(async () => {
+      reads[3]!.resolve([buildSampleAlert({ sku: 'D-1', name: 'Final Row' })]);
+    });
+    expect(screen.getByText('Final Row')).toBeTruthy();
+  });
+
+  // The print call had no catch at all: the rejection escaped to the global
+  // handler and reached the cashier as "Unexpected error".
+  it('reports a failed print through the toast instead of escaping', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockGetLowStockAlerts.mockResolvedValue([buildSampleAlert()]);
+    mockPrintSalesReceipt.mockRejectedValue(new Error('no receipt printer registered'));
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Print')).toBeTruthy());
+    fireEvent.click(screen.getByText('Print'));
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith('inventory report print failed', expect.any(Error));
+    });
+    await waitFor(() => {
+      expect(document.querySelector('.toast__message')?.textContent)
+        .toBe('Nothing was printed — check that a printer is set up and reachable');
+    });
+    // The raw plugin text must never reach the operator (ERR-05).
+    expect(document.body.textContent).not.toContain('no receipt printer registered');
+    errorSpy.mockRestore();
+  });
+
+  // An empty report still prints; with no row and no currency context the sheet
+  // falls back to the house currency rather than naming a foreign one.
+  it('prints an empty report in IDR when no row and no currency context exist', async () => {
+    mockGetLowStockAlerts.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('No results found')).toBeTruthy());
+    fireEvent.click(screen.getByText('Print'));
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalledTimes(1));
+    const payload = mockPrintSalesReceipt.mock.calls[0]?.[1] as {
+      items: unknown[];
+      subtotal: { currency: string };
+      total: { currency: string };
+    };
+    expect(payload.items).toEqual([]);
+    expect(payload.subtotal.currency).toBe('IDR');
+    expect(payload.total.currency).toBe('IDR');
+  });
+
+  it('falls back to the sheet currency for a row that carries none', async () => {
+    mockGetLowStockAlerts.mockResolvedValue([{ ...buildSampleAlert(), currency: null }]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Print')).toBeTruthy());
+    fireEvent.click(screen.getByText('Print'));
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalledTimes(1));
+    const payload = mockPrintSalesReceipt.mock.calls[0]?.[1] as {
+      items: Array<{ unitPrice: { currency: string } }>;
+      subtotal: { currency: string };
+    };
+    expect(payload.items[0]?.unitPrice.currency).toBe('IDR');
+    expect(payload.subtotal.currency).toBe('IDR');
+  });
+
+  // A zero-priced row has no margin to compute: the column must read 0.0% rather
+  // than NaN% or an Infinity.
+  it('exports 0.0% for a row with no price', async () => {
+    mockGetLowStockAlerts.mockResolvedValue([buildSampleAlert({ price_minor: 0, cost_minor: 900 })]);
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Export CSV')).toBeTruthy());
+    fireEvent.click(screen.getByText('Export CSV'));
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+    const blob = createUrl.mock.calls[0]![0] as Blob;
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+    expect(text).toContain('0.0%');
+    expect(text).not.toContain('NaN');
+    createUrl.mockRestore();
+    revokeUrl.mockRestore();
+    clickSpy.mockRestore();
+  });
 });
+
+// Coverage ceiling, measured (round 140): 56/56 statements, 14/14 functions,
+// 40/41 branches. The last branch is `const sessionToken = rawToken || ''` at
+// InventoryReportScreen.tsx:38 — a falsy raw token needs a mount outside the
+// authenticated shell, which the routed tree never produces (AppProviders
+// supplies the provider; the screen's own comment records the same fact).

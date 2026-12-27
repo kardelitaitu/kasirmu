@@ -99,3 +99,19 @@ impl Module for OtherModule {
         Ok(())
     }
 }
+
+/// `Default` is part of the module's public construction surface (generic
+/// registration code may build it that way): a default-constructed module
+/// must be the same module `new()` builds — same id, same lifecycle.
+#[test]
+fn settings_module_default_constructs_the_same_module() {
+    let mut kernel = Kernel::new();
+    let module: SettingsModule = Default::default();
+    kernel.register(Box::new(module)).unwrap();
+    assert!(kernel.is_registered("settings"));
+    kernel.load_all().unwrap();
+    kernel.start_all().unwrap();
+    assert!(kernel.is_started());
+    kernel.stop_all().unwrap();
+    assert!(!kernel.is_loaded());
+}

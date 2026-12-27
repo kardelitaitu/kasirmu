@@ -2923,3 +2923,133 @@ async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
         .await
         .expect("drop throwaway database");
 }
+
+/// Malformed or unverifiable Midtrans notifications are refused before any
+/// ledger read: an unsupported signature scheme must not settle even when
+/// the SHA512 itself is genuine, a missing/non-hex/short signature is a
+/// 401 (never a fall-through to an unverified path), and a numeric
+/// `gross_amount` is a 400 — the amount stays a string exactly as signed,
+/// so re-canonicalising a number can never manufacture a settlement.
+#[tokio::test]
+async fn midtrans_unverifiable_notifications_are_refused_before_the_ledger() {
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-refuse", 15000).await;
+    let sig = midtrans_sig("QRIS-refuse", "200", "15000.00", MID_KEY);
+
+    let mut unsupported = settlement_body("QRIS-refuse", "15000.00", &sig);
+    unsupported["signature_type"] = serde_json::json!("sha256");
+    let mut missing_sig = settlement_body("QRIS-refuse", "15000.00", &sig);
+    missing_sig
+        .as_object_mut()
+        .expect("settlement body is an object")
+        .remove("signature_key");
+    let mut numeric_gross = settlement_body("QRIS-refuse", "15000.00", &sig);
+    numeric_gross["gross_amount"] = serde_json::json!(15000.00);
+    let mut missing_order = settlement_body("QRIS-refuse", "15000.00", &sig);
+    missing_order
+        .as_object_mut()
+        .expect("settlement body is an object")
+        .remove("order_id");
+
+    let cases = [
+        (
+            unsupported,
+            StatusCode::UNAUTHORIZED,
+            "unsupported signature_type",
+        ),
+        (
+            missing_sig,
+            StatusCode::UNAUTHORIZED,
+            "missing signature_key",
+        ),
+        (
+            settlement_body("QRIS-refuse", "15000.00", "not-hex-at-all"),
+            StatusCode::UNAUTHORIZED,
+            "invalid webhook signature",
+        ),
+        (
+            settlement_body("QRIS-refuse", "15000.00", "abcd"),
+            StatusCode::UNAUTHORIZED,
+            "invalid webhook signature",
+        ),
+        (
+            numeric_gross,
+            StatusCode::BAD_REQUEST,
+            "invalid notification body",
+        ),
+        (
+            missing_order,
+            StatusCode::BAD_REQUEST,
+            "invalid notification body",
+        ),
+    ];
+    for (body, want_status, want_message) in cases {
+        let resp = notify(state.clone(), body).await;
+        assert_eq!(resp.status(), want_status);
+        let text = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .expect("response body")
+                .to_bytes()
+                .to_vec(),
+        )
+        .expect("utf8 response body");
+        assert!(
+            text.contains(want_message),
+            "expected {want_message:?} in {text:?}"
+        );
+    }
+
+    // Not even JSON: same 400 refusal, nothing recorded.
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/midtrans")
+                .header("Content-Type", "application/json")
+                .body(Body::from("{not json"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    assert_eq!(queue_depth(&state).await, 0);
+    let ledger = LedgerDb {
+        db: state.db.clone(),
+        pg: None,
+    };
+    assert_eq!(
+        ledger.lookup("QRIS-refuse").await.unwrap().unwrap().status,
+        "issued",
+        "a refused notification must not touch the ledger row"
+    );
+}
+
+/// The notification's `Debug` is the redacted impl the secret-debug gate
+/// relies on: the signature value must never print, while the routing
+/// fields stay visible for logs. The scheme name is case-insensitive, so
+/// a genuine `SHA512` declaration still settles.
+#[tokio::test]
+async fn midtrans_notification_debug_redacts_signature_and_scheme_case_is_free() {
+    let sig = midtrans_sig("QRIS-upper", "200", "15000.00", MID_KEY);
+    let mut body = settlement_body("QRIS-upper", "15000.00", &sig);
+    body["signature_type"] = serde_json::json!("SHA512");
+
+    let parsed: MidtransNotification =
+        serde_json::from_value(body.clone()).expect("settlement body parses");
+    let debug = format!("{parsed:?}");
+    assert!(debug.contains("QRIS-upper"), "got {debug}");
+    assert!(debug.contains("<redacted>"), "got {debug}");
+    assert!(
+        !debug.contains(&sig),
+        "signature value leaked into Debug: {debug}"
+    );
+
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-upper", 15000).await;
+    let resp = notify(state.clone(), body).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(queue_depth(&state).await, 1);
+}

@@ -20,6 +20,7 @@ vi.mock('@/utils/logged-invoke', () => ({
 import {
   getLocalPaymentMethodsScoped,
   setLocalPaymentMethodsScoped,
+  writeStaticQrPayload,
 } from '@/api/local-payment';
 
 const wireRail = {
@@ -70,5 +71,14 @@ describe('local-payment.ts wrapper behaviour', () => {
     await expect(getLocalPaymentMethodsScoped('tok', 'loc-1')).rejects.toThrow(
       'permission denied',
     );
+  });
+
+  it('refuses to rewrite a parameters bag that is not a JSON object', () => {
+    // writeStaticQrPayload only repairs a bag it can read; a scalar or array
+    // payload is handed back untouched so the backend rejects it rather than
+    // the UI silently replacing whatever the operator stored.
+    expect(writeStaticQrPayload('"just a string"', 'qr-1')).toBe('"just a string"');
+    expect(writeStaticQrPayload('123', 'qr-1')).toBe('123');
+    expect(writeStaticQrPayload('[1,2]', 'qr-1')).toBe('[1,2]');
   });
 });

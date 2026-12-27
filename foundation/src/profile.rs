@@ -178,7 +178,7 @@ impl UserProfile {
         // 5. Phone: E.164 — `+` then 7..=15 digits.
         if let Some(phone) = self.phone.as_deref() {
             let digits = phone.strip_prefix('+');
-            let valid = matches!(digits, Some(d) if (7..=14).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()));
+            let valid = matches!(digits, Some(d) if (7..=15).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()));
             if !valid {
                 return Err(validation(
                     "phone",
@@ -325,3 +325,7 @@ pub struct SensitiveWritePolicy {
     /// keeps the pay column must still collect it at creation.
     pub keep_pay: bool,
 }
+
+#[cfg(test)]
+#[path = "profile_tests.rs"]
+mod tests;

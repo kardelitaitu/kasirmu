@@ -15,9 +15,14 @@ vi.mock('@/api/inventory', () => ({
   listInventoryTransactionsForShift: vi.fn(),
 }));
 
+// Mutable so a case can mount with a session that carries no display name.
+const authState = vi.hoisted(() => ({
+  session: { user_id: 'user-1', display_name: 'Test Cashier' as string | null, role_name: 'cashier' },
+}));
+
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
-    session: { user_id: 'user-1', display_name: 'Test Cashier', role_name: 'cashier' },
+    session: authState.session,
     sessionToken: 'mock-session-token',
   }),
 }));
@@ -79,6 +84,7 @@ describe('ShiftBar', () => {
     // A test that switches stores mutates this; every other case needs the
     // original token or startInventoryShift is called with the wrong one.
     wsState.sessionToken = 'mock-session-token';
+    authState.session = { user_id: 'user-1', display_name: 'Test Cashier', role_name: 'cashier' };
     mockLocations.mockResolvedValue(locations);
     mockGetActiveShift.mockResolvedValue(null);
     mockStartShift.mockResolvedValue(activeShift);
@@ -444,5 +450,238 @@ it('shows start form when no active shift exists', async () => {
     await waitFor(() => {
       expect(screen.queryByText('Shift Summary')).not.toBeInTheDocument();
     });
+  });
+
+  // ── Round 129: the guards, the toasts and the summary the bar owes ──
+
+  it('reads nothing at all without a session token', async () => {
+    wsState.sessionToken = '';
+    renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Start Inventory Shift')).toBeInTheDocument();
+    });
+    expect(mockLocations).not.toHaveBeenCalled();
+    expect(mockGetActiveShift).not.toHaveBeenCalled();
+  });
+
+  it('leaves the picker empty when every location is inactive and starts nothing', async () => {
+    mockLocations.mockResolvedValue([
+      { id: 'loc-old', name: 'Closed Warehouse', type: 'warehouse', description: '', is_active: false, created_at: '', updated_at: '' },
+    ]);
+    renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: /location/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('option', { name: /Closed Warehouse/ })).toBeNull();
+    await act(async () => { fireEvent.submit(screen.getByText('Start Shift').closest('form')!); });
+    // selectedLocationId is '' — the handler returns before the write.
+    expect(mockStartShift).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused location read and a refused active-shift read separately', async () => {
+    mockLocations.mockRejectedValue(new Error('db is locked'));
+    mockGetActiveShift.mockRejectedValue(new Error('db is locked'));
+    renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Failed to load locations')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Failed to load active shift')).toBeInTheDocument();
+    // ERR-05: the backend text never reaches the operator.
+    expect(screen.queryByText(/db is locked/)).toBeNull();
+  });
+
+  it('ignores a slower active-shift read from the previous store', async () => {
+    let releaseStale: (v: unknown) => void = () => {};
+    const stalePending = new Promise((resolve) => { releaseStale = resolve; });
+    mockGetActiveShift.mockImplementationOnce(() => stalePending);
+
+    const result = renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    wsState.sessionToken = 'mock-session-token-2';
+    mockGetActiveShift.mockResolvedValueOnce(null);
+    await act(async () => { rerenderWithProviders(result, <ShiftBar />, inventoryFtl); });
+    await waitFor(() => { expect(screen.getByText('Start Shift')).toBeInTheDocument(); });
+
+    await act(async () => {
+      releaseStale(activeShift);
+      await stalePending;
+    });
+    // Store A's running shift never replaces store B's start form.
+    expect(screen.queryByText('End Shift')).toBeNull();
+    expect(screen.getByText('Start Shift')).toBeInTheDocument();
+  });
+
+  it('hands a started shift to the host and clears the notes', async () => {
+    const onShiftChange = vi.fn();
+    const user = userEvent.setup();
+    renderWithProvidersSync(<ShiftBar onShiftChange={onShiftChange} />, inventoryFtl);
+    await waitFor(() => { expect(screen.getByText('Start Shift')).toBeInTheDocument(); });
+    await user.type(screen.getByRole('textbox', { name: /notes/i }), 'Evening count');
+    await user.click(screen.getByText('Start Shift'));
+
+    await waitFor(() => { expect(screen.getByText('End Shift')).toBeInTheDocument(); });
+    expect(onShiftChange).toHaveBeenCalledWith(expect.objectContaining({ id: 'shift-active-1' }));
+  });
+
+  it('reports a refused start and lets the operator try again', async () => {
+    mockStartShift.mockRejectedValueOnce(new Error('user already has an active inventory shift'));
+    const user = userEvent.setup();
+    renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    await waitFor(() => { expect(screen.getByText('Start Shift')).toBeInTheDocument(); });
+
+    await user.click(screen.getByText('Start Shift'));
+    await waitFor(() => { expect(screen.getByText('Failed to start shift')).toBeInTheDocument(); });
+    expect(screen.getByText('Start Shift')).toBeInTheDocument();
+
+    await user.click(screen.getByText('Start Shift'));
+    await waitFor(() => { expect(mockStartShift).toHaveBeenCalledTimes(2); });
+  });
+
+  it('closes the shift, reads MY movements for its window and lists them in the summary', async () => {
+    mockGetActiveShift.mockResolvedValue(activeShift);
+    mockListTransactionsForShift.mockResolvedValue([
+      { ...transactions[0] },
+      { ...transactions[1] },
+    ]);
+    const onShiftChange = vi.fn();
+    const user = userEvent.setup();
+    renderWithProvidersSync(<ShiftBar onShiftChange={onShiftChange} />, inventoryFtl);
+    await waitFor(() => { expect(screen.getByText('End Shift')).toBeInTheDocument(); });
+
+    await user.click(screen.getByText('End Shift'));
+    await waitFor(() => { expect(screen.getByText('Shift Summary')).toBeInTheDocument(); });
+
+    expect(mockListTransactionsForShift).toHaveBeenCalledWith(
+      'mock-session-token', 'loc-1', activeShift.started_at,
+    );
+    expect(mockEndShift).toHaveBeenCalledWith('mock-session-token', 'shift-active-1');
+    expect(onShiftChange).toHaveBeenLastCalledWith(null);
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    expect(screen.queryByText('No transactions recorded.')).toBeNull();
+  });
+
+  it('says so when the closed shift recorded nothing', async () => {
+    mockGetActiveShift.mockResolvedValue(activeShift);
+    mockListTransactionsForShift.mockResolvedValue([]);
+    const user = userEvent.setup();
+    renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    await waitFor(() => { expect(screen.getByText('End Shift')).toBeInTheDocument(); });
+    await user.click(screen.getByText('End Shift'));
+    await waitFor(() => { expect(screen.getByText('No transactions recorded.')).toBeInTheDocument(); });
+  });
+
+  it('keeps the shift running when the close is refused', async () => {
+    mockGetActiveShift.mockResolvedValue(activeShift);
+    mockEndShift.mockRejectedValueOnce(new Error('connection reset'));
+    const user = userEvent.setup();
+    renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    await waitFor(() => { expect(screen.getByText('End Shift')).toBeInTheDocument(); });
+    await user.click(screen.getByText('End Shift'));
+    await waitFor(() => { expect(screen.getByText('Failed to end shift')).toBeInTheDocument(); });
+    expect(screen.getByText('End Shift')).toBeInTheDocument();
+    expect(screen.queryByText('Shift Summary')).toBeNull();
+  });
+
+  it('drops a failed location read that belongs to the store the cashier left', async () => {
+    let rejectStale: (e: unknown) => void = () => {};
+    const stalePending = new Promise((_resolve, reject) => { rejectStale = reject; });
+    mockLocations.mockImplementationOnce(() => stalePending);
+
+    const result = renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    wsState.sessionToken = 'mock-session-token-2';
+    mockLocations.mockResolvedValueOnce(locations);
+    await act(async () => { rerenderWithProviders(result, <ShiftBar />, inventoryFtl); });
+    await waitFor(() => { expect(screen.getByRole('option', { name: /Main Warehouse/ })).toBeInTheDocument(); });
+
+    await act(async () => {
+      rejectStale(new Error('old store gone'));
+      await stalePending.catch(() => undefined);
+    });
+    // The abandoned store's failure must not toast over the live store's list.
+    expect(screen.queryByText('Failed to load locations')).toBeNull();
+    expect(screen.getByRole('option', { name: /Main Warehouse/ })).toBeInTheDocument();
+  });
+
+  it('drops a failed active-shift read that belongs to the store the cashier left', async () => {
+    let rejectStale: (e: unknown) => void = () => {};
+    const stalePending = new Promise((_resolve, reject) => { rejectStale = reject; });
+    mockGetActiveShift.mockImplementationOnce(() => stalePending);
+
+    const result = renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    wsState.sessionToken = 'mock-session-token-2';
+    mockGetActiveShift.mockResolvedValueOnce(null);
+    await act(async () => { rerenderWithProviders(result, <ShiftBar />, inventoryFtl); });
+    await waitFor(() => { expect(screen.getByText('Start Shift')).toBeInTheDocument(); });
+
+    await act(async () => {
+      rejectStale(new Error('old store gone'));
+      await stalePending.catch(() => undefined);
+    });
+    expect(screen.queryByText('Failed to load active shift')).toBeNull();
+  });
+
+  it('renders the active line with blank name and place when the session and shift carry none', async () => {
+    authState.session = { user_id: 'user-1', display_name: null, role_name: 'cashier' };
+    mockGetActiveShift.mockResolvedValue({ ...activeShift, location_id: null });
+    renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    await waitFor(() => { expect(screen.getByText('End Shift')).toBeInTheDocument(); });
+    const info = document.querySelector('.shift-info-text')!.textContent ?? '';
+    expect(info).toContain('Started');
+    // Both holes rendered empty rather than the placeholder text.
+    expect(info).not.toContain('undefined');
+    expect(info).not.toContain('null');
+  });
+
+  it('refuses to close a shift once the session has lapsed', async () => {
+    mockGetActiveShift.mockResolvedValue(activeShift);
+    const result = renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    await waitFor(() => { expect(screen.getByText('End Shift')).toBeInTheDocument(); });
+
+    wsState.sessionToken = '';
+    await act(async () => { rerenderWithProviders(result, <ShiftBar />, inventoryFtl); });
+
+    await act(async () => { fireEvent.click(screen.getByText('End Shift')); });
+    expect(mockEndShift).not.toHaveBeenCalled();
+    expect(mockListTransactionsForShift).not.toHaveBeenCalled();
+    expect(screen.queryByText('Shift Summary')).toBeNull();
+  });
+
+  it('fades the summary out before dropping it', async () => {
+    vi.useFakeTimers();
+    try {
+      mockGetActiveShift.mockResolvedValue(activeShift);
+      renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+      await act(async () => { await Promise.resolve(); });
+      fireEvent.click(screen.getByText('End Shift'));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(screen.getByText('Shift Summary')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByText('Cancel'));
+      expect(document.querySelector('.shift-summary-overlay--exiting')).not.toBeNull();
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(screen.queryByText('Shift Summary')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts the elapsed time from the shift clock and clamps a future start to zero', async () => {
+    vi.useFakeTimers();
+    try {
+      mockGetActiveShift.mockResolvedValue(activeShift);
+      renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByText(/01:00:0\d/)).toBeInTheDocument();
+
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(screen.getByText(/01:00:0\d/)).toBeInTheDocument();
+
+      mockGetActiveShift.mockReset();
+      mockGetActiveShift.mockResolvedValue({ ...activeShift, started_at: new Date(Date.now() + 600000).toISOString() });
+      renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByText(/00:00:00/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

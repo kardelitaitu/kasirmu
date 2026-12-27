@@ -663,3 +663,200 @@ fn port_discovery_ids_trim_and_never_end_in_a_bare_colon() {
         1
     );
 }
+
+// ── EDC terminal lifecycle: unregister / loopback / resilient ────────
+
+#[tokio::test]
+async fn unregister_terminal_removes_only_that_terminal() {
+    let reg = DriverRegistry::default();
+    for id in ["front", "back"] {
+        reg.register_terminal(id, Arc::new(crate::drivers::mock::MockEdcTerminal::new()))
+            .await;
+    }
+
+    reg.unregister_terminal("front").await;
+    assert!(
+        reg.terminal("front").await.is_none(),
+        "an unregistered terminal must no longer resolve — a stale entry \
+         would keep taking cards on a terminal the operator removed"
+    );
+    assert!(reg.terminal("back").await.is_some(), "siblings stay bound");
+    assert_eq!(reg.terminal_ids().await, ["back"]);
+
+    // Removing an id that was never registered (or already removed) is a
+    // no-op, not an error or a sibling casualty: config reloads unregister
+    // defensively before re-registering.
+    reg.unregister_terminal("front").await;
+    reg.unregister_terminal("never-existed").await;
+    assert_eq!(reg.terminal_ids().await, ["back"]);
+
+    // And the id is reusable afterwards.
+    reg.register_terminal(
+        "front",
+        Arc::new(crate::drivers::mock::MockEdcTerminal::with_info(
+            DeviceInfo::new("pax", "S920", "S920-0002"),
+        )),
+    )
+    .await;
+    assert_eq!(
+        reg.terminal("front").await.unwrap().device_info().serial,
+        "S920-0002"
+    );
+}
+
+#[tokio::test]
+async fn register_loopback_terminal_installs_a_ready_simulator() {
+    let reg = DriverRegistry::default();
+    reg.register_loopback_terminal("sim").await;
+    let t = reg.terminal("sim").await.expect("registered");
+    assert_eq!(t.device_info().vendor, "loopback");
+    assert_eq!(
+        t.status().await.unwrap(),
+        crate::traits::edc::TerminalStatus::Ready
+    );
+    let txn = t
+        .authorize(usd(1000), None)
+        .await
+        .expect("the default loopback approves");
+    assert!(
+        txn.starts_with("LOOPBACK-"),
+        "simulator ids are recognisable as such, got {txn}"
+    );
+}
+
+#[tokio::test]
+async fn register_resilient_terminal_wraps_without_fabricating_approval() {
+    let reg = DriverRegistry::default();
+    let mock = Arc::new(crate::drivers::mock::MockEdcTerminal::with_info(
+        DeviceInfo::new("pax", "S920", "S920-0003"),
+    ));
+    reg.register_resilient_terminal("front", mock.clone()).await;
+    let t = reg.terminal("front").await.expect("registered");
+
+    // Identity passes through the decorator unchanged.
+    assert_eq!(t.device_info().serial, "S920-0003");
+
+    // Unarmed inner terminal: the wrapper must fail closed, never turn a
+    // refusal into an approval.
+    assert!(
+        t.authorize(usd(1000), None).await.is_err(),
+        "resilient wrapper must not fabricate an authorisation"
+    );
+
+    // Armed: the inner result passes through.
+    mock.set_success();
+    assert_eq!(t.authorize(usd(1000), None).await.unwrap(), "mock-txn-001");
+    assert_eq!(
+        t.status().await.unwrap(),
+        crate::traits::edc::TerminalStatus::Ready
+    );
+}
+
+/// Inner terminal that never answers: every call is a transient
+/// disconnect, counted so a test can tell whether the breaker consulted
+/// it or failed fast on its own.
+struct NeverAnswersTerminal {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl EdcTerminal for NeverAnswersTerminal {
+    async fn status(&self) -> Result<crate::traits::edc::TerminalStatus, crate::error::HalError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(crate::error::HalError::Disconnected)
+    }
+
+    async fn authorize(
+        &self,
+        _amount: kasirmu_core::Money,
+        _reference: Option<&str>,
+    ) -> Result<String, crate::error::HalError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(crate::error::HalError::Disconnected)
+    }
+
+    async fn capture(
+        &self,
+        _transaction_id: &str,
+    ) -> Result<crate::traits::edc::EdcPaymentResult, crate::error::HalError> {
+        Err(crate::error::HalError::Disconnected)
+    }
+
+    async fn refund(
+        &self,
+        _transaction_id: &str,
+        _amount: Option<kasirmu_core::Money>,
+    ) -> Result<crate::traits::edc::EdcPaymentResult, crate::error::HalError> {
+        Err(crate::error::HalError::Disconnected)
+    }
+
+    async fn void(
+        &self,
+        _transaction_id: &str,
+    ) -> Result<crate::traits::edc::EdcPaymentResult, crate::error::HalError> {
+        Err(crate::error::HalError::Disconnected)
+    }
+
+    async fn settle(
+        &self,
+    ) -> Result<crate::traits::edc::EdcSettlementResult, crate::error::HalError> {
+        Err(crate::error::HalError::Disconnected)
+    }
+
+    async fn inquiry(
+        &self,
+        _invoice: &str,
+    ) -> Result<crate::traits::edc::EdcPaymentResult, crate::error::HalError> {
+        Err(crate::error::HalError::Disconnected)
+    }
+
+    async fn print_receipt(
+        &self,
+        _transaction_id: &str,
+    ) -> Result<Vec<u8>, crate::error::HalError> {
+        Err(crate::error::HalError::Disconnected)
+    }
+
+    fn device_info(&self) -> DeviceInfo {
+        DeviceInfo::new("pax", "S920", "S920-0004")
+    }
+}
+
+#[tokio::test]
+async fn register_resilient_terminal_installs_the_circuit_breaker() {
+    // The point of the resilient registration is the breaker: after the
+    // default three consecutive transient failures the next call must
+    // fail fast WITHOUT consulting the dead terminal again. Registering
+    // the inner driver bare would keep hammering it on every sale.
+    let reg = DriverRegistry::default();
+    let inner = Arc::new(NeverAnswersTerminal {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    reg.register_resilient_terminal("front", inner.clone())
+        .await;
+    let t = reg.terminal("front").await.expect("registered");
+
+    for attempt in 1..=3 {
+        assert!(
+            matches!(
+                t.authorize(usd(1000), None).await,
+                Err(crate::error::HalError::Disconnected)
+            ),
+            "attempt {attempt} reaches the terminal and reports its silence"
+        );
+    }
+    assert_eq!(inner.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+    assert!(
+        matches!(
+            t.authorize(usd(1000), None).await,
+            Err(crate::error::HalError::Timeout(0))
+        ),
+        "breaker open: fail fast instead of waiting on a dead terminal"
+    );
+    assert_eq!(
+        inner.calls.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "fail-fast must not consult the inner terminal"
+    );
+}

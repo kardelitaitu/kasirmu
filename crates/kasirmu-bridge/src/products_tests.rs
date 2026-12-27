@@ -1736,3 +1736,591 @@ async fn slice22c_create_without_subscription_row_refuses_internal() {
         "no product is written past the quota gate"
     );
 }
+
+// ── Slice 25a: product doors — store faults + refused-update truth ──
+//
+// Every scoped product door carries its own store-lock / store-open
+// error mapping. A poisoned lock (a previous holder panicked
+// mid-write) or an unopenable store file (damaged data directory)
+// must surface as Internal naming the fault — never as an empty
+// catalog, a phantom create, or a delete that silently did nothing.
+// And an update whose ATTRIBUTE half refuses (negative cost, ghost
+// supplier) must refuse as a whole: the rename/reprice/tax-clear the
+// operator was told failed must not already be in the catalog.
+
+fn s25a_assert_internal<T: std::fmt::Debug>(res: Result<T, BridgeError>, needle: &str, door: &str) {
+    match res {
+        Err(BridgeError::Internal(msg)) => {
+            assert!(msg.contains(needle), "{door}: {msg}")
+        }
+        other => panic!("{door}: expected Internal containing {needle:?}, got {other:?}"),
+    }
+}
+
+fn s25a_poison_store(bridge: &TestBridge, store_id: &str) {
+    let conn = bridge.db_manager().open_store(store_id).unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().expect("store lock");
+        panic!("s25a deliberate poison");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+}
+
+#[tokio::test]
+async fn s25a_poisoned_store_lock_refuses_every_product_door() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let adjust = bridge.token_granting(permissions::INVENTORY_ADJUST).await;
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let delete = bridge.token_granting(permissions::PRODUCTS_DELETE).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+
+    // Control: the catalog answers before the fault lands.
+    assert_eq!(list_scoped(&ctx, &read).await.unwrap().len(), 5);
+
+    s25a_poison_store(&bridge, "store-pin");
+
+    s25a_assert_internal(list_scoped(&ctx, &read).await, "store db lock", "list");
+    s25a_assert_internal(
+        list_warehouse_products_at_location(&ctx, &adjust, "01926b3a-0000-7000-8000-000000000001")
+            .await,
+        "store db lock",
+        "warehouse list",
+    );
+    s25a_assert_internal(
+        lookup_by_barcode(&ctx, &read, "8990001").await,
+        "store db lock",
+        "barcode lookup",
+    );
+    s25a_assert_internal(
+        lookup_product_by_sku(&ctx, &read, "BURGER").await,
+        "store db lock",
+        "sku lookup",
+    );
+    s25a_assert_internal(
+        get_product_track_serial(&ctx, &read, "TRACKED").await,
+        "store db lock",
+        "serial single",
+    );
+    s25a_assert_internal(
+        get_product_track_serial_batch(&ctx, &read, &["TRACKED".to_string()]).await,
+        "store db lock",
+        "serial batch",
+    );
+    s25a_assert_internal(
+        create_scoped(&ctx, &create, &create_args("SKU-S25A-POISON", 0)).await,
+        "store db lock",
+        "create",
+    );
+    s25a_assert_internal(
+        update_scoped(&ctx, &update, &update_args("BURGER", None)).await,
+        "store db lock",
+        "update",
+    );
+    s25a_assert_internal(
+        record_product_search(&ctx, &update, "BURGER").await,
+        "store db lock",
+        "record search",
+    );
+    s25a_assert_internal(
+        delete_scoped(
+            &ctx,
+            &delete,
+            &DeleteProductScopedArgs {
+                sku: "BURGER".into(),
+            },
+        )
+        .await,
+        "store db lock",
+        "delete",
+    );
+    s25a_assert_internal(
+        get_recipe_scoped(&ctx, &read, "p-burger").await,
+        "store db lock",
+        "get recipe",
+    );
+    s25a_assert_internal(
+        set_recipe_scoped(
+            &ctx,
+            &update,
+            &slice11_recipe_args(vec![("p-bun", 1, "pcs")]),
+        )
+        .await,
+        "store db lock",
+        "set recipe",
+    );
+    s25a_assert_internal(
+        delete_recipe_scoped(&ctx, &update, "p-burger").await,
+        "store db lock",
+        "delete recipe",
+    );
+
+    // The faulted writes changed nothing: read the store file
+    // directly, since its mutex is the poisoned one.
+    let path = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM products WHERE sku = 'SKU-S25A-POISON'"),
+        0,
+        "a refused create plants no product"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM products WHERE sku = 'BURGER'"),
+        1,
+        "a refused delete removes nothing"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM product_recipes WHERE parent_product_id = 'p-burger'"),
+        0,
+        "a refused recipe set writes nothing"
+    );
+}
+
+#[tokio::test]
+async fn s25a_unopenable_store_refuses_open_store_product_doors() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let delete = bridge.token_granting(permissions::PRODUCTS_DELETE).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+
+    // Block the open the way a damaged data directory does: the
+    // store file is renamed aside (never deleted, so the state can
+    // be read back after) and a directory takes its place.
+    let manager = bridge.db_manager();
+    let path = manager.checked_store_db_path("store-pin").unwrap();
+    manager.close_store("store-pin");
+    std::fs::rename(&path, path.with_extension("s25a-away")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    // The six doors that open the store directly (the resolve_store
+    // doors map the same failure inside ctx, pinned there).
+    s25a_assert_internal(
+        create_scoped(&ctx, &create, &create_args("SKU-S25A-BLOCKED", 0)).await,
+        "opening store db",
+        "create",
+    );
+    s25a_assert_internal(
+        update_scoped(&ctx, &update, &update_args("BURGER", None)).await,
+        "opening store db",
+        "update",
+    );
+    s25a_assert_internal(
+        delete_scoped(
+            &ctx,
+            &delete,
+            &DeleteProductScopedArgs {
+                sku: "BURGER".into(),
+            },
+        )
+        .await,
+        "opening store db",
+        "delete",
+    );
+    s25a_assert_internal(
+        get_recipe_scoped(&ctx, &read, "p-burger").await,
+        "opening store db",
+        "get recipe",
+    );
+    s25a_assert_internal(
+        set_recipe_scoped(
+            &ctx,
+            &update,
+            &slice11_recipe_args(vec![("p-bun", 1, "pcs")]),
+        )
+        .await,
+        "opening store db",
+        "set recipe",
+    );
+    s25a_assert_internal(
+        delete_recipe_scoped(&ctx, &update, "p-burger").await,
+        "opening store db",
+        "delete recipe",
+    );
+
+    // Restore and read the state the refused doors left.
+    manager.close_store("store-pin");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(path.with_extension("s25a-away"), &path).unwrap();
+    assert!(
+        lookup_product_by_sku(&ctx, &read, "SKU-S25A-BLOCKED")
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused create plants no product"
+    );
+    assert!(
+        lookup_product_by_sku(&ctx, &read, "BURGER")
+            .await
+            .unwrap()
+            .is_some(),
+        "a refused delete removes nothing"
+    );
+    assert!(
+        get_recipe_scoped(&ctx, &read, "p-burger")
+            .await
+            .unwrap()
+            .is_empty(),
+        "a refused recipe set writes nothing"
+    );
+}
+
+#[tokio::test]
+async fn s25a_update_refused_attributes_leave_product_unchanged() {
+    let bridge = seeded_cost_gate_bridge();
+    slice22c_seed_tax_rates(&bridge);
+    let ctx = bridge.ctx();
+
+    let mut create = create_args("SKU-S25A-ATTR", 500);
+    create.tax_rate_ids = vec!["rate-s22c-active".into()];
+    create_scoped(&ctx, "manager-token", &create).await.unwrap();
+
+    // Each case bundles a rename + reprice + tax-clear with an
+    // attribute half that refuses. The whole update must refuse:
+    // the operator is told it failed, so the catalog must still
+    // hold the old name, price, assignments and cost.
+    let mut negative_cost = update_args("SKU-S25A-ATTR", Some(-1));
+    negative_cost.name = "Renamed".into();
+    negative_cost.price_minor = 999;
+    let mut ghost_supplier = update_args("SKU-S25A-ATTR", None);
+    ghost_supplier.name = "Renamed".into();
+    ghost_supplier.price_minor = 999;
+    ghost_supplier.default_supplier_id = Some(Some("supplier-s25a-ghost".into()));
+    for (label, args) in [
+        ("negative cost", negative_cost),
+        ("ghost supplier", ghost_supplier),
+    ] {
+        let err = update_scoped(&ctx, "manager-token", &args)
+            .await
+            .expect_err("refused attributes must refuse the update");
+        assert!(
+            matches!(
+                err,
+                BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Validation,
+                    ..
+                }
+            ),
+            "{label} must refuse as Validation, got {err:?}"
+        );
+        let dto = lookup_product_by_sku(&ctx, "manager-token", "SKU-S25A-ATTR")
+            .await
+            .unwrap()
+            .expect("product survives the refused update");
+        assert_eq!(
+            dto.name, "SKU-S25A-ATTR",
+            "{label}: refused update must not rename"
+        );
+        assert_eq!(
+            dto.price.minor_units, 100,
+            "{label}: refused update must not reprice"
+        );
+        assert_eq!(
+            dto.tax_rate_ids,
+            vec!["rate-s22c-active".to_string()],
+            "{label}: refused update must not clear assignments"
+        );
+        assert_eq!(
+            dto.cost_minor, 500,
+            "{label}: refused update must not touch cost"
+        );
+        assert_eq!(
+            dto.default_supplier_id, None,
+            "{label}: refused update must not point at a ghost supplier"
+        );
+    }
+
+    // A create naming a ghost supplier refuses the same way and
+    // leaves no half-created product for the corrected retry.
+    let mut ghost_create = create_args("SKU-S25A-GHOSTSUP", 0);
+    ghost_create.default_supplier_id = Some("supplier-s25a-ghost".into());
+    let err = create_scoped(&ctx, "manager-token", &ghost_create)
+        .await
+        .expect_err("ghost supplier must refuse the create");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Validation,
+                ..
+            }
+        ),
+        "ghost supplier create must refuse as Validation, got {err:?}"
+    );
+    assert!(
+        lookup_product_by_sku(&ctx, "manager-token", "SKU-S25A-GHOSTSUP")
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused create leaves no product behind"
+    );
+}
+
+/// A bridge whose global DB is mutated before the manager token is
+/// minted, for the create door's subscription gates.
+fn s25a_manager_bridge(mutate_global: &str) -> TestBridge {
+    let conn = fresh_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1,
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    if !mutate_global.is_empty() {
+        conn.execute_batch(mutate_global).unwrap();
+    }
+    let bridge = TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "manager-token".into(),
+        SessionContext::new(
+            "user-manager".into(),
+            "role-manager".into(),
+            "terminal-1".into(),
+            "store-1".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    bridge
+}
+
+#[tokio::test]
+async fn s25a_create_refuses_forged_subscription_and_clock_rollback() {
+    // A forged signature on the default row: the quota gate cannot
+    // trust the tier, so the create refuses before any product
+    // write — never a silent free pass at a claimed tier.
+    let bridge = s25a_manager_bridge(
+        "UPDATE tenant_subscription SET signature = 'forged-s25a' WHERE tenant_id = 'default';",
+    );
+    let ctx = bridge.ctx();
+    let err = create_scoped(&ctx, "manager-token", &create_args("SKU-S25A-FORGED", 0))
+        .await
+        .expect_err("forged subscription must refuse the create");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::InvalidSubscriptionSignature,
+                ..
+            }
+        ),
+        "forged signature refuses as InvalidSubscriptionSignature, got {err:?}"
+    );
+    assert!(
+        lookup_product_by_sku(&ctx, "manager-token", "SKU-S25A-FORGED")
+            .await
+            .unwrap()
+            .is_none(),
+        "no product is written past the signature gate"
+    );
+
+    // A ledger timestamp far in the future is a rolled-back clock:
+    // the create refuses as SystemClockTampered, again writing
+    // nothing.
+    let bridge = s25a_manager_bridge(
+        "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
+             VALUES ('aud-s25a', 'user-manager', 'login', 'user', 'user-manager', '{}', 'success',
+                     '2999-01-01T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    let err = create_scoped(&ctx, "manager-token", &create_args("SKU-S25A-CLOCK", 0))
+        .await
+        .expect_err("clock rollback must refuse the create");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::SystemClockTampered,
+                ..
+            }
+        ),
+        "clock rollback refuses as SystemClockTampered, got {err:?}"
+    );
+    assert!(
+        lookup_product_by_sku(&ctx, "manager-token", "SKU-S25A-CLOCK")
+            .await
+            .unwrap()
+            .is_none(),
+        "no product is written past the clock gate"
+    );
+}
+
+#[tokio::test]
+async fn s25a_create_refuses_at_the_free_product_quota() {
+    let bridge = seeded_cost_gate_bridge();
+    let ctx = bridge.ctx();
+    // Fill the store catalog to the Free cap (200) by raw SQL, the
+    // way an import could; the next scoped create must refuse at
+    // the quota gate and plant nothing.
+    {
+        let conn = bridge.db_manager().open_store("store-1").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE seq(n) AS (
+                 SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 200
+             )
+             INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             SELECT 'p-s25a-' || n, 'S25A-QUOTA-' || n, 'Quota ' || n, 100, 'USD',
+                    '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'
+             FROM seq;",
+        )
+        .unwrap();
+    }
+    let err = create_scoped(&ctx, "manager-token", &create_args("SKU-S25A-OVERQUOTA", 0))
+        .await
+        .expect_err("create at the quota cap must refuse");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::SubscriptionLimitExceeded,
+                ..
+            }
+        ),
+        "quota refusal is SubscriptionLimitExceeded, got {err:?}"
+    );
+    assert!(
+        lookup_product_by_sku(&ctx, "manager-token", "SKU-S25A-OVERQUOTA")
+            .await
+            .unwrap()
+            .is_none(),
+        "the over-quota product is not planted"
+    );
+}
+
+#[tokio::test]
+async fn s25a_broken_tax_rates_table_refuses_create_and_update_atomically() {
+    let bridge = seeded_cost_gate_bridge();
+    slice22c_seed_tax_rates(&bridge);
+    let ctx = bridge.ctx();
+    let mut create = create_args("SKU-S25A-TAXOK", 0);
+    create.tax_rate_ids = vec!["rate-s22c-active".into()];
+    create_scoped(&ctx, "manager-token", &create).await.unwrap();
+
+    // The rates table is gone (corrupt store): the pre-write
+    // resolvability check itself faults, and neither door may
+    // half-apply — no new product, no rename of the existing one.
+    {
+        let conn = bridge.db_manager().open_store("store-1").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE tax_rates;")
+            .unwrap();
+    }
+    let mut bad_create = create_args("SKU-S25A-TAXBAD", 0);
+    bad_create.tax_rate_ids = vec!["rate-s22c-active".into()];
+    let err = create_scoped(&ctx, "manager-token", &bad_create)
+        .await
+        .expect_err("broken tax_rates must refuse the create");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "broken tax_rates surfaces as Db, got {err:?}"
+    );
+    assert!(
+        lookup_product_by_sku(&ctx, "manager-token", "SKU-S25A-TAXBAD")
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused create leaves no product behind"
+    );
+
+    let mut bad_update = update_args("SKU-S25A-TAXOK", None);
+    bad_update.name = "Renamed".into();
+    bad_update.tax_rate_ids = vec!["rate-s22c-active".into()];
+    let err = update_scoped(&ctx, "manager-token", &bad_update)
+        .await
+        .expect_err("broken tax_rates must refuse the update");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "broken tax_rates surfaces as Db, got {err:?}"
+    );
+    let dto = lookup_product_by_sku(&ctx, "manager-token", "SKU-S25A-TAXOK")
+        .await
+        .unwrap()
+        .expect("product survives the refused update");
+    assert_eq!(dto.name, "SKU-S25A-TAXOK", "refused update must not rename");
+}
+
+#[tokio::test]
+async fn s25a_product_dtos_carry_image_assignments() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    slice11_seed_store_products(&bridge);
+    // Two assignments on BURGER (slot 2 seeded first, so ordering
+    // is the mapper's, not insertion order) plus the slot-1 mirror.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO product_images (product_id, slot, hash, position) VALUES
+                ('p-burger', 2, 'bbbbbbbbbbbbbbbb', 1),
+                ('p-burger', 1, 'aaaaaaaaaaaaaaaa', 0);
+             UPDATE products SET image_hash = 'aaaaaaaaaaaaaaaa' WHERE id = 'p-burger';",
+        )
+        .unwrap();
+    }
+    let ctx = bridge.ctx();
+
+    // List door (batch mapper).
+    let listed = list_scoped(&ctx, &read).await.unwrap();
+    let burger = listed.iter().find(|p| p.sku == "BURGER").unwrap();
+    assert_eq!(burger.image_hash.as_deref(), Some("aaaaaaaaaaaaaaaa"));
+    let images = burger.images.as_ref().expect("list DTO carries images");
+    assert_eq!(images.len(), 2);
+    assert_eq!(
+        (images[0].slot, images[0].hash.as_str(), images[0].position),
+        (1, "aaaaaaaaaaaaaaaa", 0)
+    );
+    assert_eq!(
+        (images[1].slot, images[1].hash.as_str(), images[1].position),
+        (2, "bbbbbbbbbbbbbbbb", 1)
+    );
+    let bun = listed.iter().find(|p| p.sku == "BUN").unwrap();
+    assert_eq!(
+        bun.images.as_ref().map(Vec::len),
+        Some(0),
+        "a product without assignments carries an empty list, not None"
+    );
+
+    // Single-product doors (shared mapper): SKU and barcode agree
+    // with the list door on the same assignments.
+    for dto in [
+        lookup_product_by_sku(&ctx, &read, "BURGER")
+            .await
+            .unwrap()
+            .expect("sku lookup resolves"),
+        lookup_by_barcode(&ctx, &read, "8990001")
+            .await
+            .unwrap()
+            .expect("barcode lookup resolves"),
+    ] {
+        assert_eq!(dto.image_hash.as_deref(), Some("aaaaaaaaaaaaaaaa"));
+        let images = dto.images.as_ref().expect("lookup DTO carries images");
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].hash, "aaaaaaaaaaaaaaaa");
+        assert_eq!(images[1].slot, 2);
+        assert_eq!(images[1].position, 1);
+    }
+}

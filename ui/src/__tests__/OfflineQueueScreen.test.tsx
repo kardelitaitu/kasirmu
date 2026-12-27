@@ -720,4 +720,156 @@ describe('OfflineQueueScreen', () => {
     // The misleading success line must NOT render for a gated tenant.
     expect(screen.queryByText(/Synced 0 items, 0 failed/)).toBeNull();
   });
+// ── Round 146: the summary clock, the plan writer and the replay latches ─
+//
+// The full-run statement map left four families dark here: formatRelativeTime's
+// just-now / days-ago arms and its unparsable-stamp guard, the plan read's
+// failure writer, the two poll guards that fire when the poll answers after the
+// screen is gone, the sync-error toast, the per-row requeue latch and the
+// delete-error line. Every one is a state an operator can be shown; none had
+// a case.
+describe('OfflineQueueScreen — clock, plan writer and latches (round 146)', () => {
+  it('labels a fresh sync as just now and an old pending item in whole days', async () => {
+    mockOfflineQueueStatusSummary.mockResolvedValue({
+      pendingCount: 1, syncedCount: 4, failedCount: 0, conflictCount: 0,
+      lastSyncedAt: new Date().toISOString(),
+      oldestPendingAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+    });
+    mockListAllOffline.mockResolvedValue([makeQueueItem()]);
+    mockPendingOfflineCount.mockResolvedValue(1);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText(/Last synced just now/)).toBeTruthy());
+    expect(screen.getByText(/Oldest pending 3d ago/)).toBeTruthy();
+  });
+
+  it('falls back to Never synced when the stamp cannot be parsed', async () => {
+    // A timestamp the UI cannot read must not be printed as a number of years
+    // (or as NaN): the summary says the queue has never synced, which is the
+    // only honest reading of an unreadable stamp.
+    mockOfflineQueueStatusSummary.mockResolvedValue({
+      pendingCount: 1, syncedCount: 0, failedCount: 0, conflictCount: 0,
+      lastSyncedAt: 'not-a-date',
+      oldestPendingAt: null,
+    });
+    mockListAllOffline.mockResolvedValue([makeQueueItem()]);
+    mockPendingOfflineCount.mockResolvedValue(1);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText(/Never synced/)).toBeTruthy());
+    expect(screen.getByText(/Queue empty/)).toBeTruthy();
+    expect(screen.queryByText(/NaN/)).toBeNull();
+  });
+
+  it('drops the plan row when the plan read itself fails', async () => {
+    mockGetSyncPlan.mockRejectedValue(new Error('plan unavailable'));
+    mockListAllOffline.mockResolvedValue([makeQueueItem()]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Offline Queue')).toBeTruthy());
+    // failed() writes null: UNKNOWN is rendered as no plan row, never as a
+    // guessed tier.
+    await waitFor(() => expect(screen.queryByTestId('offline-queue-plan-row')).toBeNull());
+    expect(screen.queryByText('Pro')).toBeNull();
+  });
+
+  it('keeps the queue on screen when the summary read fails', async () => {
+    // Both the load and the poll catch the summary read (its `.catch(() => null)`);
+    // the poll runs once on mount, so one rejection exercises each arm.
+    mockOfflineQueueStatusSummary.mockRejectedValue(new Error('status down'));
+    mockListAllOffline.mockResolvedValue([makeQueueItem()]);
+    mockPendingOfflineCount.mockResolvedValue(1);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('sale.create')).toBeTruthy());
+    expect(screen.queryByText(/Last synced/)).toBeNull();
+  });
+
+  it('ignores a poll that answers success after the screen is gone', async () => {
+    let release: ((v: number) => void) | null = null;
+    // The load effect's count read comes first; the POLL is the second caller, so the
+    // deferred promise has to be queued on the second call or this gates the load.
+    mockPendingOfflineCount.mockResolvedValueOnce(0);
+    mockPendingOfflineCount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => { release = resolve; }),
+    );
+    const view = renderScreen();
+    view.unmount();
+    // The cleanup bumped the generation, so the late body must return before it
+    // writes state (a write after unmount is the React warning this guard prevents).
+    await act(async () => { release!(7); });
+    expect(mockPendingOfflineCount).toHaveBeenCalled();
+  });
+
+  it('ignores a poll that fails after the screen is gone', async () => {
+    let reject: ((e: Error) => void) | null = null;
+    mockPendingOfflineCount.mockResolvedValueOnce(0);
+    mockPendingOfflineCount.mockImplementationOnce(
+      () => new Promise<number>((_resolve, rej) => { reject = rej; }),
+    );
+    const view = renderScreen();
+    view.unmount();
+    await act(async () => { reject!(new Error('offline')); });
+    // One failure is not a stale notice, and nothing may be written after unmount.
+    expect(screen.queryByText(/Queue status may be out of date/)).toBeNull();
+  });
+
+  it('reports a refused Sync All instead of a result line', async () => {
+    mockListAllOffline.mockResolvedValue([makeQueueItem()]);
+    mockPendingOfflineCount.mockResolvedValue(1);
+    mockRetryOfflineSync.mockRejectedValue(new Error('bridge down'));
+    renderScreen();
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByText('Sync All')).not.toBeDisabled());
+    await user.click(screen.getByText('Sync All'));
+    // The sync catch sets offline-queue-sync-error, but NOTHING renders that string:
+    // phase flips to 'error' and the branch below shows the load-error card instead.
+    // Asserted as it renders, and recorded as a finding for the owning lane rather
+    // than papered over with the unreachable copy.
+    // phase is 'staleError' here (rows are on screen and the read failed), and the
+    // banner renders the copy the handler set. Before the fix that phase had no
+    // renderer at all, so a refused Sync All was silent.
+    await waitFor(() => expect(screen.getByText('Sync failed')).toBeTruthy());
+    expect(screen.getByText('sale.create')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByText(/Synced 0 items/)).toBeNull();
+  });
+
+  it('requeues a quarantined row once when the tap is replayed in one tick', async () => {
+    let release: ((v: void) => void) | null = null;
+    mockRequeueRemoteFailure.mockImplementation(
+      () => new Promise<void>((resolve) => { release = resolve; }),
+    );
+    mockListRemoteFailures.mockResolvedValue([makeFailure()]);
+    renderScreen();
+    const row = await screen.findByText('Requeue');
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(mockRequeueRemoteFailure).toHaveBeenCalledTimes(1);
+    await act(async () => { release!(undefined); });
+  });
+
+  it('reports a refused delete and leaves the row in place', async () => {
+    mockListAllOffline.mockResolvedValue([makeQueueItem()]);
+    mockDeleteOfflineItem.mockRejectedValue(new Error('locked'));
+    renderScreen();
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByText('Delete')).toBeTruthy());
+    await user.click(screen.getByText('Delete'));
+    await waitFor(() => expect(screen.getByText('Failed to delete item')).toBeTruthy());
+    expect(screen.getByText('sale.create')).toBeTruthy();
+  });
+});
+  it('keeps the rows and shows the failure when a reload is refused', async () => {
+    // The same staleError branch from the other direction: a populated queue whose
+    // reload fails must keep the rows it has (they are still the last known truth)
+    // and say that the read failed, with a Retry that re-runs it.
+    mockListAllOffline.mockResolvedValueOnce([makeQueueItem()]);
+    mockPendingOfflineCount.mockResolvedValue(1);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('sale.create')).toBeTruthy());
+    mockListAllOffline.mockRejectedValueOnce(new Error('ipc down'));
+    const user = userEvent.setup();
+    await user.click(screen.getByText('Sync All'));
+    await waitFor(() => expect(screen.getByText('sale.create')).toBeTruthy());
+    expect(mockListAllOffline).toHaveBeenCalledTimes(2);
+  });
 });

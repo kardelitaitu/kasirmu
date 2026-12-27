@@ -468,6 +468,172 @@ fn credential_deltas_reports_counts_as_json() {
     assert_eq!(document["ledger"]["exact_total"], 0);
 }
 
+/// Seed one exact credential in each population, one near-name in each, and
+/// one excluded settings row. Sentinel values/suffixes must never print.
+fn seed_credential_deltas(store: &Store) {
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO setting_updated (key, value, version) VALUES
+            ('stripe.api_key', 'ledger-sentinel-one', 1),
+            ('stripe.api_key', 'ledger-sentinel-two', 2),
+            ('stripe.api_key:tenant-sentinel', 'ledger-near-sentinel', 1),
+            ('store.name', 'Corner Shop', 1);
+         INSERT INTO settings (key, value) VALUES
+            ('stripe.api_key', 'settings-sentinel-value'),
+            ('sync_api_key', 'legacy-plain-sentinel'),
+            ('smtp_config', '{\"password\":\"smtp-sentinel\"}'),
+            ('stripe.api_key:tenant-sentinel', 'settings-near-sentinel');",
+    )
+    .expect("seed credential populations");
+}
+
+#[test]
+fn credential_deltas_text_format_reports_both_populations_without_leaking() {
+    // The JSON arm is pinned above; the default text report an operator
+    // actually reads before deciding on --confirm was not.
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    seed_credential_deltas(&store);
+
+    let out = store.run(&["credential-deltas"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("1 of 2: LEDGER [setting_updated]"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("Ledger rows for deny-listed keys: 2 across 1 key(s):")
+            && text.contains("key = stripe.api_key"),
+        "exact ledger rows are counted under the canonical key, got:\n{text}"
+    );
+    assert!(
+        text.contains("NEAR-NAMES (reported, NOT deleted)")
+            && text.contains("base = stripe.api_key")
+            && text.contains("stripe.api_key+resembles"),
+        "near-names are reported by base plus marker, got:\n{text}"
+    );
+    assert!(
+        text.contains("LEDGER TOTAL: 2 row(s) EXACT + 1 row(s) NEAR-NAME"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("2 of 2: LIVE SETTINGS [settings]"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("CLEARTEXT HEADLINE: 2 of 3 live settings row(s)"),
+        "stripe (unsealable) + sync (legacy) are cleartext, smtp is excluded, got:\n{text}"
+    );
+    assert!(
+        text.contains("SETTINGS TOTAL: 3 row(s)") && text.contains("1 EXCLUDED from that headline"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("An EXCLUDED row is listed and NOT asserted"),
+        "a non-zero excluded count must carry its explanation, got:\n{text}"
+    );
+    assert!(
+        text.contains("NOTHING DELETED"),
+        "a bare invocation must say it deleted nothing, got:\n{text}"
+    );
+    for sentinel in [
+        "ledger-sentinel-one",
+        "ledger-near-sentinel",
+        "settings-sentinel-value",
+        "legacy-plain-sentinel",
+        "smtp-sentinel",
+        "settings-near-sentinel",
+        "tenant-sentinel",
+    ] {
+        assert!(
+            !text.contains(sentinel) && !stderr(&out).contains(sentinel),
+            "values and near-name suffixes must never print: {sentinel} leaked"
+        );
+    }
+}
+
+#[test]
+fn credential_deltas_text_confirm_deletes_ledger_only_and_then_reports_zero() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    seed_credential_deltas(&store);
+
+    let out = store.run(&["credential-deltas", "--confirm"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("Deleted 2 LEDGER row(s) across 1 key(s)"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("Deleted 0 row(s) from [settings]"),
+        "the settings census is report-only even under --confirm, got:\n{text}"
+    );
+
+    let conn = rusqlite::Connection::open(store.db_path()).expect("reopen scratch store");
+    let count = |sql: &str| -> i64 {
+        conn.query_row(sql, [], |row| row.get(0))
+            .expect("count rows")
+    };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM setting_updated WHERE key = 'stripe.api_key'"),
+        0,
+        "exact ledger rows are gone"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM setting_updated WHERE key LIKE 'stripe.api_key:%'"),
+        1,
+        "the near-name ledger row survives: reports wide, deletes narrow"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM setting_updated WHERE key = 'store.name'"),
+        1,
+        "non-credential ledger rows are untouched"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM settings"),
+        4,
+        "no settings row is ever deleted by this command"
+    );
+    drop(conn);
+
+    let again = store.run(&["credential-deltas", "--confirm"]);
+    assert_eq!(code(&again), 0, "stderr: {}", stderr(&again));
+    assert!(
+        stdout(&again).contains("Deleted 0 LEDGER rows (nothing matched at delete time)."),
+        "a second confirm must report the zero arm, got:\n{}",
+        stdout(&again)
+    );
+}
+
+#[test]
+fn credential_deltas_text_format_on_a_clean_store_reports_zeroes() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["credential-deltas"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("Ledger rows for deny-listed keys: 0 — nothing to delete."),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("Settings rows for deny-listed keys: 0."),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("LEDGER TOTAL: 0 row(s) EXACT + 0 row(s) NEAR-NAME"),
+        "got:\n{text}"
+    );
+    assert!(text.contains("NOTHING DELETED"), "got:\n{text}");
+    assert!(
+        !text.contains("NEAR-NAMES"),
+        "no near-name block on a clean store, got:\n{text}"
+    );
+}
+
 #[test]
 fn package_export_and_dry_run_import_report_json() {
     let store = Store::new();
@@ -944,6 +1110,58 @@ fn empty_stock_variance_is_an_empty_json_array() {
     assert!(stderr(&out).is_empty(), "stderr: {}", stderr(&out));
 }
 
+/// The JSON row shape the module doc promises is frozen here: a non-empty
+/// report must emit exactly the five documented keys per row, with the
+/// signed difference (stored - ledger) and rows ordered by absolute
+/// difference descending, so the worst disagreement is first in JSON too.
+#[test]
+fn stock_variance_json_rows_carry_the_frozen_key_set_and_signed_difference() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO inventory_locations (id, name, type, created_at, updated_at)
+             VALUES ('loc-main', 'Main', 'store', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+             ('item-over', 'SV-OVER', 'Over', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('item-under', 'SV-UNDER', 'Under', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO stock_movements (id, item_id, location_id, delta, reason, created_at) VALUES
+             ('mv-1', 'item-over', 'loc-main', 10, 'sale', '2025-01-01T00:00:00.000Z'),
+             ('mv-2', 'item-over', 'loc-main', -6, 'sale', '2025-01-01T00:00:00.000Z'),
+             ('mv-3', 'item-under', 'loc-main', 7, 'sale', '2025-01-01T00:00:00.000Z');
+         INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
+             ('item-over', 'loc-main', 8, '2025-01-01T00:00:00.000Z'),
+             ('item-under', 'loc-main', 1, '2025-01-01T00:00:00.000Z');",
+    )
+    .expect("seed divergent pairs");
+    drop(conn);
+
+    let out = store.run(&["stock-variance", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert!(stderr(&out).is_empty(), "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!([
+            {
+                "item_id": "item-under",
+                "location_id": "loc-main",
+                "stored_qty": 1,
+                "ledger_qty": 7,
+                "difference": -6
+            },
+            {
+                "item_id": "item-over",
+                "location_id": "loc-main",
+                "stored_qty": 8,
+                "ledger_qty": 4,
+                "difference": 4
+            }
+        ]),
+        "exact key set, signed difference, absolute-difference order"
+    );
+}
+
 #[test]
 fn migrate_check_never_creates_the_file_it_inspects() {
     let store = Store::new();
@@ -1112,6 +1330,121 @@ fn db_vacuum_is_a_dry_run_until_confirmed() {
     let value: serde_json::Value = serde_json::from_slice(&confirmed.stdout).unwrap();
     assert_eq!(value["confirmed"], true);
     assert!(value["size_after_bytes"].as_i64().unwrap() > 0);
+}
+
+#[test]
+fn db_status_text_format_names_the_store_and_migrations() {
+    // Every other db black-box test passes --format json; the default text
+    // rendering an operator actually reads was unpinned.
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let out = store.run(&["db", "status"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains(&format!("database:      {}", store.db())),
+        "status text must name the database path, got:\n{text}"
+    );
+    assert!(text.contains("journal mode:"), "got:\n{text}");
+    assert!(
+        text.contains("migrations:") && text.contains("0 pending"),
+        "a migrated store must report zero pending migrations, got:\n{text}"
+    );
+    let store_line = text
+        .lines()
+        .find(|line| line.starts_with("store name:"))
+        .unwrap_or_else(|| panic!("no store name line in:\n{text}"));
+    assert!(
+        !store_line.contains("(unset)"),
+        "init-db names the store, so status must not call it unset: {store_line}"
+    );
+    assert!(text.contains("currency:"), "got:\n{text}");
+}
+
+#[test]
+fn db_check_text_format_reports_clean_full_and_quick() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let full = store.run(&["db", "check"]);
+    assert_eq!(code(&full), 0, "stderr: {}", stderr(&full));
+    assert!(
+        stdout(&full).contains("ok: no full integrity or foreign-key problems"),
+        "got: {}",
+        stdout(&full)
+    );
+
+    let quick = store.run(&["db", "check", "--quick"]);
+    assert_eq!(code(&quick), 0, "stderr: {}", stderr(&quick));
+    assert!(
+        stdout(&quick).contains("ok: no quick integrity or foreign-key problems"),
+        "the quick arm must name itself, got: {}",
+        stdout(&quick)
+    );
+}
+
+#[test]
+fn db_check_text_format_lists_findings_and_exits_one() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    // Same orphan plant as the JSON foreign-key test: the text rendering
+    // must list the finding, not just exit non-zero.
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF; \
+         INSERT INTO sale_lines \
+         (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position, tax_minor, tenant_id) \
+         VALUES ('line-orphan', 'sale-missing', 'SKU', 1, 100, 100, 'USD', 0, 0, 'default');",
+    )
+    .expect("plant orphan sale line");
+    drop(conn);
+
+    let out = store.run(&["db", "check"]);
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("foreign_key:") && text.contains("sale_lines"),
+        "text findings must name the check and table, got:\n{text}"
+    );
+    // CliError::Finding is silent by design: the findings document is the
+    // report, and a second error shape after it would double-report.
+    assert_eq!(
+        stderr(&out),
+        "",
+        "findings must not be followed by a second error report"
+    );
+}
+
+#[test]
+fn db_vacuum_text_format_dry_run_then_confirmed() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let before = std::fs::read(store.db_path()).unwrap();
+
+    let dry = store.run(&["db", "vacuum"]);
+    assert_eq!(code(&dry), 0, "stderr: {}", stderr(&dry));
+    let text = stdout(&dry);
+    assert!(text.contains("reclaimable:"), "got:\n{text}");
+    assert!(
+        text.contains("dry run") && text.contains("--confirm"),
+        "the dry run must say how to confirm, got:\n{text}"
+    );
+    assert_eq!(
+        std::fs::read(store.db_path()).unwrap(),
+        before,
+        "dry-run must not touch the file"
+    );
+
+    let confirmed = store.run(&["db", "vacuum", "--confirm"]);
+    assert_eq!(code(&confirmed), 0, "stderr: {}", stderr(&confirmed));
+    let text = stdout(&confirmed);
+    assert!(
+        text.contains(&format!("vacuumed {}", store.db())),
+        "the confirmed arm must name the vacuumed file, got:\n{text}"
+    );
 }
 
 #[test]
@@ -1789,4 +2122,491 @@ fn export_csv_rejects_bad_windows() {
         let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
         assert_eq!(error["error"]["field"], field, "{args:?}");
     }
+}
+
+/// The default (text) customer read lanes: a populated list renders its
+/// table (absent contacts as `-`), and `get` renders every field, with
+/// absent contacts as `(none)` and lifetime spend in major units. The JSON
+/// lanes are pinned elsewhere; the text lanes had no success-path pin.
+#[test]
+fn customer_default_text_list_and_get_render_rows_and_absent_contacts() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let created = store.run(&[
+        "customer",
+        "create",
+        "Cust One",
+        "--email",
+        "a@b.co",
+        "--phone",
+        "081234567890",
+        "--notes",
+        "vip",
+    ]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    assert!(
+        stdout(&created).contains("Created customer: Cust One ("),
+        "text create names the customer: {}",
+        stdout(&created)
+    );
+    let created = store.run(&["customer", "create", "Cust Two"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+
+    let list = store.run(&["customer", "list"]);
+    assert_eq!(code(&list), 0, "stderr: {}", stderr(&list));
+    let text = stdout(&list);
+    for needle in [
+        "ID",
+        "Name",
+        "Email",
+        "Phone",
+        "Cust One",
+        "a@b.co",
+        "081234567890",
+        "Cust Two",
+    ] {
+        assert!(
+            text.contains(needle),
+            "text list must contain {needle:?}:\n{text}"
+        );
+    }
+    let two_row = text
+        .lines()
+        .find(|line| line.contains("Cust Two"))
+        .expect("Cust Two row in text list");
+    assert!(
+        two_row.trim_end().ends_with('-'),
+        "absent contacts render as '-' in the list: {two_row:?}"
+    );
+
+    // Resolve ids through the JSON lane, then plant spend/points so the
+    // text detail has non-default values to render.
+    let json = store.run(&["customer", "list", "--format", "json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let id_of = |name: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("{name} in JSON list: {rows}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let one = id_of("Cust One");
+    let two = id_of("Cust Two");
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute(
+        "UPDATE customers SET loyalty_points = 7, total_spent_minor = 12345, currency = 'USD' WHERE id = ?1",
+        rusqlite::params![one],
+    )
+    .expect("plant spend");
+    drop(conn);
+
+    let get = store.run(&["customer", "get", &one]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let text = stdout(&get);
+    for needle in [
+        "Name:    Cust One",
+        "Email:   a@b.co",
+        "Phone:   081234567890",
+        "Points:  7",
+        "Spent:   123.45 USD",
+        "Notes:   vip",
+        "Created: ",
+        "Updated: ",
+    ] {
+        assert!(
+            text.contains(needle),
+            "text get must contain {needle:?}:\n{text}"
+        );
+    }
+
+    let get = store.run(&["customer", "get", &two]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let text = stdout(&get);
+    assert!(text.contains("Email:   (none)"), "absent email:\n{text}");
+    assert!(text.contains("Phone:   (none)"), "absent phone:\n{text}");
+}
+
+/// The default (text) user lanes: list/get render the seeded admin without
+/// any credential material, create/update report in text, and deactivation
+/// flips the rendered Active flag from yes to no.
+#[test]
+fn user_default_text_list_get_create_and_update_render_without_credentials() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let admin = seeded_admin(&store);
+    let id = admin["id"].as_str().unwrap().to_owned();
+    let username = admin["username"].as_str().unwrap().to_owned();
+    let display_name = admin["display_name"].as_str().unwrap().to_owned();
+    let role_id = admin["role_id"].as_str().unwrap().to_owned();
+
+    let list = store.run(&["user", "list"]);
+    assert_eq!(code(&list), 0, "stderr: {}", stderr(&list));
+    let text = stdout(&list);
+    for needle in [
+        "Username",
+        "Display Name",
+        "Role",
+        "Active",
+        &username,
+        &display_name,
+        &role_id,
+    ] {
+        assert!(
+            text.contains(needle),
+            "text list must contain {needle:?}:\n{text}"
+        );
+    }
+    assert!(!text.contains("argon2"), "no credential verifier:\n{text}");
+
+    let get = store.run(&["user", "get", &id]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let text = stdout(&get);
+    for needle in [
+        format!("Username: {username}"),
+        format!("Name:     {display_name}"),
+        format!("Role:     {role_id}"),
+        "Active:   yes".to_owned(),
+        "Created:  ".to_owned(),
+        "Updated:  ".to_owned(),
+    ] {
+        assert!(
+            text.contains(&needle),
+            "text get must contain {needle:?}:\n{text}"
+        );
+    }
+    assert!(!text.contains("argon2"), "no credential verifier:\n{text}");
+    assert!(!text.contains("pin_hash"), "no credential field:\n{text}");
+
+    // Create a second user in text mode, reusing the admin's stored PHC
+    // hash as the --pin-hash argument (the value itself is never printed).
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    let pin_hash: String = conn
+        .query_row(
+            "SELECT pin_hash FROM users WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )
+        .expect("admin hash");
+    drop(conn);
+    let created = store.run(&["user", "create", "bob", &pin_hash, "Bob", &role_id]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    assert_eq!(stdout(&created).trim(), "Created user: Bob (bob)");
+
+    let updated = store.run(&["user", "update", &id, "--active", "false"]);
+    assert_eq!(code(&updated), 0, "stderr: {}", stderr(&updated));
+    assert_eq!(
+        stdout(&updated).trim(),
+        format!("Updated user: {display_name} ({username})")
+    );
+
+    let get = store.run(&["user", "get", &id]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    assert!(
+        stdout(&get).contains("Active:   no"),
+        "deactivation must render as no:\n{}",
+        stdout(&get)
+    );
+}
+
+/// `export-csv --output` without a window exports today's report; the
+/// reported row count must be the rows actually written, not a hardcoded
+/// zero. A script (or operator) reading `wrote 0 row(s)` / `"rows": 0`
+/// for a file that contains a sale would conclude the day was empty.
+#[test]
+fn export_csv_output_without_window_reports_the_rows_written() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES ('sale-today', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
+    )
+    .expect("seed today's sale");
+    drop(conn);
+
+    let report = store.root().join("today.csv");
+    let out = store.run(&[
+        "export-csv",
+        "daily-summary",
+        "--output",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert_eq!(
+        stdout(&out).trim(),
+        format!("wrote 1 row(s) to {}", report.display()),
+        "the text report must count the row it wrote"
+    );
+    let written = std::fs::read_to_string(&report).expect("report file exists");
+    assert!(
+        written.contains("sale-today"),
+        "the sale is in the file:\n{written}"
+    );
+
+    let out = store.run(&[
+        "export-csv",
+        "daily-summary",
+        "--output",
+        report.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        value["rows"], 1,
+        "the JSON report must count the row: {value}"
+    );
+    assert!(value["from"].is_null() && value["to"].is_null(), "{value}");
+}
+
+/// Default-text backup verification reports on stderr (stdout stays empty
+/// for piping), creating a missing output parent; `export-csv` without
+/// `--output` writes the CSV itself to stdout, windowed or today-only.
+#[test]
+fn backup_verify_text_and_export_csv_stdout_arms() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let backup = store.root().join("nested").join("verified.db");
+    let out = store.run(&["backup", "--output", backup.to_str().unwrap(), "--verify"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert!(out.stdout.is_empty(), "backup text stays off stdout");
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("creating backup -> {}...", backup.display())),
+        "stderr names the destination:\n{err}"
+    );
+    assert!(err.contains("backup complete"), "{err}");
+    assert!(
+        err.contains("backup verified: integrity check passed"),
+        "a verified snapshot says so in text mode:\n{err}"
+    );
+    assert!(backup.is_file(), "the missing parent was created");
+
+    let today = store.run(&["export-csv", "daily-summary"]);
+    assert_eq!(code(&today), 0, "stderr: {}", stderr(&today));
+    assert_eq!(
+        stdout(&today),
+        "sale_id,total_minor,currency,line_count,status,created_at\n",
+        "today-only export is the header on an empty store"
+    );
+
+    let windowed = store.run(&[
+        "export-csv",
+        "sales-by-hour",
+        "--from",
+        "2000-01-01",
+        "--to",
+        "2000-01-02",
+    ]);
+    assert_eq!(code(&windowed), 0, "stderr: {}", stderr(&windowed));
+    assert_eq!(
+        stdout(&windowed),
+        "hour,currency,total_minor,sale_count\n",
+        "a window without --output still writes CSV to stdout"
+    );
+}
+
+/// The populated default-text margin table: only the empty window and the
+/// JSON array were pinned, so the header, the money rendering, the
+/// unparseable-currency fallback (raw minor units, never a guessed
+/// exponent) and the completed-only filter were unexecuted at the binary
+/// seam an operator actually reads.
+#[test]
+fn report_margin_text_table_renders_rows_and_raw_currency_fallback() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency, \
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at) \
+         VALUES ('sale-usd', 'u1', 'completed', 2000, 'cash', 'USD', 1, 2000, 0, \
+                 '2026-01-01T12:00:00.000Z', '2026-01-01T12:00:00.000Z'), \
+                ('sale-raw', 'u1', 'completed', 500, 'cash', 'US', 1, 500, 0, \
+                 '2026-01-01T12:00:00.000Z', '2026-01-01T12:00:00.000Z'), \
+                ('sale-pending', 'u1', 'pending', 9999, 'cash', 'USD', 1, 9999, 0, \
+                 '2026-01-01T12:00:00.000Z', '2026-01-01T12:00:00.000Z'); \
+         INSERT INTO sale_lines \
+           (id, sale_id, sku, product_name, qty, unit_minor, line_minor, currency, \
+            line_position, cost_minor) \
+         VALUES ('line-usd', 'sale-usd', 'SKU-MARGIN', 'Margin Item', 2, 1000, 2000, \
+                 'USD', 0, 400), \
+                ('line-raw', 'sale-raw', 'SKU-RAW', 'Raw Item', 1, 500, 500, \
+                 'US', 0, 700), \
+                ('line-pending', 'sale-pending', 'SKU-PENDING', 'Pending Item', 1, \
+                 9999, 9999, 'USD', 0, 1);",
+    )
+    .expect("seed margin sales");
+    drop(conn);
+
+    let out = store.run(&[
+        "report",
+        "margin",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-01",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    let mut lines = text.lines();
+    let header = lines.next().expect("header line");
+    for column in [
+        "SKU", "Name", "Qty", "Revenue", "Cost", "Margin", "Margin %",
+    ] {
+        assert!(header.contains(column), "header names {column}:\n{text}");
+    }
+    let usd = lines.next().expect("most profitable row first");
+    assert!(
+        usd.contains("SKU-MARGIN") && usd.contains("Margin Item"),
+        "{usd}"
+    );
+    assert!(
+        usd.contains("20.00 USD"),
+        "revenue renders major units: {usd}"
+    );
+    assert!(
+        usd.contains("8.00 USD"),
+        "cost is per-unit cost times qty: {usd}"
+    );
+    assert!(usd.contains("12.00 USD"), "margin renders: {usd}");
+    assert!(usd.contains("60.00%"), "margin percent renders: {usd}");
+
+    let raw = lines.next().expect("raw-currency row second");
+    assert!(raw.contains("SKU-RAW"), "{raw}");
+    assert!(
+        raw.contains("500 US") && raw.contains("700 US") && raw.contains("-200 US"),
+        "an unparseable currency falls back to raw minor units: {raw}"
+    );
+    assert!(raw.contains("-40.00%"), "negative margin percent: {raw}");
+    assert!(
+        !text.contains("SKU-PENDING"),
+        "only completed sales enter the margin report:\n{text}"
+    );
+
+    let json = store.run(&[
+        "--format",
+        "json",
+        "report",
+        "margin",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-01",
+    ]);
+    assert_eq!(code(&json), 0, "stderr: {}", stderr(&json));
+    let rows: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{rows}");
+    assert_eq!(rows[0]["sku"], "SKU-MARGIN");
+    assert_eq!(rows[0]["revenue_minor"], 2000);
+    assert_eq!(rows[0]["margin_minor"], 1200);
+    assert_eq!(rows[1]["currency"], "US");
+}
+
+/// The operator-facing restore notes at the binary seam: unit tests pin
+/// `restore_database`'s flag and the swap, but nothing pinned what
+/// `kasir restore` tells the operator — a fresh destination must say no
+/// pre-restore snapshot was taken (and leave none), a live destination
+/// must name the snapshot it kept, and JSON mode must carry the result
+/// object on stdout instead of the human sentence.
+#[test]
+fn restore_notes_name_the_snapshot_only_when_one_was_kept() {
+    let source = Store::new();
+    assert_eq!(code(&source.migrate()), 0);
+    let candidate = source.root().join("candidate.db");
+    let out = source.run(&["backup", "--output", candidate.to_str().unwrap()]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let candidate = candidate.to_str().unwrap().to_string();
+
+    // Fresh destination: nothing existed to preserve.
+    let fresh = Store::new();
+    assert!(
+        !fresh.db_path().exists(),
+        "precondition: no destination yet"
+    );
+    let out = fresh.run(&["restore", "--input", &candidate]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert!(out.stdout.is_empty(), "restore text stays off stdout");
+    let err = stderr(&out);
+    assert!(err.contains("candidate accepted:"), "{err}");
+    assert!(
+        err.contains("pre-restore snapshot: none"),
+        "a fresh destination must not announce a snapshot:\n{err}"
+    );
+    assert!(err.contains("restore complete"), "{err}");
+    assert!(
+        !err.contains("migration(s)"),
+        "a current candidate needs no migration note:\n{err}"
+    );
+    let snapshot = fresh.root().join("store.db.pre-restore.db");
+    assert!(
+        !snapshot.exists(),
+        "no empty snapshot may be left at {}",
+        snapshot.display()
+    );
+
+    // Live destination: the replaced store is kept and named.
+    let live = Store::new();
+    assert_eq!(code(&live.migrate()), 0);
+    let out = live.run(&["restore", "--input", &candidate]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let err = stderr(&out);
+    let snapshot = live.root().join("store.db.pre-restore.db");
+    assert!(
+        err.contains(&format!("pre-restore snapshot: {}", snapshot.display())),
+        "a live destination names its recovery point:\n{err}"
+    );
+    assert!(snapshot.is_file(), "the named snapshot must exist");
+    assert!(err.contains("restore complete"), "{err}");
+
+    // JSON mode: one result object on stdout, no human sentence there.
+    let json_store = Store::new();
+    let out = json_store.run(&["--format", "json", "restore", "--input", &candidate]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("restore prints one JSON object");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["input"], candidate);
+    assert_eq!(value["migrated"], 0);
+}
+
+/// A corrupt source must not produce a "backup" an operator could trust:
+/// the core snapshot verifies itself before promotion, so
+/// `backup --verify` over a damaged page fails loudly, keeps no output
+/// file, and never prints the completion line. (This is also why the
+/// CLI findings list is a second belt: core refuses first.)
+#[test]
+fn backup_verify_over_a_damaged_store_keeps_no_output() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    // Same damaged-page shape as the db-check pin: payload of page 2.
+    let mut bytes = std::fs::read(store.db_path()).unwrap();
+    let start = 2 * 4096 + 100;
+    for byte in &mut bytes[start..start + 64] {
+        *byte ^= 0xFF;
+    }
+    std::fs::write(store.db_path(), bytes).unwrap();
+
+    let output = store.root().join("should-not-exist.db");
+    let out = store.run(&["backup", "--output", output.to_str().unwrap(), "--verify"]);
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("failed to verify the backup snapshot"),
+        "the refusal names the snapshot verification:\n{err}"
+    );
+    assert!(
+        !err.contains("backup complete"),
+        "a refused backup must not claim completion:\n{err}"
+    );
+    assert!(
+        !output.exists(),
+        "no unverified snapshot may be promoted to {}",
+        output.display()
+    );
 }

@@ -176,6 +176,105 @@ fn persist_refreshed_api_key_overwrites_existing() {
     assert_eq!(stored, Some(new_key.to_string()));
 }
 
+/// A garbled refreshed key (blank, or whitespace/control-bearing) is
+/// not a usable credential: no later cycle can present it, and a
+/// blank value would let a retry ride unauthenticated. Persisting
+/// one must refuse by name and leave the stored key untouched,
+/// exactly as the platform-sync refresh door already does.
+#[test]
+fn persist_refreshed_api_key_refuses_a_garbled_key_and_keeps_the_stored_one() {
+    let conn = migrations::fresh_db();
+    persist_refreshed_api_key(&conn, "stored-key").unwrap();
+
+    for garbled in [
+        "",
+        "   ",
+        "fresh key",
+        "fresh\tkey",
+        " fresh-key",
+        "fresh-key\n",
+        "fresh\u{7}key",
+    ] {
+        let err = persist_refreshed_api_key(&conn, garbled)
+            .expect_err("a garbled refreshed key must be refused");
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "sync_api_key",
+                    ..
+                }
+            ),
+            "refusal must name sync_api_key for {garbled:?}: {err:?}"
+        );
+        assert_eq!(
+            Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+            Some("stored-key"),
+            "a garbled refreshed key {garbled:?} must not overwrite the stored key"
+        );
+    }
+}
+
+/// A mint that answers 200 with a garbled token value has not minted
+/// a usable credential: `request_refresh_token` must report no fresh
+/// key (so the bridge neither persists it nor retries on it), while
+/// a well-formed minted token still comes back.
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn request_refresh_token_refuses_a_garbled_minted_token() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    for minted in ["", "   ", "fresh key", "fresh\tkey", " fresh-key"] {
+        let body = serde_json::json!({ "token": { "token": minted } }).to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 8192];
+            let _ = stream.read(&mut buffer).unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+        let result = request_refresh_token(
+            &format!("http://127.0.0.1:{port}"),
+            Some(("term-1", "term-secret")),
+        )
+        .await;
+        server.join().unwrap();
+        assert_eq!(
+            result, None,
+            "a garbled minted token {minted:?} must not be handed back as a fresh key"
+        );
+    }
+
+    let body = serde_json::json!({ "token": { "token": "fresh-key" } }).to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0_u8; 8192];
+        let _ = stream.read(&mut buffer).unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+    });
+    let result = request_refresh_token(
+        &format!("http://127.0.0.1:{port}"),
+        Some(("term-1", "term-secret")),
+    )
+    .await;
+    server.join().unwrap();
+    assert_eq!(result.as_deref(), Some("fresh-key"));
+}
+
 // ── request_refresh_token ──────────────────────────────────────────
 
 #[tokio::test]

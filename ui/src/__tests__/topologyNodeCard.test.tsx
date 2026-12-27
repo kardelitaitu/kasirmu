@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, fireEvent } from '@testing-library/react';
+import { act, screen, fireEvent } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluent, withFluentLocale } from '@/i18n/test-utils';
 import { TopologyNodeCard } from '@/features/locations/topologyNodeCard';
@@ -929,5 +929,230 @@ describe('TopologyNodeCard', () => {
       const note = screen.getByRole('status', { name: /warehouse-at-capacity/i });
       expect(note).toHaveAttribute('title', 'topology-validation-warehouse-at-capacity\ntopology-validation-duplicate-node');
     });
+  });
+});
+// ── Round 106: the action toolbar and the drag stoppers ─────────────────
+//
+// Measured dark before this block: every button in the card's action toolbar
+// (enable/disable, properties, rename, disconnect) had been rendered but never
+// pressed, so all four onClicks and their mousedown stoppers were unexecuted; so
+// were the right-hand port row's onClick, the peer-group badge, the card's
+// mouseLeave updater and the headless rename baseline.
+describe('TopologyNodeCard — actions and drag stoppers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const card = () => screen.getByRole('group');
+  const cardDrag = (props: ReturnType<typeof defaultProps>) => props.onCardMouseDown as ReturnType<typeof vi.fn>;
+
+  it('drives all four toolbar buttons and swallows the mousedown that starts a drag', async () => {
+    const props = defaultProps({ node: makeNode({ type: 'store', name: 'Main Store' }) });
+    const onDisconnect = vi.fn();
+    await renderWithFluent(<TopologyNodeCard {...props} onDisconnect={onDisconnect} />);
+
+    const toggle = screen.getByRole('button', { name: 'topology-action-active' });
+    const properties = screen.getByRole('button', { name: 'topology-action-properties' });
+    const rename = screen.getByRole('button', { name: 'topology-branch-rename-label' });
+    const disconnect = screen.getByRole('button', { name: 'topology-action-disconnect' });
+
+    // Each button stops the mousedown, which is what keeps 'click Properties' from
+    // also starting a node drag underneath it.
+    fireEvent.mouseDown(toggle);
+    fireEvent.mouseDown(properties);
+    fireEvent.mouseDown(rename);
+    fireEvent.mouseDown(disconnect);
+    expect(cardDrag(props)).not.toHaveBeenCalled();
+
+    fireEvent.click(toggle);
+    expect(props.onSetNodeEnabled).toHaveBeenCalledWith('node-1', false);
+
+    fireEvent.click(properties);
+    expect(props.onSelect).toHaveBeenCalledWith('node-1');
+
+    fireEvent.click(rename);
+    expect(props.onStartRename).toHaveBeenCalledWith('node-1', 'Main Store');
+
+    fireEvent.click(disconnect);
+    expect(onDisconnect).toHaveBeenCalledWith('node-1');
+  });
+
+  it('offers the opposite toggle for a node whose enabled metadata is false', async () => {
+    const props = defaultProps({
+      node: makeNode({ metadata: { typeKey: 'store-pos', enabled: false } }),
+    });
+    await renderWithFluent(<TopologyNodeCard {...props} />);
+
+    const toggle = screen.getByRole('button', { name: 'topology-action-disabled' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('button', { name: 'topology-action-active' })).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(props.onSetNodeEnabled).toHaveBeenCalledWith('node-1', true);
+  });
+
+  it('survives a card with no disconnect handler wired at all', async () => {
+    const props = defaultProps();
+    await renderWithFluent(<TopologyNodeCard {...props} />);
+
+    // onDisconnect is optional: a host that does not pass it must still render the
+    // button, and pressing it must be a no-op rather than a TypeError.
+    expect(() =>
+      fireEvent.click(screen.getByRole('button', { name: 'topology-action-disconnect' })),
+    ).not.toThrow();
+  });
+
+  it('clears the hover only for the card that was left', async () => {
+    const props = defaultProps();
+    await renderWithFluent(<TopologyNodeCard {...props} />);
+
+    fireEvent.mouseEnter(card());
+    expect(props.onHoverNode).toHaveBeenCalledWith('node-1');
+
+    fireEvent.mouseLeave(card());
+    const updater = (props.onHoverNode as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as (
+      prev: string | null,
+    ) => string | null;
+    // The updater is a FUNCTION so the leave cannot clobber a hover that another
+    // card claimed in the meantime (the parent's state is shared by every card).
+    expect(updater('node-1')).toBeNull();
+    expect(updater('node-2')).toBe('node-2');
+  });
+
+  it('shows the peer-group badge and falls back to the type description', async () => {
+    const props = defaultProps({
+      node: makeNode({
+        subtitle: '',
+        metadata: { typeKey: 'store-pos', enabled: true, peerGroup: 'pg-north' },
+      }),
+    });
+    await renderWithFluent(<TopologyNodeCard {...props} />);
+
+    expect(document.querySelector('.node-peer-group-badge')).toHaveTextContent('pg-north');
+    // No subtitle and no metadata.description: the card falls through to the registry
+    // description rather than rendering an empty line.
+    const desc = document.querySelector('.node-subtitle-desc');
+    expect(desc).not.toBeNull();
+    expect(desc!.textContent!.length).toBeGreaterThan(0);
+    expect(desc!.textContent).not.toBe('');
+  });
+
+  it('keeps the footer and the port rows from starting a drag', async () => {
+    const props = defaultProps();
+    await renderWithFluent(<TopologyNodeCard {...props} />);
+
+    const footer = document.querySelector('.node-footer') as HTMLElement;
+    fireEvent.mouseDown(footer);
+    // Keys on the footer must not reach the card's Enter/Space select handler either.
+    fireEvent.keyDown(footer, { key: 'Enter' });
+    expect(props.onSelect).not.toHaveBeenCalled();
+
+    const rightPort = document.querySelector('.node-port-column--right button') as HTMLElement;
+    expect(rightPort).not.toBeNull();
+    fireEvent.mouseDown(rightPort);
+
+    expect(cardDrag(props)).not.toHaveBeenCalled();
+
+    // The right column is a real control too, and its variant index is positional.
+    fireEvent.click(rightPort);
+    expect(props.onPortClick).toHaveBeenCalledTimes(1);
+    expect((props.onPortClick as ReturnType<typeof vi.fn>).mock.calls[0]![2]).toBe('right');
+    expect((props.onPortClick as ReturnType<typeof vi.fn>).mock.calls[0]![3]).toBe(0);
+  });
+
+  it('dismisses the stock-routing note from inside its tooltip', async () => {
+    // The dismiss control lives in the tooltip CONTENT, which the card's Tooltip
+    // renders in a portal after its 300ms show delay -- so this affordance only
+    // exists while the operator is hovering the chip.
+    vi.useFakeTimers();
+    try {
+      const props = defaultProps({
+        countBadge: '2 Stock Rooms — 1 allowed',
+        nodeErrors: [
+          makeValidationError({
+            code: 'warehouse-missing-stock-routing',
+            messageId: 'topology-validation-warehouse-missing-stock-routing',
+          }),
+        ],
+      });
+      await renderWithFluent(<TopologyNodeCard {...props} />);
+
+      const note = document.querySelector('.node-validation-chip') as HTMLElement;
+      expect(note).not.toBeNull();
+      // The chip itself swallows the press: the note sits inside the draggable card.
+      fireEvent.mouseDown(note);
+      expect(cardDrag(props)).not.toHaveBeenCalled();
+      fireEvent.mouseEnter(note);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+
+      const dismiss = screen.getByRole('button', { name: 'topology-validation-dismiss' });
+      fireEvent.mouseDown(dismiss);
+      expect(cardDrag(props)).not.toHaveBeenCalled();
+
+      // The dismissal travels with the node id AND the message id it resolves, which
+      // is what lets the editor record the exact issue the operator waved away.
+      fireEvent.click(dismiss);
+      expect(props.onDismissNodeIssue).toHaveBeenCalledWith(
+        'node-1',
+        'topology-validation-warehouse-missing-stock-routing',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('records the rename baseline when the headless name field takes focus', async () => {
+    const props = defaultProps();
+    await renderWithFluent(<TopologyNodeCard {...props} />);
+
+    const nameInput = document.getElementById('node-name-node-1') as HTMLInputElement;
+    fireEvent.focus(nameInput);
+    expect(props.renameBaselineRef.current).toBe('Test Node');
+
+    fireEvent.change(nameInput, { target: { value: 'Renamed POS' } });
+    expect(props.onSetNodeName).toHaveBeenCalledWith('node-1', 'Renamed POS');
+
+    fireEvent.blur(nameInput);
+    expect(props.onPersistRename).toHaveBeenCalledWith('node-1', 'Test Node');
+
+    (props.onPersistRename as ReturnType<typeof vi.fn>).mockClear();
+    fireEvent.keyDown(nameInput, { key: 'a' });
+    expect(props.onPersistRename).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(nameInput, { key: 'Enter' });
+    expect(props.onPersistRename).toHaveBeenCalledWith('node-1', 'Test Node');
+  });
+
+  it('keeps a press on the overlap badge from starting a drag', async () => {
+    const props = defaultProps({ hasOverlap: true });
+    await renderWithFluent(<TopologyNodeCard {...props} />);
+
+    const badge = document.querySelector('.node-overlap-badge') as HTMLElement;
+    expect(badge).not.toBeNull();
+    expect(badge).toHaveAttribute('role', 'status');
+
+    fireEvent.mouseDown(badge);
+    expect(cardDrag(props)).not.toHaveBeenCalled();
+  });
+
+  it('keeps the inline rename field from dragging the card', async () => {
+    const props = defaultProps({ renaming: true, renameDraft: 'Draft name' });
+    await renderWithFluent(<TopologyNodeCard {...props} />);
+
+    const input = document.querySelector('.node-card-rename-input') as HTMLInputElement;
+    expect(input.value).toBe('Draft name');
+    fireEvent.mouseDown(input);
+    expect(cardDrag(props)).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: 'New name' } });
+    expect(props.onRenameDraftChange).toHaveBeenCalledWith('New name');
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(props.onCommitRename).toHaveBeenCalledWith('node-1', true);
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(props.onCancelRename).toHaveBeenCalled();
   });
 });

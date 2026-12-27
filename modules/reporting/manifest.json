@@ -2,7 +2,7 @@
   "id": "reporting",
   "name": "Reporting",
   "version": "1.0.0",
-  "description": "Reporting module: generates and exports sales, inventory, and financial reports. Wires into sale.completed to populate report data.",
+  "description": "Reporting module shell: registered vertical with no event handlers; sales, inventory, and financial aggregates are computed directly from the live tables by kasirmu_core::db::reports.",
   "dependencies": [
     "inventory",
     "sales"

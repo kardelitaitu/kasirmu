@@ -402,6 +402,7 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
 
 # --- Advisory shorthand grading (2026-12-25, Doc Auditor plan Block 2) ---
 # Shorthand pins (`dev-ci.yml:1886`, `commands/data.rs:177`) and comma forms
+# comment-citation: allow: illustrative shorthand shapes, not live pins
 # (`offline.rs:28,41`) never matched CITE-as-root-path, so ~235 pins were
 # invisible. Measured precision of naive grading ~50%; with unique-suffix
 # resolution + stamp/history exclusion the STRONG tier was 8/8 on the

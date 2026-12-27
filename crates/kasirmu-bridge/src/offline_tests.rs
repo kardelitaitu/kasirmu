@@ -728,3 +728,433 @@ fn off15_run_helpers_error_on_broken_tables() {
     assert!(run_list_remote_failures(&conn).is_err());
     assert!(run_requeue_remote_failure(&conn, "item-dead").is_err());
 }
+
+// ── slice28 lane D: uncovered door arms ─────────────────────────────
+
+/// One-shot push server answering `status`/`body` to a single request.
+async fn s28d_push_server(
+    status: u16,
+    body: &'static str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buffer = vec![0_u8; 64 * 1024];
+        let _ = socket.read(&mut buffer).await;
+        let reason = match status {
+            200 => "OK",
+            403 => "Forbidden",
+            _ => "Bad Gateway",
+        };
+        let response = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+    });
+    (url, server)
+}
+
+/// Configure sync in the scoped store and seed pending rows with
+/// deterministic ids/creation order (`s28d-q1`, `s28d-q2`, ...).
+fn s28d_seed_retry_queue(bridge: &crate::testing::TestBridge, url: &str, actions: &[&str]) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    crate::sync::update_sync_settings_data(
+        &db,
+        &crate::sync::UpdateSyncSettingsArgs {
+            server_url: Some(url.to_string()),
+            api_key: Some("key-1".to_string()),
+            enabled: true,
+        },
+    )
+    .unwrap();
+    for (index, action) in actions.iter().enumerate() {
+        db.execute(
+            "INSERT INTO offline_queue \
+                (id, action, payload, status, retry_count, last_error, created_at, \
+                 synced_at, tenant_id, priority) \
+             VALUES (?1, ?2, '{}', 'pending', 0, NULL, ?3, NULL, 'default', 'normal')",
+            rusqlite::params![
+                format!("s28d-q{}", index + 1),
+                action,
+                format!("2026-01-01T00:00:0{index}Z"),
+            ],
+        )
+        .unwrap();
+    }
+}
+
+/// A batch the server never judged — plan gate (403) or a gateway
+/// fault (502) — is not a per-item verdict: counts stay zero, only
+/// the plan flag distinguishes the gate, and every row stays pending
+/// with its retry count and error untouched for the next cycle.
+#[tokio::test]
+async fn s28d_retry_plan_required_and_server_error_leave_batch_pending() {
+    for (status, body, plan_required) in [
+        (403_u16, r#"{"error":"plan_required"}"#, true),
+        (502, r#"{"error":"upstream down"}"#, false),
+    ] {
+        let (url, server) = s28d_push_server(status, body).await;
+        let bridge = crate::testing::TestBridge::new();
+        let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s28d_seed_retry_queue(&bridge, &url, &["complete_sale", "void_sale"]);
+        let ctx = bridge.ctx();
+
+        let result = retry_offline_sync_scoped(&ctx, &token).await.unwrap();
+        assert_eq!(
+            (
+                result.synced_count,
+                result.failed_count,
+                result.total_count,
+                result.plan_required
+            ),
+            (0, 0, 2, plan_required),
+            "status {status}: an undelivered batch syncs and fails nothing"
+        );
+        server.await.unwrap();
+        assert_eq!(pending_offline_count_scoped(&ctx, &token).await.unwrap(), 2);
+        let all = list_all_offline_scoped(&ctx, &token).await.unwrap();
+        assert!(all.iter().all(|item| item.status == "pending"
+            && item.retry_count == 0
+            && item.last_error.is_none()));
+        let summary = offline_queue_status_summary_scoped(&ctx, &token)
+            .await
+            .unwrap();
+        assert_eq!((summary.pending_count, summary.failed_count), (2, 0));
+    }
+}
+
+/// Mixed per-item verdicts are each counted once: accepted and a
+/// duplicate-id replay land synced, a genuine rejection lands failed
+/// with its reason, and the total is the batch that was attempted.
+#[tokio::test]
+async fn s28d_retry_mixed_outcomes_counts_each_verdict_once() {
+    let (url, server) = s28d_push_server(
+        200,
+        r#"{"results":[{"outcome":"accepted"},{"outcome":"rejected","reason":"unknown sku"},{"outcome":"rejected","reason":"duplicate id: s28d-q3"}]}"#,
+    )
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s28d_seed_retry_queue(
+        &bridge,
+        &url,
+        &["complete_sale", "void_sale", "refund_sale"],
+    );
+    let ctx = bridge.ctx();
+
+    let result = retry_offline_sync_scoped(&ctx, &token).await.unwrap();
+    assert_eq!(
+        (
+            result.synced_count,
+            result.failed_count,
+            result.total_count,
+            result.plan_required
+        ),
+        (2, 1, 3, false)
+    );
+    server.await.unwrap();
+    let all = list_all_offline_scoped(&ctx, &token).await.unwrap();
+    let status_of = |id: &str| {
+        all.iter()
+            .find(|item| item.id == id)
+            .map(|item| (item.status.clone(), item.last_error.clone()))
+            .unwrap()
+    };
+    assert_eq!(status_of("s28d-q1").0, "synced");
+    assert_eq!(
+        status_of("s28d-q2"),
+        ("failed".to_string(), Some("unknown sku".to_string()))
+    );
+    assert_eq!(
+        status_of("s28d-q3").0,
+        "synced",
+        "a duplicate-id replay is already on the server, not a failure"
+    );
+    assert_eq!(pending_offline_count_scoped(&ctx, &token).await.unwrap(), 0);
+}
+
+/// A short outcome list never lends its verdict to the tail: the
+/// acknowledged item syncs, the unacknowledged one stays pending,
+/// and the total still reports the whole attempted batch.
+#[tokio::test]
+async fn s28d_retry_short_outcome_list_leaves_tail_pending() {
+    let (url, server) = s28d_push_server(200, r#"{"results":[{"outcome":"accepted"}]}"#).await;
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s28d_seed_retry_queue(&bridge, &url, &["complete_sale", "void_sale"]);
+    let ctx = bridge.ctx();
+
+    let result = retry_offline_sync_scoped(&ctx, &token).await.unwrap();
+    assert_eq!(
+        (result.synced_count, result.failed_count, result.total_count),
+        (1, 0, 2)
+    );
+    server.await.unwrap();
+    let pending = list_pending_offline_scoped(&ctx, &token).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, "s28d-q2");
+}
+
+/// Enqueue's subscription gate refuses before anything queues: a
+/// missing row is an Internal fault, a tampered signature refuses,
+/// and an expired (read-only) register refuses — each leaving the
+/// queue empty rather than staging work it may not take.
+#[tokio::test]
+async fn s28d_enqueue_subscription_gates_refuse_without_queueing() {
+    for (case, sql) in [
+        ("missing", "DELETE FROM tenant_subscription;"),
+        (
+            "tampered",
+            "UPDATE tenant_subscription SET signature = 'not-a-signature';",
+        ),
+        (
+            "expired",
+            "UPDATE tenant_subscription SET status = 'expired';",
+        ),
+    ] {
+        let bridge = crate::testing::TestBridge::new();
+        let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        let ctx = bridge.ctx();
+        {
+            let conn = ctx.db.lock().await;
+            conn.execute_batch(sql).unwrap();
+        }
+        let err = enqueue_offline_scoped(&ctx, off15_args("complete_sale", None, None), &token)
+            .await
+            .expect_err("the subscription gate must refuse enqueue");
+        match case {
+            "missing" => assert!(
+                matches!(&err, BridgeError::Internal(message)
+                    if message.contains("subscription not found")),
+                "a missing subscription row is an Internal fault, got {err:?}"
+            ),
+            "expired" => assert!(
+                format!("{err:?}").contains("read-only"),
+                "an expired register must name the read-only lock, got {err:?}"
+            ),
+            _ => assert!(
+                !matches!(
+                    err,
+                    BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+                ),
+                "a tampered signature is not an auth verdict, got {err:?}"
+            ),
+        }
+        assert_eq!(
+            pending_offline_count_scoped(&ctx, &token).await.unwrap(),
+            0,
+            "{case}: nothing may queue behind a refused gate"
+        );
+    }
+}
+
+fn s28d_assert_store_lock_internal<T>(door: &str, result: Result<T, BridgeError>) {
+    match result {
+        Err(BridgeError::Internal(message)) => {
+            assert!(message.contains("store db lock"), "{door}: got {message}");
+        }
+        Err(other) => panic!("{door}: a poisoned store lock must fault Internal, got {other:?}"),
+        Ok(_) => panic!("{door}: a poisoned store lock must refuse, not succeed"),
+    }
+}
+
+/// Every offline door faults Internal on a poisoned store lock —
+/// never a panic, an empty success, or an auth-shaped denial.
+#[tokio::test]
+async fn s28d_poisoned_store_lock_refuses_every_offline_door_as_internal() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().expect("store db lock");
+        panic!("scripted store lock poison");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+    let ctx = bridge.ctx();
+
+    s28d_assert_store_lock_internal(
+        "enqueue",
+        enqueue_offline_scoped(&ctx, off15_args("complete_sale", None, None), &token).await,
+    );
+    s28d_assert_store_lock_internal(
+        "list_pending",
+        list_pending_offline_scoped(&ctx, &token).await,
+    );
+    s28d_assert_store_lock_internal("list_all", list_all_offline_scoped(&ctx, &token).await);
+    s28d_assert_store_lock_internal(
+        "summary",
+        offline_queue_status_summary_scoped(&ctx, &token).await,
+    );
+    s28d_assert_store_lock_internal("count", pending_offline_count_scoped(&ctx, &token).await);
+    s28d_assert_store_lock_internal("retry", retry_offline_sync_scoped(&ctx, &token).await);
+    s28d_assert_store_lock_internal(
+        "delete",
+        delete_offline_item_scoped(&ctx, "s28d-q1".into(), &token).await,
+    );
+    s28d_assert_store_lock_internal(
+        "requeue",
+        requeue_remote_failure_scoped(
+            &ctx,
+            RequeueRemoteFailureArgs {
+                item_id: "s28d-q1".into(),
+            },
+            &token,
+        )
+        .await,
+    );
+    s28d_assert_store_lock_internal(
+        "list_remote_failures",
+        list_remote_failures_scoped(&ctx, &token).await,
+    );
+}
+
+/// If the store lock is poisoned while the push is in flight, the
+/// retry faults on re-acquiring it and applies no outcome: the row
+/// stays pending for a later cycle (whose duplicate-id handling
+/// covers the server having accepted it).
+#[tokio::test]
+async fn s28d_retry_lock_poisoned_during_push_does_not_apply_outcomes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    s28d_seed_retry_queue(&bridge, &url, &["complete_sale"]);
+    let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let server = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buffer = vec![0_u8; 64 * 1024];
+        let _ = socket.read(&mut buffer).await;
+        let poisoner = std::thread::spawn(move || {
+            let _guard = store_conn.lock().expect("store db lock");
+            panic!("scripted store lock poison during push");
+        });
+        assert!(poisoner.join().is_err());
+        let body = r#"{"results":[{"outcome":"accepted"}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+    });
+
+    let ctx = bridge.ctx();
+    s28d_assert_store_lock_internal(
+        "retry-after-push",
+        retry_offline_sync_scoped(&ctx, &token).await,
+    );
+    server.await.unwrap();
+
+    // The scoped doors are locked out by the poison, so read the
+    // store file directly: the accepted outcome was never applied.
+    let path = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let conn = Connection::open(path).unwrap();
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 's28d-q1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "pending");
+}
+
+/// Broken queue tables fault on the scoped doors instead of reading
+/// as an empty queue or a successful write.
+#[tokio::test]
+async fn s28d_scoped_doors_error_on_broken_queue_tables() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE offline_queue;").unwrap();
+    }
+    let ctx = bridge.ctx();
+    assert!(list_pending_offline_scoped(&ctx, &token).await.is_err());
+    assert!(list_all_offline_scoped(&ctx, &token).await.is_err());
+    assert!(
+        offline_queue_status_summary_scoped(&ctx, &token)
+            .await
+            .is_err()
+    );
+    assert!(pending_offline_count_scoped(&ctx, &token).await.is_err());
+    assert!(retry_offline_sync_scoped(&ctx, &token).await.is_err());
+    assert!(
+        delete_offline_item_scoped(&ctx, "s28d-q1".into(), &token)
+            .await
+            .is_err()
+    );
+    assert!(
+        enqueue_offline_scoped(&ctx, off15_args("complete_sale", None, None), &token)
+            .await
+            .is_err(),
+        "enqueue into a broken queue must fault, not report a staged row"
+    );
+
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE sync_remote_failures;")
+            .unwrap();
+    }
+    let ctx = bridge.ctx();
+    assert!(list_remote_failures_scoped(&ctx, &token).await.is_err());
+    assert!(
+        requeue_remote_failure_scoped(
+            &ctx,
+            RequeueRemoteFailureArgs {
+                item_id: "s28d-q1".into()
+            },
+            &token,
+        )
+        .await
+        .is_err()
+    );
+}
+
+/// Argument validation runs before session resolution on the write
+/// doors: an empty id/action is Invalid even for a bogus token, so
+/// the refusal shape does not depend on who asked.
+#[tokio::test]
+async fn s28d_empty_args_refuse_before_session_resolution() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    assert!(matches!(
+        enqueue_offline_scoped(&ctx, off15_args("", None, None), "bogus").await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        delete_offline_item_scoped(&ctx, " ".into(), "bogus").await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        requeue_remote_failure_scoped(
+            &ctx,
+            RequeueRemoteFailureArgs { item_id: "".into() },
+            "bogus",
+        )
+        .await,
+        Err(BridgeError::Invalid(_))
+    ));
+}

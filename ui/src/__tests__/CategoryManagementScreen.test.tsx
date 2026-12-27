@@ -595,4 +595,239 @@ describe('CategoryManagementScreen', () => {
     expect(radios[selectedIdx]!).toHaveAttribute('aria-checked', 'true');
     expect(radios[selectedIdx]!).toHaveFocus();
   });
+
+  // ── Round 49: the dialog dismissals and the picker seams ─────────
+  //
+  // Measured before this block: 178/213 statements, 35/45 functions. The
+  // uncovered mass was not "more screens" — it was the four seams no case had
+  // ever pulled: the edit dialog's close control (closeEdit), the delete
+  // dialog's Escape and Cancel (closeDelete), the CLICK paths through the
+  // icon/colour pickers (the only one exercised was the keyboard path), and a
+  // stale FAILING read (the existing stale case covers the stale success arm
+  // at :149; the catch guard at :155 had never run).
+  //
+  // Ceiling, measured — 205/213 statements after this block, and the eight left
+  // are guards the UI cannot reach:
+  //   :184, :190  validateCreate's blank-name / invalid-colour arms. The Save
+  //               button is disabled while the name trims to empty, and the
+  //               colour can only come from COLOURS (the picker's own source).
+  //   :244        handleEdit's !editTarget guard: the edit popup unmounts when
+  //               the target is null, so its Save cannot dispatch.
+  //   :248, :249  handleEdit's blank-name arm — same disabled-Save reason.
+  //   :252, :253  handleEdit's invalid-colour arm — same picker-only reason.
+  //   :275        confirmDelete's !deleteTarget guard: the footer Delete button
+  //               lives inside the dialog that is unmounted the moment the
+  //               target clears.
+
+  it('closes the edit dialog from its own close control (closeEdit)', async () => {
+    mockListCategories.mockResolvedValue([makeCategory()]);
+    renderScreen();
+    await waitFor(() => expect(document.querySelector('.cat-mgmt-edit-btn')).not.toBeNull());
+
+    await userEvent.click(document.querySelector('.cat-mgmt-edit-btn')!);
+    const dialog = await screen.findByRole('dialog', { name: 'Edit' });
+    await userEvent.click(within(dialog).getByTestId('settings-popup-close'));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit' })).toBeNull());
+    // Closing is not saving: the category is untouched and no write fired.
+    expect(mockUpdateCategory).not.toHaveBeenCalled();
+  });
+
+  it('closes the delete confirmation with Escape and again with Cancel (closeDelete)', async () => {
+    mockListCategories.mockResolvedValue([makeCategory()]);
+    renderScreen();
+    await waitFor(() => expect(document.querySelector('.cat-mgmt-delete-btn')).not.toBeNull());
+
+    // Escape is the focus trap's own onClose hand-off.
+    await userEvent.click(document.querySelector('.cat-mgmt-delete-btn')!);
+    await waitFor(() => expect(document.querySelector('.cat-mgmt-delete-warning')).not.toBeNull());
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(document.querySelector('.cat-mgmt-delete-warning')).toBeNull());
+
+    // Cancel is the footer's ghost button — a different handler, same outcome.
+    await userEvent.click(document.querySelector('.cat-mgmt-delete-btn')!);
+    await waitFor(() => expect(document.querySelector('.cat-mgmt-delete-warning')).not.toBeNull());
+    const dialog = document
+      .querySelector('.cat-mgmt-delete-warning')!
+      .closest('[role="dialog"]') as HTMLElement;
+    await userEvent.click(within(dialog).getByText('Cancel'));
+
+    await waitFor(() => expect(document.querySelector('.cat-mgmt-delete-warning')).toBeNull());
+    expect(mockDeleteCategory).not.toHaveBeenCalled();
+  });
+
+  it('selects an icon and a colour by click in the create dialog', async () => {
+    mockListCategories.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Add Category')).toBeDefined());
+    await userEvent.click(screen.getByText('Add Category').closest('button')!);
+
+    const iconGroup = await screen.findByRole('radiogroup', { name: 'Pick an icon' });
+    const icons = within(iconGroup).getAllByRole('radio');
+    const unselectedIcon = icons.find((r) => r.getAttribute('aria-checked') === 'false')!;
+    await userEvent.click(unselectedIcon);
+    expect(unselectedIcon).toHaveAttribute('aria-checked', 'true');
+    // Exactly one radio stays checked — a click moves the selection.
+    expect(icons.filter((r) => r.getAttribute('aria-checked') === 'true')).toHaveLength(1);
+
+    const colourGroup = screen.getByRole('radiogroup', { name: 'Pick a colour' });
+    const swatches = within(colourGroup).getAllByRole('radio');
+    const unselectedSwatch = swatches.find((s) => s.getAttribute('aria-checked') === 'false')!;
+    await userEvent.click(unselectedSwatch);
+    expect(unselectedSwatch).toHaveAttribute('aria-checked', 'true');
+    expect(swatches.filter((s) => s.getAttribute('aria-checked') === 'true')).toHaveLength(1);
+  });
+
+  it('ignores a non-arrow key in the create icon picker', async () => {
+    mockListCategories.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Add Category')).toBeDefined());
+    await userEvent.click(screen.getByText('Add Category').closest('button')!);
+
+    const group = await screen.findByRole('radiogroup', { name: 'Pick an icon' });
+    const icons = within(group).getAllByRole('radio');
+    const checked = icons.find((r) => r.getAttribute('aria-checked') === 'true')!;
+    checked.focus();
+
+    // nextRadioValue returns null for anything but an arrow: no selection
+    // change, no preventDefault (Tab must still reach the focus trap).
+    expect(fireEvent.keyDown(checked, { key: 'a' })).toBe(true);
+    expect(checked).toHaveAttribute('aria-checked', 'true');
+    expect(icons.filter((r) => r.getAttribute('aria-checked') === 'true')).toHaveLength(1);
+  });
+
+  it('walks the create colour radiogroup with arrow keys and a roving tabindex', async () => {
+    mockListCategories.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Add Category')).toBeDefined());
+    await userEvent.click(screen.getByText('Add Category').closest('button')!);
+
+    const group = await screen.findByRole('radiogroup', { name: 'Pick a colour' });
+    const swatches = within(group).getAllByRole('radio');
+    const selected = swatches.findIndex((s) => s.getAttribute('aria-checked') === 'true');
+    expect(selected).toBeGreaterThanOrEqual(0);
+    const current = swatches[selected]!;
+    current.focus();
+
+    // fireEvent returns !defaultPrevented, so false proves the handler called
+    // preventDefault before moving the selection (:329).
+    expect(fireEvent.keyDown(current, { key: 'ArrowRight' })).toBe(false);
+    const next = (selected + 1) % swatches.length;
+    expect(swatches[next]!).toHaveAttribute('aria-checked', 'true');
+    expect(swatches[next]!).toHaveFocus();
+
+    fireEvent.keyDown(swatches[next]!, { key: 'ArrowUp' });
+    expect(swatches[selected]!).toHaveAttribute('aria-checked', 'true');
+    expect(swatches[selected]!).toHaveFocus();
+
+    // A non-arrow key is refused silently — no preventDefault, no move (:328).
+    expect(fireEvent.keyDown(swatches[selected]!, { key: 'a' })).toBe(true);
+    expect(swatches[selected]!).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('changes the icon and the colour from the edit dialog', async () => {
+    mockListCategories.mockResolvedValue([makeCategory()]);
+    renderScreen();
+    await waitFor(() => expect(document.querySelector('.cat-mgmt-edit-btn')).not.toBeNull());
+    await userEvent.click(document.querySelector('.cat-mgmt-edit-btn')!);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Edit' });
+    const iconGroup = within(dialog).getByRole('radiogroup', { name: 'Pick an icon' });
+    const icons = within(iconGroup).getAllByRole('radio');
+    const unselectedIcon = icons.find((r) => r.getAttribute('aria-checked') === 'false')!;
+    await userEvent.click(unselectedIcon);
+    expect(unselectedIcon).toHaveAttribute('aria-checked', 'true');
+
+    // The edit dialog wires its OWN arrow handlers (:318-:324), separate from
+    // the create ones; ArrowDown is the second spelling of "next".
+    unselectedIcon.focus();
+    fireEvent.keyDown(unselectedIcon, { key: 'ArrowDown' });
+    const iconIdx = icons.indexOf(unselectedIcon);
+    const nextIcon = icons[(iconIdx + 1) % icons.length]!;
+    expect(nextIcon).toHaveAttribute('aria-checked', 'true');
+
+    // 'a' is not an arrow: the edit picker refuses it (:320).
+    expect(fireEvent.keyDown(nextIcon, { key: 'a' })).toBe(true);
+    expect(nextIcon).toHaveAttribute('aria-checked', 'true');
+
+    const colourGroup = within(dialog).getByRole('radiogroup', { name: 'Pick a colour' });
+    const swatches = within(colourGroup).getAllByRole('radio');
+    const unselectedSwatch = swatches.find((s) => s.getAttribute('aria-checked') === 'false')!;
+    await userEvent.click(unselectedSwatch);
+    expect(unselectedSwatch).toHaveAttribute('aria-checked', 'true');
+
+    unselectedSwatch.focus();
+    fireEvent.keyDown(unselectedSwatch, { key: 'ArrowLeft' });
+    const colourIdx = swatches.indexOf(unselectedSwatch);
+    const prevSwatch = swatches[(colourIdx - 1 + swatches.length) % swatches.length]!;
+    expect(prevSwatch).toHaveAttribute('aria-checked', 'true');
+
+    // And the edit colour picker refuses it too (:336).
+    expect(fireEvent.keyDown(prevSwatch, { key: 'a' })).toBe(true);
+    expect(prevSwatch).toHaveAttribute('aria-checked', 'true');
+
+    await userEvent.click(within(dialog).getByTestId('settings-popup-save'));
+    await waitFor(() => expect(mockUpdateCategory).toHaveBeenCalled());
+    const [, payload] = mockUpdateCategory.mock.calls[0]! as [
+      string,
+      { id: string; icon: string; colour: string },
+    ];
+    expect(payload.id).toBe('cat-bakery');
+    expect(typeof payload.icon).toBe('string');
+    expect(typeof payload.colour).toBe('string');
+  });
+
+  it('swallows a stale read that fails after a newer one has answered', async () => {
+    // The existing CAT-08 case covers a stale SUCCESS (:149 returns). The CATCH
+    // guard at :155 — a read that both loses the race AND fails — had never run,
+    // so a failure from an abandoned read had no test proving it is discarded
+    // instead of painting an error banner over a list that is already correct.
+    //
+    // Two independent writers are needed to produce two overlapping reads: the
+    // DELETE holds 'deleting' and the CREATE holds 'saving', so a second write
+    // from the same dialog is disabled until the first follow-up read lands.
+    mockListCategories.mockResolvedValue([makeCategory()]);
+    const box: {
+      release: ((v: CategoryDto[]) => void) | null;
+      fail: ((e: Error) => void) | null;
+    } = { release: null, fail: null };
+    renderScreen();
+    await waitFor(() => expect(document.querySelector('.cat-mgmt-delete-btn')).not.toBeNull());
+
+    // Queue the hang only NOW: the mount read already consumed the default, so
+    // the next call is the delete's follow-up read.
+    mockListCategories.mockImplementationOnce(
+      () => new Promise<CategoryDto[]>((res, rej) => {
+        box.release = res;
+        box.fail = rej;
+      }),
+    );
+
+    // First writer: delete. Its follow-up read is the one left hanging.
+    await userEvent.click(document.querySelector('.cat-mgmt-delete-btn')!);
+    await waitFor(() => expect(document.querySelector('.cat-mgmt-delete-warning')).not.toBeNull());
+    const deleteDialog = document
+      .querySelector('.cat-mgmt-delete-warning')!
+      .closest('[role="dialog"]') as HTMLElement;
+    await userEvent.click(within(deleteDialog).getByText('Delete'));
+    await waitFor(() => expect(mockDeleteCategory).toHaveBeenCalled());
+    expect(box.fail).not.toBeNull();
+
+    // Second writer: create. Its follow-up read answers at once and wins.
+    mockListCategories.mockResolvedValueOnce([makeCategory({ id: 'cat-pastry', name: 'Pastry' })]);
+    await userEvent.click(screen.getByText('Add Category').closest('button')!);
+    await userEvent.type(document.querySelector('#cat-new-name') as HTMLInputElement, 'Pastry');
+    await userEvent.click(screen.getByTestId('settings-popup-save'));
+    await waitFor(() => expect(screen.getByText('Pastry')).toBeDefined());
+
+    // The abandoned read now fails. Nothing may change: the list keeps the newer
+    // answer and no error banner may appear above it.
+    await act(async () => {
+      box.fail!(new Error('late failure'));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(screen.getByText('Pastry')).toBeDefined();
+    expect(screen.queryByText(/Failed to load categories/)).toBeNull();
+  });
 });

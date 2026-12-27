@@ -32,7 +32,7 @@ use super::enqueue_finalize_sale;
 /// type is deliberately strict (a numeric body fails with 400, and no
 /// settlement can ride a malformed notification into `finalize_sale`).
 #[derive(serde::Deserialize)]
-struct MidtransNotification {
+pub(super) struct MidtransNotification {
     /// Our ledger primary key (derived by the driver from the caller's
     /// idempotency key or a UUIDv7 tail).
     order_id: String,

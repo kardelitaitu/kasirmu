@@ -211,3 +211,59 @@ describe('CourseSelectorBar', () => {
     expect(container).toBeTruthy();
   });
 });
+
+// ── The three gates and hideWhenEmpty (the 2026-10-19 move out of CartPanel) ──
+//
+// The conditions lived in CartPanel's wrapper before this extraction, so the
+// component's own suite only ever passed the shape that renders the bar: a
+// non-empty cart, no workspace prop, no courseFiring switch. Each gate is now
+// one line from the markup it gates, so hold every input at its permissive
+// value and vary exactly one.
+describe('CourseSelectorBar — the bar gates themselves', () => {
+  const bar = (props: Partial<Parameters<typeof CourseSelectorBar>[0]>) =>
+    render(
+      withFluent(
+        <CourseSelectorBar lines={[]} fireCourse={vi.fn()} fireAllCourses={vi.fn()} {...props} />,
+        salesFtl,
+      ),
+    );
+
+  it('renders nothing for an empty cart', () => {
+    const { container } = bar({ lines: [] });
+    expect(container.querySelector('.pos-cart-course-bar')).toBeNull();
+  });
+
+  it('renders nothing off the restaurant workspace', () => {
+    const { container } = bar({ lines: allHeld(), activeWorkspace: 'retail-pos' });
+    expect(container.querySelector('.pos-cart-course-bar')).toBeNull();
+  });
+
+  it('stays permissive when no workspace is supplied at all', () => {
+    const { container } = bar({ lines: allHeld() });
+    expect(container.querySelector('.pos-cart-course-bar')).not.toBeNull();
+  });
+
+  it('hides only when course firing is EXPLICITLY off', () => {
+    const off = bar({ lines: allHeld(), courseFiringEnabled: false });
+    expect(off.container.querySelector('.pos-cart-course-bar')).toBeNull();
+    off.unmount();
+
+    const unset = bar({ lines: allHeld(), courseFiringEnabled: null });
+    expect(unset.container.querySelector('.pos-cart-course-bar')).not.toBeNull();
+  });
+
+  it('hideWhenEmpty drops an all-fired cart but keeps a cart with a hold', () => {
+    const fired = bar({ lines: [makeLine({ courseId: 'main', coursingStatus: 'fired' })], hideWhenEmpty: true });
+    expect(fired.container.querySelector('.pos-cart-course-bar')).toBeNull();
+    fired.unmount();
+
+    const heldBar = bar({ lines: [held('main')], hideWhenEmpty: true });
+    expect(heldBar.container.querySelector('.pos-cart-course-bar')).not.toBeNull();
+    heldBar.unmount();
+
+    // The bare component keeps its documented all-fired empty bar (opt-in only).
+    const bare = bar({ lines: [makeLine({ courseId: 'main', coursingStatus: 'fired' })] });
+    expect(bare.container.querySelector('.pos-cart-course-bar')).not.toBeNull();
+  });
+});
+

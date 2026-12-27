@@ -558,4 +558,312 @@ describe('RetailCartPanel — grand total tax arithmetic', () => {
     );
     expect(screen.queryByTestId('retail-tax-estimate-banner')).toBeNull();
   });
+
+// ── Resize handle keyboard, unattributed lines, customer badge ──
+//
+// The drag was already driven by RetailPosScreen's interactions suite, but the
+// separator's KEYBOARD path (ArrowLeft / ArrowRight) had never run: the handle
+// is focusable and advertises aria-valuenow, so a keyboard user must be able to
+// move it, and neither the 20px step nor the viewport clamp was pinned.
+//
+// Same round: the `name ?? sku` / `category ?? ''` fallbacks and the optional
+// spread fields on a hand-built legacy line, the em dash for a cart whose
+// subtotal/total is not known yet, and the attached-customer badge (never
+// rendered in any case before).
+
+describe('RetailCartPanel — resize handle keyboard', () => {
+  const updaterOf = (onResizeWidth: ReturnType<typeof vi.fn>, index = 0) =>
+    onResizeWidth.mock.calls[index]?.[0] as (w: number) => number;
+
+  it('steps the width by 20px in each direction', () => {
+    const onResizeWidth = vi.fn();
+    render(<RetailCartPanel {...makeProps({ retailCartWidth: 340, onResizeWidth })} />);
+    const handle = screen.getByRole('separator');
+
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    expect(updaterOf(onResizeWidth, 0)(340)).toBe(320);
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    expect(updaterOf(onResizeWidth, 1)(340)).toBe(360);
+  });
+
+  it('clamps the step at the minimum width and at half the viewport', () => {
+    const onResizeWidth = vi.fn();
+    render(<RetailCartPanel {...makeProps({ onResizeWidth })} />);
+    const handle = screen.getByRole('separator');
+
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    // jsdom's window.innerWidth is 1024, so the cap is half of it (512) and the
+    // floor is RETAIL_CART_WIDTH_MIN (280).
+    expect(updaterOf(onResizeWidth, 0)(300)).toBe(280);
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    expect(updaterOf(onResizeWidth, 1)(505)).toBe(512);
+  });
+
+  it('ignores every other key so the page keeps its own shortcuts', () => {
+    const onResizeWidth = vi.fn();
+    render(<RetailCartPanel {...makeProps({ onResizeWidth })} />);
+    const handle = screen.getByRole('separator');
+
+    for (const key of ['Enter', 'ArrowUp', 'a', ' ']) fireEvent.keyDown(handle, { key });
+    expect(onResizeWidth).not.toHaveBeenCalled();
+  });
+
+  it('advertises its current width and the clamped bounds to assistive tech', () => {
+    render(<RetailCartPanel {...makeProps({ retailCartWidth: 420, cartWidthMin: 300 })} />);
+    const handle = screen.getByRole('separator');
+    expect(handle).toHaveAttribute('aria-orientation', 'vertical');
+    expect(handle).toHaveAttribute('aria-valuenow', '420');
+    expect(handle).toHaveAttribute('aria-valuemin', '300');
+    expect(handle).toHaveAttribute('aria-valuemax', '512');
+  });
+});
+
+describe('RetailCartPanel — unnamed legacy lines', () => {
+  it('falls back to the SKU wherever the line has no display name', () => {
+    const onEditModifiers = vi.fn();
+    const onSetOverrideTarget = vi.fn();
+    const line = makeLine({ name: undefined as unknown as string, category: undefined as unknown as string });
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          lines: [line],
+          isManager: true,
+          isSerialTracking: true,
+          trackSerialMap: { 'SKU-001': true },
+          lineActions: { ...makeProps().lineActions, onEditModifiers, onSetOverrideTarget },
+        })}
+      />,
+    );
+
+    // The visible name, the modifier button's name and the serial field's name are
+    // all the SKU: a line imported from an older cart may carry only a SKU.
+    expect(document.querySelector('.retail-cart-line-name')?.textContent).toBe('SKU-001');
+    expect(screen.getByLabelText(/retail-cart-modifier-aria/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/retail-serial-aria/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText(/retail-override-aria/));
+    expect(onSetOverrideTarget).toHaveBeenCalledWith({
+      id: 'line-1',
+      name: 'SKU-001',
+      unit_price: money(25000),
+    });
+  });
+
+  it('omits courseId and modifiers from the remove payload when the line lacks them', () => {
+    const onRemoveLine = vi.fn();
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          lines: [makeLine({ name: undefined as unknown as string, category: undefined as unknown as string })],
+          lineActions: { ...makeProps().lineActions, onRemoveLine },
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText('retail-cart-remove-aria'));
+
+    const payload = onRemoveLine.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(payload).toMatchObject({ sku: 'SKU-001', name: '', category: '' });
+    // Absent, not undefined: the undo entry is stored as JSON, and a present
+    // undefined key would resurrect a course the retail line never had.
+    expect(payload).not.toHaveProperty('courseId');
+    expect(payload).not.toHaveProperty('modifiers');
+  });
+
+  it('decreases a qty-1 unnamed line by removing it with the same empty-name payload', () => {
+    const onRemoveLine = vi.fn();
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          lines: [makeLine({ qty: 1, name: undefined as unknown as string })],
+          lineActions: { ...makeProps().lineActions, onRemoveLine },
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText('retail-cart-qty-decrease-aria'));
+    const payload = onRemoveLine.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(payload['name']).toBe('');
+  });
+});
+
+describe('RetailCartPanel — unknown totals and the customer badge', () => {
+  it('shows an em dash for a subtotal that is not known yet', () => {
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          totals: {
+            subtotal: null, total: money(50000), discountPercent: 0,
+            discountAmount: null, cartTax: 0, cartTaxExclusive: false,
+          },
+        })}
+      />,
+    );
+    expect(subtotalRow()?.textContent).toContain('—');
+  });
+  it('shows an em dash for a grand total that is not known yet', () => {
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          totals: {
+            subtotal: money(50000), total: null, discountPercent: 0,
+            discountAmount: null, cartTax: 0, cartTaxExclusive: false,
+          },
+        })}
+      />,
+    );
+    expect(digitsOf(grandRow())).toBe(0);
+    expect(grandRow()?.textContent).toContain('—');
+  });
+  it('renders the tax row in IDR when the subtotal cannot name its currency', () => {
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          totals: {
+            subtotal: null, total: money(50000), discountPercent: 0,
+            discountAmount: null, cartTax: 5000, cartTaxExclusive: true,
+          },
+        })}
+      />,
+    );
+    // formatMoney falls back to the IDR grouping rather than rendering NaN when
+    // the only currency carrier on the totals is missing.
+    expect(screen.getByText('retail-total-tax')).toBeInTheDocument();
+    expect(digitsOf(grandRow())).toBe(55000);
+  });
+  it('shows the attached customer and detaches them from the badge', () => {
+    const onClearCustomer = vi.fn();
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          selectedCustomer: { id: 'cust-1', name: 'Ana Sofia' } as unknown as RetailCartPanelProps['selectedCustomer'],
+          onClearCustomer,
+        })}
+      />,
+    );
+    expect(document.querySelector('.retail-customer-badge-name')?.textContent).toBe('Ana Sofia');
+    fireEvent.click(screen.getByLabelText('payment-customer-remove-aria'));
+    expect(onClearCustomer).toHaveBeenCalledTimes(1);
+  });
+  it('keeps the customer name but offers no remove control without a handler', () => {
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          selectedCustomer: { id: 'cust-1', name: 'Ana Sofia' } as unknown as RetailCartPanelProps['selectedCustomer'],
+        })}
+      />,
+    );
+    expect(document.querySelector('.retail-customer-badge-name')?.textContent).toBe('Ana Sofia');
+    expect(screen.queryByLabelText('payment-customer-remove-aria')).toBeNull();
+  });
+  it('omits the badge entirely with no customer attached', () => {
+    render(<RetailCartPanel {...makeProps()} />);
+    expect(document.querySelector('.retail-customer-badge')).toBeNull();
+  });
+});
+
+// ── Discount row, held-cart relabelling, undo out animation, mixed optional fields ──
+
+describe('RetailCartPanel — discount row, held cart and partial line fields', () => {
+  it('shows the discount row with its amount only when a discount is applied', () => {
+    const onShowDiscount = vi.fn();
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          totals: {
+            subtotal: money(50000), total: money(45000), discountPercent: 10,
+            discountAmount: money(5000), cartTax: 0, cartTaxExclusive: false,
+          },
+          panelActions: { ...makeProps().panelActions, onShowDiscount },
+        })}
+      />,
+    );
+    expect(screen.getByText('retail-total-discount')).toBeInTheDocument();
+    // The row is minus-prefixed: a discount that read as a positive line item
+    // would be added to the bill instead of taken off it.
+    expect(document.querySelector('.retail-total-discount')?.textContent).toMatch(/^−/);
+    expect(digitsOf(document.querySelector('.retail-total-discount'))).toBe(5000);
+    expect(digitsOf(grandRow())).toBe(45000);
+  });
+
+  it('hides the discount row when a percent is set but no amount came back', () => {
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          totals: {
+            subtotal: money(50000), total: money(50000), discountPercent: 10,
+            discountAmount: null, cartTax: 0, cartTaxExclusive: false,
+          },
+        })}
+      />,
+    );
+    expect(screen.queryByText('retail-total-discount')).toBeNull();
+  });
+
+  it('relabels the hold button as Resume when a tab is already held', () => {
+    render(<RetailCartPanel {...makeProps({ heldCartId: 'held-7' })} />);
+    // One physical button serves both verbs, so the held state must swap BOTH the
+    // accessible name and the visible label — a mismatch there tells a screen
+    // reader "Hold" while the tap actually resumes.
+    const resume = screen.getByLabelText('retail-resume-button');
+    expect(resume).toBeEnabled();
+    expect(resume.textContent).toBe('retail-resume-button');
+    expect(screen.queryByLabelText('pos-cart-hold')).toBeNull();
+  });
+
+  it('marks the undo bar as exiting during its dismiss animation', () => {
+    const undoStack: RetailCartPanelProps['undoStack'] = [
+      { sku: 'SKU-001' as Sku, name: 'Nasi Goreng', category: 'food', unit_price: money(25000), qty: 2 },
+    ];
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          undoStack,
+          undoBarExit: { shouldRender: true, exiting: true, requestClose: vi.fn() },
+        })}
+      />,
+    );
+    expect(screen.getByRole('status').className).toContain('retail-undo-bar--exiting');
+  });
+
+  it('carries the optional fields on a qty-1 decrease that removes the line', () => {
+    const onRemoveLine = vi.fn();
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          lines: [makeLine({ qty: 1, name: undefined as unknown as string, category: undefined as unknown as string, courseId: 'main' as CourseId, modifiers: MODIFIERS })],
+          lineActions: { ...makeProps().lineActions, onRemoveLine },
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText('retail-cart-qty-decrease-aria'));
+    const payload = onRemoveLine.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(payload).toMatchObject({ name: '', category: '', courseId: 'main' });
+    expect(payload['modifiers']).toEqual(MODIFIERS);
+  });
+
+  it('carries only the optional fields a line actually has', () => {
+    const onRemoveLine = vi.fn();
+    const courseOnly = makeLine({ id: 'l-course' as CartLine['id'], courseId: 'main' as CourseId });
+    const modifiersOnly = makeLine({ id: 'l-mods' as CartLine['id'], modifiers: MODIFIERS });
+    render(
+      <RetailCartPanel
+        {...makeProps({
+          lines: [courseOnly, modifiersOnly],
+          lineActions: { ...makeProps().lineActions, onRemoveLine },
+        })}
+      />,
+    );
+    const removes = screen.getAllByLabelText('retail-cart-remove-aria');
+    fireEvent.click(removes[0]!);
+    fireEvent.click(removes[1]!);
+
+    const first = onRemoveLine.mock.calls[0]?.[1] as Record<string, unknown>;
+    const second = onRemoveLine.mock.calls[1]?.[1] as Record<string, unknown>;
+    expect(first['courseId']).toBe('main');
+    expect(first).not.toHaveProperty('modifiers');
+    expect(second['modifiers']).toEqual(MODIFIERS);
+    expect(second).not.toHaveProperty('courseId');
+  });
+});
 });

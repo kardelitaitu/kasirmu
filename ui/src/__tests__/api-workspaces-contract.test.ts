@@ -23,6 +23,16 @@ import {
   listWorkspaceScreensScoped,
   listWorkspaces,
   listAllWorkspacesScoped,
+  getWorkspaceInstanceScoped,
+  setUserWorkspaceInstancesScoped,
+  getUserWorkspaceInstancesScoped,
+  createWorkspaceInstanceScoped,
+  updateWorkspaceInstanceScoped,
+  archiveWorkspaceInstanceScoped,
+  listWorkspacesForStoreScoped,
+  listWorkspaceScreens as listWorkspaceScreensNoAuth,
+  suspendSurplusWorkspaceInstancesScoped,
+  recoverWorkspaceInstancesScoped,
   DEFAULT_WORKSPACE_TYPES,
 } from '@/api/workspaces';
 
@@ -83,5 +93,110 @@ describe('workspaces.ts API contract', () => {
   it('propagates errors', async () => {
     mockInvoke.mockRejectedValue(new Error('workspace not found'));
     await expect(listWorkspacesScoped('bad')).rejects.toThrow('workspace not found');
+  });
+
+  it('getWorkspaceInstanceScoped reads one instance', async () => {
+    mockInvoke.mockResolvedValue({ instanceId: 'ws-1' });
+    await getWorkspaceInstanceScoped('tok_ws', 'ws-1');
+    expect(mockInvoke).toHaveBeenCalledWith('get_workspace_instance_scoped', {
+      sessionToken: 'tok_ws',
+      instanceId: 'ws-1',
+    });
+  });
+
+  it('setUserWorkspaceInstancesScoped omits the default as null, not undefined', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await setUserWorkspaceInstancesScoped('tok_ws', 'user-1', ['ws-1', 'ws-2']);
+    // An explicit null tells the backend 'clear any default', while an absent
+    // key would leave a stale default assigned.
+    expect(mockInvoke).toHaveBeenCalledWith('set_user_workspace_instances_scoped', {
+      sessionToken: 'tok_ws',
+      userId: 'user-1',
+      instanceIds: ['ws-1', 'ws-2'],
+      defaultInstanceId: null,
+    });
+  });
+
+  it('getUserWorkspaceInstancesScoped reads one user\'s assignment', async () => {
+    mockInvoke.mockResolvedValue(['ws-1']);
+    const ids = await getUserWorkspaceInstancesScoped('tok_ws', 'user-1');
+    expect(mockInvoke).toHaveBeenCalledWith('get_user_workspace_instances_scoped', {
+      sessionToken: 'tok_ws',
+      userId: 'user-1',
+    });
+    expect(ids).toEqual(['ws-1']);
+  });
+
+  it('createWorkspaceInstanceScoped sends the request object', async () => {
+    const req = { id: 'ws-2', type_key: 'store-pos', store_id: 'store-1', name: 'POS 2' };
+    mockInvoke.mockResolvedValue({ instanceId: 'ws-2' });
+    await createWorkspaceInstanceScoped('tok_ws', req);
+    expect(mockInvoke).toHaveBeenCalledWith('create_workspace_instance_scoped', {
+      sessionToken: 'tok_ws',
+      req,
+    });
+  });
+
+  it('updateWorkspaceInstanceScoped flattens the fields and sends missing ones as null', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await updateWorkspaceInstanceScoped('tok_ws', 'ws-1', { name: 'Front Counter' });
+    // description/colour are OPTIONAL on the caller side but an explicit null
+    // on the wire: absent would leave the stored value instead of clearing it.
+    expect(mockInvoke).toHaveBeenCalledWith('update_workspace_instance_scoped', {
+      sessionToken: 'tok_ws',
+      instanceId: 'ws-1',
+      name: 'Front Counter',
+      description: null,
+      colour: null,
+    });
+  });
+
+  it('archiveWorkspaceInstanceScoped soft-deletes one instance', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await archiveWorkspaceInstanceScoped('tok_ws', 'ws-1');
+    expect(mockInvoke).toHaveBeenCalledWith('archive_workspace_instance_scoped', {
+      sessionToken: 'tok_ws',
+      instanceId: 'ws-1',
+    });
+  });
+
+  it('listWorkspacesForStoreScoped keeps the read on ONE store', async () => {
+    mockInvoke.mockResolvedValue([]);
+    await listWorkspacesForStoreScoped('tok_ws', 'store-1');
+    expect(mockInvoke).toHaveBeenCalledWith('list_workspaces_for_store_scoped', {
+      sessionToken: 'tok_ws',
+      storeId: 'store-1',
+    });
+  });
+
+  it('listWorkspaceScreens uses the PICKER ticket during pre-session selection', async () => {
+    mockInvoke.mockResolvedValue([]);
+    await listWorkspaceScreensNoAuth('ticket-1', 'store-pos', 'store-1');
+    // A picker ticket, never a session token: this call runs before any
+    // session exists and the wire key is the proof.
+    expect(mockInvoke).toHaveBeenCalledWith('list_workspace_screens', {
+      ticket: 'ticket-1',
+      typeKey: 'store-pos',
+      storeId: 'store-1',
+    });
+  });
+
+  it('suspendSurplusWorkspaceInstancesScoped defaults the store id to null', async () => {
+    mockInvoke.mockResolvedValue(2);
+    const suspended = await suspendSurplusWorkspaceInstancesScoped('tok_ws');
+    expect(mockInvoke).toHaveBeenCalledWith('suspend_surplus_workspace_instances_scoped', {
+      sessionToken: 'tok_ws',
+      storeId: null,
+    });
+    expect(suspended).toBe(2);
+  });
+
+  it('recoverWorkspaceInstancesScoped forwards an explicit store id', async () => {
+    mockInvoke.mockResolvedValue(1);
+    await recoverWorkspaceInstancesScoped('tok_ws', 'store-2');
+    expect(mockInvoke).toHaveBeenCalledWith('recover_workspace_instances_scoped', {
+      sessionToken: 'tok_ws',
+      storeId: 'store-2',
+    });
   });
 });

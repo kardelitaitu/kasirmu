@@ -63,6 +63,7 @@ import {
   type SyncAttemptResult,
   type SyncResult,
   type SyncSettingsDto,
+  testSyncConnectionScoped,
 } from '@/api/offline';
 
 describe('offline.ts IPC contract', () => {
@@ -345,5 +346,11 @@ describe('offline.ts PG sync IPC contract', () => {
     mockInvoke.mockResolvedValue(undefined);
     await pgSyncStopScoped('tok');
     expect(mockInvoke).toHaveBeenCalledWith('pg_sync_stop_scoped', { sessionToken: 'tok' });
+  });
+
+  it('testSyncConnectionScoped sends the session token', async () => {
+    mockInvoke.mockResolvedValue({ ok: true, latencyMs: 12 });
+    await testSyncConnectionScoped('tok');
+    expect(mockInvoke).toHaveBeenCalledWith('test_sync_connection_scoped', { sessionToken: 'tok' });
   });
 });

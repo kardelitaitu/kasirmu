@@ -121,6 +121,22 @@ fn is_expired(peer: &PendingLanPeer, now: i64) -> bool {
     now.saturating_sub(peer.first_seen) >= PENDING_LAN_PEER_TTL_SECS
 }
 
+/// Truncate a peer addr to the persisted cap, in bytes on a char
+/// boundary — the same unit [`parse_pending_peers`] refuses past, so
+/// a list this module recorded always parses back. Truncating by
+/// chars instead let a multibyte addr record at twice the byte cap
+/// and then refuse whole on the next read.
+fn truncate_addr(addr: &str) -> String {
+    if addr.len() <= MAX_PENDING_ADDR_LEN {
+        return addr.to_string();
+    }
+    let mut end = MAX_PENDING_ADDR_LEN;
+    while !addr.is_char_boundary(end) {
+        end -= 1;
+    }
+    addr[..end].to_string()
+}
+
 /// Drop every expired entry; returns how many were removed. Called on
 /// every read/write path so expiry needs no background sweep.
 pub fn prune_expired_pending(peers: &mut Vec<PendingLanPeer>, now: i64) -> usize {
@@ -204,7 +220,7 @@ pub fn record_pending_peer(
     }
     if let Some(existing) = peers.iter_mut().find(|peer| peer.key == key) {
         existing.last_seen = existing.last_seen.max(now);
-        existing.addr = addr.chars().take(MAX_PENDING_ADDR_LEN).collect();
+        existing.addr = truncate_addr(addr);
         return Ok(PendingRecordOutcome::Updated);
     }
     if peers.len() >= MAX_PENDING_LAN_PEERS {
@@ -214,7 +230,7 @@ pub fn record_pending_peer(
         key,
         first_seen: now,
         last_seen: now,
-        addr: addr.chars().take(MAX_PENDING_ADDR_LEN).collect(),
+        addr: truncate_addr(addr),
     });
     Ok(PendingRecordOutcome::Added)
 }

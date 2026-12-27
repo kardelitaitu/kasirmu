@@ -35,6 +35,14 @@ const mocks = vi.hoisted(() => ({
   setMethods: vi.fn(),
 }));
 
+const qrisMocks = vi.hoisted(() => ({
+  status: vi.fn(),
+  openSettings: vi.fn(),
+  simulate: vi.fn(),
+}));
+
+const wsBox = vi.hoisted(() => ({ token: 'tok-1' as string | null }));
+
 vi.mock('@/api/locations', () => ({
   getPrimaryLocationScoped: (...args: unknown[]) => mocks.getPrimary(...args),
 }));
@@ -49,7 +57,13 @@ vi.mock('@/api/local-payment', async (importOriginal) => {
   };
 });
 vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'tok-1' }),
+  useWorkspace: () => ({ sessionToken: wsBox.token }),
+}));
+
+vi.mock('@/api/qris-listener', () => ({
+  getQrisListenerStatusScoped: (...args: unknown[]) => qrisMocks.status(...args),
+  openQrisListenerSettingsScoped: (...args: unknown[]) => qrisMocks.openSettings(...args),
+  simulateQrisNotificationScoped: (...args: unknown[]) => qrisMocks.simulate(...args),
 }));
 
 /**
@@ -82,6 +96,13 @@ beforeEach(() => {
   mocks.getMethods.mockResolvedValue(RAILS.map((r) => ({ ...r })));
   mocks.setMethods.mockImplementation(async (_t: string, _l: string, payload: unknown[]) =>
     payload.map((r) => ({ ...(r as object), scope: 'location' })));
+  wsBox.token = 'tok-1';
+  qrisMocks.status.mockReset();
+  qrisMocks.openSettings.mockReset();
+  qrisMocks.simulate.mockReset();
+  qrisMocks.status.mockResolvedValue({ isSupported: false, isEnabled: false, isConnected: false, platform: 'desktop' });
+  qrisMocks.openSettings.mockResolvedValue(undefined);
+  qrisMocks.simulate.mockResolvedValue(undefined);
 });
 
 describe('LocalPaymentSettingsCard', () => {
@@ -310,5 +331,120 @@ describe('LocalPaymentSettingsCard', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Could not save the payment methods.');
     });
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('reads nothing and stays on the loading branch while there is no session', async () => {
+    wsBox.token = null;
+    renderCard();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Loading…')).toBeInTheDocument();
+    expect(mocks.getMethods).not.toHaveBeenCalled();
+    expect(qrisMocks.status).not.toHaveBeenCalled();
+  });
+
+  it('falls back to desktop simulation mode when the listener status read fails', async () => {
+    qrisMocks.status.mockRejectedValue(new Error('no bridge'));
+    renderCard();
+    await screen.findByText('QRIS');
+    expect(await screen.findByText('Desktop / Simulation Mode')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enable Android Notification Access' })).toBeNull();
+  });
+
+  it('dispatches the test notification, shows the note and clears it after three seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      renderCard();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Test Notification (Simulate Rp 50.000)' }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(qrisMocks.simulate).toHaveBeenCalledWith('tok-1', {
+        packageName: 'com.bca',
+        title: 'BCA mobile',
+        text: 'QRIS Masuk: Rp 50.000 dari SITI NURHALIZA 15/09 11:20:05',
+      });
+      expect(screen.getByRole('status')).toHaveTextContent('Test payment event dispatched!');
+      await act(async () => {
+        vi.advanceTimersByTime(3100);
+      });
+      expect(screen.queryByRole('status')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the test button quiet when the notification dispatch is refused', async () => {
+    qrisMocks.simulate.mockRejectedValue(new Error('no bridge'));
+    renderCard();
+    await screen.findByText('QRIS');
+    const test = screen.getByRole('button', { name: 'Test Notification (Simulate Rp 50.000)' });
+    fireEvent.click(test);
+    await waitFor(() => expect(test).toBeEnabled());
+    expect(screen.queryByText('Test payment event dispatched!')).toBeNull();
+  });
+
+  it('names an active listener and hides the permission button', async () => {
+    qrisMocks.status.mockResolvedValue({ isSupported: true, isEnabled: true, isConnected: true, platform: 'android' });
+    renderCard();
+    await screen.findByText('QRIS');
+    expect(await screen.findByText('Active & Listening')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enable Android Notification Access' })).toBeNull();
+  });
+
+  it('opens the native notification-access settings when the shell provides them', async () => {
+    qrisMocks.status.mockResolvedValue({ isSupported: true, isEnabled: false, isConnected: false, platform: 'android' });
+    const open = vi.fn();
+    (window as unknown as { __kasirmuNative?: Record<string, unknown> }).__kasirmuNative = {
+      openNotificationListenerSettings: open,
+    };
+    try {
+      renderCard();
+      await screen.findByText('QRIS');
+      fireEvent.click(await screen.findByRole('button', { name: 'Enable Android Notification Access' }));
+      await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+      expect(qrisMocks.openSettings).not.toHaveBeenCalled();
+    } finally {
+      delete (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative;
+    }
+  });
+
+  it('falls back to the IPC route when the shell exposes no native settings', async () => {
+    qrisMocks.status.mockResolvedValue({ isSupported: true, isEnabled: false, isConnected: false, platform: 'android' });
+    renderCard();
+    await screen.findByText('QRIS');
+    fireEvent.click(await screen.findByRole('button', { name: 'Enable Android Notification Access' }));
+    await waitFor(() => expect(qrisMocks.openSettings).toHaveBeenCalledWith('tok-1'));
+  });
+
+  it('says so when no rails are recorded yet', async () => {
+    mocks.getMethods.mockResolvedValue([]);
+    renderCard();
+    expect(
+      await screen.findByText('No rails recorded yet — add the ones this site offers.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it('stops offering the listener actions once the session has lapsed', async () => {
+    qrisMocks.status.mockResolvedValue({ isSupported: true, isEnabled: false, isConnected: false, platform: 'android' });
+    renderCard();
+    await screen.findByText('QRIS');
+    const enable = await screen.findByRole('button', { name: 'Enable Android Notification Access' });
+    const test = screen.getByRole('button', { name: 'Test Notification (Simulate Rp 50.000)' });
+    // Lapse the session, then force one render so the callbacks close over the null token.
+    wsBox.token = null;
+    fireEvent.click(screen.getAllByRole('checkbox')[0]!);
+    fireEvent.click(enable);
+    fireEvent.click(test);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(qrisMocks.openSettings).not.toHaveBeenCalled();
+    expect(qrisMocks.simulate).not.toHaveBeenCalled();
   });
 });

@@ -83,6 +83,16 @@ pub struct CreateTokenResponse {
     pub token: TokenResponse,
 }
 
+/// The expiry a mint request actually gets: the requested value floored at
+/// one hour, mirroring the IPC door clamp of `1..=MAX` (the ceiling half
+/// lives in `create_token_full`). Without the floor a zero/negative value
+/// minted an already-dead token, and an extreme negative overflowed
+/// chrono duration arithmetic — a handler panic a mere terminal
+/// credential could trigger at will.
+fn floored_expiry_hours(requested: Option<i64>) -> Option<i64> {
+    requested.map(|hours| hours.max(1))
+}
+
 /// Header carrying the admin key that gates token minting (ADR
 /// sync-auth-hardening P2).
 const ADMIN_KEY_HEADER: &str = "x-admin-key";
@@ -237,7 +247,7 @@ pub async fn create_token_handler(
                     };
                 match crate::auth::create_token_full(
                     &body.label,
-                    body.expiry_hours,
+                    floored_expiry_hours(body.expiry_hours),
                     terminal.tenant_id.as_deref(),
                     Some(&terminal.terminal_id),
                     permissions.as_deref(),
@@ -325,7 +335,7 @@ pub async fn create_token_handler(
 
     match crate::auth::create_token_full(
         &body.label,
-        body.expiry_hours,
+        floored_expiry_hours(body.expiry_hours),
         body.tenant_id.as_deref(),
         None,
         permissions.as_deref(),

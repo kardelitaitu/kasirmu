@@ -26,6 +26,7 @@ import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
+import { invalidateCatalog } from '@/utils/catalog-cache';
 import salesFtl from '@/locales/sales.ftl?raw';
 import productsFtl from '@/locales/products.ftl?raw';
 import tablesFtl from '@/locales/tables.ftl?raw';
@@ -1221,5 +1222,136 @@ describe('RetailPosScreen — the cart increment', () => {
     expect(await screen.findByText('Insufficient stock for Aqua 600ml')).toBeInTheDocument();
     // The refusal returns before the write: the line stays at the cap.
     expect(qtyValue()!.textContent).toBe('3');
+  });
+});
+
+// ── The layout's own frame, clamp and failure arms ─────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. Four arms of RetailPosScreen.tsx were dark in the
+// 6-suite coverage report (/tmp/retcov2) and none of them is glue:
+//
+//   * :354-357 the cart-resize coalescer. A drag used to setState on every
+//     pointer move; PERF-04 folded that into one frame, so the early return at
+//     :354 and the frame body at :355-357 decide whether a drag repaints at
+//     all and whether the released position is the one that lands.
+//   * :365 the unmount cancel. Without it a drag that outlives the screen
+//     calls setState on an unmounted tree.
+//   * :372-375 the window-resize clamp. The panel width is persisted, so a
+//     viewport that shrinks (a tablet rotation) must re-clamp the STORED value
+//     or the next mount reopens the cart wider than the window.
+//   * :576-581 the catalogue failure and :595 its retry. DATA-01: a failed
+//     load must leave the grid EMPTY rather than half-filled, and the retry is
+//     the only door back.
+//   * :739-740 the refused category write. ADR #36: the category must not be
+//     adopted locally when the server refused it, or products get filed under
+//     a category that does not exist.
+describe('RetailPosScreen — the layout frame, the viewport clamp, and the catalogue failure', () => {
+  /** Mount without the products wait, for a case whose catalogue never arrives. */
+  // No return annotation: renderWithProviders is async, so ReturnType<...> is
+  // already a Promise and annotating one more layer fails typecheck.
+  const mountRaw = () => renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl);
+
+  const stubMainRect = (): HTMLElement => {
+    const main = document.getElementById('retail-main')!;
+    main.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, x: 0, y: 0,
+        toJSON: () => ({}) }) as DOMRect;
+    return main;
+  };
+
+  const resizeHandle = (): HTMLElement => screen.getByRole('separator', { name: 'Resize cart panel' });
+
+  it('coalesces dragged moves into one frame and cancels a pending frame on unmount', async () => {
+    const view = await mountRaw();
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    stubMainRect();
+
+    // Frames are held instead of run: the point of the case is the ORDER (one
+    // frame per burst) and the cancel, and a frame that runs on its own would
+    // collapse the two observations into one.
+    const frames: FrameRequestCallback[] = [];
+    let nextId = 500;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      frames.push(cb);
+      return nextId++;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      const handle = resizeHandle();
+      fireEvent.mouseDown(handle);
+      fireEvent.mouseMove(window, { clientX: 700 });
+      fireEvent.mouseMove(window, { clientX: 700 });
+      // The second move found a frame already scheduled and returned at :354.
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      expect(frames).toHaveLength(1);
+
+      act(() => frames[0]!(0));
+      await waitFor(() => expect(handle.getAttribute('aria-valuenow')).toBe('300'));
+
+      fireEvent.mouseMove(window, { clientX: 650 });
+      const pendingId = nextId - 1;
+      expect(rafSpy).toHaveBeenCalledTimes(2);
+      view.unmount();
+      expect(cancelSpy).toHaveBeenCalledWith(pendingId);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('re-clamps the stored cart width when the viewport shrinks under it', async () => {
+    await mount();
+    const handle = resizeHandle();
+    const original = window.innerWidth;
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => 300 });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      // clampRetailCartWidth: max = max(MIN 280, min(300 * 0.5, CAP 800)) = 280.
+      await waitFor(() => expect(handle.getAttribute('aria-valuenow')).toBe('280'));
+      expect(localStorage.getItem('retail-cart-width')).toBe('280');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => original });
+    }
+  });
+
+  it('reports an unavailable catalogue, keeps the grid empty, and recovers from the banner', async () => {
+    // The catalog cache is module-level and keyed by token, so a previous case
+    // in this file has already stored the fixtures; without the invalidate the
+    // one-shot rejection would never be reached.
+    invalidateCatalog();
+    vi.mocked(productsApi.listProductsScoped).mockRejectedValueOnce(new Error('ipc down'));
+    await mountRaw();
+
+    await waitFor(() => expect(qs('.retail-load-error')).not.toBeNull());
+    // The dev build answers isDemoMode() true, so the copy is the demo variant
+    // ('...Showing demo data.'); what the case pins is that a banner IS raised.
+    expect(screen.getByText(/Failed to load products/)).toBeInTheDocument();
+    // DATA-01, asserted rather than assumed: no product reaches the grid.
+    expect(screen.queryByText('Indomie Goreng')).toBeNull();
+
+    fireEvent.click(qs<HTMLElement>('.retail-load-error-retry')!);
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    expect(qs('.retail-load-error')).toBeNull();
+  });
+
+  it('reports a refused category write without adopting the category', async () => {
+    await mount();
+    vi.mocked(productsApi.createCategoryScoped).mockRejectedValueOnce(new Error('ipc down'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add new category' }));
+    await waitFor(() => expect(qs('#add-category-name')).not.toBeNull());
+    fireEvent.change(qs<HTMLInputElement>('#add-category-name')!, { target: { value: 'Snacks' } });
+    // retail-edit-save is the shared modal label ('Save Changes'), not the JSX
+    // fallback text the component carries.
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(productsApi.createCategoryScoped).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Failed to save product')).toBeInTheDocument();
+    // The chip is the local adoption this refusal must NOT make, and the modal
+    // closed on the write attempt rather than hanging over the till.
+    expect(screen.queryByRole('button', { name: 'Snacks' })).toBeNull();
+    expect(qs('#add-category-name')).toBeNull();
   });
 });

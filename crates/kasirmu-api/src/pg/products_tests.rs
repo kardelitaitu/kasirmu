@@ -178,6 +178,48 @@ async fn create_product_refuses_invalid_input_before_touching_the_pool() {
             name.len()
         );
     }
+    // MONEY-BOUNDS parity: the SQLite branch refuses a price above
+    // MAX_MINOR_UNITS before it reaches the store, because a crafted
+    // catalogue price at i64::MAX poisons every later qty multiplication
+    // and report. The cloud branch serves the same POST route, so it must
+    // refuse the same prices BEFORE the pool: against this dead pool a
+    // missing ceiling answers Db, not Validation.
+    for price in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX] {
+        let err = create_product(
+            &pool,
+            "tenant-a",
+            "SKU-1",
+            "Widget",
+            usd(price),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect_err("a price above the ceiling must be refused");
+        assert!(
+            matches!(&err, PgError::Validation(detail) if detail.contains("exceeds the maximum")),
+            "price={price}: expected ceiling Validation, got {err:?}"
+        );
+    }
+    // The ceiling itself is legitimate: exactly MAX_MINOR_UNITS passes
+    // validation and only then fails on the dead pool.
+    let err = create_product(
+        &pool,
+        "tenant-a",
+        "SKU-1",
+        "Widget",
+        usd(foundation::money::MAX_MINOR_UNITS),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect_err("the dead pool must still fail the create");
+    assert!(
+        matches!(err, PgError::Db(_)),
+        "price at the ceiling must pass validation and reach the pool, got {err:?}"
+    );
 }
 
 /// `list_missing_hashes` is a TENANT-scoped set difference over ACTIVE
@@ -723,5 +765,695 @@ async fn image_refs_globally_visible_tracks_bypass_and_force() {
     drop(schema);
     drop(admin);
     drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// The batched presence probe answers POSITIONALLY: one bool per input
+/// hash, in input order, duplicates included, and only for THIS tenant's
+/// ACTIVE refs. A refcount-0 row and another tenant's row both answer
+/// false, and a present hash past the 10k chunk boundary is still found
+/// (the second chunk's placeholders start after the tenant parameter).
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_image_refs_present_is_positional_tenant_scoped_and_refcount_aware() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_refs_present").await else {
+        return;
+    };
+    {
+        let client = pool.get().await.unwrap();
+        for (tenant, hash, refcount) in [
+            ("tenant-a", "hash-a", 2i64),
+            ("tenant-a", "hash-zero", 0),
+            ("tenant-a", "hash-c", 1),
+            ("tenant-b", "hash-b-only", 5),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO image_refs (tenant_id, hash, refcount) VALUES ($1, $2, $3)",
+                    &[&tenant, &hash, &refcount],
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let probe = [
+        "hash-c",
+        "hash-zero",
+        "hash-a",
+        "hash-c",
+        "hash-b-only",
+        "hash-absent",
+    ];
+    assert_eq!(
+        image_refs_present(&pool, "tenant-a", &probe)
+            .await
+            .expect("image_refs_present tenant-a"),
+        vec![true, false, true, true, false, false],
+        "order and duplicates preserved; refcount-0 and other-tenant refs are absent"
+    );
+    assert_eq!(
+        image_refs_present(&pool, "tenant-b", &["hash-b-only", "hash-a"])
+            .await
+            .expect("image_refs_present tenant-b"),
+        vec![true, false],
+        "the mirror tenant sees its own ref and not tenant-a's"
+    );
+    assert_eq!(
+        image_refs_present(&pool, "tenant-a", &[])
+            .await
+            .expect("empty probe"),
+        Vec::<bool>::new(),
+        "no hashes, no answers"
+    );
+
+    // Past the chunk boundary: 10_000 absent hashes fill the first chunk,
+    // so the one present hash is only reachable if the second chunk is
+    // actually queried with correctly offset placeholders.
+    let mut long_probe: Vec<String> = (0..10_000).map(|i| format!("absent-{i:05}")).collect();
+    long_probe.push("hash-a".to_string());
+    let long_refs: Vec<&str> = long_probe.iter().map(String::as_str).collect();
+    let answers = image_refs_present(&pool, "tenant-a", &long_refs)
+        .await
+        .expect("image_refs_present past the chunk boundary");
+    assert_eq!(answers.len(), long_probe.len());
+    assert!(
+        answers[..10_000].iter().all(|present| !present),
+        "every absent hash before the boundary answers false"
+    );
+    assert_eq!(
+        answers.last(),
+        Some(&true),
+        "the present hash in the second chunk is found"
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// `product_images.position` is BIGINT in the port schema while
+/// `ProductImage` carries i32, and the column has no CHECK bounding it.
+/// A drifted value outside i32 must fail the read as a Db error naming
+/// the column — never wrap into a plausible display order. (Slot needs
+/// no twin test: its CHECK (1..=5) makes the same overflow unreachable.)
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_product_image_position_outside_i32_refuses_the_read() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_img_position").await else {
+        return;
+    };
+    let created = create_product(
+        &pool,
+        "tenant-a",
+        "POS-1",
+        "Positioned",
+        usd(1),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create product");
+    for drifted in [i64::from(i32::MAX) + 1, i64::from(i32::MIN) - 1] {
+        {
+            let client = pool.get().await.unwrap();
+            client
+                .execute(
+                    "INSERT INTO product_images (product_id, slot, hash, position) \
+                     VALUES ($1, 1, 'hash-a', $2) \
+                     ON CONFLICT (product_id, slot) DO UPDATE SET position = EXCLUDED.position",
+                    &[&created.product.id, &drifted],
+                )
+                .await
+                .unwrap();
+        }
+        let err = get_product(&pool, "tenant-a", "POS-1")
+            .await
+            .expect_err("a position outside i32 must refuse, not wrap");
+        assert!(
+            matches!(&err, PgError::Db(detail) if detail.contains("product_images.position")),
+            "position {drifted}: expected Db naming the column, got {err:?}"
+        );
+    }
+    // Back inside i32, the same row reads cleanly with its position intact.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "UPDATE product_images SET position = 7 WHERE product_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+    }
+    let fetched = get_product(&pool, "tenant-a", "POS-1")
+        .await
+        .expect("get_product after repair")
+        .expect("product exists");
+    assert_eq!(fetched.images.len(), 1);
+    assert_eq!(fetched.images[0].position, 7);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// `ref_image` is the setter that STORES a hash later interpolated into
+/// `{hash}.webp` paths, and the `bytes` it records is the tenant's quota
+/// accounting. Both refusals must land BEFORE the pool is touched, so a
+/// pool that can never connect is the fixture: a refusal that regressed
+/// into a database call would answer `Db`, not `Validation`. A negative
+/// `bytes` accepted here would SUBTRACT from `image_bytes_used`, i.e.
+/// mint quota headroom out of a bookkeeping row.
+#[tokio::test]
+async fn ref_image_refuses_invalid_hash_and_negative_bytes_before_touching_the_pool() {
+    use std::str::FromStr;
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .unwrap();
+    let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(
+        config,
+        tokio_postgres::NoTls,
+    ))
+    .max_size(1)
+    .build()
+    .unwrap();
+    for hash in [
+        "",
+        "0123456789abcde",
+        "0123456789abcdef0",
+        "0123456789ABCDEF",
+        "0123456789abcdeg",
+        "../0123456789ab",
+    ] {
+        let err = ref_image(&pool, "tenant-a", hash, 100)
+            .await
+            .expect_err("a hash outside the hash16 grammar must be refused");
+        assert!(
+            matches!(err, PgError::Validation(_)),
+            "hash={hash:?}: expected Validation, got {err:?}"
+        );
+    }
+    let err = ref_image(&pool, "tenant-a", "0123456789abcdef", -1)
+        .await
+        .expect_err("negative bytes must be refused, not subtracted from quota");
+    assert!(
+        matches!(err, PgError::Validation(_)),
+        "negative bytes: expected Validation, got {err:?}"
+    );
+}
+
+/// The image spine lifecycle, end to end on Postgres: a repeat `ref_image`
+/// raises the refcount without double-counting quota bytes, existence and
+/// byte totals are tenant-scoped and count ACTIVE refs only, and the GC
+/// sweep removes exactly the caller's expired zero-refcount rows — never
+/// an active row however old, never a fresh zero row, never another
+/// tenant's row. The cross-tenant guard then answers from what remains.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_image_spine_lifecycle_refcount_quota_and_gc_boundaries() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_spine").await else {
+        return;
+    };
+    let hash_a = "aaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbb";
+    let hash_c = "cccccccccccccccc";
+    let hash_d = "dddddddddddddddd";
+    let hash_e = "eeeeeeeeeeeeeeee";
+    let hash_f = "ffffffffffffffff";
+
+    // Repeat upload of the same content: one row, refcount 2, bytes once.
+    ref_image(&pool, "tenant-a", hash_a, 100).await.unwrap();
+    ref_image(&pool, "tenant-a", hash_a, 100).await.unwrap();
+    ref_image(&pool, "tenant-a", hash_b, 50).await.unwrap();
+    ref_image(&pool, "tenant-b", hash_a, 100).await.unwrap();
+    {
+        let client = pool.get().await.unwrap();
+        let refcount: i64 = client
+            .query_one(
+                "SELECT refcount FROM image_refs WHERE tenant_id = 'tenant-a' AND hash = $1",
+                &[&hash_a],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(refcount, 2, "a repeat ref increments, not duplicates");
+        // Zero-refcount rows either side of the grace boundary, an ACTIVE
+        // row far past it, and another tenant's expired zero row. The
+        // zero rows carry huge bytes so a quota sum that forgot the
+        // refcount predicate cannot pass by accident.
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        for (tenant, hash, refcount, bytes, updated_at) in [
+            ("tenant-a", hash_c, 0i64, 999i64, "2020-01-01T00:00:00.000Z"),
+            ("tenant-a", hash_d, 0, 888, now.as_str()),
+            ("tenant-a", hash_e, 1, 7, "2020-01-01T00:00:00.000Z"),
+            ("tenant-b", hash_f, 0, 777, "2020-01-01T00:00:00.000Z"),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at) \
+                     VALUES ($1, $2, $3, $4, $5)",
+                    &[&tenant, &hash, &refcount, &bytes, &updated_at],
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    assert!(image_ref_exists(&pool, "tenant-a", hash_a).await.unwrap());
+    assert!(
+        !image_ref_exists(&pool, "tenant-b", hash_b).await.unwrap(),
+        "another tenant's active ref is not this tenant's"
+    );
+    assert!(
+        !image_ref_exists(&pool, "tenant-a", hash_c).await.unwrap(),
+        "a zero-refcount row is not an active reference"
+    );
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-a").await.unwrap(),
+        157,
+        "100 (once, despite refcount 2) + 50 + 7; zero rows excluded"
+    );
+    assert_eq!(image_bytes_used(&pool, "tenant-b").await.unwrap(), 100);
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-c").await.unwrap(),
+        0,
+        "an unknown tenant uses no bytes, not an error"
+    );
+
+    // One day of grace: only tenant-a's expired zero row is swept.
+    let swept = gc_images(&pool, "tenant-a", 86_400).await.unwrap();
+    assert_eq!(swept, vec![hash_c.to_string()]);
+    assert!(
+        gc_images(&pool, "tenant-a", 86_400)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a second sweep finds nothing new: fresh zero and active rows stay"
+    );
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-a").await.unwrap(),
+        157,
+        "the sweep removed no active bytes"
+    );
+
+    // The sweep list is every tenant still holding rows, distinct, sorted.
+    assert_eq!(
+        image_ref_tenants(&pool).await.unwrap(),
+        vec!["tenant-a".to_string(), "tenant-b".to_string()]
+    );
+    // IMG-01 guard: shared content stays referenced while ANY tenant holds
+    // it; a swept or never-active hash does not.
+    assert!(image_hash_still_referenced(&pool, hash_a).await.unwrap());
+    assert!(image_hash_still_referenced(&pool, hash_e).await.unwrap());
+    assert!(
+        !image_hash_still_referenced(&pool, hash_c).await.unwrap(),
+        "the swept hash is referenced by nobody"
+    );
+    assert!(
+        !image_hash_still_referenced(&pool, hash_f).await.unwrap(),
+        "another tenant's ZERO row is not a live reference"
+    );
+
+    // Tenant-b's expired zero row survives tenant-a's sweep and is taken
+    // only by its own.
+    assert_eq!(
+        gc_images(&pool, "tenant-b", 86_400).await.unwrap(),
+        vec![hash_f.to_string()]
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Page boundaries the walk test does not reach: an empty catalogue is an
+/// empty last page (no cursor, no `has_more`), a zero limit is clamped UP
+/// to one rather than serving an empty page that claims more exists, a
+/// catalogue that is an EXACT multiple of the page size ends on its last
+/// full page, and resuming after the final row is an empty last page.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_products_page_boundaries_empty_zero_and_exact_multiple() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_page_bounds").await else {
+        return;
+    };
+    let empty = list_products_page(&pool, "tenant-a", None, None)
+        .await
+        .expect("empty page");
+    assert!(empty.products.is_empty());
+    assert!(!empty.has_more, "an empty catalogue has no next page");
+    assert_eq!(empty.next_after, None);
+
+    for i in 1..=4 {
+        create_product(
+            &pool,
+            "tenant-a",
+            &format!("PAGE-{i}"),
+            &format!("Product {i}"),
+            usd(100),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("create page product");
+    }
+
+    let zero = list_products_page(&pool, "tenant-a", Some(0), None)
+        .await
+        .expect("zero-limit page");
+    assert_eq!(
+        zero.products.len(),
+        1,
+        "a zero limit clamps to one, never an empty page claiming more"
+    );
+    assert!(zero.has_more);
+    assert_eq!(zero.next_after.as_deref(), Some("PAGE-1"));
+
+    // Exact multiple: 4 products at 2 per page ends on the second FULL
+    // page. Deriving has_more from page length would invent a third page.
+    let first = list_products_page(&pool, "tenant-a", Some(2), None)
+        .await
+        .expect("first page");
+    assert_eq!(first.products.len(), 2);
+    assert!(first.has_more);
+    let second = list_products_page(&pool, "tenant-a", Some(2), first.next_after.as_deref())
+        .await
+        .expect("second page");
+    assert_eq!(second.products.len(), 2);
+    assert!(
+        !second.has_more,
+        "an exact multiple ends on its last full page"
+    );
+    assert_eq!(second.next_after, None);
+
+    // Resuming after the final row: empty, and honestly the last page.
+    let past_end = list_products_page(&pool, "tenant-a", Some(2), Some("PAGE-4"))
+        .await
+        .expect("past-end page");
+    assert!(past_end.products.is_empty());
+    assert!(!past_end.has_more);
+    assert_eq!(past_end.next_after, None);
+
+    // No limit asked: the default page holds the whole small catalogue.
+    let defaulted = list_products_page(&pool, "tenant-a", None, None)
+        .await
+        .expect("default-limit page");
+    assert_eq!(defaulted.products.len(), 4);
+    assert!(!defaulted.has_more);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// MSL-45, cloud half: a blank barcode must not occupy the UNIQUE
+/// `uq_products_barcode` slot while reading back as absent, and a padded
+/// barcode must be stored trimmed so the slot it occupies is the barcode
+/// the API reports. The SQLite branch normalises before binding
+/// (`normalise_barcode`); the PG branch bound the raw string, so the
+/// second blank-barcode product -- in ANY tenant, the index is not
+/// tenant-scoped -- conflicted, and `" 12345 "` and `"12345"` held two
+/// slots for one barcode.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_create_product_normalises_blank_and_padded_barcodes() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_barcode").await else {
+        return;
+    };
+    let blank_a = create_product(
+        &pool,
+        "tenant-a",
+        "BC-1",
+        "Blank A",
+        usd(1),
+        None,
+        Some("   "),
+        0,
+    )
+    .await
+    .expect("first blank barcode");
+    assert_eq!(blank_a.product.barcode, None);
+    create_product(
+        &pool,
+        "tenant-b",
+        "BC-2",
+        "Blank B",
+        usd(1),
+        None,
+        Some("   "),
+        0,
+    )
+    .await
+    .expect("a second blank barcode, in another tenant, must not conflict");
+    create_product(
+        &pool,
+        "tenant-a",
+        "BC-3",
+        "No Barcode",
+        usd(1),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("a missing barcode alongside blank ones");
+
+    let padded = create_product(
+        &pool,
+        "tenant-a",
+        "BC-4",
+        "Padded",
+        usd(1),
+        None,
+        Some(" 12345 "),
+        0,
+    )
+    .await
+    .expect("padded barcode");
+    assert_eq!(
+        padded.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("12345")
+    );
+    // The stored value is the trimmed barcode, so the unpadded form is
+    // the SAME slot and conflicts instead of duplicating the barcode.
+    assert!(
+        matches!(
+            create_product(
+                &pool,
+                "tenant-a",
+                "BC-5",
+                "Dupe Barcode",
+                usd(1),
+                None,
+                Some("12345"),
+                0
+            )
+            .await,
+            Err(PgError::Conflict)
+        ),
+        "the trimmed barcode occupies the unique slot"
+    );
+    {
+        let client = pool.get().await.unwrap();
+        let stored: Vec<(String, Option<String>)> = client
+            .query("SELECT sku, barcode FROM products ORDER BY sku", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert_eq!(
+            stored,
+            vec![
+                ("BC-1".to_string(), None),
+                ("BC-2".to_string(), None),
+                ("BC-3".to_string(), None),
+                ("BC-4".to_string(), Some("12345".to_string())),
+            ],
+            "blank barcodes store NULL and padded barcodes store trimmed"
+        );
+    }
+    let fetched = get_product(&pool, "tenant-a", "BC-4")
+        .await
+        .unwrap()
+        .expect("padded product readable");
+    assert_eq!(
+        fetched.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("12345")
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// A storage failure must surface as `Db`, never as a plausible default:
+/// an unreachable pool is not an empty catalogue, a missing product, no
+/// missing hashes, zero bytes used, or a completed GC sweep. Each of
+/// those defaults would be silently wrong in a different direction --
+/// most sharply `image_ref_exists` answering false (the tenancy gate
+/// would 404 a live image) and `gc_images` answering empty (the sweep
+/// would report success while deleting nothing).
+#[tokio::test]
+async fn product_reads_fail_closed_when_the_pool_is_unreachable() {
+    use std::str::FromStr;
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .unwrap();
+    let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(
+        config,
+        tokio_postgres::NoTls,
+    ))
+    .max_size(1)
+    .build()
+    .unwrap();
+    let candidates = vec!["aaaaaaaaaaaaaaaa".to_string()];
+    assert!(matches!(
+        list_missing_hashes(&pool, "tenant-a", &candidates).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        list_products(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        list_products_page(&pool, "tenant-a", None, None).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        get_product(&pool, "tenant-a", "SKU-1").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        adjust_stock(&pool, "tenant-a", "SKU-1", 1).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        ref_image(&pool, "tenant-a", "aaaaaaaaaaaaaaaa", 1).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_ref_exists(&pool, "tenant-a", "aaaaaaaaaaaaaaaa").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_bytes_used(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_refs_present(&pool, "tenant-a", &["aaaaaaaaaaaaaaaa"]).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_ref_tenants(&pool).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        gc_images(&pool, "tenant-a", 0).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_hash_still_referenced(&pool, "aaaaaaaaaaaaaaaa").await,
+        Err(PgError::Db(_))
+    ));
+}
+
+/// The same fail-closed rule one layer down: the pool connects but the
+/// schema is gone (a half-applied migration, a restored backup missing
+/// tables). Every product/image statement must answer `Db` -- including
+/// `create_product`, whose insert error is neither a unique nor an FK
+/// violation and must not be mislabelled as either -- and the GC
+/// visibility probe must error rather than report the table visible.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_product_statements_fail_closed_when_the_schema_is_gone() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_no_schema").await else {
+        return;
+    };
+    create_product(&pool, "tenant-a", "GONE-1", "Doomed", usd(1), None, None, 0)
+        .await
+        .expect("seed product before dropping tables");
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute("DROP TABLE product_images CASCADE", &[])
+            .await
+            .unwrap();
+    }
+    // Image attachment is part of the read: a catalogue served without
+    // its images because the join table vanished would be a silent
+    // partial answer, so list/get/page all refuse.
+    assert!(matches!(
+        list_products(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        list_products_page(&pool, "tenant-a", None, None).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        get_product(&pool, "tenant-a", "GONE-1").await,
+        Err(PgError::Db(_))
+    ));
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute("DROP TABLE image_refs CASCADE", &[])
+            .await
+            .unwrap();
+    }
+    let candidates = vec!["aaaaaaaaaaaaaaaa".to_string()];
+    assert!(matches!(
+        list_missing_hashes(&pool, "tenant-a", &candidates).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        ref_image(&pool, "tenant-a", "aaaaaaaaaaaaaaaa", 1).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_ref_exists(&pool, "tenant-a", "aaaaaaaaaaaaaaaa").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_bytes_used(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_refs_present(&pool, "tenant-a", &["aaaaaaaaaaaaaaaa"]).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_ref_tenants(&pool).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        gc_images(&pool, "tenant-a", 0).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_hash_still_referenced(&pool, "aaaaaaaaaaaaaaaa").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_refs_globally_visible(&pool.get().await.unwrap()).await,
+        Err(PgError::Db(_))
+    ));
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute("DROP TABLE products CASCADE", &[])
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        list_products(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        get_product(&pool, "tenant-a", "GONE-1").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        adjust_stock(&pool, "tenant-a", "GONE-1", 1).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        create_product(&pool, "tenant-a", "GONE-2", "Doomed", usd(1), None, None, 0).await,
+        Err(PgError::Db(_))
+    ));
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }

@@ -207,6 +207,28 @@ fn terminal_connection(
     terminal_connection_with_simulation(row, cfg!(debug_assertions))
 }
 
+/// Whether a stored row names the loopback simulator rather than hardware.
+///
+/// Case- and padding-insensitive in every field, mirroring the bridge EDC
+/// classification: the HAL loopback parser lowercases the address before
+/// matching, so `Loopback://approve` is a simulator URI to the driver, and
+/// the classifier must agree or a capitalised spelling registers as
+/// wired/wireless hardware in a release build instead of being refused as
+/// a simulator. The address marker must still LEAD the (already trimmed)
+/// address and the vendor/transport/connection markers must match exactly,
+/// so near-misses (`myloopback-port`, vendor `simulator-x`) stay hardware.
+fn is_simulator_terminal(row: &EdcTerminalConfig, address: &str) -> bool {
+    address
+        .get(.."loopback".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("loopback"))
+        || row.transport.trim().eq_ignore_ascii_case("loopback")
+        || row.connection_type.trim().eq_ignore_ascii_case("loopback")
+        || row.vendor.as_deref().is_some_and(|vendor| {
+            let vendor = vendor.trim();
+            vendor.eq_ignore_ascii_case("loopback") || vendor.eq_ignore_ascii_case("simulator")
+        })
+}
+
 fn terminal_connection_with_simulation(
     row: &EdcTerminalConfig,
     allow_simulator: bool,
@@ -216,10 +238,7 @@ fn terminal_connection_with_simulation(
     if address.is_empty() {
         return None;
     }
-    if address.starts_with("loopback")
-        || row.vendor.as_deref() == Some("loopback")
-        || row.vendor.as_deref() == Some("simulator")
-    {
+    if is_simulator_terminal(row, address) {
         // The loopback driver approves card sales with no acquirer behind
         // it. It is a development simulator, so a release build registers
         // nothing for such a row (fail closed) instead of an approving

@@ -67,6 +67,30 @@ where
     Ok(())
 }
 
+/// Settle a finished bulk-write outcome against the cached handle slot.
+///
+/// Only a disconnect drops the cached handle: the device is gone, so the
+/// next write must re-open instead of reusing a dead handle
+/// (`ensure_connected` treats a present handle as connected). A stall or a
+/// transport error keeps the handle — the device may still be there, and
+/// re-claiming the interface would fail while this handle holds it.
+fn settle_write<T>(
+    slot: &mut Option<T>,
+    outcome: Result<(), UsbWriteError>,
+) -> Result<(), HalError> {
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(UsbWriteError::Disconnected) => {
+            *slot = None;
+            Err(HalError::Disconnected)
+        }
+        Err(UsbWriteError::ZeroProgress { written, total }) => Err(HalError::Protocol(format!(
+            "USB bulk transfer stalled after {written} of {total} bytes"
+        ))),
+        Err(UsbWriteError::Usb(msg)) => Err(HalError::Usb(msg)),
+    }
+}
+
 /// A receipt printer driven through a USB bulk OUT endpoint.
 pub struct UsbReceiptPrinter {
     handle: Arc<Mutex<Option<rusb::DeviceHandle<rusb::Context>>>>,
@@ -127,13 +151,18 @@ impl UsbReceiptPrinter {
             )));
         }
 
-        self.ensure_connected().await?;
-
-        let handle_arc = self.handle.clone();
+        // Refuse before touching hardware: a printer record with no OUT
+        // endpoint can never accept a write, so opening/claiming the
+        // device first would hold the interface (and cache the handle)
+        // for a write that is guaranteed to fail.
         let ep_out = self
             .usb_info
             .endpoint_out
             .ok_or(HalError::NotFound("no OUT endpoint on printer".into()))?;
+
+        self.ensure_connected().await?;
+
+        let handle_arc = self.handle.clone();
 
         let data_owned = data.to_vec();
         let timeout = Duration::from_secs(5);
@@ -150,17 +179,7 @@ impl UsbReceiptPrinter {
                 })
             };
 
-            match outcome {
-                Ok(()) => Ok(()),
-                Err(UsbWriteError::Disconnected) => {
-                    *guard = None;
-                    Err(HalError::Disconnected)
-                }
-                Err(UsbWriteError::ZeroProgress { written, total }) => Err(HalError::Protocol(
-                    format!("USB bulk transfer stalled after {written} of {total} bytes"),
-                )),
-                Err(UsbWriteError::Usb(msg)) => Err(HalError::Usb(msg)),
-            }
+            settle_write(&mut guard, outcome)
         })
         .await
         .map_err(|e| HalError::Usb(format!("write_bulk join error: {e}")))?
@@ -179,7 +198,9 @@ impl ReceiptPrinter for UsbReceiptPrinter {
     }
 
     async fn cut(&self) -> Result<(), HalError> {
-        self.ensure_connected().await?;
+        // No pre-connect: write_to_endpoint validates (size, endpoint)
+        // before ensure_connected, so connecting here would claim the
+        // device ahead of a refusal.
         let cut_cmd = if self.partial_cut {
             escpos::CUT_PARTIAL
         } else {

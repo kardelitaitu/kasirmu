@@ -316,7 +316,7 @@ pub mod promotion;
 /// Promotion discount engine — pure, fail-closed discount computation.
 pub mod promotion_engine;
 /// Purchase orders — order stock from suppliers.
-pub mod purchase_order;
+pub use foundation::purchase_order;
 /// Sliding-window rate limiter for login PIN attempts.
 pub use foundation::rate_limiter;
 /// Accounts Receivable (Piutang / Jual Tempo / Kasbon) domain model — status machine and row shapes.

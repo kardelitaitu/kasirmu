@@ -1823,3 +1823,331 @@ async fn tampered_smtp_ciphertext_fails_closed_to_null() {
         "tampered ciphertext must not surface: {json}"
     );
 }
+
+// ── Null-delete per field + wrong-type refusal ───────────────────────
+
+/// Explicit `null` deletes the scoped override for EVERY field, not just
+/// the store name: a nulled smtp_config/report_schedule falls back to the
+/// bare row again, which is the documented way to un-provision a tenant
+/// without touching the deployment-wide config.
+#[tokio::test]
+async fn null_deletes_scoped_smtp_and_schedule_overrides() {
+    let state = state_with(None);
+    seed_raw_setting(&state, SMTP_CONFIG_SETTINGS_KEY, &smtp_json()).await;
+    let app = router(state);
+
+    let body = format!(
+        r#"{{"tenant":"tenant-b","smtp_config":{},"report_schedule":{}}}"#,
+        smtp_blob(
+            "scoped.example.com",
+            465,
+            Some("scoped-user"),
+            Some("scoped-secret")
+        ),
+        schedule_json()
+    );
+    let resp = app
+        .clone()
+        .oneshot(put_settings(&body, None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["smtp_config"]["host"], "scoped.example.com");
+    assert_eq!(json["report_schedule"]["cadence"], "daily");
+
+    let resp = app
+        .clone()
+        .oneshot(put_settings(
+            r#"{"tenant":"tenant-b","smtp_config":null,"report_schedule":null}"#,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(
+        json["smtp_config"]["host"], "smtp.example.com",
+        "deleting the scoped smtp override must fall back to the bare row"
+    );
+    assert!(
+        json["report_schedule"].is_null(),
+        "deleting the scoped schedule with no bare row must read null"
+    );
+
+    // The bare row itself is untouched by a tenant's null-delete.
+    let resp = app.oneshot(get_settings(None, None)).await.unwrap();
+    let json = body_json(resp).await;
+    assert_eq!(json["smtp_config"]["host"], "smtp.example.com");
+}
+
+/// A field carrying the wrong JSON type is a refusal, not a silent
+/// leave-untouched: `deserialize_field` must surface the type error so the
+/// extractor rejects the request and nothing is stored.
+#[tokio::test]
+async fn put_with_wrong_typed_store_name_is_refused_and_stores_nothing() {
+    // Directly at the deserializer seam first: the error must name the
+    // mismatch rather than collapsing into absent/null semantics.
+    let err = match serde_json::from_str::<PutSettingsRequest>(r#"{"store_name":123}"#) {
+        Ok(_) => panic!("a numeric store_name must not deserialize"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("invalid type"),
+        "error must name the type mismatch, got: {err}"
+    );
+
+    let app = router(state_with(None));
+    let resp = app
+        .clone()
+        .oneshot(put_settings(r#"{"store_name":123}"#, None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let resp = app.oneshot(get_settings(None, None)).await.unwrap();
+    let json = body_json(resp).await;
+    assert!(
+        json["store_name"].is_null(),
+        "a refused PUT must store nothing"
+    );
+}
+
+/// Defence in depth, handler level: the router's admin middleware
+/// answers 401 before these handlers run (covered above through
+/// `router(...)`), so the in-handler check is only reachable when a
+/// mount wires the handlers without that middleware. Pin it directly:
+/// a mount that forgets the middleware must still refuse, and the
+/// refused PUT must store nothing.
+#[tokio::test]
+async fn settings_handlers_refuse_without_admin_key_even_unmounted() {
+    let state = state_with(Some("sekret"));
+
+    let resp = get_settings_handler(
+        State(state.clone()),
+        HeaderMap::new(),
+        Query(GetSettingsParams { tenant: None }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(resp).await["error"], "invalid_admin_key");
+
+    let mut wrong = HeaderMap::new();
+    wrong.insert("x-admin-key", "wrong".parse().unwrap());
+    let resp = put_settings_handler(
+        State(state.clone()),
+        wrong,
+        Json(PutSettingsRequest {
+            tenant: None,
+            store_name: Some(Field::Value("Hijacked".into())),
+            smtp_config: None,
+            report_schedule: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(resp).await["error"], "invalid_admin_key");
+
+    // The refused write stored nothing: an authorised read is empty.
+    let mut ok = HeaderMap::new();
+    ok.insert("x-admin-key", "sekret".parse().unwrap());
+    let resp =
+        get_settings_handler(State(state), ok, Query(GetSettingsParams { tenant: None })).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(body_json(resp).await["store_name"].is_null());
+}
+
+// ── Corrupt-typed row: read failure, and PUT re-read failure ─────────
+
+/// A settings row whose value is stored as a BLOB (a writer outside this
+/// lane, a restored backup with the wrong affinity) cannot be read back
+/// as text. That is a storage failure, not "tenant has no config": GET
+/// answers 500 `settings_read_failed`, and a PUT whose own write succeeds
+/// still answers 500 naming the READ phase when its re-read trips over
+/// the corrupt row — while the written store name really is in the table,
+/// so the 500 must not be read as "nothing saved".
+#[tokio::test]
+async fn blob_typed_settings_row_fails_read_and_put_reread_with_phase_named() {
+    let state = state_with(Some("sekret"));
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params!["smtp_config:tenant-a", vec![0xff_u8, 0xfe, 0x00]],
+        )
+        .unwrap();
+        let stored_type: String = db
+            .query_row(
+                "SELECT typeof(value) FROM settings WHERE key = 'smtp_config:tenant-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_type, "blob", "fixture must really store a BLOB");
+    }
+    let app = router(state.clone());
+
+    let resp = app
+        .clone()
+        .oneshot(get_settings(Some("tenant-a"), Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "settings_read_failed");
+
+    // The store-name write itself is fine; only the re-read fails.
+    let resp = app
+        .oneshot(put_settings(
+            r#"{"tenant":"tenant-a","store_name":"Written Anyway"}"#,
+            Some("sekret"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body_json(resp).await["error"],
+        "settings_read_failed",
+        "a successful write followed by a failed re-read must name the read phase"
+    );
+    let db = state.db.lock().await;
+    let stored: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name:tenant-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored, "Written Anyway",
+        "the write landed; the 500 is about the re-read, not the save"
+    );
+}
+
+// ── Postgres lifecycle: keep-on-blank merge + null-delete ─────────────
+
+/// The PG twin of the SQLite keep-on-blank and null-delete pins, through
+/// the real handlers: a second PUT that omits the SMTP username/password
+/// must merge against the tenant's SCOPED row on Postgres (the arm
+/// `stored_smtp_raw` takes when `state.pg` is set), preserving the pair
+/// while the supplied host moves; then an explicit null for every field
+/// deletes the scoped rows, so the effective view is empty again (the
+/// throwaway database holds no bare rows to fall back to).
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_settings_keep_on_blank_merge_and_null_delete_lifecycle() {
+    let Some((pool, db_name, admin_pool)) = test_pool("oz_settings_lifecycle").await else {
+        eprintln!(
+            "skipping pg_settings_keep_on_blank_merge_and_null_delete_lifecycle: \
+             throwaway_test_pool returned None"
+        );
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let ns = uuid::Uuid::now_v7().simple().to_string();
+    let tenant = format!("pg-life-{ns}");
+    let query_pool = pool.clone();
+    let state = AppState {
+        db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
+        pg: Some(pool),
+        admin_key: Some("sekret".into()),
+        api_secret: String::default(),
+        allow_terminal_credentials: true,
+        multi_tenant: false,
+        db_path: ":memory:".into(),
+        port: 3099,
+        cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
+        image_dir: std::path::PathBuf::from("./data/images"),
+    };
+    let app = router(state);
+
+    // Provision all three fields for the tenant.
+    let body = format!(
+        r#"{{"tenant":"{tenant}","store_name":"Life Store","smtp_config":{},"report_schedule":{}}}"#,
+        smtp_json(),
+        schedule_json()
+    );
+    let resp = app
+        .clone()
+        .oneshot(put_settings(&body, Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "provisioning PUT on PG");
+    let json = body_json(resp).await;
+    assert_eq!(json["smtp_config"]["password"], "secret");
+
+    // Move the relay, omitting username AND password: the scoped row's
+    // credential pair must survive on the PG merge arm too.
+    let body = format!(
+        r#"{{"tenant":"{tenant}","smtp_config":{}}}"#,
+        smtp_blob("smtp2.example.com", 465, None, None)
+    );
+    let resp = app
+        .clone()
+        .oneshot(put_settings(&body, Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "keep-on-blank PUT on PG");
+    let json = body_json(resp).await;
+    assert_eq!(json["smtp_config"]["host"], "smtp2.example.com");
+    assert_eq!(
+        json["smtp_config"]["username"], "u",
+        "absent username must keep the scoped row's account on PG"
+    );
+    assert_eq!(
+        json["smtp_config"]["password"], "secret",
+        "absent password must keep the scoped row's secret on PG"
+    );
+    assert_eq!(
+        json["store_name"], "Life Store",
+        "fields absent from the second PUT stay untouched"
+    );
+    assert_eq!(json["report_schedule"]["cadence"], "daily");
+    let raw = pg_raw(&query_pool, &scoped_key(SMTP_CONFIG_SETTINGS_KEY, &tenant))
+        .await
+        .expect("scoped smtp row must exist after the merge");
+    assert!(
+        !raw.contains("secret"),
+        "the carried-over secret stays encrypted at rest on PG, got: {raw}"
+    );
+
+    // Explicit null for every field deletes the scoped overrides.
+    let body = format!(
+        r#"{{"tenant":"{tenant}","store_name":null,"smtp_config":null,"report_schedule":null}}"#
+    );
+    let resp = app
+        .clone()
+        .oneshot(put_settings(&body, Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "null-delete PUT on PG");
+    let json = body_json(resp).await;
+    assert!(
+        json["store_name"].is_null(),
+        "store override deleted: {json}"
+    );
+    assert!(
+        json["smtp_config"].is_null(),
+        "smtp override deleted: {json}"
+    );
+    assert!(
+        json["report_schedule"].is_null(),
+        "schedule override deleted: {json}"
+    );
+    for base in [
+        STORE_NAME_SETTINGS_KEY,
+        SMTP_CONFIG_SETTINGS_KEY,
+        REPORT_SCHEDULE_SETTINGS_KEY,
+    ] {
+        assert_eq!(
+            pg_raw(&query_pool, &scoped_key(base, &tenant)).await,
+            None,
+            "{base}: null must DELETE the scoped row on PG, not blank it"
+        );
+    }
+
+    drop(app); // skipcq: RS-E1011 -- release the pool before dropping the database
+    drop(query_pool); // skipcq: RS-E1011 -- release the pool before dropping the database
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}

@@ -298,4 +298,204 @@ describe('InventoryAdjustmentScreen', () => {
     });
     expect(screen.getByRole('searchbox')).toBeInTheDocument();
   });
-});
+
+  // ── Round 105: the clearing, refusal and status arms ─────────────────
+  //
+  // Measured dark on the round-98 board: handleClearSelection had never run
+  // (neither the Change button nor the step-2 Cancel had ever been clicked),
+  // the write's catch arm had never run (no case made the adjustment fail),
+  // and the stock-status helper only ever saw a product between its two
+  // thresholds -- so 'Stock tracking off' and the out-of-stock class were both
+  // written but never painted.
+
+  const selectProduct = async (query: string, name: RegExp) => {
+    await waitFor(() => {
+      expect(screen.getByRole('searchbox')).toBeInTheDocument();
+    });
+    await userEvent.type(screen.getByRole('searchbox'), query);
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name })).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByRole('option', { name }));
+  };
+
+  const qtyInput = () => document.querySelector('#inv-field-qty') as HTMLInputElement;
+  const reasonSelect = () => document.querySelector('#inv-field-reason') as HTMLSelectElement;
+  const applyButton = (label: RegExp) => screen.getByRole('button', { name: label });
+  const adjustPayloads = () =>
+    invokeMock.mock.calls
+      .filter((c: unknown[]) => c[0] === 'adjust_stock_scoped')
+      .map((c: unknown[]) => (c[1] as { args: { sku: string; delta: number; reason: string } }).args);
+
+  it('clears the selected product, the quantity and the reason from Change', async () => {
+    renderWithFluentSync(<ToastProvider><InventoryAdjustmentScreen /></ToastProvider>, inventoryFtl);
+    await selectProduct('latte', /caffè latte/i);
+    await waitFor(() => {
+      expect(document.querySelector('.inv-adjust-selected-product')).toBeInTheDocument();
+    });
+    fireEvent.change(qtyInput(), { target: { value: '3' } });
+    expect(qtyInput().value).toBe('3');
+
+    await userEvent.click(screen.getByLabelText('Change product'));
+
+    // The search area is back...
+    expect(document.querySelector('.inv-adjust-selected-product')).not.toBeInTheDocument();
+    expect(screen.getByRole('searchbox')).toBeInTheDocument();
+    // ...and the form was actually RESET, not just unmounted: reselecting the
+    // same product shows an empty quantity rather than the 3 left behind.
+    await selectProduct('latte', /caffè latte/i);
+    await waitFor(() => {
+      expect(qtyInput()).toBeInTheDocument();
+    });
+    expect(qtyInput().value).toBe('');
+    expect(reasonSelect().value).toBe('');
+  });
+
+  it('clears the selection from the step-2 Cancel button too', async () => {
+    renderWithFluentSync(<ToastProvider><InventoryAdjustmentScreen /></ToastProvider>, inventoryFtl);
+    await selectProduct('bagel', /plain bagel/i);
+    await waitFor(() => {
+      expect(screen.getByText(/2\. adjustment details/i)).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+
+    expect(document.querySelector('.inv-adjust-selected-product')).not.toBeInTheDocument();
+    expect(screen.getByRole('searchbox')).toBeInTheDocument();
+  });
+
+  it('reports a refused adjustment with the localized message and lets the same form retry', async () => {
+    let attempts = 0;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_products_scoped') return Promise.resolve(SAMPLE_PRODUCTS);
+      if (cmd === 'adjust_stock_scoped') {
+        attempts += 1;
+        // The backend's own sentence must not reach the alert (ERR-05): the
+        // panel prints the localized fallback instead.
+        if (attempts === 1) return Promise.reject(new Error('db is locked'));
+        return Promise.resolve(25);
+      }
+      recordUnmatchedInvoke(cmd);
+      return Promise.reject(new Error(`Unknown command: ${cmd}`));
+    });
+
+    renderWithFluentSync(<ToastProvider><InventoryAdjustmentScreen /></ToastProvider>, inventoryFtl);
+    await selectProduct('latte', /caffè latte/i);
+    await waitFor(() => {
+      expect(qtyInput()).toBeInTheDocument();
+    });
+    fireEvent.change(qtyInput(), { target: { value: '2' } });
+    fireEvent.change(reasonSelect(), { target: { value: 'restock' } });
+
+    await userEvent.click(applyButton(/apply restock/i));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Failed to adjust stock');
+    expect(alert).not.toHaveTextContent('db is locked');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    // The refusal releases the re-entry latch (the ref is cleared in finally),
+    // so the operator's second press is a real write -- not a silent no-op, which
+    // is exactly what a latch cleared only on success would have made it.
+    await userEvent.click(applyButton(/apply restock/i));
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent(/adjusted/i);
+    expect(status).toHaveTextContent('25');
+    expect(adjustPayloads()).toHaveLength(2);
+  });
+
+  it('shows stock tracking off and an out-of-stock product as their own statuses', async () => {
+    const untracked = {
+      sku: 'NO-TRACK',
+      name: 'Untracked Ribbon',
+      price: { minor_units: 100, currency: 'USD' },
+      barcode: null,
+      in_stock: true,
+      stock_qty: null,
+      category: 'Supplies',
+    };
+    const empty = {
+      sku: 'EMPTY',
+      name: 'Empty Jar',
+      price: { minor_units: 200, currency: 'USD' },
+      barcode: null,
+      in_stock: false,
+      stock_qty: 0,
+      category: 'Food',
+    };
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_products_scoped') return Promise.resolve([untracked, empty]);
+      recordUnmatchedInvoke(cmd);
+      return Promise.reject(new Error(`Unknown command: ${cmd}`));
+    });
+
+    renderWithFluentSync(<ToastProvider><InventoryAdjustmentScreen /></ToastProvider>, inventoryFtl);
+    await selectProduct('ribbon', /untracked ribbon/i);
+    await waitFor(() => {
+      expect(screen.getByText('Stock tracking off')).toBeInTheDocument();
+    });
+    // A product with no stock column is NOT a stock warning: the pill stays neutral.
+    expect(document.querySelector('.inv-adjust-stock--ok')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByLabelText('Change product'));
+    await selectProduct('jar', /empty jar/i);
+    await waitFor(() => {
+      expect(document.querySelector('.inv-adjust-stock--out')).toBeInTheDocument();
+    });
+    expect(screen.getByText((c) => c.includes('0') && c.includes('in stock'))).toBeInTheDocument();
+  });
+
+  it('sends a removal as a negative delta and flips the Apply label back', async () => {
+    renderWithFluentSync(<ToastProvider><InventoryAdjustmentScreen /></ToastProvider>, inventoryFtl);
+    await selectProduct('latte', /caffè latte/i);
+    await waitFor(() => {
+      expect(qtyInput()).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Stock Out' }));
+    expect(screen.getByRole('radio', { name: 'Stock Out' })).toHaveAttribute('aria-checked', 'true');
+    expect(applyButton(/apply removal/i)).toBeInTheDocument();
+
+    fireEvent.change(qtyInput(), { target: { value: '3' } });
+    fireEvent.change(reasonSelect(), { target: { value: 'stock-take' } });
+    await userEvent.click(applyButton(/apply removal/i));
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/adjusted/i);
+    });
+    expect(adjustPayloads()).toEqual([{ sku: 'LATTE', delta: -3, reason: 'stock-take' }]);
+
+    // Back to stock-in: the arrow body sets the mode and the label follows, so the
+    // operator is never left looking at 'Apply Removal' after changing their mind.
+    await userEvent.click(screen.getByRole('radio', { name: 'Stock In' }));
+    expect(applyButton(/apply restock/i)).toBeInTheDocument();
+  });
+
+  it('withholds Apply for the Other reason until a custom reason is typed, and trims it', async () => {
+    renderWithFluentSync(<ToastProvider><InventoryAdjustmentScreen /></ToastProvider>, inventoryFtl);
+    await selectProduct('latte', /caffè latte/i);
+    await waitFor(() => {
+      expect(qtyInput()).toBeInTheDocument();
+    });
+    fireEvent.change(qtyInput(), { target: { value: '2' } });
+    fireEvent.change(reasonSelect(), { target: { value: 'other' } });
+
+    await waitFor(() => {
+      expect(document.querySelector('#inv-field-custom-reason')).toBeInTheDocument();
+    });
+    const custom = document.querySelector('#inv-field-custom-reason') as HTMLInputElement;
+    expect(applyButton(/apply restock/i)).toBeDisabled();
+
+    fireEvent.change(custom, { target: { value: '   ' } });
+    expect(applyButton(/apply restock/i)).toBeDisabled();
+
+    fireEvent.change(custom, { target: { value: '  spill at the counter  ' } });
+    await waitFor(() => {
+      expect(applyButton(/apply restock/i)).toBeEnabled();
+    });
+    await userEvent.click(applyButton(/apply restock/i));
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/adjusted/i);
+    });
+    expect(adjustPayloads()).toEqual([{ sku: 'LATTE', delta: 2, reason: 'spill at the counter' }]);
+  });});

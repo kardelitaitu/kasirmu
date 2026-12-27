@@ -291,6 +291,20 @@ pub(in crate::pos) fn build_preview_cart(
     };
     let mut cart = kasirmu_core::Cart::new(parse_currency(&first.unit_price_currency)?);
     for l in lines {
+        // The same caller-line guards the shortfall checkout
+        // reconstruction applies: a blank SKU must refuse here
+        // instead of panicking in `Sku::new` below (the F08 shape),
+        // and a negative unit price must refuse as Invalid at the
+        // door instead of previewing a payable below the goods.
+        if l.sku.trim().is_empty() {
+            return Err(BridgeError::Invalid("sku must not be empty".into()));
+        }
+        if l.unit_price_minor < 0 {
+            return Err(BridgeError::Invalid(format!(
+                "unit price must be >= 0, got {}",
+                l.unit_price_minor
+            )));
+        }
         // F08 (round 109): qty is the caller's, and `CartLine::new` asserts it.
         if l.qty <= 0 {
             return Err(BridgeError::Invalid(format!(

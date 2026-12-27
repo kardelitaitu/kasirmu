@@ -3602,6 +3602,7 @@ dependencies = [
  "kasirmu-hal",
  "kasirmu-lan",
  "kasirmu-lua",
+ "kasirmu-media",
  "kasirmu-plugin",
  "kasirmu-reporting",
  "kasirmu-security",
@@ -3623,7 +3624,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "webp",
  "zip",
 ]
 
@@ -3766,6 +3766,7 @@ dependencies = [
  "sha2 0.11.0",
  "specta",
  "thiserror 2.0.24",
+ "tokio",
  "tracing",
 ]
 
@@ -3877,10 +3878,12 @@ name = "kasirmu-media"
 version = "0.0.44"
 dependencies = [
  "async-trait",
+ "hex",
  "image",
  "sha2 0.11.0",
  "thiserror 2.0.24",
  "tokio",
+ "webp",
 ]
 
 [[package]]

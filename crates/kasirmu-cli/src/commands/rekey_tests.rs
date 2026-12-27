@@ -1110,3 +1110,675 @@ fn blob_rebuilders_refuse_shapes_they_cannot_name() {
         );
     }
 }
+
+/// A cleared credential is stored as the empty string, and every reader treats
+/// it as absent (the licence reader filters `!s.is_empty()` before use; the
+/// SMTP, cloud-export, and profile shapes above already skip an empty sealed
+/// field). The whole-value shapes must agree: counting an empty row as sealed
+/// reports a cleared credential as "unreadable under every candidate key", and
+/// for `license.api_key` it is worse — the all-or-nothing licence arm refuses
+/// the whole rotation over a credential that does not exist, so a store whose
+/// licence was cleared could never rotate its install key.
+#[test]
+fn cleared_empty_credentials_are_not_in_scope_and_do_not_refuse_rotation() {
+    let conn = fresh_db();
+    set_setting(&conn, keys::SYNC_API_KEY, "");
+    set_setting(&conn, keys::LICENSE_API_KEY, "");
+    add_gateway(&conn, "gw-cleared", "");
+
+    let tally = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Skip)).expect("the walk runs");
+    assert_eq!(
+        tally.settings_rows, 0,
+        "an empty whole-row value is cleared"
+    );
+    assert_eq!(tally.license_rows, 0, "an empty licence value is cleared");
+    assert_eq!(tally.gateway_rows, 0, "an empty gateway config is cleared");
+    assert_eq!(tally.total_rows(), 0);
+
+    let outcome =
+        rotate_at_rest_rows(&conn).expect("a cleared licence row must not refuse the rotation");
+    assert_eq!(outcome.swept.rewritten, 0);
+    assert_eq!(outcome.swept.unreadable, 0);
+    assert_eq!(outcome.verified.not_under_current, 0);
+    assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "");
+    assert_eq!(read_setting(&conn, keys::LICENSE_API_KEY), "");
+    assert_eq!(read_gateway_config(&conn, "gw-cleared"), "");
+}
+
+/// The store guard runs BEFORE the keychain is read, and names whichever of
+/// the three tables is missing first. A `--db` pointing at a file this
+/// command would have created must refuse as "not a store" even when the
+/// keychain is also unreadable — reporting the keychain instead would send
+/// the operator to fix the wrong thing, and reading a parked key for a
+/// database that cannot be swept is work with no possible outcome.
+#[test]
+fn rekey_refuses_a_non_store_before_touching_the_keychain() {
+    let empty = Connection::open_in_memory().expect("an empty in-memory db");
+    let err = run_rekey_with_keyring(&empty, &RekeyArgs { confirm: true }, &UnreadableKeyring)
+        .expect_err("a non-store refuses before the keychain read");
+    assert!(
+        err.to_string().contains(SETTINGS_TABLE),
+        "the refusal names the missing table, got: {err}"
+    );
+    assert!(
+        !format!("{err:#}").contains("parked-key"),
+        "the keychain must not be read for a non-store, got: {err:#}"
+    );
+
+    // Each missing table is named, in walk order: a store-shaped file missing
+    // only the gateway table must not pass because settings and users exist —
+    // its gateway configs would be walked past and stranded.
+    for (ddl, missing) in [
+        ("CREATE TABLE settings (key TEXT, value TEXT)", USERS_TABLE),
+        (
+            "CREATE TABLE settings (key TEXT, value TEXT); \
+             CREATE TABLE users (id TEXT, national_id TEXT, monthly_take_home_minor TEXT)",
+            PAYMENT_GATEWAYS_TABLE,
+        ),
+    ] {
+        let conn = Connection::open_in_memory().expect("an in-memory db");
+        conn.execute_batch(ddl).expect("seed a partial store");
+        let err = require_rekey_database(&conn).expect_err("a partial store refuses");
+        assert!(
+            err.to_string().contains(missing),
+            "the refusal names {missing}, got: {err}"
+        );
+    }
+}
+
+/// A row deleted between the walk reading it and the visitor answering is not
+/// resurrected and not counted as rewritten: the write matches no row, and
+/// reporting it rewritten would overstate what the rotation converted.
+#[test]
+fn a_row_deleted_mid_walk_is_not_counted_as_rewritten() {
+    let conn = fresh_db();
+    set_setting(&conn, keys::SYNC_API_KEY, "sealed-row-value");
+
+    let tally = walk_at_rest_rows(&conn, |_, _| {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            params![keys::SYNC_API_KEY],
+        )
+        .expect("delete the row mid-walk");
+        Ok(VisitOutcome::Write("replacement".to_string()))
+    })
+    .expect("the walk runs");
+
+    assert_eq!(tally.settings_rows, 1);
+    assert_eq!(
+        tally.rewritten, 0,
+        "a write that matched no row converted nothing"
+    );
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .expect("count settings rows");
+    assert_eq!(remaining, 0, "the deleted row must not be resurrected");
+}
+
+/// A visitor error stops the walk at that row: later rows are not visited, so
+/// a refusal (the licence arm) cannot leave a half-swept store behind it
+/// inside the rotation transaction.
+#[test]
+fn a_visitor_error_stops_the_walk_at_that_row() {
+    let conn = fresh_db();
+    set_setting(&conn, keys::SYNC_API_KEY, "sealed-row-value");
+    add_gateway(&conn, "gw-1", "a-sealed-gateway-config");
+
+    let mut visited = 0;
+    let err = walk_at_rest_rows(&conn, |_, _| {
+        visited += 1;
+        bail!("visitor refusal")
+    })
+    .expect_err("the visitor error propagates");
+    assert!(err.to_string().contains("visitor refusal"), "got: {err}");
+    assert_eq!(visited, 1, "rows after the refusal are not visited");
+}
+
+/// Both visitors skip a blob carrying no sealed field, rather than treating
+/// it as unreadable or not-under-current: a cleared SMTP password or cloud
+/// credential cannot depend on the outgoing key, and counting it in either
+/// tally would break the sweep/verification equality the rotation relies on.
+#[test]
+fn visitors_skip_blobs_with_no_sealed_field() {
+    let smtp = SweepTarget::SmtpPasswordField {
+        key: keys::SMTP_CONFIG.to_string(),
+    };
+    let cloud = SweepTarget::CloudExportCredentialField {
+        key: CLOUD_EXPORT_SETTINGS_KEY.to_string(),
+    };
+    for (target, blob) in [
+        (&smtp, r#"{"host":"mail"}"#),
+        (&smtp, r#"{"host":"mail","password":""}"#),
+        (&cloud, r#"{"enabled":true}"#),
+        (
+            &cloud,
+            r#"{"destination":{"Snowflake":{"account_url":"https://x","password":""}}}"#,
+        ),
+    ] {
+        assert_eq!(
+            rewrap_visitor(target, blob, None).expect("rewrap skips"),
+            VisitOutcome::Skip,
+            "blob = {blob}"
+        );
+        assert_eq!(
+            verify_visitor(target, blob).expect("verify skips"),
+            VisitOutcome::Skip,
+            "blob = {blob}"
+        );
+    }
+}
+
+// ── The confirmed-rotation tail ──────────────────────────────────────────────
+//
+// `finish_confirmed_rotation` takes its two key installers as parameters
+// because the production setters write process-global OnceLocks. These cases
+// drive the same body with recording stand-ins; the store rows are damaged
+// ciphertext no candidate key opens, so the sweep outcome does not depend on
+// which key another test installed in this binary.
+
+/// A confirmed rotation installs BOTH keys (current first, then the parked
+/// outgoing as read candidate), sweeps, and only then retires the parked
+/// entry. Retiring earlier would strand every row still under the old key.
+#[test]
+fn a_confirmed_rotation_installs_both_keys_then_retires_the_parked_one() {
+    use std::cell::RefCell;
+
+    let conn = fresh_db();
+    let damaged = "A".repeat(64);
+    set_setting(&conn, keys::SYNC_API_KEY, &damaged);
+    let keyring = DurableKeyring(InMemoryKeyring::new());
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, "parked-entry")
+        .expect("seed the parked entry");
+
+    let installed: RefCell<Vec<(&str, [u8; 32])>> = RefCell::new(Vec::new());
+    finish_confirmed_rotation(
+        &conn,
+        &keyring,
+        InstallKeyRotation {
+            new_secret: [7; 32],
+            outgoing: Some([9; 32]),
+        },
+        |secret| {
+            installed.borrow_mut().push(("current", secret));
+            true
+        },
+        |secret| {
+            installed.borrow_mut().push(("previous", secret));
+            true
+        },
+    )
+    .expect("the confirmed rotation completes");
+
+    assert_eq!(
+        installed.into_inner(),
+        vec![("current", [7; 32]), ("previous", [9; 32])],
+        "both keys are installed, current first, before the sweep"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        None,
+        "the parked key is retired after the verified sweep"
+    );
+    assert_eq!(
+        read_setting(&conn, keys::SYNC_API_KEY),
+        damaged,
+        "an unreadable row is left byte-identical, not destroyed"
+    );
+}
+
+/// A sweep refusal (the all-or-nothing licence arm) must keep the parked key:
+/// retiring it would make the unmigrated licence row undecryptable.
+#[test]
+fn a_refused_sweep_keeps_the_parked_key() {
+    let conn = fresh_db();
+    let damaged = "A".repeat(64);
+    set_setting(&conn, keys::LICENSE_API_KEY, &damaged);
+    let keyring = DurableKeyring(InMemoryKeyring::new());
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, "parked-entry")
+        .expect("seed the parked entry");
+
+    let err = finish_confirmed_rotation(
+        &conn,
+        &keyring,
+        InstallKeyRotation {
+            new_secret: [7; 32],
+            outgoing: Some([9; 32]),
+        },
+        |_| true,
+        |_| true,
+    )
+    .expect_err("an unmigratable licence row refuses the rotation");
+    assert!(
+        err.to_string().contains(keys::LICENSE_API_KEY),
+        "the refusal names the credential, got: {err}"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        Some("parked-entry".to_string()),
+        "the parked key survives a refused sweep"
+    );
+    assert_eq!(read_setting(&conn, keys::LICENSE_API_KEY), damaged);
+}
+
+/// If either installer refuses — a key was already installed in this process —
+/// nothing is swept and the parked key stays, because a sweep under the wrong
+/// key (or without the outgoing read candidate) would strand rows.
+#[test]
+fn an_installer_refusal_sweeps_nothing_and_keeps_the_parked_key() {
+    use std::cell::Cell;
+
+    for current_ok in [false, true] {
+        let conn = seeded_store();
+        let keyring = DurableKeyring(InMemoryKeyring::new());
+        keyring
+            .set_secret(INSTALL_KEY_PREV_ENTRY, "parked-entry")
+            .expect("seed the parked entry");
+        let previous_called = Cell::new(false);
+
+        let err = finish_confirmed_rotation(
+            &conn,
+            &keyring,
+            InstallKeyRotation {
+                new_secret: [7; 32],
+                outgoing: Some([9; 32]),
+            },
+            |_| current_ok,
+            |_| {
+                previous_called.set(true);
+                false
+            },
+        )
+        .expect_err("an installer refusal stops the rotation");
+        assert!(
+            err.to_string().contains(if current_ok {
+                "read candidate"
+            } else {
+                "already installed"
+            }),
+            "the refusal names the failed install (current_ok = {current_ok}), got: {err}"
+        );
+        assert_eq!(
+            previous_called.get(),
+            current_ok,
+            "the outgoing key is installed only after the current one"
+        );
+        assert_eq!(
+            keyring
+                .get_secret(INSTALL_KEY_PREV_ENTRY)
+                .expect("read back"),
+            Some("parked-entry".to_string()),
+            "the parked key is not retired (current_ok = {current_ok})"
+        );
+        assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "sealed-row-value");
+    }
+}
+
+/// A first-key rotation (nothing parked, no outgoing key) completes without
+/// installing a previous key and without inventing a parked entry to retire.
+#[test]
+fn a_first_key_rotation_installs_no_previous_key() {
+    use std::cell::Cell;
+
+    let conn = fresh_db();
+    let keyring = DurableKeyring(InMemoryKeyring::new());
+    let previous_called = Cell::new(false);
+
+    finish_confirmed_rotation(
+        &conn,
+        &keyring,
+        InstallKeyRotation {
+            new_secret: [7; 32],
+            outgoing: None,
+        },
+        |_| true,
+        |_| {
+            previous_called.set(true);
+            true
+        },
+    )
+    .expect("a first-key rotation completes");
+
+    assert!(
+        !previous_called.get(),
+        "no outgoing key, no previous install"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        None,
+        "no parked entry is created or left behind"
+    );
+}
+
+/// The store guard checks that the three tables EXIST, not that they carry
+/// the columns the walk reads. A store-shaped file from a partial migration
+/// (or a hand-made copy) must refuse at the walk, naming the table it could
+/// not read — walking past a shape it cannot see would retire the outgoing
+/// key over rows that were never swept.
+#[test]
+fn the_walk_refuses_a_store_shape_it_cannot_read() {
+    for (ddl, table) in [
+        ("CREATE TABLE settings (key TEXT)", SETTINGS_TABLE),
+        (
+            "CREATE TABLE settings (key TEXT, value TEXT); \
+             CREATE TABLE users (id TEXT)",
+            USERS_TABLE,
+        ),
+        (
+            "CREATE TABLE settings (key TEXT, value TEXT); \
+             CREATE TABLE users (id TEXT, national_id TEXT, monthly_take_home_minor TEXT); \
+             CREATE TABLE payment_gateways (id TEXT)",
+            PAYMENT_GATEWAYS_TABLE,
+        ),
+    ] {
+        let conn = Connection::open_in_memory().expect("an in-memory db");
+        conn.execute_batch(ddl).expect("seed a partial store");
+        let mut visited = 0;
+        let err = walk_at_rest_rows(&conn, |_, _| {
+            visited += 1;
+            Ok(VisitOutcome::Skip)
+        })
+        .expect_err("a shape the walk cannot read must refuse");
+        assert!(
+            format!("{err:#}").contains(&format!("reading the {table} table")),
+            "the refusal names the unreadable table, got: {err:#}"
+        );
+        assert_eq!(visited, 0, "no row is visited past an unreadable shape");
+    }
+}
+
+/// A sealed value stored as a BLOB (type corruption, a bad restore, a writer
+/// that bound bytes) is not a row the walk may skip: skipping it counts the
+/// store as swept while that row still depends on the outgoing key. Each
+/// shape refuses, naming its table, before any visitor runs.
+#[test]
+fn the_walk_refuses_a_row_whose_sealed_value_is_not_text() {
+    // settings whole-value shape.
+    let conn = fresh_db();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, x'00ff')",
+        params![keys::SYNC_API_KEY],
+    )
+    .expect("seed a blob settings value");
+    let mut visited = 0;
+    let err = walk_at_rest_rows(&conn, |_, _| {
+        visited += 1;
+        Ok(VisitOutcome::Skip)
+    })
+    .expect_err("a blob settings value must refuse");
+    assert!(
+        format!("{err:#}").contains("reading the settings table"),
+        "got: {err:#}"
+    );
+    assert_eq!(visited, 0);
+
+    // users profile-column shape.
+    let conn = fresh_db();
+    conn.execute(
+        "INSERT OR IGNORE INTO roles (id, name) VALUES ('role-test', 'test-role')",
+        [],
+    )
+    .expect("seed the test role");
+    conn.execute(
+        "INSERT INTO users \
+         (id, username, pin_hash, display_name, role_id, national_id, monthly_take_home_minor) \
+         VALUES ('u-blob', 'u-blob', 'x', 'Test User', 'role-test', x'00ff', NULL)",
+        [],
+    )
+    .expect("seed a blob profile column");
+    let mut visited = 0;
+    let err = walk_at_rest_rows(&conn, |_, _| {
+        visited += 1;
+        Ok(VisitOutcome::Skip)
+    })
+    .expect_err("a blob profile column must refuse");
+    assert!(
+        format!("{err:#}").contains("reading the users table"),
+        "got: {err:#}"
+    );
+    assert_eq!(visited, 0);
+
+    // payment_gateways whole-column shape.
+    let conn = fresh_db();
+    conn.execute(
+        "INSERT INTO payment_gateways (id, tenant_id, name, is_active, config_json) \
+         VALUES ('gw-blob', 'default', 'gw-blob', 1, x'00ff')",
+        [],
+    )
+    .expect("seed a blob gateway config");
+    let mut visited = 0;
+    let err = walk_at_rest_rows(&conn, |_, _| {
+        visited += 1;
+        Ok(VisitOutcome::Skip)
+    })
+    .expect_err("a blob gateway config must refuse");
+    assert!(
+        format!("{err:#}").contains("reading the payment_gateways table"),
+        "got: {err:#}"
+    );
+    assert_eq!(visited, 0);
+}
+
+/// A write the store refuses mid-walk (a trigger, a constraint, a read-only
+/// page) must propagate naming the row it could not rewrite, and the row
+/// keeps its old ciphertext. Counting it rewritten — or swallowing the
+/// error and moving on — would retire the outgoing key over a row still
+/// sealed under it.
+#[test]
+fn a_write_failure_mid_walk_propagates_and_leaves_the_row_unchanged() {
+    // settings whole-value shape.
+    let conn = seeded_store();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_settings_write BEFORE UPDATE ON settings \
+         BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+    )
+    .expect("arm the write refusal");
+    let err = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Write("replacement".into())))
+        .expect_err("a refused settings write must propagate");
+    assert!(
+        format!("{err:#}").contains("rewriting the settings row for sync_api_key"),
+        "got: {err:#}"
+    );
+    assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "sealed-row-value");
+
+    // users profile-column shape.
+    let conn = fresh_db();
+    add_user(&conn, "u-1", Some("sealed-id"), None);
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_users_write BEFORE UPDATE ON users \
+         BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+    )
+    .expect("arm the write refusal");
+    let err = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Write("replacement".into())))
+        .expect_err("a refused profile write must propagate");
+    assert!(
+        format!("{err:#}").contains("rewriting users.national_id"),
+        "got: {err:#}"
+    );
+    assert_eq!(
+        read_profile(&conn, "u-1", "national_id"),
+        Some("sealed-id".to_string())
+    );
+
+    // payment_gateways whole-column shape.
+    let conn = fresh_db();
+    add_gateway(&conn, "gw-1", "a-sealed-gateway-config");
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_gateway_write BEFORE UPDATE ON payment_gateways \
+         BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+    )
+    .expect("arm the write refusal");
+    let err = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Write("replacement".into())))
+        .expect_err("a refused gateway write must propagate");
+    assert!(
+        format!("{err:#}").contains("rewriting the payment_gateways row for gw-1"),
+        "got: {err:#}"
+    );
+    assert_eq!(
+        read_gateway_config(&conn, "gw-1"),
+        "a-sealed-gateway-config"
+    );
+}
+
+/// The verification walk runs INSIDE the sweep transaction so that a
+/// disagreement between the two instruments rolls the whole conversion
+/// back. Here a trigger corrupts the rewritten row after the sweep writes
+/// it (a concurrent writer, a bad page, a second process racing the
+/// rotation): the sweep counts the row rewritten and readable, verification
+/// finds it does not open under the new key, and the two counts disagree.
+/// The rotation must refuse and the ORIGINAL ciphertext must be back in
+/// place — committing the corrupted row and retiring the outgoing key is
+/// exactly the stranding this ordering exists to prevent.
+#[test]
+fn a_verification_disagreement_rolls_the_whole_sweep_back() {
+    let conn = fresh_db();
+    let sealed = encrypt_sync_api_key("race-victim").expect("encrypt the row");
+    set_setting(&conn, keys::SYNC_API_KEY, &sealed);
+    let damaged = "A".repeat(64);
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER corrupt_after_rewrite AFTER UPDATE OF value ON settings \
+         WHEN NEW.key = '{sync}' \
+         BEGIN UPDATE settings SET value = '{damaged}' WHERE key = NEW.key; END;",
+        sync = keys::SYNC_API_KEY,
+    ))
+    .expect("arm the corrupting trigger");
+
+    let err = rotate_at_rest_rows(&conn)
+        .expect_err("a sweep/verification disagreement must refuse the rotation");
+    assert!(
+        err.to_string().contains("counts disagree"),
+        "the refusal names the disagreement, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("NOT retired"),
+        "the refusal states the outgoing key stays, got: {err}"
+    );
+    assert_eq!(
+        read_setting(&conn, keys::SYNC_API_KEY),
+        sealed,
+        "the transaction rolled back: the original ciphertext is restored, \
+         not the corrupted rewrite"
+    );
+    assert_eq!(
+        decrypt_sync_api_key(&read_setting(&conn, keys::SYNC_API_KEY)).expect("read back"),
+        "race-victim",
+        "the restored row still opens, so no credential was lost"
+    );
+}
+
+/// A keyring that reads and writes but refuses deletes, as a locked OS
+/// store would at the last step of a rotation.
+struct UnretireableKeyring(InMemoryKeyring);
+
+impl Keyring for UnretireableKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
+        self.0.get_secret(name)
+    }
+
+    fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        self.0.set_secret(name, value)
+    }
+
+    fn delete_secret(&self, _name: &str) -> Result<bool, SecurityError> {
+        Err(SecurityError::KeyUnavailable(
+            "the store is locked".to_string(),
+        ))
+    }
+
+    fn is_durable(&self) -> bool {
+        true
+    }
+}
+
+/// Retiring the parked key is the LAST step, after the verified sweep has
+/// committed. If that delete fails, the error must surface — reporting a
+/// completed rotation while both keys remain would hide an in-flight
+/// rotation from the operator — and the state left behind must be the safe
+/// one: rows already re-encrypted under the new key and readable, the
+/// parked key still present, so re-running `--confirm` resumes and retires
+/// it instead of starting over.
+#[test]
+fn a_retire_failure_after_the_verified_sweep_surfaces_and_stays_resumable() {
+    let conn = fresh_db();
+    // A pre-M3c machine-bound licence row: the sweep MUST migrate it, so a
+    // changed row afterwards proves the sweep committed before the retire.
+    let machine_id = "machine-fp-retire-test";
+    let sealed = encrypt_api_key("retire-victim", machine_id).expect("encrypt the row");
+    set_setting(&conn, keys::LICENSE_API_KEY, &sealed);
+    set_setting(&conn, keys::MACHINE_ID, machine_id);
+    let keyring = UnretireableKeyring(InMemoryKeyring::new());
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, "parked-entry")
+        .expect("seed the parked entry");
+
+    let err = finish_confirmed_rotation(
+        &conn,
+        &keyring,
+        InstallKeyRotation {
+            new_secret: [7; 32],
+            outgoing: Some([9; 32]),
+        },
+        |_| true,
+        |_| true,
+    )
+    .expect_err("a failed retire must not report a completed rotation");
+    assert!(
+        format!("{err:#}").contains("retiring the outgoing key"),
+        "the error names the retire step, got: {err:#}"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        Some("parked-entry".to_string()),
+        "the parked key is still there to retire on resume"
+    );
+    let after = read_setting(&conn, keys::LICENSE_API_KEY);
+    assert_ne!(
+        after, sealed,
+        "the verified sweep committed before the retire was attempted"
+    );
+    assert_eq!(
+        decrypt_license_api_key(&after, machine_id).expect("the swept row still opens"),
+        "retire-victim",
+        "no credential was stranded by the failed retire"
+    );
+}
+
+/// An interrupted rotation resumes by re-sweeping: rows the first attempt
+/// already converted sit under the current key, and the licence arm must
+/// SKIP such a row rather than rewrite it (or, worse, refuse it as
+/// unmigratable). That skip is what makes resume idempotent for the one
+/// all-or-nothing family.
+#[test]
+fn an_already_current_licence_row_is_skipped_not_rewritten_or_refused() {
+    let sealed = encrypt_license_api_key("current-licence-key").expect("encrypt current shape");
+    let target = SweepTarget::SettingsValue {
+        key: keys::LICENSE_API_KEY.to_string(),
+        family: AtRestFamily::LicenseApiKey,
+    };
+    assert_eq!(
+        rewrap_visitor(&target, &sealed, None).expect("a current licence row rewraps cleanly"),
+        VisitOutcome::Skip,
+        "already under the current key: nothing to write"
+    );
+
+    let conn = fresh_db();
+    set_setting(&conn, keys::LICENSE_API_KEY, &sealed);
+    let outcome = rotate_at_rest_rows(&conn).expect("resume over a current row completes");
+    assert_eq!(outcome.swept.license_rows, 1);
+    assert_eq!(
+        outcome.swept.rewritten, 0,
+        "the resumed sweep does not rewrite the converted row"
+    );
+    assert_eq!(outcome.swept.unreadable, 0);
+    assert_eq!(outcome.verified.not_under_current, 0);
+    assert_eq!(read_setting(&conn, keys::LICENSE_API_KEY), sealed);
+}

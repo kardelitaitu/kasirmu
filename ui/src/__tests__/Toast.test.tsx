@@ -13,7 +13,7 @@ import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { ToastProvider, useToast } from '@/components/Toast';
+import { ToastProvider, useOptionalToast, useToast } from '@/components/Toast';
 
 const ftl = `
 toast-dismiss-aria = Dismiss notification
@@ -375,5 +375,169 @@ describe('Toast container landmark and timestamp contrast', () => {
     const match = css.match(/\.toast__timestamp\s*\{([^}]*)\}/);
     expect(match).toBeTruthy();
     expect(match![1]).not.toMatch(/opacity\s*:/);
+  });
+});
+
+// ── Detail, copy and generated ids (round 123) ───────────────────
+//
+// The cases above always pass an explicit id and never carry a detail, so the
+// generated-id branch, the whole error-detail affordance and its clipboard
+// copy were dark (Toast.tsx: useOptionalToast :60, generateId :67-68,
+// handleCopy :207-217, and both 'detail &&' arms).
+//
+// COVERAGE CEILING, measured: 50/50 statements, 18/18 functions, 45/45 lines,
+// 35/39 branches. Every arm left is a value the PROVIDER can never hand a item:
+// addToast always stamps timestamp (so the 'unknown' clock and the absent
+// formattedTime arms cannot run) and handleCopy is only reachable from the copy
+// button, which only renders under 'detail &&' (so the null-detail arm of the
+// composed report cannot run either).
+describe('Toast detail and generated ids', () => {
+  let lastId = '';
+
+  function DetailConsumer() {
+    const { addToast } = useToast();
+    return (
+      <div>
+        <button
+          type="button"
+          data-testid="add-detail"
+          onClick={() => {
+            addToast({ type: 'error', message: 'Failed', detail: 'ERR-01: boom', title: '' });
+          }}
+        >
+          Add detail
+        </button>
+        <button
+          type="button"
+          data-testid="add-generated"
+          onClick={() => {
+            lastId = addToast({ type: 'info', message: 'Auto' });
+          }}
+        >
+          Add generated
+        </button>
+      </div>
+    );
+  }
+
+  function renderDetail() {
+    return render(
+      <LocalizationProvider l10n={l10n}>
+        <ToastProvider>
+          <DetailConsumer />
+        </ToastProvider>
+      </LocalizationProvider>,
+    );
+  }
+
+  it('useOptionalToast answers null outside a provider', () => {
+    function Probe() {
+      const ctx = useOptionalToast();
+      return <span data-testid="optional">{ctx === null ? 'null' : 'context'}</span>;
+    }
+    render(<Probe />);
+    expect(screen.getByTestId('optional').textContent).toBe('null');
+  });
+
+  it('mints an id when the caller supplies none', () => {
+    renderDetail();
+    fireEvent.click(screen.getByTestId('add-generated'));
+    const first = lastId;
+    expect(first.startsWith('toast-')).toBe(true);
+    fireEvent.click(screen.getByTestId('add-generated'));
+    expect(lastId).not.toBe(first);
+  });
+
+  it('shows and hides the error detail', () => {
+    renderDetail();
+    fireEvent.click(screen.getByTestId('add-detail'));
+
+    expect(screen.queryByText('ERR-01: boom')).toBeNull();
+    const toggle = screen.getByRole('button', { name: 'Show detail' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(toggle);
+    expect(screen.getByText('ERR-01: boom')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Hide detail' }).getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide detail' }));
+    expect(screen.queryByText('ERR-01: boom')).toBeNull();
+  });
+
+  it('copies the composed report and reverts the label after two seconds', async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn<(value: string) => Promise<void>>(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    renderDetail();
+    fireEvent.click(screen.getByTestId('add-detail'));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy error details' }));
+    });
+
+    // The provider stamps timestamp at enqueue time, so only the fixed parts
+    // are asserted literally; the clock line is checked for presence.
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const report = writeText.mock.calls[0]?.[0] ?? '';
+    expect(report).toContain('Toast: ERROR');
+    expect(report).toContain('Message: Failed');
+    expect(report).toContain('Detail: ERR-01: boom');
+    expect(report).toContain('Time: ');
+    expect(screen.getByRole('button', { name: 'Copy error details' }).textContent).toBe('Copied!');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByRole('button', { name: 'Copy error details' }).textContent).toBe('Copy');
+    vi.useRealTimers();
+  });
+
+  it('leaves the label alone when the clipboard refuses', async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error('denied');
+    });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    renderDetail();
+    fireEvent.click(screen.getByTestId('add-detail'));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy error details' }));
+    });
+
+    expect(writeText).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Copy error details' }).textContent).toBe('Copy');
+  });
+
+  it('renders a title and dismisses through its own control', () => {
+    function TitledConsumer() {
+      const { addToast } = useToast();
+      return (
+        <button
+          type="button"
+          data-testid="add-titled"
+          onClick={() => addToast({ type: 'warning', message: 'Careful', title: 'Heads up' })}
+        >
+          Add titled
+        </button>
+      );
+    }
+
+    render(
+      <LocalizationProvider l10n={l10n}>
+        <ToastProvider>
+          <TitledConsumer />
+        </ToastProvider>
+      </LocalizationProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('add-titled'));
+    expect(screen.getByText('Heads up')).toBeTruthy();
+
+    // Dismiss starts the 200 ms fade; the item is still mounted (and marked
+    // exiting) until it elapses, so the observable is the class, not removal.
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }));
+    const exiting = document.querySelector('.toast--exiting');
+    expect(exiting).not.toBeNull();
+    expect(exiting?.textContent).toContain('Careful');
   });
 });

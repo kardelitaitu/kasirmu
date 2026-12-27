@@ -869,3 +869,65 @@ fn validate_sql_rejects_ddl_beyond_prefixed_tables() {
     validate_sql("CREATE TABLE plugin_p_items (id INTEGER)", "plugin_p_").unwrap();
     validate_sql("DROP TABLE plugin_p_items", "plugin_p_").unwrap();
 }
+
+#[test]
+fn validate_sql_temp_table_ddl_stays_inside_plugin_namespace() {
+    // TEMP/TEMPORARY is the one qualifier the DDL allowlist skips over
+    // before demanding TABLE. That skip must not become a namespace
+    // bypass: a temp table shadows the main schema for unqualified
+    // names on a shared connection, so CREATE TEMP TABLE <core name>
+    // is exactly as dangerous as the plain form and must refuse on
+    // the prefix, while a prefixed temp table is legitimate plugin
+    // scratch space. TEMP VIEW/TRIGGER stay refused outright.
+    validate_sql(
+        "CREATE TEMP TABLE plugin_p_scratch (id INTEGER)",
+        "plugin_p_",
+    )
+    .unwrap();
+    validate_sql(
+        "CREATE TEMPORARY TABLE plugin_p_scratch (id INTEGER)",
+        "plugin_p_",
+    )
+    .unwrap();
+    validate_sql("DROP TEMP TABLE plugin_p_scratch", "plugin_p_").unwrap();
+
+    for sql in [
+        "CREATE TEMP TABLE sales (id INTEGER)",
+        "CREATE TEMPORARY TABLE sales (id INTEGER)",
+        "DROP TEMP TABLE sales",
+        "DROP TEMPORARY TABLE sales",
+        "CREATE TEMP VIEW plugin_p_v AS SELECT * FROM plugin_p_items",
+        "CREATE TEMP TRIGGER plugin_p_t AFTER INSERT ON plugin_p_items \
+         BEGIN INSERT INTO plugin_p_log VALUES (NEW.id); END",
+    ] {
+        assert!(
+            validate_sql(sql, "plugin_p_").is_err(),
+            "must refuse: {sql}"
+        );
+    }
+}
+
+#[test]
+fn keyword_regex_unknown_keyword_panics_naming_the_known_set() {
+    // Documented invariant: a keyword added to validate_sql without
+    // being added to build_keyword_regexes must fail loudly, never
+    // compile fresh (restoring the per-call cost) and never report
+    // absent (the fail-open direction on a security check). The panic
+    // must name both the offending keyword and the known set so the
+    // fix is obvious from the failure alone.
+    let result = std::panic::catch_unwind(|| keyword_regex("SAVEPOINT"));
+    let payload = result.expect_err("unknown keyword must panic, not resolve");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        message.contains("keyword 'SAVEPOINT' has no cached regex"),
+        "panic must name the unknown keyword, got: {message}"
+    );
+    assert!(
+        message.contains("PRAGMA") && message.contains("ATTACH"),
+        "panic must list the known keywords, got: {message}"
+    );
+}

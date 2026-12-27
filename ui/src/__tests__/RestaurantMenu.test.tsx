@@ -246,7 +246,9 @@ describe('RestaurantMenu', () => {
   });
 
   it('keeps card actions usable when menu persistence storage is unavailable', async () => {
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    // jsdom exposes localStorage's methods as OWN properties; a prototype spy
+    // would leave the real write in place and this case would pass vacuously.
+    const setItemSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError');
     });
     try {
@@ -1215,5 +1217,112 @@ describe('RestaurantMenu', () => {
     fireEvent(document, new Event('visibilitychange'));
 
     expect(reload).toHaveBeenCalled();
+  });
+});
+
+// ── The menu's display preferences: three tiers, three failure modes ─────
+//
+// WHY THIS DESCRIBE EXISTS. RestaurantMenu.tsx keeps sort / card size / font
+// size in localStorage AND mirrors them to the backend per terminal
+// (setUserPreferencesScoped), then rehydrates on mount. The 2026-12-26 full run
+// left 41 statements dark here, and they cluster exactly on that machinery:
+// the three localStorage loaders' catch arms (:109, :122, :135), the whole
+// hydration block (:488-509), its failure arm (:511), the two no-op stepper
+// guards (:466, :473), and the "operator already changed it" guards that stop a
+// late backend answer from overwriting a live choice.
+//
+// The existing suite mounts with sessionToken null, so the hydration effect
+// returns at its first line (:481) in every case above — the block had never
+// executed at all.
+describe('RestaurantMenu — display preferences', () => {
+  const addButton = () => screen.getByRole('button', { name: /Nasi Goreng.*Add/i });
+
+  const openPreferences = async (): Promise<void> => {
+    await userEvent.click(screen.getByRole('button', { name: 'Menu' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Increase size' })).toBeTruthy());
+  };
+
+  it('adopts the display preferences the backend holds for this terminal', async () => {
+    mockSessionToken.current = 'tok-1';
+    mockGetUserPreferences.mockResolvedValue({
+      cardsize: '3',
+      fontsize: '2',
+      sort: 'a-z',
+      'font-smoothing': 'subpixel',
+    });
+    try {
+      renderMenu();
+      await waitFor(() => expect(localStorage.getItem('restaurant-user-1-cardsize')).toBe('3'));
+      // All three mirrors land, and the non-size preference reaches the document.
+      expect(localStorage.getItem('restaurant-user-1-fontsize')).toBe('2');
+      expect(localStorage.getItem('restaurant-user-1-sort')).toBe('a-z');
+      expect(document.documentElement.getAttribute('data-font-smoothing')).toBe('subpixel');
+    } finally {
+      document.documentElement.removeAttribute('data-font-smoothing');
+    }
+  });
+
+  it('keeps a size the operator changed before the backend answer lands', async () => {
+    mockSessionToken.current = 'tok-1';
+    let release: ((v: Record<string, string>) => void) | null = null;
+    mockGetUserPreferences.mockImplementation(
+      () => new Promise<Record<string, string>>((resolve) => { release = resolve; }),
+    );
+    renderMenu();
+    await openPreferences();
+    // The operator's own step, taken while the read is still in flight.
+    await userEvent.click(screen.getByRole('button', { name: 'Increase size' }));
+    await waitFor(() => expect(localStorage.getItem('restaurant-user-1-cardsize')).toBe('1'));
+
+    await act(async () => {
+      release?.({ cardsize: '4', fontsize: '4', sort: 'date' });
+      await Promise.resolve();
+    });
+    // The guard is PER KEY: the size the operator touched survives, while the two
+    // preferences they did not touch are adopted from the answer. A blanket
+    // "ignore the whole payload" would pass the first line and fail here.
+    expect(localStorage.getItem('restaurant-user-1-cardsize')).toBe('1');
+    expect(localStorage.getItem('restaurant-user-1-fontsize')).toBe('4');
+    expect(localStorage.getItem('restaurant-user-1-sort')).toBe('date');
+  });
+
+  it('keeps the local preferences when the backend read fails', async () => {
+    mockSessionToken.current = 'tok-1';
+    localStorage.setItem('restaurant-user-1-cardsize', '2');
+    mockGetUserPreferences.mockRejectedValue(new Error('ipc down'));
+    renderMenu();
+    // A refused read is not a reset: the stored size survives and the menu paints.
+    await waitFor(() => expect(addButton()).toBeTruthy());
+    expect(localStorage.getItem('restaurant-user-1-cardsize')).toBe('2');
+  });
+
+  it('stops both steppers at the maximum instead of drifting past it', async () => {
+    mockSessionToken.current = 'tok-1';
+    renderMenu();
+    await openPreferences();
+    const increase = screen.getByRole('button', { name: 'Increase size' });
+    // SIX presses from 0: five reach the cap of 4, the sixth is the no-op guard
+    // (:466 / :473). Five would stop exactly at the cap and never run it.
+    for (let i = 0; i < 6; i += 1) {
+      await userEvent.click(increase);
+    }
+    const fontIncrease = screen.getByRole('button', { name: 'Increase font size' });
+    for (let i = 0; i < 6; i += 1) {
+      await userEvent.click(fontIncrease);
+    }
+    expect(localStorage.getItem('restaurant-user-1-cardsize')).toBe('4');
+    expect(localStorage.getItem('restaurant-user-1-fontsize')).toBe('4');
+  });
+
+  it('treats corrupt pinned, colour and popularity storage as empty', async () => {
+    // Unparseable JSON in any of the three menu-state keys used to mean a crash on
+    // mount; each loader has its own catch and must degrade to "nothing saved".
+    localStorage.setItem('restaurant-user-1-pinned', '{not json');
+    localStorage.setItem('restaurant-user-1-colors', '{not json');
+    localStorage.setItem('restaurant-user-1-pop', '<<<');
+    renderMenu();
+    await waitFor(() => expect(addButton()).toBeTruthy());
+    // The grid is intact and nothing was pinned by the corrupt value.
+    expect(addButton()).not.toHaveClass('restaurant-card--pinned');
   });
 });

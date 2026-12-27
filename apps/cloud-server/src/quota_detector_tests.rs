@@ -1364,6 +1364,72 @@ async fn pg_integration_counts_check_and_tier_fallback() {
         .expect("locations violation present");
     assert_eq!((loc_v.observed_count, loc_v.allowed_cap), (2, 1));
 
+    // Products axis boundary on PG, the one axis that had never fired
+    // here: exactly at the Free cap (200) does not fire, the 201st
+    // product does, and another tenant's product never counts toward
+    // this tenant.
+    client
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id)
+             SELECT $1 || '-bulk-' || g, $1 || '-BULK-' || g, 'Quota Probe', 1000, 'IDR', $1
+             FROM generate_series(4, 200) AS g",
+            &[&tenant],
+        )
+        .await
+        .expect("seed products up to the cap");
+    let at_cap = check_tenant_quota_pg(&client, &tenant)
+        .await
+        .expect("the PG check runs at the products cap");
+    assert_eq!(
+        at_cap.len(),
+        2,
+        "at the 200 cap products must not fire: {at_cap:?}"
+    );
+    assert!(
+        at_cap
+            .iter()
+            .all(|v| v.dimension != QuotaDimensionKind::Products),
+        "no products violation at exactly the cap: {at_cap:?}"
+    );
+    let other_tenant = format!("{tenant}-other");
+    for (id, owner) in [
+        (format!("{tenant}-p201"), tenant.as_str()),
+        (format!("{other_tenant}-p1"), other_tenant.as_str()),
+    ] {
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id)
+                 VALUES ($1, $1, 'Quota Probe', 1000, 'IDR', $2)",
+                &[&id, &owner],
+            )
+            .await
+            .expect("seed the product past the cap");
+    }
+    let over_cap = check_tenant_quota_pg(&client, &tenant)
+        .await
+        .expect("the PG check runs past the products cap");
+    assert_eq!(
+        over_cap.len(),
+        3,
+        "all three axes fire past the products cap: {over_cap:?}"
+    );
+    let products_v = over_cap
+        .iter()
+        .find(|v| v.dimension == QuotaDimensionKind::Products)
+        .expect("products violation present");
+    assert_eq!(
+        (products_v.observed_count, products_v.allowed_cap),
+        (201, 200),
+        "the other tenant's product is not counted"
+    );
+    assert_eq!(products_v.tier, SubscriptionTier::Free);
+    let _ = client
+        .execute(
+            "DELETE FROM products WHERE tenant_id = $1",
+            &[&other_tenant],
+        )
+        .await;
+
     // A count that cannot run is Err, never the compliant 0. Session-
     // local temp tables shadow each counted table without tenant_id.
     for table in ["products", "users", "locations"] {

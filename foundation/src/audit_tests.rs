@@ -187,3 +187,92 @@ fn audit_entry_debug_output() {
     assert!(debug.contains("u1"));
     assert!(debug.contains("test"));
 }
+
+// ── AUD-06 sanitize_details ─────────────────────────────────────────
+
+#[test]
+fn sanitize_redacts_sensitive_keys_case_insensitively_and_nested() {
+    let out = sanitize_details(
+        r#"{"user":"u1","Password":"hunter2","nested":{"API_KEY":"k-123"},"items":[{"pin":"1234"},{"note":"ok"}]}"#,
+    );
+    assert!(!out.contains("hunter2"), "{out}");
+    assert!(!out.contains("k-123"), "{out}");
+    assert!(!out.contains("1234"), "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["user"], "u1");
+    assert_eq!(v["Password"], "[REDACTED]");
+    assert_eq!(v["nested"]["API_KEY"], "[REDACTED]");
+    assert_eq!(v["items"][0]["pin"], "[REDACTED]");
+    assert_eq!(v["items"][1]["note"], "ok");
+}
+
+#[test]
+fn sanitize_redacts_camel_case_and_compound_sensitive_keys() {
+    // IPC/wire payloads commonly arrive camelCase; a redactor that only
+    // knows snake_case leaks exactly the secrets it exists to hide.
+    let out = sanitize_details(
+        r#"{"accessToken":"a-secret","refreshToken":"r-secret","apiKey":"k-secret","clientSecret":"c-secret","privateKey":"p-secret","cardNumber":"4111111111111111","user_password":"u-secret","password_hash":"h-secret","newPin":"9876","session-token":"s-secret"}"#,
+    );
+    for secret in [
+        "a-secret",
+        "r-secret",
+        "k-secret",
+        "c-secret",
+        "p-secret",
+        "4111111111111111",
+        "u-secret",
+        "h-secret",
+        "9876",
+        "s-secret",
+    ] {
+        assert!(!out.contains(secret), "{secret} leaked in {out}");
+    }
+}
+
+#[test]
+fn sanitize_does_not_redact_keys_that_merely_contain_a_sensitive_substring() {
+    let input = r#"{"shipping":"fast","pinned":true,"spinner":"off","secretary":"ann"}"#;
+    assert_eq!(sanitize_details(input), input);
+}
+
+#[test]
+fn sanitize_replaces_sensitive_values_of_any_json_type() {
+    let out = sanitize_details(r#"{"token":12345,"secret":{"inner":"x"},"pin":[1,2,3]}"#);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["token"], "[REDACTED]");
+    assert_eq!(v["secret"], "[REDACTED]");
+    assert_eq!(v["pin"], "[REDACTED]");
+}
+
+#[test]
+fn sanitize_returns_non_sensitive_json_verbatim() {
+    let input = r#"{ "b": 1,  "a": [1, 2] }"#;
+    assert_eq!(sanitize_details(input), input);
+    assert_eq!(sanitize_details("plain text"), "plain text");
+    assert_eq!(sanitize_details(""), "");
+    assert_eq!(sanitize_details("123"), "123");
+}
+
+#[test]
+fn sanitize_truncates_oversized_payloads_with_a_marker() {
+    let exact = "x".repeat(4000);
+    assert_eq!(sanitize_details(&exact), exact);
+    let over = "x".repeat(4001);
+    let out = sanitize_details(&over);
+    assert!(out.ends_with("…[truncated]"), "{out:.80}");
+    assert_eq!(out.chars().count(), 4000 + "…[truncated]".chars().count());
+    // Truncation counts chars, not bytes: multibyte text is not cut mid-char.
+    let unicode = "é".repeat(4001);
+    let out = sanitize_details(&unicode);
+    assert!(out.starts_with(&"é".repeat(4000)));
+    assert!(out.ends_with("…[truncated]"));
+}
+
+#[test]
+fn sanitize_redacts_before_truncating() {
+    let filler = "y".repeat(5000);
+    let input = format!(r#"{{"password":"hunter2","note":"{filler}"}}"#);
+    let out = sanitize_details(&input);
+    assert!(!out.contains("hunter2"), "secret survived truncation");
+    assert!(out.ends_with("…[truncated]"));
+}

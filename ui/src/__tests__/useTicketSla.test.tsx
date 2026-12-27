@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
-import { renderHook } from '@testing-library/react';
-import { useTicketSla } from '@/features/kds/hooks/useTicketSla';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { minutesToSlaThresholds, useTicketSla } from '@/features/kds/hooks/useTicketSla';
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -151,3 +151,81 @@ describe('useTicketSla', () => {
     expect(typeof result.current.level).toBe('string');
   });
 });
+
+// ── The shared 1 Hz ticker ───────────────────────────────────────────────
+//
+// Every case above uses REAL timers, so the interval callback and the
+// prev-comparison inside its updater had never executed: the whole reason the
+// ticker exists (PERF-KDS-01) was unmeasured. Fake timers here, and the clock
+// is mocked so the elapsed second is exact rather than approximate.
+
+describe('useTicketSla - the shared 1 Hz ticker', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('advances on the tick and republishes the previous object when nothing changed', () => {
+    vi.useFakeTimers();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const createdAt = new Date(995_000).toISOString();
+    const { result, unmount } = renderHook(() => useTicketSla(createdAt));
+    expect(result.current.elapsedSeconds).toBe(5);
+
+    // One real second later the displayed second moves.
+    nowSpy.mockReturnValue(1_001_000);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(result.current.elapsedSeconds).toBe(6);
+
+    // A tick with the clock frozen must return the SAME object: the updater's
+    // unchanged-second branch is what keeps a settled board quiet.
+    const settled = result.current;
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(result.current).toBe(settled);
+    unmount();
+  });
+
+  it('restarts the interval for a later subscriber once the last one unmounts', () => {
+    vi.useFakeTimers();
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const first = renderHook(() => useTicketSla(new Date(Date.now() - 1000).toISOString()));
+    const afterFirst = intervalSpy.mock.calls.length;
+
+    first.unmount();
+    const second = renderHook(() => useTicketSla(new Date(Date.now() - 1000).toISOString()));
+
+    // The last unsubscribe cleared the handle, so the next mount schedules a
+    // fresh interval instead of joining a dead one.
+    expect(intervalSpy.mock.calls.length).toBe(afterFirst + 1);
+    second.unmount();
+  });
+});
+
+  it('joins an already-running interval and only the last unsubscribe clears it', () => {
+    vi.useFakeTimers();
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval');
+
+    const first = renderHook(() => useTicketSla(new Date(Date.now() - 1000).toISOString()));
+    const afterFirst = intervalSpy.mock.calls.length;
+    const second = renderHook(() => useTicketSla(new Date(Date.now() - 2000).toISOString()));
+
+    // A second card joins the shared ticker instead of starting its own.
+    expect(intervalSpy.mock.calls.length).toBe(afterFirst);
+
+    first.unmount();
+    // One subscriber left, so the interval must survive.
+    expect(clearSpy).not.toHaveBeenCalled();
+
+    second.unmount();
+    expect(clearSpy).toHaveBeenCalled();
+  });
+
+  it('converts the settings minutes to seconds thresholds', () => {
+    expect(minutesToSlaThresholds(5, 10)).toEqual({ yellowAtSec: 300, redAtSec: 600 });
+    expect(minutesToSlaThresholds(0, 0)).toEqual({ yellowAtSec: 0, redAtSec: 0 });
+  });

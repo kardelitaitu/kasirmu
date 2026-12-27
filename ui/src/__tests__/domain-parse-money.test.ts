@@ -257,3 +257,14 @@ describe('exponent sweep: minorUnitsToInputString ⇄ parseMoneyInput', () => {
     }
   });
 });
+
+describe('minorUnitsToInputString rejects non-finite input', () => {
+  // A read that answers NaN or Infinity (a corrupt row, a JSON number that
+  // overflowed) must not paint 'NaN' into an <input>: the operator would then
+  // save the literal text back. The guard returns an empty field instead.
+  it('returns an empty string rather than NaN text', () => {
+    expect(minorUnitsToInputString(Number.NaN, 2)).toBe('');
+    expect(minorUnitsToInputString(Number.POSITIVE_INFINITY, 0)).toBe('');
+    expect(minorUnitsToInputString(Number.NEGATIVE_INFINITY, 3)).toBe('');
+  });
+});

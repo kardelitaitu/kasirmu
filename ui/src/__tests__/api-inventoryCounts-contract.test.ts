@@ -24,6 +24,9 @@ import {
   addCountLine,
   updateCountLine,
   removeCountLine,
+  getCountLines,
+  updateStockCountStatus,
+  listStockAdjustments,
   completeStockCount,
 } from '@/api/inventoryCounts';
 
@@ -102,5 +105,32 @@ describe('inventoryCounts.ts API contract', () => {
   it('propagates errors', async () => {
     mockInvoke.mockRejectedValue(new Error('count not found'));
     await expect(getStockCount(TOKEN, 'bad')).rejects.toThrow('count not found');
+  });
+
+  it('getCountLines reads the lines of one count', async () => {
+    mockInvoke.mockResolvedValue([]);
+    await getCountLines(TOKEN, 'sc1');
+    expect(mockInvoke).toHaveBeenCalledWith('get_count_lines_scoped', {
+      sessionToken: TOKEN,
+      countId: 'sc1',
+    });
+  });
+
+  it('updateStockCountStatus resolves void, never the raw IPC answer', async () => {
+    mockInvoke.mockResolvedValue(null);
+    const result = await updateStockCountStatus(TOKEN, 'sc1', 'completed');
+    expect(mockInvoke).toHaveBeenCalledWith('update_stock_count_status_scoped', {
+      sessionToken: TOKEN,
+      id: 'sc1',
+      status: 'completed',
+    });
+    // The wrapper folds the null answer away: callers await a void write.
+    expect(result).toBeUndefined();
+  });
+
+  it('listStockAdjustments lists the store adjustments', async () => {
+    mockInvoke.mockResolvedValue([]);
+    await listStockAdjustments(TOKEN);
+    expect(mockInvoke).toHaveBeenCalledWith('list_stock_adjustments_scoped', { sessionToken: TOKEN });
   });
 });

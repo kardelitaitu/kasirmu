@@ -869,3 +869,677 @@ fn money_bounds_eod_report_overflow_refused_not_wrapped() {
     }
     assert!(build_eod_report(&conn).is_err());
 }
+
+// ── Slice 26c: history uncovered doors ───────────────────────────────
+//
+// The slice-25 measurement left history.rs with 21 uncovered lines:
+// the void-only EOD slice (never seeded), the list/detail mapping
+// over fully-populated rows (display code and faktur were only ever
+// None on the list door), the subscription faults behind the list
+// door, and the unsafe-store / poisoned-lock / broken-table arms of
+// every scoped door. The void-only pin also exposed a headline bug:
+// a day with only a voided USD sale and an IDR piutang collection
+// picked the void's currency as the headline and filtered the
+// collection off the sheet entirely.
+
+fn s26c_store_exec(bridge: &TestBridge, sql: &str) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+/// Every history door, normalised to `Result<(), BridgeError>` so one
+/// fault posture can be asserted across all of them.
+async fn s26c_all_history_doors(
+    bridge: &TestBridge,
+    view: &str,
+    process: &str,
+    export: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = bridge.ctx();
+    vec![
+        (
+            "list_sales",
+            list_sales_scoped(&ctx, view).await.map(|_| ()),
+        ),
+        (
+            "get_sale",
+            get_sale_scoped(&ctx, view, "sale-9a").await.map(|_| ()),
+        ),
+        (
+            "stamp_faktur_pajak",
+            stamp_faktur_pajak_scoped(
+                &ctx,
+                process,
+                StampFakturPajakArgs {
+                    sale_id: "sale-9a".into(),
+                    nsfp: "2600000000123".into(),
+                    kode_transaksi: None,
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "create_faktur_pengganti",
+            create_faktur_pengganti_scoped(&ctx, process, "sale-9a")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "export_daily_summary",
+            export_daily_summary_scoped(&ctx, export).await.map(|_| ()),
+        ),
+        (
+            "export_sales_by_hour",
+            export_sales_by_hour_scoped(&ctx, export).await.map(|_| ()),
+        ),
+        (
+            "export_eod_report",
+            export_eod_report_scoped(&ctx, export).await.map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s26c_history_list_and_detail_map_every_field_and_cap_old_sales() {
+    // One fully-populated sale with distinct values in every field,
+    // so a swapped mapping (display code <-> faktur, tip <-> service,
+    // subtotal <-> tax) cannot pass. The list door previously only
+    // ever mapped rows whose display_code and faktur were None.
+    let bridge = TestBridge::new();
+    s26c_store_exec(
+        &bridge,
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method,
+                            tendered_minor, discount_percent, discount_label, user_id,
+                            subtotal_minor, tax_total_minor, tip_minor, service_charge_minor,
+                            display_code, tax_estimate_note, statutory_number,
+                            faktur_pajak_nsfp, faktur_pajak_kode_transaksi, faktur_pajak_status,
+                            created_at, updated_at)
+         VALUES ('s26c-rich', 12345, 'USD', 2, 'completed', 'card',
+                 13000, 7, 'Senior', 'user-rich',
+                 11000, 1345, 111, 222,
+                 'LOC1-TERM1-261227-STF-0001', '{\"estimated\":true}', 'INV-2026-0042',
+                 '2600000000123', '01', '00',
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+         VALUES ('s26c-line1', 's26c-rich', 'RICH-1', 3, 4000, 12000, 'USD', 1),
+                ('s26c-line2', 's26c-rich', 'RICH-2', 1, 345, 345, 'USD', 2);
+         INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at)
+         VALUES ('s26c-refund', 's26c-rich', 4000, 'USD', 'damaged', '', 'user-rich',
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+         INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency, created_at)
+         VALUES ('s26c-refund-line', 's26c-refund', 's26c-line1', 'RICH-1', 1, 4000, 4000, 'USD',
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+         INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+         VALUES ('s26c-old', 999, 'USD', 1, 'completed', 'cash',
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now','-400 days'),
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now','-400 days'));",
+    );
+    let view = bridge.token_granting(permissions::SALES_VIEW).await;
+    let ctx = bridge.ctx();
+
+    let listed = list_sales_scoped(&ctx, &view).await.unwrap();
+    assert!(
+        listed.sales_history_capped,
+        "the free tier window is applied and must say so"
+    );
+    assert_eq!(
+        listed.sales.len(),
+        1,
+        "the 400-day-old sale is outside the window"
+    );
+    let item = &listed.sales[0];
+    assert_eq!(item.id, "s26c-rich");
+    assert_eq!(item.total.minor_units, 12345);
+    assert_eq!(item.total.currency.to_string(), "USD");
+    assert_eq!(item.line_count, 2);
+    assert_eq!(item.status, "Completed");
+    assert_eq!(item.payment_method.as_deref(), Some("card"));
+    assert_eq!(item.user_id.as_deref(), Some("user-rich"));
+    assert_eq!(
+        item.display_code.as_deref(),
+        Some("LOC1-TERM1-261227-STF-0001"),
+        "the frozen receipt code rides the list row"
+    );
+    assert_eq!(
+        item.faktur_pajak.as_deref(),
+        Some("01002600000000123"),
+        "the formatted 17-digit faktur rides the list row, not the display code"
+    );
+
+    // A zero limit clamps to one row rather than erroring or
+    // returning the whole history.
+    let bounded = list_sales_scoped_bounded(&ctx, &view, Some(0), None)
+        .await
+        .unwrap();
+    assert_eq!(bounded.sales.len(), 1, "limit 0 clamps to a single row");
+
+    let detail = get_sale_scoped(&ctx, &view, "s26c-rich")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.id, "s26c-rich");
+    assert_eq!(detail.total.minor_units, 12345);
+    assert_eq!(detail.subtotal.minor_units, 11000, "subtotal, not tax");
+    assert_eq!(detail.tax_total.minor_units, 1345, "tax, not subtotal");
+    assert_eq!(detail.line_count, 2);
+    assert_eq!(detail.status, "Completed");
+    assert_eq!(detail.payment_method.as_deref(), Some("card"));
+    assert_eq!(detail.tendered_minor, Some(13000));
+    assert_eq!(detail.user_id.as_deref(), Some("user-rich"));
+    assert_eq!(detail.lines.len(), 2);
+    assert_eq!(detail.lines[0].sku, "RICH-1");
+    assert_eq!(detail.lines[0].qty, 3);
+    assert_eq!(
+        detail.display_code.as_deref(),
+        Some("LOC1-TERM1-261227-STF-0001")
+    );
+    assert_eq!(
+        detail.tax_estimate_note.as_deref(),
+        Some("{\"estimated\":true}")
+    );
+    let faktur = detail.faktur_pajak.expect("stamped faktur on the detail");
+    assert_eq!(faktur.nsfp, "2600000000123");
+    assert_eq!(faktur.kode_transaksi, "01");
+    assert_eq!(faktur.status, "00");
+    assert_eq!(faktur.formatted, "01002600000000123");
+    assert_eq!(detail.statutory_number.as_deref(), Some("INV-2026-0042"));
+    assert_eq!(detail.discount_percent, 7);
+    assert_eq!(detail.discount_label.as_deref(), Some("Senior"));
+    assert_eq!(detail.tip_minor, 111, "tip, not service");
+    assert_eq!(detail.service_charge_minor, 222, "service, not tip");
+    assert_eq!(
+        detail.refunded_qty_by_line.get("s26c-line1"),
+        Some(&1),
+        "one of the three RICH-1 units is already back"
+    );
+    assert_eq!(detail.refunded_qty_by_line.get("s26c-line2"), None);
+
+    // The detail door has no history window: the old sale the list
+    // capped away is still fetchable by id.
+    let old = get_sale_scoped(&ctx, &view, "s26c-old")
+        .await
+        .unwrap()
+        .expect("detail reads past the list window");
+    assert_eq!(old.total.minor_units, 999);
+}
+
+#[tokio::test]
+async fn s26c_history_unsafe_store_and_poisoned_lock_refuse_every_door() {
+    // Unsafe store id: every door refuses Internal at the store
+    // open — including the list door, whose subscription read runs
+    // against the global DB first.
+    let bridge = TestBridge::new();
+    slice9_seed_sales(&bridge);
+    let mut unsafe_tokens = Vec::new();
+    for permission in [
+        permissions::SALES_VIEW,
+        permissions::SALES_PROCESS,
+        permissions::REPORTS_EXPORT,
+    ] {
+        let token = bridge.token_granting(permission).await;
+        let mut session = bridge
+            .sessions()
+            .read()
+            .unwrap()
+            .get(&token)
+            .expect("token_granting registered the session")
+            .clone();
+        session.store_id = "../s26c-escape".into();
+        let unsafe_token = format!("unsafe-{permission}");
+        bridge
+            .sessions()
+            .write()
+            .unwrap()
+            .insert(unsafe_token.clone(), session);
+        unsafe_tokens.push(unsafe_token);
+    }
+    let doors = s26c_all_history_doors(
+        &bridge,
+        &unsafe_tokens[0],
+        &unsafe_tokens[1],
+        &unsafe_tokens[2],
+    )
+    .await;
+    assert_eq!(doors.len(), 7, "every history door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(m)) if m.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+
+    // Poisoned store lock: Internal naming the lock on every door,
+    // never an empty list, a missing sale, or a stamped faktur.
+    let bridge = TestBridge::new();
+    slice9_seed_sales(&bridge);
+    let view = bridge.token_granting(permissions::SALES_VIEW).await;
+    let process = bridge.token_granting(permissions::SALES_PROCESS).await;
+    let export = bridge.token_granting(permissions::REPORTS_EXPORT).await;
+    // Control: the same setup answers before the poison.
+    assert_eq!(
+        list_sales_scoped(&bridge.ctx(), &view)
+            .await
+            .unwrap()
+            .sales
+            .len(),
+        3
+    );
+    let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+    let doors = s26c_all_history_doors(&bridge, &view, &process, &export).await;
+    assert_eq!(doors.len(), 7, "every history door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s26c_history_remaining_session_and_permission_gates() {
+    // The gates slice 9 did not reach: bogus tokens on the stamp,
+    // daily-summary and EOD doors, and view-only tokens on the
+    // pengganti and sales-by-hour doors.
+    let bridge = TestBridge::new();
+    slice9_seed_sales(&bridge);
+    let view = bridge.token_granting(permissions::SALES_VIEW).await;
+    let ctx = bridge.ctx();
+
+    assert!(matches!(
+        stamp_faktur_pajak_scoped(
+            &ctx,
+            "bogus",
+            StampFakturPajakArgs {
+                sale_id: "sale-9a".into(),
+                nsfp: "2600000000123".into(),
+                kode_transaksi: None,
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        export_daily_summary_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        export_eod_report_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_faktur_pengganti_scoped(&ctx, &view, "sale-9a").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        export_sales_by_hour_scoped(&ctx, &view).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn s26c_history_list_subscription_faults_refuse() {
+    // No subscription row at all: the list door refuses Internal
+    // rather than guessing a history window.
+    let bridge = TestBridge::new();
+    slice9_seed_sales(&bridge);
+    let view = bridge.token_granting(permissions::SALES_VIEW).await;
+    {
+        let db = bridge.ctx().lock_global().await;
+        db.execute_batch("DELETE FROM tenant_subscription;")
+            .unwrap();
+    }
+    let err = list_sales_scoped(&bridge.ctx(), &view)
+        .await
+        .expect_err("a missing subscription must refuse the list");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("subscription not found")),
+        "expected the missing-subscription Internal, got {err:?}"
+    );
+
+    // A broken subscription table is a Core fault, not the
+    // missing-row Internal and not an uncapped list.
+    let bridge = TestBridge::new();
+    slice9_seed_sales(&bridge);
+    let view = bridge.token_granting(permissions::SALES_VIEW).await;
+    {
+        let db = bridge.ctx().lock_global().await;
+        db.execute_batch("ALTER TABLE tenant_subscription RENAME TO s26c_subscription_gone;")
+            .unwrap();
+    }
+    let err = list_sales_scoped(&bridge.ctx(), &view)
+        .await
+        .expect_err("a broken subscription table must fault the list");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core subscription fault, got {err:?}"
+    );
+
+    // A tampered licence payload: load degrades the row to Free,
+    // and the list door then refuses on signature verification
+    // rather than serving history under an unverifiable row.
+    let bridge = TestBridge::new();
+    slice9_seed_sales(&bridge);
+    let view = bridge.token_granting(permissions::SALES_VIEW).await;
+    {
+        let db = bridge.ctx().lock_global().await;
+        db.execute_batch(
+            "UPDATE tenant_subscription
+             SET tier_key = 'premium', signature = 'forged-signature',
+                 signed_payload = '{\"tier_key\":\"premium\"}';",
+        )
+        .unwrap();
+    }
+    let err = list_sales_scoped(&bridge.ctx(), &view)
+        .await
+        .expect_err("an unverifiable subscription must refuse the list");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::InvalidSubscriptionSignature,
+                ..
+            }
+        ),
+        "expected the signature refusal, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s26c_history_broken_tables_refuse_instead_of_empty_or_partial() {
+    // Sales table gone: every read/export door faults Core rather
+    // than answering empty, missing, or a zeroed sheet.
+    let bridge = TestBridge::new();
+    slice9_seed_sales(&bridge);
+    let view = bridge.token_granting(permissions::SALES_VIEW).await;
+    let process = bridge.token_granting(permissions::SALES_PROCESS).await;
+    let export = bridge.token_granting(permissions::REPORTS_EXPORT).await;
+    s26c_store_exec(&bridge, "DROP TABLE sales;");
+    for (door, result) in s26c_all_history_doors(&bridge, &view, &process, &export).await {
+        assert!(
+            matches!(result, Err(BridgeError::Core { .. })),
+            "{door} with a broken sales table must fault Core: {result:?}"
+        );
+    }
+
+    // The list door's batch sub-reads fault individually: a renamed
+    // display-code or faktur column must not degrade to None codes.
+    for column in ["display_code", "faktur_pajak_nsfp"] {
+        let bridge = TestBridge::new();
+        slice9_seed_sales(&bridge);
+        let view = bridge.token_granting(permissions::SALES_VIEW).await;
+        s26c_store_exec(
+            &bridge,
+            &format!("ALTER TABLE sales RENAME COLUMN {column} TO s26c_gone;"),
+        );
+        let err = list_sales_scoped(&bridge.ctx(), &view)
+            .await
+            .expect_err("a broken list sub-read must fault the list");
+        assert!(
+            matches!(err, BridgeError::Core { .. }),
+            "renamed {column}: expected a Core fault, got {err:?}"
+        );
+    }
+
+    // The detail door's sub-reads likewise: each renamed column (or
+    // the dropped refund-lines table) faults the detail rather than
+    // answering a partial sale with the field silently absent.
+    for sql in [
+        "ALTER TABLE sales RENAME COLUMN tax_estimate_note TO s26c_gone;",
+        "ALTER TABLE sales RENAME COLUMN display_code TO s26c_gone;",
+        "ALTER TABLE sales RENAME COLUMN faktur_pajak_nsfp TO s26c_gone;",
+        "ALTER TABLE sales RENAME COLUMN statutory_number TO s26c_gone;",
+        "DROP TABLE refund_lines;",
+    ] {
+        let bridge = TestBridge::new();
+        slice9_seed_sales(&bridge);
+        let view = bridge.token_granting(permissions::SALES_VIEW).await;
+        s26c_store_exec(&bridge, sql);
+        let err = get_sale_scoped(&bridge.ctx(), &view, "sale-9a")
+            .await
+            .expect_err("a broken detail sub-read must fault the detail");
+        assert!(
+            matches!(err, BridgeError::Core { .. }),
+            "{sql}: expected a Core fault, got {err:?}"
+        );
+    }
+}
+
+fn s26c_seed_eod_sale(
+    conn: &rusqlite::Connection,
+    id: &str,
+    currency: &str,
+    total: i64,
+    status: &str,
+    method: &str,
+    discount: i64,
+) {
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, discount_percent, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        rusqlite::params![id, total, currency, status, method, discount],
+    )
+    .unwrap();
+}
+
+/// A completed sale at a fixed UTC hour
+/// today, so the hourly SQL sums stay in separate buckets and only
+/// the bridge fold can overflow. Callers pin the store timezone to
+/// UTC first so the business day is the UTC day at any wall time.
+fn s26c_seed_eod_sale_at_hour(
+    conn: &rusqlite::Connection,
+    id: &str,
+    currency: &str,
+    total: i64,
+    method: &str,
+    discount: i64,
+    hour: u32,
+) {
+    let created_at = format!(
+        "{}T{hour:02}:00:00.000Z",
+        chrono::Utc::now().format("%Y-%m-%d")
+    );
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, discount_percent, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 1, 'completed', ?4, ?5, ?6, ?6)",
+        rusqlite::params![id, total, currency, method, discount, created_at],
+    )
+    .unwrap();
+}
+
+fn s26c_seed_collection(
+    conn: &rusqlite::Connection,
+    id: &str,
+    currency: &str,
+    amount: i64,
+    method: &str,
+) {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute_batch(&format!(
+        "INSERT OR IGNORE INTO customers (id, name, created_at, updated_at) VALUES ('c-{id}', 'A', '{now}', '{now}');
+         INSERT OR IGNORE INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('r-{id}', 'default', 'c-{id}', 'pos', 'INV-{id}', {amount}, {amount}, '{currency}', 'paid', '', '{now}', '{now}');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+         VALUES ('p-{id}', 'default', 'r-{id}', {amount}, '{currency}', '{method}', '{now}', 'settled');"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn s26c_eod_void_only_empty_tie_and_collection_headline() {
+    // Empty day: the USD fallback headline with every figure zero.
+    let conn = crate::testing::temp_conn();
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "USD");
+    assert_eq!((report.total_sales, report.total_revenue), (0, 0));
+    assert_eq!((report.void_count, report.void_total), (0, 0));
+    assert!(report.totals_by_currency.is_empty());
+    assert!(report.payment_breakdown.is_empty());
+    assert!(!report.mixed_currency);
+
+    // Void-only day: the voided currency still gets its slice and
+    // the headline void line, with no revenue invented.
+    let conn = crate::testing::temp_conn();
+    s26c_seed_eod_sale(&conn, "void-1", "USD", 7_000, "voided", "cash", 0);
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "USD");
+    assert_eq!((report.total_sales, report.total_revenue), (0, 0));
+    assert_eq!((report.void_count, report.void_total), (1, 7_000));
+    assert_eq!(report.totals_by_currency.len(), 1);
+    let slice = &report.totals_by_currency[0];
+    assert_eq!(
+        (
+            slice.sale_count,
+            slice.total_minor,
+            slice.void_count,
+            slice.void_total_minor
+        ),
+        (0, 0, 1, 7_000),
+        "a void-only currency keeps its slice with zero takings"
+    );
+    assert!(!report.mixed_currency);
+
+    // Void-only PLUS a piutang collection in another currency: the
+    // collection is the day's money, so it headlines and stays on
+    // the sheet; the void keeps its own slice. Before the fix the
+    // void's currency headlined and the collection was filtered
+    // off the sheet entirely.
+    let conn = crate::testing::temp_conn();
+    s26c_seed_eod_sale(&conn, "void-1", "USD", 7_000, "voided", "cash", 0);
+    s26c_seed_collection(&conn, "coll-1", "IDR", 60_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(
+        report.currency, "IDR",
+        "the collection carries the day's money"
+    );
+    assert_eq!(report.receivable_collections_count, 1);
+    assert_eq!(report.receivable_collections_total, 60_000);
+    assert_eq!((report.total_sales, report.total_revenue), (0, 0));
+    assert_eq!(
+        (report.void_count, report.void_total),
+        (0, 0),
+        "the headline void line is the headline currency's; the USD void is in its slice"
+    );
+    let usd = report
+        .totals_by_currency
+        .iter()
+        .find(|t| t.currency == "USD")
+        .expect("the void slice stays on the sheet");
+    assert_eq!((usd.void_count, usd.void_total_minor), (1, 7_000));
+    assert!(report.mixed_currency, "the sheet spans two currencies");
+
+    // Equal takings in two currencies: the currency code breaks
+    // the tie deterministically, largest-first ordering intact.
+    let conn = crate::testing::temp_conn();
+    s26c_seed_eod_sale(&conn, "tie-usd", "USD", 5_000, "completed", "cash", 0);
+    s26c_seed_eod_sale(&conn, "tie-idr", "IDR", 5_000, "completed", "cash", 0);
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "IDR", "the code breaks the tie");
+    assert_eq!(
+        report.total_revenue, 5_000,
+        "one currency's takings, never the sum"
+    );
+    assert!(report.mixed_currency);
+    assert_eq!(
+        report
+            .totals_by_currency
+            .iter()
+            .map(|t| t.currency.as_str())
+            .collect::<Vec<_>>(),
+        vec!["IDR", "USD"],
+        "slices are ordered largest first, code breaking ties"
+    );
+}
+
+#[test]
+fn s26c_eod_faults_and_fold_overflows_refuse() {
+    // Breakdown fault: a renamed payment-method column faults the
+    // sheet rather than printing a header over a missing body.
+    let conn = crate::testing::temp_conn();
+    s26c_seed_eod_sale(&conn, "s1", "USD", 1_000, "completed", "cash", 0);
+    conn.execute_batch("ALTER TABLE sales RENAME COLUMN payment_method TO s26c_gone;")
+        .unwrap();
+    assert!(
+        build_eod_report(&conn).is_err(),
+        "a broken breakdown query must fault the EOD sheet"
+    );
+
+    // Voids fault: a fractional void total cannot be read as minor
+    // units and must fault rather than vanish from the sheet.
+    let conn = crate::testing::temp_conn();
+    s26c_seed_eod_sale(&conn, "s1", "USD", 1_000, "completed", "cash", 0);
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+         VALUES ('void-frac', 1.5, 'USD', 1, 'voided', 'cash', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        [],
+    )
+    .unwrap();
+    assert!(
+        build_eod_report(&conn).is_err(),
+        "an unreadable void total must fault the EOD sheet"
+    );
+
+    // Collections fault: a renamed amount column faults the sheet
+    // rather than dropping the piutang block.
+    let conn = crate::testing::temp_conn();
+    s26c_seed_eod_sale(&conn, "s1", "USD", 1_000, "completed", "cash", 0);
+    s26c_seed_collection(&conn, "coll-1", "USD", 5_000, "cash");
+    conn.execute_batch("ALTER TABLE receivable_payments RENAME COLUMN amount_minor TO s26c_gone;")
+        .unwrap();
+    assert!(
+        build_eod_report(&conn).is_err(),
+        "a broken collections query must fault the EOD sheet"
+    );
+
+    // Fold overflow, total: two methods each just under i64::MAX
+    // fit their own SQL sums; folding them into the currency slice
+    // must refuse as the EOD overflow, not wrap revenue negative.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("UPDATE locations SET timezone = 'UTC';")
+        .unwrap();
+    s26c_seed_eod_sale_at_hour(&conn, "big-cash", "USD", i64::MAX - 10, "cash", 0, 1);
+    s26c_seed_eod_sale_at_hour(&conn, "big-card", "USD", i64::MAX - 10, "card", 0, 2);
+    match build_eod_report(&conn) {
+        Err(BridgeError::Invalid(m)) => assert!(
+            m.contains("overflow"),
+            "the refusal must be the fold overflow, got {m}"
+        ),
+        other => panic!("expected the EOD overflow Invalid, got {other:?}"),
+    }
+
+    // Fold overflow, discount total alone: the totals cancel, so
+    // only the discount fold can overflow.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("UPDATE locations SET timezone = 'UTC';")
+        .unwrap();
+    s26c_seed_eod_sale_at_hour(&conn, "disc-cash", "USD", i64::MAX - 10, "cash", 10, 1);
+    s26c_seed_eod_sale_at_hour(&conn, "disc-card", "USD", i64::MAX - 10, "card", 10, 2);
+    s26c_seed_eod_sale_at_hour(&conn, "offset-card", "USD", -(i64::MAX - 10), "card", 0, 2);
+    match build_eod_report(&conn) {
+        Err(BridgeError::Invalid(m)) => assert!(
+            m.contains("overflow"),
+            "the refusal must be the fold overflow, got {m}"
+        ),
+        other => panic!("expected the EOD overflow Invalid, got {other:?}"),
+    }
+
+    // Fold overflow, receivable total: two collection methods each
+    // just under i64::MAX in the headline currency.
+    let conn = crate::testing::temp_conn();
+    s26c_seed_eod_sale(&conn, "s1", "USD", 1_000, "completed", "cash", 0);
+    s26c_seed_collection(&conn, "big-cash", "USD", i64::MAX - 10, "cash");
+    s26c_seed_collection(&conn, "big-card", "USD", i64::MAX - 10, "card");
+    match build_eod_report(&conn) {
+        Err(BridgeError::Invalid(m)) => assert!(
+            m.contains("overflow"),
+            "the refusal must be the fold overflow, got {m}"
+        ),
+        other => panic!("expected the EOD overflow Invalid, got {other:?}"),
+    }
+}

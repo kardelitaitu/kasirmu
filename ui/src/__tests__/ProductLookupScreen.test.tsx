@@ -10,6 +10,9 @@ import sharedId from '@/locales/shared.id.ftl?raw';
 import { ToastProvider } from '@/components/Toast';
 import { ScannerError } from '@/api/hardware';
 import * as bundlesApi from '@/api/bundles';
+import * as productsApi from '@/api/products';
+import * as bundleExpansion from '@/features/sales/bundleExpansion';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 import ProductLookupScreen from '@/features/products/ProductLookupScreen';
 import type { Product } from '@/types/domain';
 import type * as productsModule from '@/api/products';
@@ -397,5 +400,212 @@ describe('ProductLookupScreen — locale: id', () => {
       expect(screen.getByRole('searchbox', { name: /Cari produk/i })).toBeInTheDocument();
     });
     expect(screen.getByLabelText(/Masukkan atau pindai barcode/i)).toBeInTheDocument();
+  });
+});
+
+describe('ProductLookupScreen — scan, flash and fallback paths', () => {
+  it('ignores an empty barcode submit instead of looking anything up', async () => {
+    const bundleSpy = vi.spyOn(bundlesApi, 'lookupBundleBySku');
+    await renderWithFluent(<ToastProvider><ProductLookupScreen /></ToastProvider>, productsFtl);
+    await waitForProducts();
+
+    const barcodeInput = screen.getByLabelText(/enter or scan a barcode/i);
+    pressEnter(barcodeInput);
+    clickButton(/submit the entered barcode/i);
+
+    expect(bundleSpy).not.toHaveBeenCalled();
+    expect(barcodeInput).toHaveValue('');
+  });
+
+  it('marks the card it just added and clears the marker after the flash', async () => {
+    const handler = vi.fn();
+    await renderWithFluent(<ToastProvider><ProductLookupScreen onAddProduct={handler} /></ToastProvider>, productsFtl);
+    await waitForProducts();
+
+    clickButton(/Caffè Latte/i);
+    expect(document.querySelector('.product-card--added')).not.toBeNull();
+
+    // The second add re-arms the flash: the handler clears the pending timer
+    // first, which is the branch a single add never reaches.
+    clickButton(/Caffè Latte/i);
+    expect(handler).toHaveBeenCalledTimes(2);
+
+    await waitFor(() => expect(document.querySelector('.product-card--added')).toBeNull(), { timeout: 1500 });
+  });
+
+  it('expands a scanned bundle SKU into one add per bundled quantity', async () => {
+    const handler = vi.fn();
+    await renderWithFluent(<ToastProvider><ProductLookupScreen onAddProduct={handler} /></ToastProvider>, productsFtl);
+    await waitForProducts();
+
+    vi.spyOn(bundlesApi, 'lookupBundleBySku').mockResolvedValueOnce({
+      bundle: { id: 'b-1', sku: 'COMBO', name: 'Breakfast Combo', currency: 'USD', bundle_price_minor: 800, active: true },
+      items: [{ id: 'bi-1', bundle_id: 'b-1', product_id: 'p-1', sku: 'LATTE', qty: 2 }],
+    } as never);
+    vi.spyOn(bundleExpansion, 'expandBundleItems').mockResolvedValueOnce([
+      { product: { sku: 'LATTE', name: 'Caffè Latte' } as never, qty: 2 },
+      { product: { sku: 'BAGEL', name: 'Plain Bagel' } as never, qty: 1 },
+    ]);
+
+    const barcodeInput = screen.getByLabelText(/enter or scan a barcode/i);
+    fillInput(/enter or scan a barcode/i, 'COMBO');
+    pressEnter(barcodeInput);
+
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(3));
+    expect(handler.mock.calls.map((c) => (c[0] as Product).sku)).toEqual(['LATTE', 'LATTE', 'BAGEL']);
+    await waitFor(() => expect(barcodeInput).toHaveValue(''));
+    // The bundle path arms its own flash timer. No card carries the bundle SKU,
+    // so the marker never paints and an already-null assertion would resolve on
+    // the first check; wait past the 450 ms window so the timer's own callback
+    // runs before the case ends.
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(document.querySelector('.product-card--added')).toBeNull();
+    // The success toast names the bundle; Fluent isolates interpolated values with
+    // bidi marks, so the sentence around the name is what gets asserted.
+    expect(await screen.findByText(/items/)).toBeInTheDocument();
+  });
+
+  it('expands a bundle through the real resolver when the product rows answer', async () => {
+    const handler = vi.fn();
+    await renderWithFluent(<ToastProvider><ProductLookupScreen onAddProduct={handler} /></ToastProvider>, productsFtl);
+    await waitForProducts();
+
+    vi.spyOn(bundlesApi, 'lookupBundleBySku').mockResolvedValueOnce({
+      bundle: { id: 'b-2', sku: 'COMBO-2', name: 'Coffee Duo', currency: 'USD', bundle_price_minor: null, active: true },
+      items: [{ id: 'bi-2', bundle_id: 'b-2', product_id: 'p-1', sku: 'LATTE', qty: 2, unit_price_minor: null }],
+    } as never);
+    vi.spyOn(productsApi, 'lookupProductBySkuScoped').mockResolvedValue({
+      sku: 'LATTE',
+      name: 'Caffè Latte',
+      category: 'Hot Drinks',
+      price: { minor_units: 450, currency: 'USD' },
+      barcode: '4901234567890',
+      in_stock: true,
+      stock_qty: 50,
+      product_type: 'restaurant',
+    } as never);
+
+    const barcodeInput = screen.getByLabelText(/enter or scan a barcode/i);
+    fillInput(/enter or scan a barcode/i, 'COMBO-2');
+    pressEnter(barcodeInput);
+
+    // The real expandBundleItems resolves the SKU through the scoped door, so
+    // the resolver arrow inside the screen runs here.
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+    expect(handler.mock.calls.map((c) => (c[0] as Product).sku)).toEqual(['LATTE', 'LATTE']);
+    expect((handler.mock.calls[0]![0] as Product).price.minor_units).toBe(450);
+  });
+
+  it('ignores keys other than Enter in the barcode input', async () => {
+    const handler = vi.fn();
+    const bundleSpy = vi.spyOn(bundlesApi, 'lookupBundleBySku');
+    await renderWithFluent(<ToastProvider><ProductLookupScreen onAddProduct={handler} /></ToastProvider>, productsFtl);
+    await waitForProducts();
+
+    const barcodeInput = screen.getByLabelText(/enter or scan a barcode/i);
+    fillInput(/enter or scan a barcode/i, '4901234567890');
+    fireEvent.keyDown(barcodeInput, { key: 'a' });
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(bundleSpy).not.toHaveBeenCalled();
+    expect(barcodeInput).toHaveValue('4901234567890');
+  });
+
+  it('renders the lookup for a signed-out shell with an empty token', async () => {
+    const signedIn = vi.mocked(useWorkspace)();
+    vi.mocked(useWorkspace).mockImplementation(() => ({ ...signedIn, sessionToken: null }));
+    try {
+      await renderWithFluent(<ToastProvider><ProductLookupScreen /></ToastProvider>, productsFtl);
+      // With no token the product read is skipped, so the grid never appears --
+      // but the lookup still renders its controls instead of crashing on a
+      // null token.
+      expect(screen.getByRole('searchbox', { name: /search for products/i })).toBeInTheDocument();
+      expect(screen.queryByRole('grid')).toBeNull();
+    } finally {
+      vi.mocked(useWorkspace).mockImplementation(() => signedIn);
+    }
+  });
+
+  it('ignores Enter in an empty search box and in a search that matches nothing', async () => {
+    await renderWithFluent(<ToastProvider><ProductLookupScreen /></ToastProvider>, productsFtl);
+    await waitForProducts();
+
+    const search = screen.getByRole('searchbox', { name: /search for products/i });
+    // Empty query: the guard's second operand is false.
+    pressEnter(search);
+    expect(document.activeElement).not.toBe(document.querySelector('.product-card-btn'));
+
+    // A query that matches nothing leaves no card to focus, so the
+    // instanceof guard's false arm runs instead of throwing.
+    fillInput(/search for products/i, 'zzzz-no-such-product');
+    pressEnter(search);
+    expect(screen.queryByRole('button', { name: /Caffè Latte/i })).toBeNull();
+    // No card exists, so nothing was focused; the handler simply returned.
+    expect(document.querySelector('.product-card-btn')).toBeNull();
+  });
+
+  it('renders the subscreen header with a default title when none is given', async () => {
+    await renderWithFluent(
+      <ToastProvider>
+        <ProductLookupScreen onBack={vi.fn()} />
+      </ToastProvider>,
+      productsFtl,
+    );
+    expect(screen.getByTestId('product-lookup-back-btn')).toBeInTheDocument();
+  });
+
+  it('falls back to the bundle lookup when the scanned code is out of stock', async () => {
+    const handler = vi.fn();
+    await renderWithFluent(<ToastProvider><ProductLookupScreen onAddProduct={handler} /></ToastProvider>, productsFtl);
+    await waitForProducts();
+
+    const bundleSpy = vi.spyOn(bundlesApi, 'lookupBundleBySku').mockResolvedValueOnce(null);
+
+    const barcodeInput = screen.getByLabelText(/enter or scan a barcode/i);
+    // BROWNIE carries this barcode and is out of stock.
+    fillInput(/enter or scan a barcode/i, '4901234567906');
+    pressEnter(barcodeInput);
+
+    expect(await screen.findByText('No product or bundle matches this barcode')).toBeInTheDocument();
+    expect(bundleSpy).toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('focuses the first card when Enter is pressed in the search box', async () => {
+    await renderWithFluent(<ToastProvider><ProductLookupScreen /></ToastProvider>, productsFtl);
+    await waitForProducts();
+
+    const search = screen.getByRole('searchbox', { name: /search for products/i });
+    fillInput(/search for products/i, 'latte');
+    pressEnter(search);
+
+    const firstCard = document.querySelector('.product-card-btn') as HTMLElement;
+    expect(firstCard).not.toBeNull();
+    expect(document.activeElement).toBe(firstCard);
+  });
+
+  it('marks a product whose price changed within the last day', async () => {
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValueOnce([
+      {
+        sku: 'FRESHP',
+        name: 'Freshly Priced Item',
+        category: 'Food',
+        price: { minor_units: 100, currency: 'USD' },
+        barcode: '1112223334445',
+        in_stock: true,
+        stock_qty: 5,
+        product_type: 'restaurant',
+        is_active: true,
+        price_updated_at: new Date().toISOString(),
+        rack_location: 'A-1',
+      },
+    ] as never);
+
+    await renderWithFluent(<ToastProvider><ProductLookupScreen /></ToastProvider>, productsFtl);
+    await waitForProducts();
+
+    expect(document.querySelector('.product-card-price-volatility')).not.toBeNull();
+    // The rack chip renders as one span with a box glyph in front of the value.
+    expect(screen.getByText(/A-1/)).toBeInTheDocument();
   });
 });

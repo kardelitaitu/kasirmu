@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { renderWithFluentSync } from '@/__tests__/test-utils/render';
+import { renderWithFluentSync, renderWithProvidersSync, rerenderWithProviders } from '@/__tests__/test-utils/render';
 import { ToastProvider } from '@/components/Toast';
 import currencyFtl from '@/locales/currency.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
@@ -616,5 +616,282 @@ describe('ExchangeRateScreen — auto-sync toggle', () => {
 
       expect(input.value).toBe(storeToday('+00:00'));
     });
+  });
+});
+
+// ── Round 130: stale reads, the delete consent and the two failure paths ──
+describe('ExchangeRateScreen — resilience and the delete consent', () => {
+  beforeEach(() => {
+    mockListExchangeRatesScoped.mockReset();
+    mockListCurrenciesScoped.mockReset();
+    mockCreateExchangeRateScoped.mockReset();
+    mockDeleteExchangeRateScoped.mockReset();
+    mockGetSettingScoped.mockReset();
+    mockSetSettingScoped.mockReset();
+    mockGetSettingScoped.mockResolvedValue(null);
+    mockSetSettingScoped.mockResolvedValue(undefined);
+    workspaceMock.sessionToken = 'test-token';
+  });
+
+  it('drops a slower rate read from the store the cashier left', async () => {
+    let releaseStale: (v: unknown) => void = () => {};
+    const stalePending = new Promise((resolve) => { releaseStale = resolve; });
+    mockListExchangeRatesScoped.mockImplementationOnce(() => stalePending);
+    mockListCurrenciesScoped.mockResolvedValue([makeCurrency('USD', 'US Dollar'), makeCurrency('IDR', 'Indonesian Rupiah')]);
+
+    const view = renderWithProvidersSync(<ExchangeRateScreen />, currencyFtl, sharedFtl);
+    workspaceMock.sessionToken = 'test-token-2';
+    mockListExchangeRatesScoped.mockResolvedValueOnce([makeRate({ id: 'rate-b', from_currency: 'EUR', to_currency: 'IDR' })]);
+    await act(async () => {
+      rerenderWithProviders(view, <ExchangeRateScreen />, currencyFtl, sharedFtl);
+    });
+
+    await waitFor(() => { expect(screen.getByText('EUR')).toBeTruthy(); });
+    await act(async () => {
+      releaseStale([makeRate({ id: 'rate-a', from_currency: 'USD', to_currency: 'IDR' })]);
+      await stalePending;
+    });
+    // The previous store's rows never replace the live store's.
+    expect(screen.queryByText('USD')).toBeNull();
+    expect(screen.getByText('EUR')).toBeTruthy();
+  });
+
+  it('ignores a failed rate read that belongs to the store the cashier left', async () => {
+    let rejectStale: (e: unknown) => void = () => {};
+    const stalePending = new Promise((_resolve, reject) => { rejectStale = reject; });
+    mockListExchangeRatesScoped.mockImplementationOnce(() => stalePending);
+    mockListCurrenciesScoped.mockResolvedValue([makeCurrency('USD', 'US Dollar')]);
+
+    const view = renderWithProvidersSync(<ExchangeRateScreen />, currencyFtl, sharedFtl);
+    workspaceMock.sessionToken = 'test-token-2';
+    mockListExchangeRatesScoped.mockResolvedValueOnce([makeRate()]);
+    await act(async () => {
+      rerenderWithProviders(view, <ExchangeRateScreen />, currencyFtl, sharedFtl);
+    });
+    await waitFor(() => { expect(screen.getByText('USD')).toBeTruthy(); });
+
+    await act(async () => {
+      rejectStale(new Error('old store gone'));
+      await stalePending.catch(() => undefined);
+    });
+    expect(screen.queryByText('Failed to load exchange rates')).toBeNull();
+    expect(screen.getByText('USD')).toBeTruthy();
+  });
+
+  it('drops a null list answer to the empty state instead of crashing', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue(null);
+    mockListCurrenciesScoped.mockResolvedValue(undefined);
+    renderScreen();
+    await waitFor(() => { expect(screen.getByText('No exchange rates configured')).toBeTruthy(); });
+  });
+
+  it('renders a non-manual source verbatim', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([makeRate({ source: 'ecb-daily' })]);
+    mockListCurrenciesScoped.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() => { expect(screen.getByText('ecb-daily')).toBeTruthy(); });
+  });
+
+  it('closes the delete consent without writing anything', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([makeRate()]);
+    mockListCurrenciesScoped.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() => { expect(screen.getByText('USD')).toBeTruthy(); });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Delete USD-IDR' }));
+    await waitFor(() => { expect(screen.getByText('Are you sure you want to delete this exchange rate?')).toBeTruthy(); });
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(mockDeleteExchangeRateScoped).not.toHaveBeenCalled();
+    await waitFor(() => { expect(screen.queryByText('Are you sure you want to delete this exchange rate?')).toBeNull(); });
+  });
+
+  it('reports a refused delete and keeps the row', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([makeRate()]);
+    mockListCurrenciesScoped.mockResolvedValue([]);
+    mockDeleteExchangeRateScoped.mockRejectedValueOnce(new Error('fk violation'));
+    renderScreen();
+    await waitFor(() => { expect(screen.getByText('USD')).toBeTruthy(); });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Delete USD-IDR' }));
+    await waitFor(() => { expect(screen.getByText('Are you sure you want to delete this exchange rate?')).toBeTruthy(); });
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => { expect(screen.getByText('Failed to delete exchange rate')).toBeTruthy(); });
+    expect(screen.getByText('USD')).toBeTruthy();
+    expect(screen.queryByText(/fk violation/)).toBeNull();
+  });
+
+  it('reports a refused save, keeps the modal and lets the operator retry', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([]);
+    mockListCurrenciesScoped.mockResolvedValue([makeCurrency('USD', 'US Dollar'), makeCurrency('IDR', 'Indonesian Rupiah')]);
+    mockCreateExchangeRateScoped.mockRejectedValueOnce(new Error('duplicate key'));
+    mockCreateExchangeRateScoped.mockResolvedValueOnce(makeRate());
+    renderScreen();
+    await waitFor(() => { expect(screen.getByText('No exchange rates configured')).toBeTruthy(); });
+
+    const user = userEvent.setup();
+    await user.click(screen.getAllByText('Add')[0]!);
+    await waitFor(() => { expect(screen.getByText('Add Exchange Rate')).toBeTruthy(); });
+    const rateInput = document.querySelector('#er-field-rate') as HTMLInputElement;
+    await user.type(rateInput, '16000');
+    await user.selectOptions(document.querySelector('#er-field-from') as HTMLSelectElement, 'USD');
+    await user.selectOptions(document.querySelector('#er-field-to') as HTMLSelectElement, 'IDR');
+    await user.click(screen.getByText('Save'));
+
+    await waitFor(() => { expect(screen.getByText('Failed to save exchange rate')).toBeTruthy(); });
+    expect(screen.getByText('Add Exchange Rate')).toBeTruthy();
+
+    await user.click(screen.getByText('Save'));
+    await waitFor(() => { expect(mockCreateExchangeRateScoped).toHaveBeenCalledTimes(2); });
+  });
+
+  it('sends the typed source and a chosen effective date', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([]);
+    mockListCurrenciesScoped.mockResolvedValue([makeCurrency('USD', 'US Dollar'), makeCurrency('IDR', 'Indonesian Rupiah')]);
+    mockCreateExchangeRateScoped.mockResolvedValue(makeRate());
+    renderScreen();
+    await waitFor(() => { expect(screen.getByText('No exchange rates configured')).toBeTruthy(); });
+
+    const user = userEvent.setup();
+    await user.click(screen.getAllByText('Add')[0]!);
+    await waitFor(() => { expect(screen.getByText('Add Exchange Rate')).toBeTruthy(); });
+    await user.type(document.querySelector('#er-field-rate') as HTMLInputElement, '16000');
+    await user.selectOptions(document.querySelector('#er-field-from') as HTMLSelectElement, 'USD');
+    await user.selectOptions(document.querySelector('#er-field-to') as HTMLSelectElement, 'IDR');
+    await user.type(document.querySelector('#er-field-source') as HTMLInputElement, 'ECB');
+    fireEvent.change(document.querySelector('#er-field-date') as HTMLInputElement, { target: { value: '2026-12-01' } });
+    await user.click(screen.getByText('Save'));
+
+    await waitFor(() => {
+      expect(mockCreateExchangeRateScoped).toHaveBeenCalledWith('test-token', {
+        from_currency: 'USD',
+        to_currency: 'IDR',
+        rate_millionths: 16_000_000_000,
+        source: 'ECB',
+        effective_date: '2026-12-01',
+      });
+    });
+  });
+
+  it('persists a flip OFF as "0" and confirms with its own toast', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([]);
+    mockListCurrenciesScoped.mockResolvedValue([]);
+    mockGetSettingScoped.mockResolvedValue('1');
+    renderScreen();
+
+    const sw = (await screen.findByRole('switch', { name: /auto-update rates/i })) as HTMLInputElement;
+    await waitFor(() => { expect(sw).toBeEnabled(); });
+    expect(sw.checked).toBe(true);
+
+    const user = userEvent.setup();
+    await user.click(sw);
+    await waitFor(() => {
+      expect(mockSetSettingScoped).toHaveBeenCalledWith('test-token', 'rate_sync.enabled', '0');
+    });
+    await waitFor(() => { expect(screen.getByText('Rate auto-sync turned off')).toBeTruthy(); });
+    expect(sw.checked).toBe(false);
+  });
+});
+
+describe('ExchangeRateScreen — the date default and a token-less install', () => {
+  beforeEach(() => {
+    mockListExchangeRatesScoped.mockReset();
+    mockListCurrenciesScoped.mockReset();
+    mockCreateExchangeRateScoped.mockReset();
+    mockDeleteExchangeRateScoped.mockReset();
+    mockGetSettingScoped.mockReset();
+    mockSetSettingScoped.mockReset();
+    mockGetSettingScoped.mockResolvedValue('0');
+    mockSetSettingScoped.mockResolvedValue(undefined);
+    workspaceMock.sessionToken = 'test-token';
+  });
+
+  it('omits the effective date when the operator clears it, so the backend resolves the store day', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([]);
+    mockListCurrenciesScoped.mockResolvedValue([makeCurrency('USD', 'US Dollar'), makeCurrency('IDR', 'Indonesian Rupiah')]);
+    mockCreateExchangeRateScoped.mockResolvedValue(makeRate());
+    renderScreen();
+    await waitFor(() => { expect(screen.getByText('No exchange rates configured')).toBeTruthy(); });
+
+    const user = userEvent.setup();
+    await user.click(screen.getAllByText('Add')[0]!);
+    await waitFor(() => { expect(screen.getByText('Add Exchange Rate')).toBeTruthy(); });
+    await user.type(document.querySelector('#er-field-rate') as HTMLInputElement, '16000');
+    await user.selectOptions(document.querySelector('#er-field-from') as HTMLSelectElement, 'USD');
+    await user.selectOptions(document.querySelector('#er-field-to') as HTMLSelectElement, 'IDR');
+    fireEvent.change(document.querySelector('#er-field-date') as HTMLInputElement, { target: { value: '' } });
+    await user.click(screen.getByText('Save'));
+
+    await waitFor(() => { expect(mockCreateExchangeRateScoped).toHaveBeenCalledTimes(1); });
+    const payload = mockCreateExchangeRateScoped.mock.calls[0]![1] as Record<string, unknown>;
+    // ADR #48 Decision 3: with no date sent, the backend resolves the business
+    // date in the STORE's zone instead of reusing whatever the terminal guessed.
+    expect('effective_date' in payload).toBe(false);
+  });
+
+  it('falls back to the global settings scope and an empty token on a single-store install', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([]);
+    mockListCurrenciesScoped.mockResolvedValue([]);
+    workspaceMock.sessionToken = null as unknown as string;
+    renderScreen();
+
+    const sw = (await screen.findByRole('switch', { name: /auto-update rates/i })) as HTMLInputElement;
+    await waitFor(() => { expect(sw).toBeEnabled(); });
+    // The list read still carries '' rather than the string 'undefined'.
+    expect(mockListExchangeRatesScoped).toHaveBeenCalledWith('');
+    expect(mockGetSettingScoped).toHaveBeenCalledWith(null, 'rate_sync.enabled');
+
+    const user = userEvent.setup();
+    await user.click(sw);
+    await waitFor(() => {
+      expect(mockSetSettingScoped).toHaveBeenCalledWith(null, 'rate_sync.enabled', '1');
+    });
+  });
+
+  it('sends one delete for a confirm replay that lands while the dialog is closing', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([makeRate()]);
+    mockListCurrenciesScoped.mockResolvedValue([]);
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    mockDeleteExchangeRateScoped.mockImplementationOnce(() => held);
+    renderScreen();
+    await waitFor(() => { expect(screen.getByText('USD')).toBeTruthy(); });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Delete USD-IDR' }));
+    await waitFor(() => { expect(screen.getByText('Are you sure you want to delete this exchange rate?')).toBeTruthy(); });
+
+    const confirm = screen.getByRole('button', { name: 'Delete' });
+    await act(async () => {
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      release(undefined);
+      await held;
+    });
+
+    expect(mockDeleteExchangeRateScoped).toHaveBeenCalledTimes(1);
+  });
+
+
+  it('lets the operator retry a refused delete after reopening the consent', async () => {
+    mockListExchangeRatesScoped.mockResolvedValue([makeRate()]);
+    mockListCurrenciesScoped.mockResolvedValue([]);
+    mockDeleteExchangeRateScoped.mockRejectedValueOnce(new Error('database is locked'));
+    mockDeleteExchangeRateScoped.mockResolvedValueOnce(undefined);
+    renderScreen();
+    await waitFor(() => { expect(screen.getByText('USD')).toBeTruthy(); });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Delete USD-IDR' }));
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => { expect(screen.getByText('Failed to delete exchange rate')).toBeTruthy(); });
+
+    // The latch must be released by OPENING the dialog, or the retry is a silent no-op.
+    await user.click(screen.getByRole('button', { name: 'Delete USD-IDR' }));
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => { expect(mockDeleteExchangeRateScoped).toHaveBeenCalledTimes(2); });
   });
 });

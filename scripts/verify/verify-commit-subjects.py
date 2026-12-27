@@ -38,22 +38,35 @@ extracted from the same `case` block for the same reason.
 BOT-GENERATED SUBJECTS
 ======================
 
-One subject in the corpus is not authored by anyone here: the CodeFactor GitHub
-app commits its auto-fixes to the PR branch as `codefactor-io
+Two subjects in the corpus are not authored by anyone here. The CodeFactor
+GitHub app commits its auto-fixes to the PR branch as `codefactor-io
 <support@codefactor.io>` with the fixed subject `[CodeFactor] Apply fixes`
 (5dd78549 on PR 160, the sole non-conforming subject in a 390-commit range).
-No hook can reach it -- the app pushes server-side -- and rejecting it leaves
-the range permanently red for a message nobody in this repo can edit without
-rewriting shared PR history. It is the same class as Merge/Revert: a
-machine-generated subject, not an authored one.
 
-The exemption is therefore pinned to the exact (author email, committer email,
-subject) triple in BOT_SUBJECTS below, and to nothing else: a human committing
-the same subject still fails, the bot committing any other non-conforming
-subject still fails, and an author-only spoof (bot author, human committer)
-still fails. Exempted commits are counted and reported, never silently
-skipped. This list lives here rather than in the hook because the hook sees
-only the message file, never the author or committer identity the pin needs.
+The second shape is the same app's review suggestion applied from the GitHub
+web UI (9e624a2e, 283053ae and ee4bb48b on PR 161): GitHub writes the subject
+`Apply suggestion from @codefactor-io[bot]`, commits it server-side as
+`GitHub <noreply@github.com>` (web-flow), and credits the bot in a sole
+`Co-authored-by: codefactor-io[bot]
+<47775046+codefactor-io[bot]@users.noreply.github.com>` trailer. The author
+of such a commit is whichever maintainer clicked Apply, so the author is
+deliberately not part of this pin -- the machine identity is the web-flow
+committer plus the bot co-author trailer, and both are pinned exactly.
+
+No hook can reach either shape -- both are written server-side -- and
+rejecting them leaves the range permanently red for a message nobody in this
+repo can edit without rewriting shared PR history. They are the same class
+as Merge/Revert: machine-generated subjects, not authored ones.
+
+The exemption is therefore pinned to the exact identity in BOT_SUBJECTS
+below, and to nothing else: a human committing either subject locally still
+fails, the bot committing any other non-conforming subject still fails, an
+author-only spoof (bot author, human committer) still fails, and the
+suggestion subject without the exact web-flow committer and sole bot
+co-author trailer still fails. Exempted commits are counted and reported,
+never silently skipped. This list lives here rather than in the hook because
+the hook sees only the message file, never the author, committer or trailer
+identity the pins need.
 
 Usage:
     python3 scripts/verify/verify-commit-subjects.py --range origin/main..HEAD
@@ -82,18 +95,38 @@ if hasattr(sys.stdout, "buffer"):
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ".githooks/commit-msg"
 
-# Machine-generated subjects, pinned as exact (author email, committer email,
-# subject) triples -- see "BOT-GENERATED SUBJECTS" in the module docstring.
+# Machine-generated subjects, pinned as exact identities -- see
+# "BOT-GENERATED SUBJECTS" in the module docstring. Each row is (author email,
+# committer email, subject, sole co-author trailer value); None means that
+# field is not part of the pin, for the reason the docstring gives per row.
 # Adding a row is a decision that a named service account's fixed subject is
 # not an authored subject; never widen a row to a prefix or a bare subject.
 BOT_SUBJECTS = frozenset({
+    # The CodeFactor app's own auto-fix commit: the bot as author and
+    # committer, so no co-author trailer is part of the pin.
     ("support@codefactor.io", "support@codefactor.io",
-     "[CodeFactor] Apply fixes"),
+     "[CodeFactor] Apply fixes", None),
+    # A CodeFactor suggestion applied from the GitHub web UI: GitHub
+    # (web-flow) is the committer and the bot is the sole co-author; the
+    # author is the maintainer who clicked Apply, so it is not pinned.
+    (None, "noreply@github.com",
+     "Apply suggestion from @codefactor-io[bot]",
+     "codefactor-io[bot] "
+     "<47775046+codefactor-io[bot]@users.noreply.github.com>"),
 })
 
 
-def is_bot_subject(author_email: str, committer_email: str, subject: str) -> bool:
-    return (author_email, committer_email, subject) in BOT_SUBJECTS
+def is_bot_subject(author_email: str, committer_email: str, subject: str,
+                   co_authors: tuple[str, ...] = ()) -> bool:
+    for want_author, want_committer, want_subject, want_co_author in BOT_SUBJECTS:
+        if committer_email != want_committer or subject != want_subject:
+            continue
+        if want_author is not None and author_email != want_author:
+            continue
+        if want_co_author is not None and co_authors != (want_co_author,):
+            continue
+        return True
+    return False
 
 
 class GitUnreadable(Exception):
@@ -253,17 +286,20 @@ def _grade_subjects(out, skip_before, exemptions, pattern):
     total = bad = grandfathered = bot_exempt = 0
     offenders: list[str] = []
     for line in out.splitlines():
-        if line.count("\x00") < 3:
+        if line.count("\x00") < 4:
             continue
-        sha, author_email, committer_email, subject = line.split("\x00", 3)
+        sha, author_email, committer_email, subject, co_author_field = \
+            line.split("\x00", 4)
+        co_authors = tuple(v.strip() for v in co_author_field.split("\x01")
+                           if v.strip())
         if skip_before and sha in skip_before:
             grandfathered += 1
             continue
         total += 1
         if matches_exemption(subject, exemptions):
             continue
-        if is_bot_subject(author_email, committer_email, subject):
-            bot_exempt += 1   # machine-generated, pinned triple; counted below
+        if is_bot_subject(author_email, committer_email, subject, co_authors):
+            bot_exempt += 1   # machine-generated, pinned identity; counted below
             continue
         if not subject.strip():
             continue          # the hook lets an empty subject through on purpose
@@ -296,7 +332,9 @@ def check_range(rng: str, floor: str | None = "auto", root=None) -> tuple[int, i
             raise GitUnreadable(f"the pre-rule commit set (`git rev-list {floor}`)")
         skip_before = {l.strip() for l in listing.splitlines() if l.strip()}
 
-    out = git("log", "--format=%H%x00%ae%x00%ce%x00%s", rng, root=root)
+    out = git("log", "--format=%H%x00%ae%x00%ce%x00%s%x00"
+              "%(trailers:key=Co-authored-by,valueonly,separator=%x01)",
+              rng, root=root)
     if out is None:
         raise GitUnreadable(f"the commit corpus in the range `{rng}`")
     total, bad, offenders, grandfathered, bot_exempt = _grade_subjects(
@@ -448,6 +486,39 @@ def self_test() -> int:
     want(not is_bot_subject(bot, bot, "[codefactor] Apply fixes"),
          "the bot pin is case-exact")
 
+    # The applied-suggestion pin: web-flow committer + exact subject + sole
+    # bot co-author trailer. The author is the maintainer who clicked Apply,
+    # so any author passes with the full machine identity -- and nothing
+    # less than the full identity does.
+    suggestion = "Apply suggestion from @codefactor-io[bot]"
+    web_flow = "noreply@github.com"
+    bot_co_author = ("codefactor-io[bot] "
+                     "<47775046+codefactor-io[bot]@users.noreply.github.com>")
+    want(is_bot_subject("t@example.test", web_flow, suggestion,
+                        (bot_co_author,)),
+         "exempts the pinned applied-suggestion identity")
+    want(not is_bot_subject("t@example.test", "t@example.test", suggestion,
+                            (bot_co_author,)),
+         "a human committing the suggestion subject locally is not exempt")
+    want(not is_bot_subject("t@example.test", "t@example.test", suggestion),
+         "a human committing the suggestion subject bare is not exempt")
+    want(not is_bot_subject("t@example.test", web_flow, suggestion),
+         "the suggestion subject without the bot co-author is not exempt")
+    want(not is_bot_subject("t@example.test", web_flow, suggestion,
+                            ("codefactor-io[bot] <other@example.test>",)),
+         "a different bot co-author address is not exempt")
+    want(not is_bot_subject("t@example.test", web_flow, suggestion,
+                            (bot_co_author, "T <t@example.test>")),
+         "the bot as one of several co-authors is not exempt")
+    want(not is_bot_subject("t@example.test", web_flow,
+                            "Apply suggestion from @someone-else[bot]",
+                            (bot_co_author,)),
+         "another bot's suggestion subject is not exempt")
+    want(not is_bot_subject("t@example.test", web_flow,
+                            "apply suggestion from @codefactor-io[bot]",
+                            (bot_co_author,)),
+         "the suggestion pin is case-exact")
+
     # A type NOT in the list must be rejected -- catches a pattern that lost its
     # alternation anchor and matches any leading word.
     want(not pat.match("nope(scope): hello"), "rejects an unknown type")
@@ -472,7 +543,16 @@ def self_test() -> int:
                 if Path(top).resolve() != g.resolve():
                     bad.append(f"git rev-parse: expected the throwaway repo, got {top!r}")
                 extra += 1
-                if git("log", "-1", "HEAD") is not None:
+                # This fixture repo has no HEAD, so the corpus read below is
+                # an intentional refusal: capture git()'s corpus-error print
+                # so a green self-test does not emit a scary error naming
+                # the throwaway /tmp repo. The assertion itself stays --
+                # skipping the read when there is no HEAD would delete the
+                # None-versus-'' distinction this section exists to grade.
+                import contextlib as _ctx
+                with _ctx.redirect_stderr(io.StringIO()):
+                    log_out = git("log", "-1", "HEAD")
+                if log_out is not None:
                     bad.append("git log in a commit-less repo must refuse with None")
                 extra += 1
                 if git("status", "--porcelain") != "":
@@ -781,6 +861,33 @@ def _ladder_body() -> int:
     rc, _text = run([floor_subject, "[CodeFactor] Apply fixes"],
                     identities=[None, (bot, human)])
     rung("rung 10: a bot-author/human-committer spoof exits 1", rc, 1)
+
+    # RUNGS 11-14 -- the applied-suggestion pin, through main() over real git
+    # history: web-flow committer, exact subject, sole bot co-author trailer.
+    # The author is a human in every rung -- the maintainer who clicked
+    # Apply -- so rung 11 passing and rung 12 failing is the whole pin.
+    suggestion = ("Apply suggestion from @codefactor-io[bot]\n\n"
+                  "Co-authored-by: codefactor-io[bot] "
+                  "<47775046+codefactor-io[bot]@users.noreply.github.com>")
+    rc, text = run([floor_subject, suggestion, "feat(y): fine"],
+                   identities=[None, (human, "noreply@github.com"), None])
+    rung("rung 11: the pinned applied-suggestion identity exits 0", rc, 0)
+    rung("rung 11: and is counted and reported, not skipped",
+         "2 commit(s) checked" in text
+         and "1 bot-generated subject(s) exempted" in text, True)
+    rc, text = run([floor_subject, suggestion],
+                   identities=[None, (human, human)])
+    rung("rung 12: a human committing the suggestion subject exits 1", rc, 1)
+    rung("rung 12: the report names the offender",
+         "Apply suggestion from @codefactor-io[bot]" in text, True)
+    rc, _text = run([floor_subject,
+                     "Apply suggestion from @codefactor-io[bot]"],
+                    identities=[None, (human, "noreply@github.com")])
+    rung("rung 13: web-flow without the bot co-author exits 1", rc, 1)
+    rc, _text = run([floor_subject,
+                     suggestion + "\nCo-authored-by: T <t@example.test>"],
+                    identities=[None, (human, "noreply@github.com")])
+    rung("rung 14: the bot as one of several co-authors exits 1", rc, 1)
 
     if failures:
         print(f"verify-commit-subjects ladder: {failures}/{cases} rung(s) FAILED", file=sys.stderr)

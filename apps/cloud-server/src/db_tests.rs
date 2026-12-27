@@ -1875,11 +1875,11 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     }
 
     // ── 3a. Negative control (in-process): the verdict must CHANGE. ──
-    // The probe's table count is DERIVED from the pinned expected set, never a
-    // literal: it was hardcoded at 31, so when image_refs joined the protected
-    // set (32) every non-bypass probe read IncompletePolicySet { present: 31,
-    // actual: 31, expected: 32 } and this test failed deterministically in CI
-    // for a fixture reason, not a schema one.
+    // The probe's table count is DERIVED from the same pinned expected set
+    // the verdict reads, never a literal: hardcoded 31s read
+    // IncompletePolicySet { present: 31, actual: 31, expected: 32 } once the
+    // set grew to 32, failing deterministically on a fresh Postgres service
+    // (CI coverage-floors included) for a fixture reason, not a schema one.
     let probe_total = EXPECTED_RLS_TABLES.len() as u32;
     let probe = |is_superuser: bool, can_bypass_rls: bool, forced: u32| RlsFacts {
         role: "probe".into(),

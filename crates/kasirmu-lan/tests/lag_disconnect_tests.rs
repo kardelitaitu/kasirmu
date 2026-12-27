@@ -37,13 +37,17 @@ async fn a_lagged_peer_is_disconnected_so_it_can_re_snapshot() {
         .await
         .expect("forwarder stopped accepting");
 
-    // Deliberately never read: the socket buffer eventually fills, the peer task
-    // blocks on its write, and the broadcast receiver falls behind the 256-slot
-    // channel. Keep publishing from a task so the channel refills under load —
-    // whichever path fires first (lag or the send deadline), the peer must go.
+    // Deliberately do not read while the flood runs: the socket buffer
+    // fills, the peer task blocks on its write, and the broadcast
+    // receiver falls behind the 256-slot channel. Reading continuously
+    // instead would let a fast reader keep up on a contended machine,
+    // so the peer never lagged and the test timed out (observed under
+    // llvm-cov beside another lane's coverage run). Whichever path
+    // fires first once reading resumes (lag or the send deadline),
+    // the peer must go.
     let publisher = tokio::spawn(async move {
-        let pad = "x".repeat(4096);
-        for n in 0..200_000u64 {
+        let pad = "x".repeat(16_384);
+        for n in 0..50_000u64 {
             handle.broadcast(format!(
                 "{{\"type\":\"sale.completed\",\"n\":{n},\"pad\":\"{pad}\"}}"
             ));
@@ -52,6 +56,7 @@ async fn a_lagged_peer_is_disconnected_so_it_can_re_snapshot() {
             }
         }
     });
+    tokio::time::sleep(Duration::from_secs(3)).await;
 
     let mut buf = [0u8; 4096];
     let closed = tokio::time::timeout(Duration::from_secs(20), async {

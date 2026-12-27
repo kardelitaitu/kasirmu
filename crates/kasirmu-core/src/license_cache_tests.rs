@@ -678,15 +678,20 @@ fn test_crl_caching_and_revocation_checks() {
 #[test]
 fn test_verify_signature_with_crl_denies_revoked_tenant() {
     use crate::migrations;
+    use crate::settings::{Settings, keys};
 
     let conn = migrations::fresh_db();
     seed_subscription_row(&conn, "active", Some("2027-01-01T00:00:00Z"));
+    // The server tenant lives in settings; the row key is "default".
+    // A CRL naming the server tenant must fire (slice25e) — naming
+    // "default" was the old conflation this test used to pin.
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s25e-denied").expect("seed tenant");
 
     let crl = CrlPayload {
         issuer: "kasir.mu".into(),
         issued_at: "2026-09-22T07:00:00Z".into(),
         entries: vec![],
-        revoked_tenants: vec!["default".into()],
+        revoked_tenants: vec!["tenant-s25e-denied".into()],
         revoked_devices: vec![],
     };
     apply_crl_to_cache(&conn, &crl, None, None, None).unwrap();
@@ -696,6 +701,174 @@ fn test_verify_signature_with_crl_denies_revoked_tenant() {
     assert!(
         matches!(res, Err(CoreError::LicenseRevoked(_))),
         "verify_signature_with_crl must reject a tenant in CRL"
+    );
+}
+
+/// Slice25e: `verify_signature_with_crl` matched the cached CRL
+/// against `tenant_id` — the `tenant_subscription` ROW KEY, which
+/// activation always stores as `"default"` — so a tenant revocation
+/// naming the real server tenant could never fire through this door
+/// (the bridge refresh door had the same conflation, fixed in
+/// slice24d). The identity is the server tenant: the signed
+/// payload's tenant here, never the row key.
+#[test]
+fn verify_signature_with_crl_matches_server_tenant_not_row_key() {
+    use crate::migrations;
+
+    let conn = migrations::fresh_db();
+    // Row key "default", payload naming the server tenant (padded:
+    // identity sources are trimmed, as in the bridge). Bootstrap-free
+    // signature so the not-revoked arm can reach `Ok`.
+    conn.execute(
+        "INSERT OR REPLACE INTO tenant_subscription \
+         (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, \
+          allowed_types_json, signature, signed_payload, updated_at) \
+         VALUES ('default', 'free', 'active', NULL, 1, 1, '[]', 'BOOTSTRAP_FREE', \
+                 '{\"tenant_id\":\" tenant-s25e-server \"}', \
+                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        [],
+    )
+    .expect("seed subscription row");
+    let sub = TenantSubscription::load(&conn, "default").unwrap().unwrap();
+    assert_eq!(sub.tenant_id, "default", "row key stays the row key");
+
+    // Wrong tenant, and the row key itself, must not fire.
+    let wrong = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-09-22T07:00:00Z".into(),
+        entries: vec![],
+        revoked_tenants: vec!["tenant-s25e-other".into(), "default".into()],
+        revoked_devices: vec![],
+    };
+    apply_crl_to_cache(&conn, &wrong, None, None, None).unwrap();
+    assert!(
+        sub.verify_signature_with_crl(&conn, None).is_ok(),
+        "a CRL naming another tenant (or the row key) must not revoke this tenant"
+    );
+
+    // The server tenant named in the payload must fire.
+    let revoked = CrlPayload {
+        revoked_tenants: vec!["tenant-s25e-server".into()],
+        ..wrong
+    };
+    apply_crl_to_cache(&conn, &revoked, None, None, None).unwrap();
+    assert!(
+        matches!(
+            sub.verify_signature_with_crl(&conn, None),
+            Err(CoreError::LicenseRevoked(_))
+        ),
+        "a CRL naming the server tenant must revoke through this door"
+    );
+}
+
+/// Slice25e, bridge semantics: the stored `license.tenant_id`
+/// setting wins over the signed-payload tenant, both trimmed; a
+/// blank stored value falls back to the payload rather than
+/// inventing an identity.
+#[test]
+fn verify_signature_with_crl_stored_tenant_wins_trimmed_blank_falls_back() {
+    use crate::migrations;
+    use crate::settings::{Settings, keys};
+
+    let conn = migrations::fresh_db();
+    conn.execute(
+        "INSERT OR REPLACE INTO tenant_subscription \
+         (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, \
+          allowed_types_json, signature, signed_payload, updated_at) \
+         VALUES ('default', 'free', 'active', NULL, 1, 1, '[]', 'BOOTSTRAP_FREE', \
+                 '{\"tenant_id\":\"tenant-s25e-payload\"}', \
+                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        [],
+    )
+    .expect("seed subscription row");
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, " tenant-s25e-stored ").expect("seed tenant");
+    let sub = TenantSubscription::load(&conn, "default").unwrap().unwrap();
+
+    let crl_for = |tenant: &str| CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-09-22T07:00:00Z".into(),
+        entries: vec![],
+        revoked_tenants: vec![tenant.into()],
+        revoked_devices: vec![],
+    };
+
+    // Stored tenant wins: revoking the payload tenant does not fire.
+    apply_crl_to_cache(&conn, &crl_for("tenant-s25e-payload"), None, None, None).unwrap();
+    assert!(
+        sub.verify_signature_with_crl(&conn, None).is_ok(),
+        "stored tenant wins over the payload tenant"
+    );
+
+    // Revoking the stored tenant (trimmed) fires.
+    apply_crl_to_cache(&conn, &crl_for("tenant-s25e-stored"), None, None, None).unwrap();
+    assert!(
+        matches!(
+            sub.verify_signature_with_crl(&conn, None),
+            Err(CoreError::LicenseRevoked(_))
+        ),
+        "stored tenant, trimmed, is the CRL identity"
+    );
+
+    // Blank stored value falls back to the payload tenant.
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, "   ").expect("blank tenant");
+    apply_crl_to_cache(&conn, &crl_for("tenant-s25e-payload"), None, None, None).unwrap();
+    assert!(
+        matches!(
+            sub.verify_signature_with_crl(&conn, None),
+            Err(CoreError::LicenseRevoked(_))
+        ),
+        "blank stored tenant falls back to the payload tenant"
+    );
+}
+
+/// Slice25e, the reverse conflation in the same lane:
+/// `apply_crl_to_cache` matched the CRL against the server tenant
+/// (correctly, since slice24d) but then wrote the `revoked` status
+/// to a row keyed by that server tenant — a row activation never
+/// creates, since it stores under `"default"`. The match fired and
+/// sessions were swept, but the cached row stayed `active`. The
+/// status write must target the row key; a wrong-tenant CRL must
+/// leave the row alone.
+#[test]
+fn apply_crl_to_cache_revoked_server_tenant_flips_default_row() {
+    use crate::migrations;
+
+    let conn = migrations::fresh_db();
+    seed_subscription_row(&conn, "active", Some("2027-01-01T00:00:00Z"));
+
+    let crl_for = |tenant: &str| CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-09-22T07:00:00Z".into(),
+        entries: vec![],
+        revoked_tenants: vec![tenant.into()],
+        revoked_devices: vec![],
+    };
+
+    let wrong = apply_crl_to_cache(
+        &conn,
+        &crl_for("tenant-s25e-other"),
+        Some("tenant-s25e-server"),
+        None,
+        None,
+    )
+    .expect("apply wrong-tenant CRL");
+    assert!(!wrong, "wrong tenant must not report revoked");
+    let sub = TenantSubscription::load(&conn, "default").unwrap().unwrap();
+    assert_eq!(sub.status, "active", "wrong tenant leaves the row active");
+
+    let revoked = apply_crl_to_cache(
+        &conn,
+        &crl_for("tenant-s25e-server"),
+        Some("tenant-s25e-server"),
+        None,
+        None,
+    )
+    .expect("apply revoked-tenant CRL");
+    assert!(revoked, "server tenant in CRL must report revoked");
+    let sub = TenantSubscription::load(&conn, "default").unwrap().unwrap();
+    assert_eq!(
+        sub.status, "revoked",
+        "revocation must persist on the default row, not a server-keyed row"
     );
 }
 

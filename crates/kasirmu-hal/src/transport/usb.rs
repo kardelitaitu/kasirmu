@@ -268,6 +268,9 @@ const SCANNER_CLASSES: &[u8] = &[CLASS_HID, CLASS_VENDOR_SPECIFIC];
 const PRINTER_CLASSES: &[u8] = &[CLASS_PRINTER];
 /// Interface classes `probe_scales` looks at.
 const SCALE_CLASSES: &[u8] = &[CLASS_HID];
+/// Interface classes the single `probe_all` walk requests: the union of the
+/// three per-category sets above, so one enumeration feeds every partition.
+const ALL_CLASSES: &[u8] = &[CLASS_HID, CLASS_VENDOR_SPECIFIC, CLASS_PRINTER];
 
 /// Partition an already-enumerated scanner-class list into scanner results.
 fn scanners_from(enumerated: Vec<Classified>) -> Vec<UsbDeviceInfo> {
@@ -382,10 +385,17 @@ pub fn probe_scales() -> Result<Vec<UsbDeviceInfo>, HalError> {
 /// The output is scanners, then printers, then scales: the same order, and
 /// the same three lists, that calling each `probe_*` function in turn gave.
 pub fn probe_all() -> Result<Vec<UsbDeviceInfo>, HalError> {
-    let mut all = Vec::new();
+    let enumerated = probe_classes(ALL_CLASSES).unwrap_or_default();
+    Ok(partition_all(enumerated))
+}
 
-    let enumerated =
-        probe_classes(&[CLASS_HID, CLASS_VENDOR_SPECIFIC, CLASS_PRINTER]).unwrap_or_default();
+/// Partition one `ALL_CLASSES` enumeration into the unified `probe_all`
+/// result: scanners, then printers, then scales.
+///
+/// Pure and bus-free, so the partition `probe_all` actually runs is the one
+/// the tests drive with a synthetic enumeration.
+fn partition_all(enumerated: Vec<Classified>) -> Vec<UsbDeviceInfo> {
+    let mut all = Vec::new();
 
     // Scanners only ever look at HID and vendor-specific interfaces, printers
     // only at printer-class ones; the HID list is shared with scales, as it
@@ -414,7 +424,7 @@ pub fn probe_all() -> Result<Vec<UsbDeviceInfo>, HalError> {
     all.extend(printers_from(printer_class));
     all.extend(scales_from(hid));
 
-    Ok(all)
+    all
 }
 
 /// Look up a known device by VID/PID across all three tables and return

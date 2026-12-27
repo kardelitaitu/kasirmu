@@ -411,7 +411,11 @@ pub fn load_feature_verdict(
     // Add-on grant (C4.3): `advanced_analytics` answers the tier question
     // for analytics on Plus — the resolver suppresses only the tier check
     // for it, which is exactly the addon semantics.
+    // An explicit signed withhold (features: supports_analytics=false)
+    // is the server speaking about this feature: the add-on answers the
+    // tier question only and must not erase that withhold.
     let server_grant = if feature == AvailabilityFeature::Analytics
+        && server_grant != Some(false)
         && ent.addon_grant_flows()
         && ent.addons.iter().any(|a| a == "advanced_analytics")
     {

@@ -657,3 +657,326 @@ async fn term15_scoped_logo_clear_with_and_without_app_data() {
     let cleared = get_brand_settings_scoped(&ctx, "tok").await.unwrap();
     assert!(cleared.logo_path.is_none_or(|v| v.is_empty()));
 }
+
+// ── Slice 30e: branding fault doors ─────────────────────────────────
+//
+// Earlier sweeps pinned gates, containment and round-trips, but no fault
+// ever reached a branding door: the `store db lock` arm of every scoped
+// door (and the pre-auth read), the broken-settings closing lines and the
+// traversal-store open arm were unexercised. A fault swallowed as empty
+// branding would present a broken store as an unbranded one on the lock
+// screen; a fault misreported as a denial would send an operator to fix
+// permissions when the database is broken.
+
+fn s30e_poison_store_lock(bridge: &TestBridge, store_id: &str) {
+    let conn = bridge.db_manager().open_store(store_id).unwrap();
+    let clone = std::sync::Arc::clone(&conn);
+    let _ = std::thread::spawn(move || {
+        let _guard = clone.lock().unwrap();
+        panic!("poison the store lock for the test");
+    })
+    .join();
+    assert!(conn.lock().is_err(), "the store lock must be poisoned");
+}
+
+/// Every scoped branding door with valid arguments, normalised to
+/// `Result<(), BridgeError>` so one assertion shape covers all five
+/// lock/query sites (the logo setter has two: validated and clear).
+async fn s30e_all_scoped_branding_doors(
+    bridge: &TestBridge,
+    read: &str,
+    edit: &str,
+    logo: &str,
+    app_data: &std::path::Path,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = bridge.ctx();
+    vec![
+        (
+            "get_scoped",
+            get_brand_settings_scoped(&ctx, read).await.map(|_| ()),
+        ),
+        (
+            "set_colour_scoped",
+            set_brand_primary_colour_scoped(&ctx, "#123456", edit).await,
+        ),
+        (
+            "set_name_scoped",
+            set_brand_store_name_scoped(&ctx, "Slice30e Store", edit).await,
+        ),
+        (
+            "set_logo_scoped_validated",
+            set_brand_logo_path_scoped(&ctx, logo, edit, Some(Ok(app_data.to_path_buf()))).await,
+        ),
+        (
+            "set_logo_scoped_clear",
+            set_brand_logo_path_scoped(&ctx, "", edit, None).await,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s30e_poisoned_store_lock_is_internal_for_every_branding_door() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::SETTINGS_READ).await;
+    let edit = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-s30e-poison");
+    let logo = file_in(app_data.path(), "logo.png");
+    // Control: the same setup answers before the poison.
+    assert!(
+        get_brand_settings_scoped(&bridge.ctx(), &read)
+            .await
+            .is_ok()
+    );
+    s30e_poison_store_lock(&bridge, "store-pin");
+
+    let doors = s30e_all_scoped_branding_doors(&bridge, &read, &edit, &logo, app_data.path()).await;
+    assert_eq!(doors.len(), 5, "every scoped branding door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+
+    // The pre-auth lock-screen read has its own lock site over the
+    // primary store: poisoned, it refuses Internal instead of
+    // fabricating empty branding.
+    let bridge = TestBridge::new();
+    assert!(get_brand_settings(&bridge.ctx()).await.is_ok());
+    s30e_poison_store_lock(&bridge, "default");
+    let denied = get_brand_settings(&bridge.ctx()).await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Internal(msg))
+            if msg.contains("store db lock")),
+        "pre-auth read over a poisoned primary lock: {denied:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30e_broken_store_settings_refuse_not_empty_for_every_branding_door() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::SETTINGS_READ).await;
+    let edit = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-s30e-broken");
+    let logo = file_in(app_data.path(), "logo.png");
+    assert!(
+        get_brand_settings_scoped(&bridge.ctx(), &read)
+            .await
+            .is_ok()
+    );
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE settings").unwrap();
+    }
+    let doors = s30e_all_scoped_branding_doors(&bridge, &read, &edit, &logo, app_data.path()).await;
+    assert_eq!(doors.len(), 5, "every scoped branding door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken store settings must fault as Core: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s30e_broken_global_tables_refuse_unscoped_branding_doors() {
+    // The ungated setters write the GLOBAL settings table: gone, each
+    // faults as Core instead of reporting a write that never landed.
+    let bridge = TestBridge::new();
+    let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-s30e-global");
+    let logo = file_in(app_data.path(), "logo.png");
+    {
+        let ctx = bridge.ctx();
+        let global = ctx.lock_global().await;
+        global.execute_batch("DROP TABLE settings").unwrap();
+    }
+    let ctx = bridge.ctx();
+    for (door, result) in [
+        (
+            "set_colour",
+            set_brand_primary_colour(&ctx, "#123456").await,
+        ),
+        ("set_name", set_brand_store_name(&ctx, "Nope").await),
+        (
+            "set_logo_validated",
+            set_brand_logo_path(&ctx, &logo, Some(Ok(app_data.path().to_path_buf()))).await,
+        ),
+        ("set_logo_clear", set_brand_logo_path(&ctx, "", None).await),
+    ] {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken global settings must fault as Core: {result:?}"
+        );
+    }
+
+    // The pre-auth read resolves the primary location first: a broken
+    // locations table is a Core fault, not "no location profile".
+    let bridge = TestBridge::new();
+    {
+        let ctx = bridge.ctx();
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE locations;")
+            .unwrap();
+    }
+    let denied = get_brand_settings(&bridge.ctx()).await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Core { .. })),
+        "pre-auth read over broken locations must fault as Core: {denied:?}"
+    );
+
+    // And a primary store whose settings table is gone faults the
+    // pre-auth read as Core rather than rendering unbranded.
+    let bridge = TestBridge::new();
+    assert!(get_brand_settings(&bridge.ctx()).await.is_ok());
+    {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE settings").unwrap();
+    }
+    let denied = get_brand_settings(&bridge.ctx()).await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Core { .. })),
+        "pre-auth read over broken primary settings: {denied:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30e_traversal_session_store_and_write_only_token_refuse() {
+    // A session bound to a store id that cannot name a file inside the
+    // data directory refuses at open_store on every scoped door.
+    let conn = temp_conn();
+    seed_owner(&conn);
+    let tb = scoped_bridge(conn, "tok", "user-owner", "role-owner", "../evil");
+    let ctx = tb.ctx();
+    for (door, result) in [
+        (
+            "get_scoped",
+            get_brand_settings_scoped(&ctx, "tok").await.map(|_| ()),
+        ),
+        (
+            "set_colour_scoped",
+            set_brand_primary_colour_scoped(&ctx, "#123456", "tok").await,
+        ),
+        (
+            "set_name_scoped",
+            set_brand_store_name_scoped(&ctx, "Nope", "tok").await,
+        ),
+        (
+            "set_logo_scoped",
+            set_brand_logo_path_scoped(&ctx, "", "tok", None).await,
+        ),
+    ] {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("opening store db")),
+            "{door} with a traversal session store: {result:?}"
+        );
+    }
+
+    // The write grant alone does not read: settings:edit without
+    // settings:read is denied at the scoped reader (the mirror of the
+    // read-only write refusal term15 pinned).
+    let bridge = TestBridge::new();
+    let edit = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let denied = get_brand_settings_scoped(&bridge.ctx(), &edit).await;
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "settings:edit must not read branding: {denied:?}"
+    );
+}
+
+/// A directory named like an image is not a logo file: the validator's
+/// contract is "points to an accessible file", and persisting a
+/// directory leaves the renderer with a path it can never render.
+#[test]
+fn s30e_validate_logo_path_refuses_a_directory_named_like_an_image() {
+    let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-s30e-dir");
+    let dir = app_data.path().join("logo.png");
+    std::fs::create_dir_all(&dir).unwrap();
+    let err = validate_logo_path(
+        &Ok(app_data.path().to_path_buf()),
+        dir.to_str().expect("utf-8 path"),
+    )
+    .expect_err("a directory must not validate as a logo file");
+    assert!(
+        matches!(&err, BridgeError::Invalid(_)),
+        "directory logo must refuse as Invalid: {err:?}"
+    );
+    // Control: a real file beside it still validates.
+    let logo = file_in(app_data.path(), "real.png");
+    assert!(
+        validate_logo_path(&Ok(app_data.path().to_path_buf()), &logo).is_ok(),
+        "a real image file inside app data must still validate"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn s30e_validate_logo_path_symlink_escape_and_non_utf8_target_refuse() {
+    #[cfg(target_os = "linux")]
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-s30e-link");
+    let elsewhere = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-s30e-out");
+    let outside = file_in(elsewhere.path(), "logo.png");
+
+    // A symlink inside app data pointing OUT resolves outside after
+    // canonicalisation: containment refuses it even though the link
+    // itself sits inside.
+    let escape = app_data.path().join("escape.png");
+    symlink(&outside, &escape).unwrap();
+    let err = validate_logo_path(
+        &Ok(app_data.path().to_path_buf()),
+        escape.to_str().expect("utf-8 path"),
+    )
+    .expect_err("a symlink escaping app data must be refused");
+    assert!(
+        format!("{err}").contains("inside the application data directory"),
+        "expected a containment refusal, got: {err}"
+    );
+
+    // A symlink inside app data pointing at a real file inside app
+    // data validates, and the stored value is the canonical target.
+    let target = file_in(app_data.path(), "target.png");
+    let inside = app_data.path().join("inside.png");
+    symlink(&target, &inside).unwrap();
+    let ok = validate_logo_path(
+        &Ok(app_data.path().to_path_buf()),
+        inside.to_str().expect("utf-8 path"),
+    )
+    .expect("a symlink to a file inside app data must validate");
+    assert_eq!(
+        ok,
+        std::fs::canonicalize(&target)
+            .unwrap()
+            .to_str()
+            .expect("utf-8 path"),
+        "the canonical target is what gets stored"
+    );
+
+    // A canonical target whose name is not UTF-8 cannot be stored as
+    // the TEXT settings value: refused by name, not lossy-converted.
+    // Linux-only fixture: APFS rejects creating a non-UTF-8 name at
+    // all (EILSEQ), so the arm is unreachable on macOS by construction.
+    #[cfg(target_os = "linux")]
+    {
+        let non_utf8_name = std::ffi::OsStr::from_bytes(b"logo-\xff.png");
+        let non_utf8_path = app_data.path().join(non_utf8_name);
+        std::fs::write(&non_utf8_path, b"x").unwrap();
+        let link = app_data.path().join("link.png");
+        symlink(non_utf8_name, &link).unwrap();
+        let err = validate_logo_path(
+            &Ok(app_data.path().to_path_buf()),
+            link.to_str().expect("utf-8 path"),
+        )
+        .expect_err("a non-UTF-8 canonical logo path must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("non-UTF-8")),
+            "expected the non-UTF-8 refusal, got: {err:?}"
+        );
+    }
+}

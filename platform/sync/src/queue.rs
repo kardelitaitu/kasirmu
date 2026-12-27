@@ -43,6 +43,7 @@ use kasirmu_core::offline::OfflineQueueStatus;
 use kasirmu_core::settings::IngestPolicyKind;
 use kasirmu_core::settings::Settings;
 use serde_json::Value;
+use std::borrow::Cow;
 pub mod appliers;
 // Action-family siblings of `appliers` (split 2026-12-25, per-file size
 // budget): private modules, re-exported through `appliers` so the dispatcher's
@@ -802,7 +803,7 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 let (customer_id, erased_at) = customer_erasure_identity(&payload, item)?;
-                if let Err(error) = Store::erase_customer_in_tx(tx, customer_id, erased_at)
+                if let Err(error) = Store::erase_customer_in_tx(tx, customer_id, &erased_at)
                     && !matches!(error, CoreError::NotFound { .. })
                 {
                     return Err(error);
@@ -815,7 +816,6 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
-                let sku = payload["sku"].as_str().unwrap_or("");
                 let name = payload["name"].as_str().unwrap_or("");
                 let price_minor = payload["price_minor"].as_i64().unwrap_or(-1);
                 let currency = payload["currency"].as_str().unwrap_or("");
@@ -828,6 +828,7 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             }
                         })?;
+                let sku = product_created_sku(&payload)?;
                 // `initial_stock` is a required field of the producer event,
                 // so a missing or non-integer value is payload drift.
                 // Defaulting it to 0 would invent a PLAUSIBLE stock level no
@@ -1200,8 +1201,11 @@ fn settings_change_of(
 
 /// The sku a `product.deleted` payload names, or a refusal.
 ///
-/// The producer always sends `sku`, so a missing, empty, or non-string
-/// value is payload drift, not a deletion that is already satisfied.
+/// The producer always sends `sku`, so a missing, empty, non-string,
+/// or whitespace-padded value is payload drift, not a deletion that
+/// is already satisfied. Padding matters: ` TEA ` names no stored
+/// row, so the absent-tolerant call site would receipt the delete
+/// while the product stayed sellable.
 /// Refusing (permanent `Validation`, quarantined on first failure)
 /// keeps the item visible in the dead-letter queue; silently consuming
 /// it would receipt the delivery and leave the product sellable here
@@ -1209,7 +1213,7 @@ fn settings_change_of(
 /// still a benign no-op at the call sites.
 fn product_delete_sku(payload: &Value) -> Result<&str, CoreError> {
     match payload["sku"].as_str() {
-        Some(sku) if !sku.is_empty() => Ok(sku),
+        Some(sku) if !sku.trim().is_empty() && sku.trim() == sku => Ok(sku),
         _ => Err(CoreError::Validation {
             field: "payload",
             message: "invalid pull payload: product.deleted requires a non-empty sku".to_string(),
@@ -1220,20 +1224,25 @@ fn product_delete_sku(payload: &Value) -> Result<&str, CoreError> {
 /// The identity a `customer.erased` payload names, or a refusal.
 ///
 /// The producer always sends `customer_id` and its `erased_at` stamp,
-/// so a missing/empty/non-string id is payload drift, not an erasure
-/// that is already satisfied — refusing (permanent `Validation`)
-/// keeps the item visible instead of receipting a tombstone that
-/// scrubbed nothing. A missing stamp falls back to the item's own
+/// so a missing/empty/non-string/whitespace-padded id is payload
+/// drift, not an erasure that is already satisfied — refusing
+/// (permanent `Validation`) keeps the item visible instead of
+/// receipting a tombstone that scrubbed nothing (` cust-1 ` names no
+/// stored row, and the absent-tolerant call site would call that
+/// satisfied). A missing stamp falls back to the item's own
 /// `created_at` (the enqueue instant, milliseconds after the scrub);
-/// a present-but-unreadable stamp refuses for the same reason the id
-/// does. An id naming a customer this terminal never had is still a
-/// benign no-op at the call sites.
+/// a present-but-unreadable or far-future stamp refuses for the same
+/// reason the id does, instead of landing verbatim as the row's
+/// `erased_at`/`updated_at`. Either stamp is normalised to the UTC
+/// millisecond shape the producer emits. An id naming a customer
+/// this terminal never had is still a benign no-op at the call
+/// sites.
 fn customer_erasure_identity<'a>(
     payload: &'a Value,
     item: &'a OfflineQueueItem,
-) -> Result<(&'a str, &'a str), CoreError> {
+) -> Result<(&'a str, Cow<'a, str>), CoreError> {
     let customer_id = match payload["customer_id"].as_str() {
-        Some(id) if !id.trim().is_empty() => id,
+        Some(id) if !id.trim().is_empty() && id.trim() == id => id,
         _ => {
             return Err(CoreError::Validation {
                 field: "payload",
@@ -1243,8 +1252,26 @@ fn customer_erasure_identity<'a>(
         }
     };
     let erased_at = match payload.get("erased_at") {
-        None | Some(Value::Null) => item.created_at.as_str(),
-        Some(Value::String(stamp)) if !stamp.trim().is_empty() => stamp.as_str(),
+        None | Some(Value::Null) => {
+            Cow::Owned(normalised_stamp(&item.created_at).map_err(|_| {
+                CoreError::Validation {
+                    field: "payload",
+                    message: "invalid pull payload: customer.erased item created_at is not a \
+                          producer timestamp"
+                        .to_string(),
+                }
+            })?)
+        }
+        Some(Value::String(stamp)) if !stamp.trim().is_empty() => {
+            Cow::Owned(normalised_stamp(stamp).map_err(|_| {
+                CoreError::Validation {
+                    field: "payload",
+                    message: "invalid pull payload: customer.erased erased_at is not a producer \
+                          timestamp"
+                        .to_string(),
+                }
+            })?)
+        }
         Some(_) => {
             return Err(CoreError::Validation {
                 field: "payload",
@@ -1255,6 +1282,33 @@ fn customer_erasure_identity<'a>(
         }
     };
     Ok((customer_id, erased_at))
+}
+
+/// The sku a `product.created` payload names, or a refusal.
+///
+/// A missing, non-string, or empty sku names nothing, and a
+/// whitespace-PADDED one names a product that does not exist: it would
+/// land verbatim as a distinct row no sale, scan, or deletion naming
+/// the real sku can match, while the real product never arrives and
+/// the delivery receipts as applied. No producer pads an identity it
+/// minted, so padding is payload drift, exactly like the padded
+/// identities the other pull arms refuse. Both dispatchers parse this
+/// arm out of an untyped payload, so both go through here.
+fn product_created_sku(payload: &Value) -> Result<&str, CoreError> {
+    let sku = payload["sku"].as_str().unwrap_or("");
+    if sku.trim().is_empty() {
+        return Err(CoreError::Validation {
+            field: "sku",
+            message: "sku must not be empty".to_string(),
+        });
+    }
+    if sku.trim() != sku {
+        return Err(CoreError::Validation {
+            field: "sku",
+            message: "sku must not be whitespace-padded".to_string(),
+        });
+    }
+    Ok(sku)
 }
 
 /// An optional string field of a `product.created` payload, or a refusal.
@@ -1272,11 +1326,22 @@ fn optional_payload_str<'a>(
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => {
             // Present-but-empty names nothing: an empty category_id/barcode
-            // would land as a real identity value on the product row.
+            // would land as a real identity value on the product row. A
+            // whitespace-padded value is the same drift one step on: it
+            // lands verbatim as an identity no reader exact-matches (an
+            // orphaned category, a barcode no scan matches, a
+            // product_type no comparison recognises), receipted as
+            // applied.
             if value.trim().is_empty() {
                 return Err(CoreError::Validation {
                     field,
                     message: format!("{field} must not be empty"),
+                });
+            }
+            if value.trim() != value {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!("{field} must not be whitespace-padded"),
                 });
             }
             Ok(Some(value))

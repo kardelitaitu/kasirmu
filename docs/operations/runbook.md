@@ -42,8 +42,8 @@ succeeds, `"degraded"` otherwise:
 polling `/health` (see §5). The field that tells you which backend the server is on
 (`sqlite` during the cutover window, `postgres` after) is **`db`** — *not* `db_kind`,
 which this page named until 2026-10-11 and which no response carries. The struct
-field is `db` (`apps/cloud-server/src/main.rs:676`, the `uptime_seconds` sibling); the two are easy to conflate
-because the *local variable* that feeds it is called `db_kind` (`:835`), and the
+field is `db` (`apps/cloud-server/src/main.rs:699`, the `uptime_seconds` sibling); the two are easy to conflate
+because the *local variable* that feeds it is called `db_kind` (`:858`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
@@ -1233,8 +1233,8 @@ not before.
 
 **Which of those saves is wired today, measured at HEAD, because three are and two
 are not.** `set_sync_api_key` is called from command lanes both shells reach
-(`crates/kasirmu-bridge/src/sync.rs:79` and `crates/kasirmu-bridge/src/sync.rs:174`, both `Settings::set_sync_api_key`; the tablet shell reaches the second through its `update_sync_settings_data` adapter at `apps/mobile-tauri/src/commands/sync.rs:50`), from
-the sync daemon (`platform/sync/src/daemon.rs:464`, the `unwrap_or(false)` fallback), from terminal auth
+(`crates/kasirmu-bridge/src/sync.rs:89` and `crates/kasirmu-bridge/src/sync.rs:203`, both `Settings::set_sync_api_key`; the tablet shell reaches the second through its `update_sync_settings_data` adapter at `apps/mobile-tauri/src/commands/sync.rs:50`), from
+the sync daemon (`platform/sync/src/daemon.rs:480`, `Settings::set_sync_api_key` with an `unwrap_or(false)` fallback), from terminal auth
 (`crates/kasirmu-core/src/sync_auth.rs:476`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :377; the anchor word on that line belongs to the previous clause -->
@@ -1242,7 +1242,7 @@ pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_pas
 `set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:702`) and
 `set_lan_server_psk` (`platform/core/src/settings/typed.rs:839`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
-`crates/kasirmu-core/src/settings.rs:995` facade wrapper, tests and comments, and
+`set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:995`, tests and comments, and
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
 is `platform/core/src/settings/typed.rs:705` <!-- dead-ref: ok: verified 2026-12-26; :705 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
@@ -1260,19 +1260,7 @@ after anything in this section — it is the only evidence either way.
 
 `smtp_config` is in step 1's list and is **not** written by any of those setters, so
 here is the chain instead of a sentence of prose to trust:
-`ui/src/features/settings/EmailReportSettings.tsx:17` (`setSettingScoped`) →
-`run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:148` (tablet
-`run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `Store::merged_smtp_password_json`
-(`crates/kasirmu-core/src/export/email_report.rs:316`) → `crate::crypto::encrypt_smtp_at_rest` <!-- dead-ref: ok: verified 2026-10-19; cites merged_smtp_password_json at :316; encrypt_smtp_at_rest (:207) is the NEXT step of the same chain -->
-at `:207` of that file. Note what that chain does and does not seal: it replaces the
-`password` **field of a JSON blob**, and only when a password was supplied
-(`:204-206`) — a value the keep-on-blank merge merely carried over is never
-re-encrypted (`:202`), which is the second limit above stated exactly. And name the
-shape honestly, because the family names invite the wrong reading: the
-credential-sealed-inside-its-own-settings-value pattern this section recommends is
-live through the **portable** family (`encrypt_smtp_at_rest`,
-`crates/kasirmu-crypto/src/lib.rs:227`), while the machine-bound sibling it resembles, <!-- dead-ref: ok: verified 2026-10-19; :227 is master_key_derivation_active, the function the sentence names -->
-`encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:537`), has no caller left in the
+`setSettingScoped` (`ui/src/features/settings/EmailReportSettings.tsx:207`) → `run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:148` (tablet `run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `merged_smtp_password_json` (`crates/kasirmu-core/src/export.rs:327`, delegating to `merged_smtp_password_json` in `crates/kasirmu-export/src/email_report.rs:334`) → `encrypt_smtp_at_rest` called at `crates/kasirmu-export/src/email_report.rs:219`. Note what that chain does and does not seal: it replaces the `password` **field of a JSON blob**, and only when a password was supplied (the guard at `crates/kasirmu-export/src/email_report.rs:216`) — a value the keep-on-blank merge merely carried over is never re-encrypted, which is the second limit above stated exactly. The merge also drops a stored optional field whose JSON type is not a non-empty string (`carriable_value`, `crates/kasirmu-export/src/email_report.rs:264`): carrying an ill-typed value forward would persist a blob that no longer deserializes, while a valid secret in the same blob is still preserved. And name the shape honestly, because the family names invite the wrong reading: the credential-sealed-inside-its-own-settings-value pattern this section recommends is live through the **portable** family (`encrypt_smtp_at_rest`, `crates/kasirmu-crypto/src/lib.rs:1109`), while the machine-bound sibling it resembles, `encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:1075`), has no caller left in the
 tree at all. A reader who looks for that function as the exemplar lane will not find
 one; what they can follow is the seam above, and that seam is a recommendation about
 an envelope shape, not a conversion any of the four surfaces above performs.
@@ -1601,8 +1589,8 @@ database flag defaulting to `./var/kasir.db` (`crates/kasirmu-cli/src/cli.rs:39-
 `restore --input` takes the backup path (`:68-73`). It checkpoints the WAL, closes the
 connection, then hands the swap to `restore_from` — validate, snapshot, drop the
 `-wal`/`-shm` sidecars, stage and verify, atomic rename, re-verify, roll back on failure
-(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:461`, with the CLI-4 rationale at `:444-452`). It prints the candidate's verdict reason
-and the pre-restore snapshot path. §11 covers the boot-time request path and the rest of the
+(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:500`, with the CLI-4 rationale at `:483-491`). It prints the candidate's verdict reason
+and the pre-restore snapshot path (or that none was taken when the destination held no schema). §11 covers the boot-time request path and the rest of the
 recovery surface.
 
 ---
@@ -1618,8 +1606,8 @@ The swap therefore happens at boot, before anything opens the database.
 
 The request is a file beside the live database:
 
-- **`<db>.restore-request.json`** — writer `restore_prepare` (`crates/kasirmu-bridge/src/data/restore.rs:184`, and the struct it fills runs to `:262`)
-  (constant `:41`); consumers `RESTORE_REQUEST_SUFFIX` at `apps/desktop-tauri/src/recovery.rs:33` and
+- **`<db>.restore-request.json`** — writer `restore_prepare` (`crates/kasirmu-bridge/src/data/restore.rs:204`, and the struct it fills runs to `:291`)
+  (constant `:43`); consumers `RESTORE_REQUEST_SUFFIX` at `apps/desktop-tauri/src/recovery.rs:33` and
   `apps/mobile-tauri/src/recovery.rs:38`. The suffix exists as two copies on purpose (the
   bridge's is private) and is pinned against the **consumer's own literal** by a bridge test
   (`crates/kasirmu-bridge/src/data_tests.rs:995-1002`). <!-- dead-ref: ok: verified 2026-10-19; :995-1002 is the assertion block naming Kopi Senja -->
@@ -1640,9 +1628,9 @@ Two mechanisms exist, and **which one is available is not the same on the two sh
 **A. In-app request — the preferred path. Registered on the DESKTOP shell only.**
 `restore_prepare` validates the candidate, checks a typed confirmation against the candidate's
 own `store.name`, requires `SETTINGS_EDIT`, and writes the request file
-(`crates/kasirmu-bridge/src/data/restore.rs:184-262`). `list_restore_candidates` lists the backup <!-- dead-ref: ok: verified 2026-10-19; cites restore_prepare's body (:184-262), not list_restore_candidates (:124) -->
-generations with their verdicts (`:124-175`); `restore_status` reports what is pending
-(`:265-299`).
+(`crates/kasirmu-bridge/src/data/restore.rs:204-291`). `list_restore_candidates` lists the backup <!-- dead-ref: ok: verified 2026-12-27; cites restore_prepare's body (:204-291), not list_restore_candidates (:153) -->
+generations with their verdicts (`:153-180`); `restore_status` reports what is pending
+(`:324-355`).
 
 > **Re-derive this, do not trust it — it changed once already.**
 > This section stated "no IPC command is registered for any of the three" until 2026-09-23,
@@ -1694,9 +1682,9 @@ at `apps/desktop-tauri/tests/gate_audit.rs:117-121`.
 
 > ⚠️ **What the bridge functions themselves take is NOT uniform — do not generalise from the two
 > reads.** `list_restore_candidates(db_path)` and `restore_status(db_path)` take **no session
-> token by design** — they are pure reads (`list_restore_candidates` at `crates/kasirmu-bridge/src/data/restore.rs:124`, `:265`).
+> token by design** — they are pure reads (`list_restore_candidates` at `crates/kasirmu-bridge/src/data/restore.rs:153`, `:324`).
 > `restore_prepare` **does** take one: its signature is
-> `(ctx, session_token, db_path, args)` and it enforces `SETTINGS_EDIT` itself at `:190-192`.
+> `(ctx, session_token, db_path, args)` and it enforces `SETTINGS_EDIT` itself at `:210-212`.
 > So the wrapper gate on `restore_prepare` is not an independent second check — removing it still
 > denies via the bridge, which is why `gate_audit.rs:111-116` calls the ledger row, not the
 > runtime behaviour, the thing that makes the wrapper gate observable.
@@ -1707,10 +1695,10 @@ role presets (`platform/core/src/rbac_presets.rs`), the roles that carry `SETTIN
 
 | Role | `SETTINGS_EDIT`? | Evidence |
 |---|---|---|
-| **Owner** | yes — via the `["*"]` wildcard grant | `rbac_presets.rs:75` |
-| **Manager** | yes, explicitly | `rbac_presets.rs:109` |
-| **Admin** | yes, explicitly | `rbac_presets.rs:249` |
-| Staff | **no** — the preset grants neither key | `rbac_presets.rs:169-202` |
+| **Owner** | yes — via the `["*"]` wildcard grant | `permissions: &["*"]` at `rbac_presets.rs:75` |
+| **Manager** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:109` |
+| **Admin** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:249` |
+| Staff | **no** — the preset grants neither key | `builtin_roles::STAFF` at `rbac_presets.rs:169-202` |
 | Auditor | **no** — `SETTINGS_READ` only, deliberately | `rbac_presets.rs:327` |
 
 **COORDINATES RE-MEASURED 2026-10-25 (round 223).** Every line reference in the table above was
@@ -1844,9 +1832,10 @@ dies. The lock file itself stays on disk on purpose; its mere existence never bl
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
 (`apps/desktop-tauri/src/recovery_tests.rs:247-271`) and
 `a_leftover_lock_file_from_a_crashed_boot_does_not_block` (`:276-290`).
-The request file is re-checked *under* the claim, so a request consumed between the existence
-check and the lock is not consumed twice (`apps/desktop-tauri/src/recovery.rs:123-127`). After a successful swap the request is
-archived as **`<db>.restore-request.json.done`** (`apps/desktop-tauri/src/recovery.rs:263-268`).
+The request file is re-checked *under* the claim (`request_path.is_file()`), so a request
+consumed between the existence check and the lock is not consumed twice
+(`apps/desktop-tauri/src/recovery.rs:128-132`) <!-- dead-ref: ok: verified 2026-12-27; :128-132 IS the re-check-under-claim comment and is_file guard; the checker anchors on archive_request from the next sentence, whose call sits at :165 -->. After a successful swap the request is
+archived as **`<db>.restore-request.json.done`** by `archive_request` (`apps/desktop-tauri/src/recovery.rs:282-284`).
 
 ### 11.6 The one behavioural consequence: a restore is REFUSED, not queued
 
@@ -1884,7 +1873,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
 3. **Fix the cause, or decide not to restore.** The common cases:
    - `Corrupt` — the candidate is unusable. Choose another generation.
      `list_restore_candidates` lists every generation that exists **including** the unusable
-     ones, precisely so you can read why (`crates/kasirmu-bridge/src/data/restore.rs:124-159`).
+     ones, precisely so you can read why (`crates/kasirmu-bridge/src/data/restore.rs:153-180`).
      `list_restore_candidates` is itself an IPC command on the desktop shell (§11.2), so you can
      read the verdicts without leaving the app.
    - `NewerThanThisBuild` — the candidate came from a **newer** build (including a same-day build, G6.2). Do not force it: run the
@@ -1909,8 +1898,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
 kasir --db "$DB" restore --input "/path/to/kasir.db.backup.db"
 ```
 
-It prints the candidate's verdict reason and the pre-restore snapshot path
-(`crates/kasirmu-cli/src/commands/backup.rs:403`). It uses the **same** validator and the
+It prints the candidate's verdict reason and the pre-restore snapshot path — or that none was taken when the destination held no schema (`status_line` at `crates/kasirmu-cli/src/commands/backup.rs:515`). It uses the **same** validator and the
 same swap as the boot path — one `validate_candidate`, one `restore_from` — so every verdict in
 §11.4 applies identically. What it does *not* do is use `<db>.restore-request.json`: it performs
 the swap directly, which is why the app must be closed.
@@ -1996,4 +1984,4 @@ Scope: incident-deciding sections were re-derived from source; the rest was read
   consistency only. A green citation check is a floor: it catches no wrong NUMBER, which
   is how both §10.2 defects survived four prior stamps.
 
-> last audited 17-12-26 by docs-auditor
+> last audited 27-12-26 by docs-auditor

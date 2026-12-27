@@ -32,6 +32,7 @@ import {
   publishMemoScoped,
   stopMemoScoped,
   reviseMemoScoped,
+  listAuthoredMemosScoped,
 } from '@/api/memos';
 
 describe('memos.ts IPC contract', () => {
@@ -92,5 +93,14 @@ describe('memos.ts IPC contract', () => {
       memoId: 'memo-1',
       args: { title: 'T2', body: 'B2' },
     });
+  });
+
+  it('listAuthoredMemosScoped lists every memo the session user wrote', async () => {
+    mockInvoke.mockResolvedValue([]);
+    const memos = await listAuthoredMemosScoped('tok_memo');
+    // The management read behind the authoring screen, separate from the
+    // store-wide list the banner reads.
+    expect(mockInvoke).toHaveBeenCalledWith('list_authored_memos_scoped', { sessionToken: 'tok_memo' });
+    expect(memos).toEqual([]);
   });
 });

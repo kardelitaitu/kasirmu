@@ -1076,3 +1076,172 @@ fn schedule_store_failures_propagate() {
         .expect_err("a failed read must surface, not read as no schedule");
     assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
 }
+
+// ── CSV writer failure propagation ───────────────────────────────
+//
+// The bundle writer maps every section write/flush error to
+// `ExportError::Internal`; that only holds if the streaming cell/row
+// writers surface a failed write instead of swallowing it. A writer
+// that accepts `budget` bytes and then fails (disk full mid-export)
+// must produce an error at every stage — opening quote, formula
+// prefix, doubled quote, plain byte, closing quote, comma separator
+// and trailing newline — never an `Ok` over a truncated cell, which
+// the bundle writer would list as a complete file.
+
+struct FailingWriter {
+    budget: usize,
+    written: Vec<u8>,
+}
+
+impl std::io::Write for FailingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written.len() >= self.budget {
+            return Err(std::io::Error::other("disk full"));
+        }
+        let take = buf.len().min(self.budget - self.written.len());
+        self.written.extend_from_slice(&buf[..take]);
+        Ok(take)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn write_csv_cell_surfaces_a_failure_at_every_stage() {
+    // Quoted formula cell (quote, prefix, doubled quote stages),
+    // prefixed unquoted cell, and a plain cell.
+    for value in ["=a,\"b\"", "-5", "plain", "\t=2+5"] {
+        let expected = csv_cell(value);
+        for budget in 0..expected.len() {
+            let mut w = FailingWriter {
+                budget,
+                written: Vec::new(),
+            };
+            let err = write_csv_cell(&mut w, value)
+                .expect_err("a failed write must surface, not truncate silently");
+            assert!(
+                err.to_string().contains("disk full"),
+                "value {value:?} budget {budget}: got {err}"
+            );
+            assert_eq!(
+                w.written,
+                expected.as_bytes()[..budget],
+                "value {value:?} budget {budget}: partial output is a prefix"
+            );
+        }
+        // Exactly enough room succeeds and matches the string escaper.
+        let mut w = FailingWriter {
+            budget: expected.len(),
+            written: Vec::new(),
+        };
+        write_csv_cell(&mut w, value).unwrap();
+        assert_eq!(w.written, expected.as_bytes());
+    }
+}
+
+#[test]
+fn write_csv_row_surfaces_a_failure_at_every_stage() {
+    let cells = ["a,b", "=x", "plain"];
+    let expected = format!("{}\n", csv_row(cells.iter().map(|c| c.to_string())));
+    for budget in 0..expected.len() {
+        let mut w = FailingWriter {
+            budget,
+            written: Vec::new(),
+        };
+        let err = write_csv_row(&mut w, cells)
+            .expect_err("a failed row write must surface, not truncate silently");
+        assert!(
+            err.to_string().contains("disk full"),
+            "budget {budget}: got {err}"
+        );
+        assert_eq!(
+            w.written,
+            expected.as_bytes()[..budget],
+            "budget {budget}: partial output is a prefix"
+        );
+    }
+}
+
+#[test]
+fn custom_report_end_date_refusal_propagates_without_querying() {
+    // The end bound is checked in its own right, not only when it is
+    // the start bound that is malformed: a bad end refuses naming
+    // `end_date`, and no query runs.
+    let store = FakeReportStore {
+        refuse_dates: true,
+        ..Default::default()
+    };
+    // Start bound absent, so the end check is the one that fires.
+    let mut req = report_req("sales", &["id"]);
+    req.end_date = Some("2026-13-40".to_string());
+    let err = build_custom_report(&store, req).expect_err("bad end bound must refuse");
+    assert!(
+        matches!(
+            err,
+            ExportError::Validation {
+                field: "end_date",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        *store.date_checks.borrow(),
+        vec![("end_date", "2026-13-40".to_string())]
+    );
+    assert!(store.queries.borrow().is_empty());
+}
+
+#[test]
+fn write_csv_section_surfaces_header_row_and_flush_failures() {
+    // The bundle writer's sections all go through this helper; a
+    // failure at the header, a row, or the final flush must refuse
+    // the export, never list a truncated section file as complete.
+    let header: &[u8] = b"sku,name\n";
+    let rows = vec![
+        vec!["SKU-1".to_string(), "Widget".to_string()],
+        vec!["=cmd".to_string(), "a,b".to_string()],
+    ];
+    let expected = "sku,name\nSKU-1,Widget\n'=cmd,\"a,b\"\n";
+    for budget in 0..expected.len() {
+        let mut w = FailingWriter {
+            budget,
+            written: Vec::new(),
+        };
+        let err = write_csv_section(&mut w, header, rows.clone())
+            .expect_err("a failed section write must surface");
+        assert!(
+            matches!(err, ExportError::Internal(_)),
+            "budget {budget}: got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("disk full"),
+            "budget {budget}: got {err}"
+        );
+        assert_eq!(w.written, expected.as_bytes()[..budget]);
+    }
+
+    // Writes all land but the flush fails: still a refusal.
+    struct FlushFailWriter(Vec<u8>);
+    impl std::io::Write for FlushFailWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("disk full on flush"))
+        }
+    }
+    let mut w = FlushFailWriter(Vec::new());
+    let err =
+        write_csv_section(&mut w, header, rows.clone()).expect_err("a failed flush must surface");
+    assert!(err.to_string().contains("disk full on flush"), "got {err}");
+    assert_eq!(w.0, expected.as_bytes());
+
+    // Success writes the exact section bytes.
+    let mut buf: Vec<u8> = Vec::new();
+    write_csv_section(&mut buf, header, rows).unwrap();
+    assert_eq!(buf, expected.as_bytes());
+}

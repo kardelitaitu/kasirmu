@@ -174,7 +174,13 @@ export function SyncConflictReviewScreen() {
         </Localized>
       ) : null}
 
-      {!loading && rows.length === 0 ? (
+      {/* The empty claim is only honest when a read actually ran and came back
+          clean. Measured (round 149): without this gate a refused read painted
+          "Failed to load conflicts." AND "No conflicts to review." together,
+          and a mount with no session (nothing was read at all) claimed an
+          empty board — a manager told there is nothing to do when the screen
+          never asked. */}
+      {!loading && !error && sessionToken && rows.length === 0 ? (
         <Localized id="sync-conflicts-empty">
           <p className="sync-conflict-review__empty">No conflicts to review.</p>
         </Localized>

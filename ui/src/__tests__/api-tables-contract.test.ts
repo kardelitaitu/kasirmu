@@ -20,12 +20,24 @@ vi.mock('@/utils/logged-invoke', () => ({
 import {
   listTables,
   listTablesScoped,
+  getTable,
+  getTableScoped,
   createTable,
   createTableScoped,
   updateTable,
+  updateTableScoped,
   deleteTable,
+  deleteTableScoped,
+  claimTableLeaseScoped,
+  releaseTableLeaseScoped,
   updateTableStatus,
   updateTableStatusScoped,
+  assignTableOrder,
+  assignTableOrderScoped,
+  releaseTable,
+  releaseTableScoped,
+  listSections,
+  listSectionsScoped,
 } from '@/api/tables';
 
 describe('tables.ts API contract', () => {
@@ -93,5 +105,92 @@ describe('tables.ts API contract', () => {
   it('propagates errors', async () => {
     mockInvoke.mockRejectedValue(new Error('table in use'));
     await expect(updateTableStatus(TOKEN, 't1', 'occupied')).rejects.toThrow('table in use');
+  });
+
+  // api/tables.ts carried 13 dark statements: nine doors no suite had ever
+  // opened (get/update scoped, the delete twin, the two ADR #7 tab-lease
+  // wrappers, assign/release, listSections). The lease pair matters beyond
+  // coverage: both are void wrappers and both take a NULLABLE table number,
+  // so a refactor that dropped the null would typecheck and then pin every
+  // lease to a real table.
+  it('reads one table through both doors and passes an absent row through', async () => {
+    mockInvoke.mockResolvedValue(table);
+    await expect(getTable(TOKEN, 't1')).resolves.toEqual(table);
+    expect(mockInvoke).toHaveBeenLastCalledWith('get_table_scoped', { sessionToken: TOKEN, id: 't1' });
+    await expect(getTableScoped(TOKEN, 't1')).resolves.toEqual(table);
+    mockInvoke.mockResolvedValue(null);
+    await expect(getTable(TOKEN, 'missing')).resolves.toBeNull();
+  });
+
+  it('updates through the scoped door', async () => {
+    mockInvoke.mockResolvedValue(table);
+    await expect(updateTableScoped(TOKEN, table)).resolves.toEqual(table);
+    expect(mockInvoke).toHaveBeenLastCalledWith('update_table_scoped', {
+      sessionToken: TOKEN,
+      table,
+    });
+  });
+
+  it('normalises the tab-lease and delete wrappers to undefined', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await expect(claimTableLeaseScoped(TOKEN, 'tab-1', 'T1')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith('claim_table_lease_scoped', {
+      sessionToken: TOKEN,
+      tabId: 'tab-1',
+      tableNumber: 'T1',
+    });
+    await expect(claimTableLeaseScoped(TOKEN, 'tab-1', null)).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith('claim_table_lease_scoped', {
+      sessionToken: TOKEN,
+      tabId: 'tab-1',
+      tableNumber: null,
+    });
+    await expect(releaseTableLeaseScoped(TOKEN, 'tab-1')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith('release_table_lease_scoped', {
+      sessionToken: TOKEN,
+      tabId: 'tab-1',
+    });
+    await expect(deleteTableScoped(TOKEN, 't1')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith('delete_table_scoped', {
+      sessionToken: TOKEN,
+      id: 't1',
+    });
+  });
+
+  it('assigns and releases a table order through both doors', async () => {
+    mockInvoke.mockResolvedValue(table);
+    await expect(assignTableOrder(TOKEN, 't1', 'sale-1')).resolves.toEqual(table);
+    expect(mockInvoke).toHaveBeenLastCalledWith('assign_table_order_scoped', {
+      sessionToken: TOKEN,
+      tableId: 't1',
+      saleId: 'sale-1',
+    });
+    mockInvoke.mockResolvedValue(table);
+    await expect(releaseTable(TOKEN, 't1')).resolves.toEqual(table);
+    expect(mockInvoke).toHaveBeenLastCalledWith('release_table_scoped', {
+      sessionToken: TOKEN,
+      tableId: 't1',
+    });
+    mockInvoke.mockResolvedValue(table);
+    await expect(releaseTableScoped(TOKEN, 't1')).resolves.toEqual(table);
+  });
+
+  it('lists the floor-plan sections', async () => {
+    mockInvoke.mockResolvedValue(['main', 'Patio']);
+    await expect(listSections(TOKEN)).resolves.toEqual(['main', 'Patio']);
+    expect(mockInvoke).toHaveBeenLastCalledWith('list_sections_scoped', { sessionToken: TOKEN });
+  });
+
+  it('drives the scoped twins of the assign and sections doors', async () => {
+    mockInvoke.mockResolvedValue(table);
+    await expect(assignTableOrderScoped(TOKEN, 't1', 'sale-1')).resolves.toEqual(table);
+    expect(mockInvoke).toHaveBeenLastCalledWith('assign_table_order_scoped', {
+      sessionToken: TOKEN,
+      tableId: 't1',
+      saleId: 'sale-1',
+    });
+    mockInvoke.mockResolvedValue(['main']);
+    await expect(listSectionsScoped(TOKEN)).resolves.toEqual(['main']);
+    expect(mockInvoke).toHaveBeenLastCalledWith('list_sections_scoped', { sessionToken: TOKEN });
   });
 });

@@ -194,12 +194,27 @@ pub struct UpdateEdcTerminalArgs {
 }
 
 /// Whether a stored row names the loopback simulator rather than hardware.
+///
+/// Case- and padding-insensitive in every field: the HAL loopback
+/// parser lowercases the address before matching, so
+/// `Loopback://approve` is a simulator URI to the driver, and the
+/// classifier must agree or a capitalised spelling registers as
+/// wired/wireless hardware in a release build instead of being
+/// refused as a simulator. The address marker must still LEAD the
+/// address and the vendor/transport markers must match exactly, so
+/// near-misses (`myloopback-port`, vendor `simulator-x`) stay
+/// hardware.
 fn is_simulator_terminal(row: &EdcTerminalConfig) -> bool {
-    row.address.trim().starts_with("loopback")
-        || row.transport == "loopback"
-        || row.connection_type == "loopback"
-        || row.vendor.as_deref() == Some("loopback")
-        || row.vendor.as_deref() == Some("simulator")
+    let address = row.address.trim();
+    address
+        .get(.."loopback".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("loopback"))
+        || row.transport.trim().eq_ignore_ascii_case("loopback")
+        || row.connection_type.trim().eq_ignore_ascii_case("loopback")
+        || row.vendor.as_deref().is_some_and(|vendor| {
+            let vendor = vendor.trim();
+            vendor.eq_ignore_ascii_case("loopback") || vendor.eq_ignore_ascii_case("simulator")
+        })
 }
 
 /// Simulator rows register only where simulation is allowed (debug builds).
@@ -279,19 +294,24 @@ async fn sync_terminal_driver(ctx: &BridgeCtx<'_>, row: &EdcTerminalConfig) {
     }
 }
 
-/// Keep the `"default"` alias pointing to the earliest active row in the table.
+/// Keep the `"default"` alias pointing to the earliest active row
+/// that actually has a registered driver.
+///
+/// The earliest *registrable* row wins, matching the startup
+/// bootstrap (`platform_startup::hardware::register_card_terminals`):
+/// an active row with no driver — a simulator row refused in a
+/// release build is the real case — must not shadow a later real
+/// terminal and leave the register with no default at all. When no
+/// active row is registered the alias is removed, never left
+/// pointing at a terminal that is no longer configured.
 async fn sync_default_alias(ctx: &BridgeCtx<'_>, active_rows: &[EdcTerminalConfig]) {
-    // A let-chain rather than a nested `if let`: edition 2024, and clippy's
-    // `collapsible_if` is a hard error under the workspace's `-D warnings`, so
-    // the nested form fails CI's cargo-clippy job. Both conditions must hold to
-    // register the alias; anything else unregisters it.
-    if let Some(earliest) = active_rows.first()
-        && let Some(terminal) = ctx.registry.terminal(&earliest.id).await
-    {
-        ctx.registry
-            .register_terminal(DEFAULT_TERMINAL_ID, terminal)
-            .await;
-        return;
+    for row in active_rows {
+        if let Some(terminal) = ctx.registry.terminal(&row.id).await {
+            ctx.registry
+                .register_terminal(DEFAULT_TERMINAL_ID, terminal)
+                .await;
+            return;
+        }
     }
     ctx.registry.unregister_terminal(DEFAULT_TERMINAL_ID).await;
 }

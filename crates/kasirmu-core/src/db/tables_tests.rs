@@ -525,9 +525,13 @@ fn assign_table_order_joins_a_caller_transaction() {
 fn release_table_joins_a_caller_transaction() {
     let conn = fresh();
     let s = store(&conn);
-    let mut t = dummy_table("tbl-rb2");
-    t.status = "occupied".into();
-    s.create_table(&t).unwrap();
+    // Seat through the assign door: a table can no longer be created
+    // already occupied (TBL-01), so the fixture takes the real path.
+    s.create_table(&dummy_table("tbl-rb2")).unwrap();
+    let cart = crate::Cart::new("USD".parse().unwrap());
+    let sale = crate::Sale::from_cart(&cart).unwrap();
+    s.create_sale(&sale).unwrap();
+    s.assign_table_order("tbl-rb2", &sale.id).unwrap();
 
     let tx = conn.unchecked_transaction().unwrap();
     store(&conn).release_table("tbl-rb2").unwrap();

@@ -2580,9 +2580,9 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
 ///
 /// `products` was the one KIND divergence left: its three write doors asked the
 /// STORE db while `crates/kasirmu-bridge/src/products.rs` asks the scope-aware gate
-/// (`:668`, `:674`, `:889`, `:895`, `:1006`). `categories` was NOT a divergence —
+/// (`:575`, `:581`, `:814`, `:820`, `:943`). `categories` was NOT a divergence —
 /// the bridge's own write doors use the same non-scope-aware helper
-/// (`kasirmu-bridge/src/categories.rs:193`, `:221`, `:251`), so only the order
+/// (`kasirmu-bridge/src/categories.rs:182`, `:210`, `:240`), so only the order
 /// moved there.
 ///
 /// **The floor is now 0, and it is a pin rather than a target.** At zero the upper

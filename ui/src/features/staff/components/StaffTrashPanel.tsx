@@ -114,7 +114,10 @@ export function StaffTrashPanel({ canManageRoles, onRestored }: StaffTrashPanelP
     const key = `staff:${member.id}`;
     if (restoreInFlight.current.has(key)) return;
     restoreInFlight.current.add(key);
-    if (!sessionToken) return;
+    // A lapsed session must RELEASE the latch: the role twin below does the same, and
+    // without it a tap made while the token was missing leaves the key in the Set, so the
+    // row can never be restored again for the life of this panel.
+    if (!sessionToken) { restoreInFlight.current.delete(key); return; }
     setBusy(`staff:${member.id}`);
     try {
       await restoreStaffScoped(sessionToken, member.id);

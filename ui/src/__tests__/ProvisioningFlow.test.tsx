@@ -1681,5 +1681,128 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
       );
     }, FAST_WAIT);
   });
+
+  // ── Round 150: the arms the wizard's own cases never reach ─────────
+
+  it('prints a pairing code it cannot split, and survives a poll that throws', async () => {
+    vi.useFakeTimers();
+    vi.mocked(isTabletShell).mockReturnValue(true);
+    vi.mocked(startDevicePairing).mockResolvedValueOnce({
+      code: 'ABC',
+      poll_token: 'tok-short',
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+      qr_url: 'https://kasir.mu/pair?code=ABC',
+    });
+    vi.mocked(pollDevicePairing).mockRejectedValueOnce(new Error('network blip'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
+    fireEvent.click(screen.getByTestId('provision-mode-linked'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByTestId('pairing-code-badge')).toHaveTextContent('ABC');
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(warn).toHaveBeenCalledWith('Pairing poll error', expect.any(Error));
+    expect(screen.getByTestId('pairing-code-badge')).toBeInTheDocument();
+    warn.mockRestore();
+  });
+
+  it('takes the offline warning from the window event, not only the mount value', () => {
+    render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
+    setOnline(false);
+    expect(document.body.textContent).toMatch(/Internet connection is required/i);
+    setOnline(true);
+    expect(document.body.textContent).not.toMatch(/Internet connection is required/i);
+  });
+
+  it('answers a form submit made before the account is linked', () => {
+    render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
+    fireEvent.submit(document.querySelector('.provisioning-card') as HTMLFormElement);
+    expect(document.body.textContent).toMatch(/Please link your kasir\.mu account/i);
+    expect(provisionDevice).not.toHaveBeenCalled();
+  });
+
+  it('ignores a form submit while the gate is still incomplete', () => {
+    render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
+    selectOfflineMode();
+    fireEvent.submit(document.querySelector('.provisioning-card') as HTMLFormElement);
+    expect(provisionDevice).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('provision-submit-error')).toBeNull();
+  });
+
+  it('re-mints the session when the QR tab is picked after the first start failed', async () => {
+    vi.mocked(isTabletShell).mockReturnValue(true);
+    vi.mocked(startDevicePairing)
+      .mockRejectedValueOnce(new Error('server down'))
+      .mockResolvedValueOnce({
+        code: 'ABCD1234',
+        poll_token: 'tok-second',
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+        qr_url: 'https://kasir.mu/pair?code=ABCD1234',
+      });
+    render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
+    fireEvent.click(screen.getByTestId('provision-mode-linked'));
+    await waitFor(() => expect(startDevicePairing).toHaveBeenCalledTimes(1), FAST_WAIT);
+    fireEvent.click(screen.getByRole('tab', { name: /QR Pairing/i }));
+    await waitFor(() => expect(startDevicePairing).toHaveBeenCalledTimes(2), FAST_WAIT);
+    await waitFor(() => expect(screen.getByTestId('pairing-code-badge')).toHaveTextContent('ABCD - 1234'), FAST_WAIT);
+  });
+
+  it('clears a failed send or verify notice as soon as the field is edited', async () => {
+    vi.mocked(isTabletShell).mockReturnValue(true);
+    vi.mocked(requestDeviceLinkCode)
+      .mockRejectedValueOnce(new Error('smtp down'))
+      .mockResolvedValueOnce(undefined);
+    vi.mocked(consumeDeviceLinkCode).mockRejectedValueOnce(new Error('wrong code'));
+    render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
+    fireEvent.click(screen.getByTestId('provision-mode-linked'));
+    fireEvent.click(screen.getByRole('tab', { name: /Email Code/i }));
+    const emailInput = screen.getByLabelText(/^Account email$/i);
+    fireEvent.change(emailInput, { target: { value: 'owner@shop.test' } });
+    fireEvent.click(screen.getByRole('button', { name: /Email me a code/i }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/Could not send the code/i), FAST_WAIT);
+    fireEvent.change(emailInput, { target: { value: 'owner2@shop.test' } });
+    expect(document.body.textContent).not.toMatch(/Could not send the code/i);
+    fireEvent.click(screen.getByRole('button', { name: /Email me a code/i }));
+    const codeInput = await screen.findByLabelText(/Verification code/i);
+    fireEvent.change(codeInput, { target: { value: '000000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Verify/i }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/That code did not work/i), FAST_WAIT);
+    const freshCode = screen.getByLabelText(/Verification code/i);
+    fireEvent.change(freshCode, { target: { value: '111111' } });
+    await waitFor(() => expect(document.body.textContent).not.toMatch(/That code did not work/i), FAST_WAIT);
+  });
+
+  it('scrolls a gate target into view before focusing it', () => {
+    const scroll = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { value: scroll, configurable: true });
+    render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
+    selectOfflineMode();
+    nextStep();
+    fireEvent.click(screen.getByTestId('store-type-simple-retail'));
+    nextStep();
+    const blockers = screen.getByTestId('provision-submit-blockers');
+    fireEvent.click(within(blockers).getByText(/Shop name/i));
+    expect(scroll).toHaveBeenCalledWith({ block: 'center' });
+    expect(document.activeElement).toBe(screen.getByLabelText(/Shop name/i));
+    // @ts-expect-error -- restoring the jsdom default: the property was ours.
+    delete Element.prototype.scrollIntoView;
+  });
+
+  /*
+   * Coverage ceilings, measured 2026-12-27 (round 150).
+   *
+   * ProvisioningFlow.tsx:486 -- focusField's 'if (!el) return;'. A gate item's
+   * target control is always mounted on the step the gate names; the one
+   * requirement whose control lives on another step (the shop type) cannot
+   * reach the last step at all, because the step gate blocks Next on it first.
+   * There is no press a merchant can make that focuses a missing id.
+   *
+   * ProvisioningFlow.tsx:909 -- the expired notice's own Refresh button. The
+   * same effect that sets pairingExpired(true) calls loadPairingSession()
+   * immediately, and that function clears pairingExpired before it awaits, so
+   * the notice never survives a commit the merchant could press. The MANUAL
+   * escape is real, but it is the error banner's Refresh button (covered by
+   * the existing 'keeps the manual refresh available' case). Recorded as a
+   * dead affordance for the owning lane, not claimed as covered here.
+   */
 });
 

@@ -164,7 +164,15 @@ fn validate_email_and_phone_and_dob_and_pay() {
             "email {bad_email:?} must be rejected"
         );
     }
-    for bad_phone in ["4155550123", "+1", "abc", "+141555501234567"] {
+    // E.164 maximum is 15 digits: a 15-digit number is accepted, a
+    // 16-digit number is rejected.
+    let mut p = complete_profile();
+    p.phone = Some("+141555501234567".into());
+    assert!(
+        p.validate().is_ok(),
+        "15-digit E.164 phone must be accepted"
+    );
+    for bad_phone in ["4155550123", "+1", "abc", "+1415555012345678"] {
         let mut p = complete_profile();
         p.phone = Some(bad_phone.into());
         assert!(

@@ -187,3 +187,206 @@ async fn listing_refuses_an_unknown_session() {
     let err = list_scale_devices_scoped(&ctx, "nope").await.unwrap_err();
     assert!(matches!(err, BridgeError::InvalidSession));
 }
+
+// ── Slice 27b: the read doors' Some/failure arms + snapshot refusal ──
+
+/// A scale with a scripted reading (or a scripted disconnect) and a
+/// call counter, so a door that reads the wrong register's scale —
+/// or reads hardware before resolving the session — is visible.
+struct ScriptedScale {
+    reading: Option<(f64, bool)>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ScriptedScale {
+    fn reading(
+        weight_grams: f64,
+        stable: bool,
+    ) -> (Self, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Self {
+                reading: Some((weight_grams, stable)),
+                calls: std::sync::Arc::clone(&calls),
+            },
+            calls,
+        )
+    }
+
+    fn disconnected() -> Self {
+        Self {
+            reading: None,
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl kasirmu_hal::WeightScale for ScriptedScale {
+    fn read_weight(&self) -> Result<WeightReading, kasirmu_hal::HalError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match self.reading {
+            Some((weight_grams, stable)) => Ok(WeightReading {
+                weight_grams,
+                stable,
+            }),
+            None => Err(kasirmu_hal::HalError::Disconnected),
+        }
+    }
+
+    fn device_info(&self) -> DeviceInfo {
+        DeviceInfo::new("scripted", "ScriptedScale", "s27b")
+    }
+}
+
+#[tokio::test]
+async fn s27b_both_read_doors_return_the_default_scales_reading_verbatim() {
+    // A second scale under another id with a different reading: both
+    // doors read the register's "default" scale, and the reading —
+    // weight and stability alike — passes through unaltered. An
+    // unstable reading is still a reading, not an absence.
+    let bridge = signed_in(crate::testing::TestBridge::new());
+    let (default_scale, default_calls) = ScriptedScale::reading(1234.5, false);
+    let (front_scale, front_calls) = ScriptedScale::reading(999.0, true);
+    bridge
+        .registry()
+        .register_scale("default", Arc::new(default_scale))
+        .await;
+    bridge
+        .registry()
+        .register_scale("front", Arc::new(front_scale))
+        .await;
+    let ctx = bridge.ctx();
+
+    for reading in [
+        read_scale_weight(&ctx).await.unwrap(),
+        read_scale_weight_scoped(&ctx, "tok").await.unwrap(),
+    ] {
+        let reading = reading.expect("a bound scale yields a reading, not None");
+        assert_eq!(reading.weight_grams, 1234.5);
+        assert!(!reading.stable, "stability passes through verbatim");
+    }
+    assert_eq!(
+        default_calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "each door read the default scale once"
+    );
+    assert_eq!(
+        front_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no door may read another register's scale"
+    );
+}
+
+#[tokio::test]
+async fn s27b_scoped_read_no_scale_is_none_and_a_bad_session_never_touches_hardware() {
+    // Signed in, nothing bound: the scoped door agrees with the
+    // unscoped one that absence is Ok(None), not an error.
+    let bridge = signed_in(crate::testing::TestBridge::new());
+    let ctx = bridge.ctx();
+    assert!(
+        read_scale_weight_scoped(&ctx, "tok")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Unknown token with a scale bound: InvalidSession, and the
+    // hardware is never read — scope resolution comes first.
+    let bridge = signed_in(crate::testing::TestBridge::new());
+    let (scale, calls) = ScriptedScale::reading(500.0, true);
+    bridge
+        .registry()
+        .register_scale("default", Arc::new(scale))
+        .await;
+    let ctx = bridge.ctx();
+    let err = read_scale_weight_scoped(&ctx, "nope").await.unwrap_err();
+    assert!(matches!(err, BridgeError::InvalidSession));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a refused session must not reach the device"
+    );
+}
+
+#[tokio::test]
+async fn s27b_a_failing_scale_is_a_hardware_error_on_both_doors_not_none() {
+    // Absence and failure stay apart: a bound scale that disconnects
+    // mid-read is the driver's Hardware error on both doors, never
+    // the Ok(None) a register with no scale reports.
+    let bridge = signed_in(crate::testing::TestBridge::new());
+    bridge
+        .registry()
+        .register_scale("default", Arc::new(ScriptedScale::disconnected()))
+        .await;
+    let ctx = bridge.ctx();
+
+    for result in [
+        read_scale_weight(&ctx).await,
+        read_scale_weight_scoped(&ctx, "tok").await,
+    ] {
+        match result {
+            Err(BridgeError::Hardware { sub_kind, message }) => {
+                assert!(
+                    matches!(sub_kind, kasirmu_hal::HalErrorKind::Disconnected),
+                    "the driver error kind passes through, got {sub_kind:?}"
+                );
+                assert_eq!(message, "device disconnected");
+            }
+            other => panic!("expected the Hardware error, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn s27b_snapshot_mapping_refuses_an_unresolved_id_instead_of_shortening_the_list() {
+    // The registry snapshot cannot produce a None driver today, so
+    // the guard is driven directly: a good entry followed by an
+    // unresolved id is an Internal naming that id — never a
+    // one-device list that silently dropped the second scale.
+    let good: Arc<dyn kasirmu_hal::WeightScale> = Arc::new(MockWeightScale::with_info(
+        DeviceInfo::new("vendor-a", "model-a", "serial-a"),
+    ));
+    match scale_device_infos(vec![
+        ("default".to_owned(), Some(good)),
+        ("front".to_owned(), None),
+    ]) {
+        Err(BridgeError::Internal(message)) => {
+            assert!(
+                message.contains("\"front\""),
+                "the refusal names the unresolved id, got: {message}"
+            );
+            assert!(
+                message.contains("refusing to report a shorter device list"),
+                "got: {message}"
+            );
+        }
+        other => panic!("expected the Internal refusal, got {other:?}"),
+    }
+
+    // Empty snapshot, empty list; and the identity fields map
+    // vendor/model/serial onto vendor_id/product_id/device_path in
+    // snapshot order, with no field transposed.
+    assert!(scale_device_infos(Vec::new()).unwrap().is_empty());
+    let devices = scale_device_infos(vec![
+        (
+            "back".to_owned(),
+            Some(Arc::new(MockWeightScale::with_info(DeviceInfo::new(
+                "vendor-b", "model-b", "serial-b",
+            ))) as Arc<dyn kasirmu_hal::WeightScale>),
+        ),
+        (
+            "front".to_owned(),
+            Some(Arc::new(MockWeightScale::with_info(DeviceInfo::new(
+                "vendor-f", "model-f", "serial-f",
+            ))) as Arc<dyn kasirmu_hal::WeightScale>),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].vendor_id, "vendor-b");
+    assert_eq!(devices[0].product_id, "model-b");
+    assert_eq!(devices[0].device_path, "serial-b");
+    assert_eq!(devices[1].vendor_id, "vendor-f");
+    assert_eq!(devices[1].product_id, "model-f");
+    assert_eq!(devices[1].device_path, "serial-f");
+}

@@ -13,6 +13,8 @@
 use super::*;
 use chrono::{FixedOffset, TimeZone, Utc};
 
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn schedule(cadence: &str, timezone: &str) -> ReportScheduleConfig {
     ReportScheduleConfig {
         enabled: true,
@@ -515,4 +517,286 @@ async fn filter_undelivered_preserves_order_and_drops_delivered() {
     .unwrap();
     let emails: Vec<String> = undelivered.iter().map(|m| m.email.to_string()).collect();
     assert_eq!(emails, ["a@example.test", "c@example.test"]);
+}
+
+// ── Whole-cycle + refusal arms on Postgres ─────────────────────────
+//
+// `try_send_scheduled_pg` (the per-cycle tenant walk) had no executed
+// test: every PG test drove the per-tenant inner cycle directly, so a
+// per-tenant error aborting the walk — one tenant's bad recipient list
+// silently stopping every later tenant's report — would ship unseen.
+// The inner refusal arms (empty recipients, invalid SMTP config,
+// invalid from-address, not-due) were likewise unexecuted: each must
+// refuse/skip BEFORE the period claim, or a misconfiguration would
+// burn the period and the corrected config could never send.
+
+async fn queue_worker_pg_pool() -> Option<Pool> {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => Some(pool),
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG queue-worker integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    }
+}
+
+/// Seed a daily schedule (due at `send_at_time` UTC) + SMTP config for
+/// `tenant`. Returns the period a due cycle would claim.
+async fn seed_queue_tenant(
+    pool: &Pool,
+    tenant: &str,
+    send_at_time: String,
+    recipients: Vec<String>,
+    smtp_host: &str,
+    smtp_from: &str,
+) -> String {
+    use kasirmu_core::export::REPORT_SCHEDULE_SETTINGS_KEY;
+    use kasirmu_core::export::email_report::{SMTP_CONFIG_SETTINGS_KEY, SmtpConfig};
+
+    let schedule = ReportScheduleConfig {
+        enabled: true,
+        cadence: "daily".into(),
+        report_types: vec!["daily_revenue".into()],
+        recipients,
+        send_at_time,
+        timezone: "UTC".into(),
+        lookback_days: 7,
+    };
+    let period = period_for_schedule(&schedule, resolve_now_in_timezone(&schedule.timezone));
+    set_setting_scoped_pg(
+        pool,
+        SMTP_CONFIG_SETTINGS_KEY,
+        &serde_json::to_string(&SmtpConfig {
+            host: smtp_host.into(),
+            port: 2525,
+            username: None,
+            password: None,
+            from: smtp_from.into(),
+            use_tls: false,
+        })
+        .unwrap(),
+        tenant,
+    )
+    .await
+    .unwrap();
+    set_setting_scoped_pg(
+        pool,
+        REPORT_SCHEDULE_SETTINGS_KEY,
+        &serde_json::to_string(&schedule).unwrap(),
+        tenant,
+    )
+    .await
+    .unwrap();
+    period
+}
+
+async fn queue_claim_count(pool: &Pool, tenant: &str) -> i64 {
+    pool.get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM sent_reports WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn cleanup_queue_tenant(pool: &Pool, tenant: &str) {
+    let client = pool.get().await.unwrap();
+    // Scoped settings keys and delivery-ledger keys both end `:{tenant}`.
+    client
+        .execute("DELETE FROM settings WHERE key LIKE '%:' || $1", &[&tenant])
+        .await
+        .unwrap();
+    client
+        .execute("DELETE FROM sent_reports WHERE tenant_id = $1", &[&tenant])
+        .await
+        .unwrap();
+    client
+        .execute("DELETE FROM tenant_plans WHERE tenant_id = $1", &[&tenant])
+        .await
+        .unwrap();
+}
+
+/// One tenant's refusal must not abort the cycle: the bad tenant sorts
+/// first, errors on its invalid recipient before claiming, and the
+/// later tenant still closes its period (ledger-complete, so it stamps
+/// the sent-timestamp without touching SMTP). The cycle itself is Ok —
+/// only enumeration-level DB failure aborts it.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_cycle_continues_past_a_tenant_refusal() {
+    let Some(pool) = queue_worker_pg_pool().await else {
+        return;
+    };
+    let bad = format!("aaa-pg-cycle-bad-{}", uuid::Uuid::now_v7());
+    let good = format!("zzz-pg-cycle-good-{}", uuid::Uuid::now_v7());
+    let due_now = Utc::now().format("%H:%M").to_string();
+
+    seed_queue_tenant(
+        &pool,
+        &bad,
+        due_now.clone(),
+        vec!["not-an-address".into()],
+        "127.0.0.1",
+        "reports@example.test",
+    )
+    .await;
+    let good_period = seed_queue_tenant(
+        &pool,
+        &good,
+        due_now,
+        vec!["owner@example.test".into()],
+        "127.0.0.1",
+        "reports@example.test",
+    )
+    .await;
+    // The good tenant's sole recipient already has this period's
+    // report; its cycle must close the period with the stamp alone.
+    record_recipient_delivered_pg(&pool, &good, &good_period, "owner@example.test")
+        .await
+        .unwrap();
+    for tenant in [&bad, &good] {
+        pool.get()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO tenant_plans (tenant_id, plan, updated_at) \
+                 VALUES ($1, 'free', now()::text) ON CONFLICT DO NOTHING",
+                &[tenant],
+            )
+            .await
+            .unwrap();
+    }
+
+    try_send_scheduled_pg(&pool)
+        .await
+        .expect("a per-tenant refusal is logged, never cycle-aborting");
+
+    assert_eq!(
+        queue_claim_count(&pool, &bad).await,
+        0,
+        "an invalid recipient refuses before the period claim"
+    );
+    assert!(
+        get_setting_scoped_pg(&pool, LAST_SENT_KEY, &bad)
+            .await
+            .unwrap()
+            .is_none(),
+        "the refused tenant stamps nothing"
+    );
+    assert!(
+        get_setting_scoped_pg(&pool, LAST_SENT_KEY, &good)
+            .await
+            .unwrap()
+            .is_some(),
+        "the later tenant still ran and closed its period"
+    );
+    assert_eq!(
+        queue_claim_count(&pool, &good).await,
+        0,
+        "a ledger-complete period closes without a fresh claim"
+    );
+
+    cleanup_queue_tenant(&pool, &bad).await;
+    cleanup_queue_tenant(&pool, &good).await;
+}
+
+/// One refusal-arm case: `(label, send_at, recipients, host, from,
+/// expected error fragment)`. Named because the six-field tuple trips
+/// `clippy::type_complexity` under `-D warnings`, and the name keeps
+/// which `&str` is the host and which the from-address readable at the
+/// table below.
+type RefusalArmCase<'a> = (
+    &'a str,
+    String,
+    Vec<String>,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+);
+
+/// Misconfiguration and not-due arms refuse/skip before any claim, so
+/// fixing the config inside the window can still send: empty recipient
+/// list and a not-due schedule are quiet no-ops; an empty SMTP host
+/// and a from-address the mailbox parser rejects are named errors.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_refusal_arms_never_burn_the_period() {
+    let Some(pool) = queue_worker_pg_pool().await else {
+        return;
+    };
+    let due_now = Utc::now().format("%H:%M").to_string();
+    let not_due = (Utc::now() + chrono::Duration::hours(6))
+        .format("%H:%M")
+        .to_string();
+
+    let cases: Vec<RefusalArmCase<'_>> = vec![
+        (
+            "empty-recipients",
+            due_now.clone(),
+            vec![],
+            "127.0.0.1",
+            "reports@example.test",
+            None,
+        ),
+        (
+            "not-due",
+            not_due,
+            vec!["owner@example.test".into()],
+            "127.0.0.1",
+            "reports@example.test",
+            None,
+        ),
+        (
+            "empty-host",
+            due_now.clone(),
+            vec!["owner@example.test".into()],
+            "",
+            "reports@example.test",
+            Some("Invalid SMTP config"),
+        ),
+        (
+            "bad-from",
+            due_now,
+            vec!["owner@example.test".into()],
+            "127.0.0.1",
+            "reports@.test",
+            Some("Invalid from address"),
+        ),
+    ];
+    for (label, send_at, recipients, host, from, expected_err) in cases {
+        let tenant = format!("pg-refusal-{label}-{}", uuid::Uuid::now_v7());
+        seed_queue_tenant(&pool, &tenant, send_at, recipients, host, from).await;
+
+        let result = try_send_scheduled_tenant_inner_pg(&pool, &tenant).await;
+        match expected_err {
+            None => result.unwrap_or_else(|e| panic!("{label} must be a quiet no-op: {e}")),
+            Some(fragment) => {
+                let err = result.expect_err(&format!("{label} must refuse"));
+                assert!(err.contains(fragment), "{label}: {err}");
+            }
+        }
+        assert_eq!(
+            queue_claim_count(&pool, &tenant).await,
+            0,
+            "{label} must not burn the period claim"
+        );
+        assert!(
+            get_setting_scoped_pg(&pool, LAST_SENT_KEY, &tenant)
+                .await
+                .unwrap()
+                .is_none(),
+            "{label} must not stamp a send that never happened"
+        );
+        cleanup_queue_tenant(&pool, &tenant).await;
+    }
 }

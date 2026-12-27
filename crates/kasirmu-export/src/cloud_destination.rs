@@ -55,7 +55,7 @@ impl ExportDestination {
 }
 
 /// `BigQuery` connection configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct BigQueryConfig {
     /// GCP project ID.
     pub project_id: String,
@@ -67,6 +67,22 @@ pub struct BigQueryConfig {
     pub service_account_key_b64: String,
     /// GCP region for the dataset (e.g. "US", "asia-southeast2").
     pub location: String,
+}
+
+impl std::fmt::Debug for BigQueryConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The service-account key is the full RSA private key in base64;
+        // a derived Debug would print it into any log line or bug report
+        // that renders the config. Identifiers stay legible, as with
+        // SnowflakeConfig's password.
+        f.debug_struct("BigQueryConfig")
+            .field("project_id", &self.project_id)
+            .field("dataset", &self.dataset)
+            .field("table", &self.table)
+            .field("service_account_key_b64", &"<redacted>")
+            .field("location", &self.location)
+            .finish()
+    }
 }
 
 impl BigQueryConfig {
@@ -186,23 +202,32 @@ pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";
 pub fn seal_cloud_export_credentials(
     config: &CloudExportConfig,
 ) -> Result<CloudExportConfig, ExportError> {
+    seal_cloud_export_credentials_with(config, kasirmu_crypto::encrypt_cloud_export_secret)
+}
+
+/// [`seal_cloud_export_credentials`] with the encryptor injected.
+///
+/// The seam exists for the failure arm: the real encryptor only fails
+/// when key derivation does, which no test can force, and that arm is
+/// the one that must never degrade — a sealing failure refuses, it
+/// never hands the plaintext credential onward to be persisted.
+fn seal_cloud_export_credentials_with<E: std::fmt::Display>(
+    config: &CloudExportConfig,
+    encrypt: impl Fn(&str) -> Result<String, E>,
+) -> Result<CloudExportConfig, ExportError> {
     let mut sealed = config.clone();
     match &mut sealed.destination {
         ExportDestination::BigQuery(cfg) => {
-            cfg.service_account_key_b64 = kasirmu_crypto::encrypt_cloud_export_secret(
-                &cfg.service_account_key_b64,
-            )
-            .map_err(|e| {
+            cfg.service_account_key_b64 = encrypt(&cfg.service_account_key_b64).map_err(|e| {
                 ExportError::Internal(format!(
                     "failed to encrypt BigQuery service-account key: {e}"
                 ))
             })?;
         }
         ExportDestination::Snowflake(cfg) => {
-            cfg.password =
-                kasirmu_crypto::encrypt_cloud_export_secret(&cfg.password).map_err(|e| {
-                    ExportError::Internal(format!("failed to encrypt Snowflake password: {e}"))
-                })?;
+            cfg.password = encrypt(&cfg.password).map_err(|e| {
+                ExportError::Internal(format!("failed to encrypt Snowflake password: {e}"))
+            })?;
         }
     }
     Ok(sealed)
@@ -249,6 +274,109 @@ pub struct CloudExportResult {
     pub message: String,
 }
 
+/// One JSON POST to a warehouse endpoint, as the export orchestration
+/// needs it: HTTP status code plus the parsed JSON body (`Null` when the
+/// body is not JSON, matching the shells' previous `unwrap_or_default`).
+///
+/// The seam exists so the login/batch/classify orchestration — batch
+/// boundaries, stopping at the first failed batch, never inserting
+/// without a session token — is testable with a scripted transport
+/// instead of a live warehouse. Production uses
+/// [`ReqwestWarehouseHttp`], the only implementation that opens a socket.
+type WarehousePostFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(u16, serde_json::Value), String>> + Send + 'a>,
+>;
+
+trait WarehouseHttp {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: &'a serde_json::Value,
+    ) -> WarehousePostFuture<'a>;
+}
+
+struct ReqwestWarehouseHttp(reqwest::Client);
+
+impl WarehouseHttp for ReqwestWarehouseHttp {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: &'a serde_json::Value,
+    ) -> WarehousePostFuture<'a> {
+        Box::pin(async move {
+            let mut request = self
+                .0
+                .post(url)
+                .header("Accept", "application/json")
+                .json(body);
+            if let Some(token) = bearer {
+                request = request.bearer_auth(token);
+            }
+            let resp = request.send().await.map_err(|e| e.to_string())?;
+            let status = resp.status().as_u16();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            Ok((status, body))
+        })
+    }
+}
+
+/// The GCP OAuth2 token endpoint. The JWT assertion's `aud` claim and
+/// the exchange POST must name the same URL: the assertion is a signed
+/// credential, and it must only ever be sent to the endpoint it was
+/// minted for.
+const GCP_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
+/// One form POST to the GCP token endpoint, returning the HTTP status
+/// code plus the parsed JSON body (`Null` when the body is not JSON).
+/// The seam exists so the token-exchange orchestration — refuse
+/// a bad key before any request, send the assertion only to
+/// [`GCP_TOKEN_URL`] with the jwt-bearer grant, refuse a body with no
+/// usable token — is testable with a scripted transport instead of
+/// Google. Production uses [`ReqwestWarehouseHttp`], the only
+/// implementation that opens a socket.
+type GcpTokenPostFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(u16, serde_json::Value), String>> + Send + 'a>,
+>;
+
+trait GcpTokenHttp {
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        fields: &'a [(&'a str, &'a str)],
+    ) -> GcpTokenPostFuture<'a>;
+}
+
+impl GcpTokenHttp for ReqwestWarehouseHttp {
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        fields: &'a [(&'a str, &'a str)],
+    ) -> GcpTokenPostFuture<'a> {
+        Box::pin(async move {
+            let resp = self
+                .0
+                .post(url)
+                .form(fields)
+                .send()
+                .await
+                .map_err(|e| format!("token request: {e}"))?;
+            let status = resp.status().as_u16();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            Ok((status, body))
+        })
+    }
+}
+
+/// `200 OK`-style label for a status code, as `StatusCode::to_string`
+/// rendered it when the shells held the response directly.
+fn status_label(code: u16) -> String {
+    reqwest::StatusCode::from_u16(code)
+        .map(|status| status.to_string())
+        .unwrap_or_else(|_| code.to_string())
+}
+
 /// Trait for exporting analytics data to cloud warehouse destinations.
 pub struct CloudExporter;
 
@@ -273,7 +401,7 @@ impl CloudExporter {
         }
         validate_destination_config(&config.destination)?;
 
-        let rows = bundle_to_ndjson(bundle);
+        let rows = bundle_to_ndjson(bundle)?;
         if rows.is_empty() {
             return Ok(CloudExportResult {
                 success: true,
@@ -299,7 +427,6 @@ impl CloudExporter {
         config: &BigQueryConfig,
     ) -> Result<CloudExportResult, ExportError> {
         let key_json = decode_service_account_key(&config.service_account_key_b64)?;
-        let row_count = ndjson.len();
 
         // Call BigQuery's tabledata.insertAll REST API.
         // This is a streaming insert — suitable for real-time analytics.
@@ -309,29 +436,32 @@ impl CloudExporter {
             .map_err(|e| ExportError::Internal(format!("failed to build HTTP client: {e}")))?;
 
         // Obtain an OAuth2 access token from the service-account key.
-        let access_token = get_gcp_access_token(&key_json)
+        let http = ReqwestWarehouseHttp(client);
+        let access_token = get_gcp_access_token_with(&http, &key_json)
             .await
             .map_err(|e| ExportError::Internal(format!("failed to get GCP token: {e}")))?;
 
-        let payload = bigquery_insert_payload(ndjson);
+        Self::export_to_bigquery_with(&http, &url, &access_token, ndjson, config).await
+    }
 
-        let resp = client
-            .post(&url)
-            .bearer_auth(&access_token)
-            .json(&payload)
-            .send()
+    async fn export_to_bigquery_with(
+        http: &dyn WarehouseHttp,
+        url: &str,
+        access_token: &str,
+        ndjson: &[serde_json::Value],
+        config: &BigQueryConfig,
+    ) -> Result<CloudExportResult, ExportError> {
+        let payload = bigquery_insert_payload(ndjson);
+        let (status, body) = http
+            .post_json(url, Some(access_token), &payload)
             .await
             .map_err(|e| ExportError::Internal(format!("BigQuery request failed: {e}")))?;
-
-        let status = resp.status();
-        let body: serde_json::Value = resp.json().await.unwrap_or_default();
-
         Ok(bigquery_export_result(
-            status.is_success(),
-            &status.to_string(),
+            (200..300).contains(&status),
+            &status_label(status),
             &body,
             config,
-            row_count,
+            ndjson.len(),
         ))
     }
 
@@ -344,56 +474,68 @@ impl CloudExporter {
         ndjson: &[serde_json::Value],
         config: &SnowflakeConfig,
     ) -> Result<CloudExportResult, ExportError> {
-        let row_count = ndjson.len();
-
         let client = http_client()
             .map_err(|e| ExportError::Internal(format!("failed to build HTTP client: {e}")))?;
+        Self::export_to_snowflake_with(&ReqwestWarehouseHttp(client), ndjson, config).await
+    }
 
-        // Step 1: Authenticate and get a session token.
+    async fn export_to_snowflake_with(
+        http: &dyn WarehouseHttp,
+        ndjson: &[serde_json::Value],
+        config: &SnowflakeConfig,
+    ) -> Result<CloudExportResult, ExportError> {
+        let row_count = ndjson.len();
         let (login_url, stmt_url) = snowflake_urls(&config.account_url);
 
-        // Obtain a session token via basic-auth login.
-        let auth_resp = client
-            .post(&login_url)
-            .json(&snowflake_login_body(config))
-            .send()
+        // Step 1: Authenticate and get a session token. No INSERT is
+        // attempted without one: a login body with no token refuses
+        // here, before any statement carries the configured identifiers.
+        // The HTTP status is checked first and on its own: it is the
+        // authentication verdict, so a non-2xx login (refused
+        // credentials, a proxy/SSO redirect, a server failure) refuses
+        // even when its body carries a token-shaped field — that token
+        // was never granted for this login and must not travel to the
+        // statements endpoint as a bearer.
+        let (auth_status, auth_body) = http
+            .post_json(&login_url, None, &snowflake_login_body(config))
             .await
             .map_err(|e| ExportError::Internal(format!("Snowflake auth request failed: {e}")))?;
-
-        let auth_body: serde_json::Value = auth_resp.json().await.unwrap_or_default();
+        if !(200..300).contains(&auth_status) {
+            return Err(ExportError::Internal(format!(
+                "Snowflake auth failed — login returned {}: {}",
+                status_label(auth_status),
+                auth_body
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("unknown error")
+            )));
+        }
         let token = snowflake_session_token(&auth_body)?;
 
-        // Step 2: Build INSERT statements in batches (50 rows per batch).
-        let batch_size = 50;
-
-        for chunk in ndjson.chunks(batch_size) {
+        // Step 2: Build INSERT statements in batches (50 rows per batch),
+        // stopping at the first failed batch so later rows are never
+        // written past a failure the operator has not seen.
+        for chunk in ndjson.chunks(50) {
             let sql = snowflake_insert_statement(
                 &config.database,
                 &config.schema,
                 &config.table,
                 chunk.len(),
             )?;
-
             let bindings = snowflake_bindings(chunk);
-
-            let stmt_resp = client
-                .post(&stmt_url)
-                .header("Authorization", format!("Bearer {token}"))
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .json(&snowflake_statement_body(&sql, bindings, config))
-                .send()
+            let (stmt_status, stmt_body) = http
+                .post_json(
+                    &stmt_url,
+                    Some(token),
+                    &snowflake_statement_body(&sql, bindings, config),
+                )
                 .await
                 .map_err(|e| {
                     ExportError::Internal(format!("Snowflake INSERT request failed: {e}"))
                 })?;
-
-            let stmt_status = stmt_resp.status();
-            let stmt_body: serde_json::Value = stmt_resp.json().await.unwrap_or_default();
-
-            if !stmt_status.is_success() {
+            if !(200..300).contains(&stmt_status) {
                 return Ok(snowflake_insert_failure(
-                    &stmt_status.to_string(),
+                    &status_label(stmt_status),
                     &stmt_body,
                 ));
             }
@@ -446,10 +588,15 @@ fn validate_destination_config(destination: &ExportDestination) -> Result<(), Ex
             if !is_safe_snowflake_account_url(&cfg.account_url) {
                 return Err(ExportError::Validation {
                     field: "account_url",
-                    message: format!(
-                        "{:?} is not a plain https:// Snowflake account URL; the login                          request carries the password, so http, userinfo, query and                          fragment forms are refused",
-                        cfg.account_url
-                    ),
+                    // The refused value is never echoed: the forms
+                    // refused here are exactly the ones that can carry
+                    // a secret (userinfo password, query token), and
+                    // this message reaches operator logs.
+                    message: "the configured account URL is not a plain https:// \
+                              Snowflake account URL; the login request carries \
+                              the password, so http, userinfo, query and \
+                              fragment forms are refused"
+                        .into(),
                 });
             }
             snowflake_insert_statement(&cfg.database, &cfg.schema, &cfg.table, 1)?;
@@ -650,60 +797,70 @@ fn stamp_report_row(
     })
 }
 
-/// Append every serializable item of one report section as a stamped row.
+/// Append every item of one report section as a stamped row.
+///
+/// A row that cannot serialize refuses the whole export: dropping it
+/// would send an incomplete bundle to the warehouse while the insert
+/// reports success over the remaining rows.
 fn append_report_rows<T: serde::Serialize>(
     rows: &mut Vec<serde_json::Value>,
     meta: &crate::ExportMetadata,
     report_type: &str,
     items: &[T],
-) {
+) -> Result<(), ExportError> {
     for item in items {
-        if let Ok(val) = serde_json::to_value(item) {
-            rows.push(stamp_report_row(meta, report_type, val));
-        }
+        let val = serde_json::to_value(item).map_err(|e| {
+            ExportError::Internal(format!(
+                "failed to serialize {report_type} row for cloud export: {e}"
+            ))
+        })?;
+        rows.push(stamp_report_row(meta, report_type, val));
     }
+    Ok(())
 }
 
 /// Convert an `AnalyticsBundle` to NDJSON rows, one per report type.
-fn bundle_to_ndjson(bundle: &crate::AnalyticsBundle) -> Vec<serde_json::Value> {
+fn bundle_to_ndjson(
+    bundle: &crate::AnalyticsBundle,
+) -> Result<Vec<serde_json::Value>, ExportError> {
     let mut rows: Vec<serde_json::Value> = Vec::new();
     let meta = &bundle.metadata;
-    append_report_rows(&mut rows, meta, "daily_revenue", &bundle.daily_revenue);
-    append_report_rows(&mut rows, meta, "weekly_revenue", &bundle.weekly_revenue);
-    append_report_rows(&mut rows, meta, "monthly_revenue", &bundle.monthly_revenue);
-    append_report_rows(&mut rows, meta, "top_products", &bundle.top_products);
-    append_report_rows(&mut rows, meta, "hourly_heatmap", &bundle.hourly_heatmap);
+    append_report_rows(&mut rows, meta, "daily_revenue", &bundle.daily_revenue)?;
+    append_report_rows(&mut rows, meta, "weekly_revenue", &bundle.weekly_revenue)?;
+    append_report_rows(&mut rows, meta, "monthly_revenue", &bundle.monthly_revenue)?;
+    append_report_rows(&mut rows, meta, "top_products", &bundle.top_products)?;
+    append_report_rows(&mut rows, meta, "hourly_heatmap", &bundle.hourly_heatmap)?;
     append_report_rows(
         &mut rows,
         meta,
         "category_breakdown",
         &bundle.category_breakdown,
-    );
+    )?;
     append_report_rows(
         &mut rows,
         meta,
         "low_stock_alerts",
         &bundle.low_stock_alerts,
-    );
+    )?;
     append_report_rows(
         &mut rows,
         meta,
         "active_stock_alerts",
         &bundle.active_stock_alerts,
-    );
+    )?;
     append_report_rows(
         &mut rows,
         meta,
         "category_popularity",
         &bundle.category_popularity,
-    );
+    )?;
     append_report_rows(
         &mut rows,
         meta,
         "category_forecast",
         &bundle.category_forecast,
-    );
-    rows
+    )?;
+    Ok(rows)
 }
 
 /// Base64-decode a string.
@@ -714,7 +871,14 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Obtain a GCP `OAuth2` access token using a service-account JSON key.
-async fn get_gcp_access_token(key_json: &str) -> Result<String, String> {
+///
+/// Every refusal that can be decided locally — unparseable key,
+/// missing fields, unparseable private key — happens before the
+/// exchange POST, so a bad key never reaches the token endpoint.
+async fn get_gcp_access_token_with(
+    http: &dyn GcpTokenHttp,
+    key_json: &str,
+) -> Result<String, String> {
     let key: serde_json::Value =
         serde_json::from_str(key_json).map_err(|e| format!("parse key: {e}"))?;
 
@@ -735,19 +899,32 @@ async fn get_gcp_access_token(key_json: &str) -> Result<String, String> {
 
     let assertion = build_gcp_jwt_assertion(&key, now)?;
 
-    // Exchange the assertion for an access token.
-    let client = http_client().map_err(|e| format!("failed to build HTTP client: {e}"))?;
-    let resp = client
-        .post("https://oauth2.googleapis.com/token")
-        .form(&[
-            ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
-            ("assertion", &assertion),
-        ])
-        .send()
-        .await
-        .map_err(|e| format!("token request: {e}"))?;
-
-    let body: serde_json::Value = resp.json().await.map_err(|e| format!("parse token: {e}"))?;
+    // Exchange the assertion for an access token. The assertion is a
+    // signed credential: it goes only to GCP_TOKEN_URL, the endpoint
+    // its `aud` claim names, with the jwt-bearer grant type. The HTTP
+    // status is checked first and on its own: it is the grant verdict,
+    // so a non-2xx response (a refused assertion, a proxy/SSO
+    // redirect, a server failure) refuses even when its body carries
+    // an access_token-shaped field — that token was never granted for
+    // this assertion and must not travel to BigQuery as a bearer.
+    let (status, body) = http
+        .post_form(
+            GCP_TOKEN_URL,
+            &[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+                ("assertion", &assertion),
+            ],
+        )
+        .await?;
+    if !(200..300).contains(&status) {
+        return Err(match gcp_oauth_error_code(&body) {
+            Some(code) => format!(
+                "token endpoint returned {} (error: {code})",
+                status_label(status)
+            ),
+            None => format!("token endpoint returned {}", status_label(status)),
+        });
+    }
     parse_gcp_access_token(&body)
 }
 
@@ -799,6 +976,16 @@ fn bigquery_insert_payload(rows: &[serde_json::Value]) -> serde_json::Value {
 
 /// Classify a `BigQuery` insertAll response. A non-2xx is a failed
 /// export result, not an error: the caller reports it to the operator.
+///
+/// A 2xx is not by itself a full success: insertAll answers 200 with
+/// an `insertErrors` array naming the rows it rejected, and only the
+/// unlisted rows were inserted. Reporting the whole bundle exported
+/// would silently lose the rejected rows, so a non-empty
+/// `insertErrors` is a failed (partial) result with the rejected
+/// count, and a malformed one refuses the success claim outright
+/// rather than being read as "no rows rejected". Only the
+/// code-shaped `reason` of the first rejection is republished; the
+/// warehouse `message`/`debugInfo` can carry row content.
 fn bigquery_export_result(
     success: bool,
     status: &str,
@@ -806,17 +993,8 @@ fn bigquery_export_result(
     config: &BigQueryConfig,
     row_count: usize,
 ) -> CloudExportResult {
-    if success {
-        CloudExportResult {
-            success: true,
-            rows_exported: row_count as u64,
-            message: format!(
-                "Exported {} rows to BigQuery {}.{}",
-                row_count, config.dataset, config.table
-            ),
-        }
-    } else {
-        CloudExportResult {
+    if !success {
+        return CloudExportResult {
             success: false,
             rows_exported: 0,
             message: format!(
@@ -827,7 +1005,81 @@ fn bigquery_export_result(
                     .and_then(|m| m.as_str())
                     .unwrap_or("unknown error")
             ),
+        };
+    }
+    match body.get("insertErrors") {
+        None => {}
+        Some(serde_json::Value::Array(errors)) if errors.is_empty() => {}
+        Some(serde_json::Value::Array(errors)) => {
+            let mut rejected = std::collections::BTreeSet::new();
+            let mut first_reason: Option<&str> = None;
+            let mut seen_first_entry = false;
+            for entry in errors {
+                match entry.get("index").and_then(serde_json::Value::as_u64) {
+                    Some(index) if (index as usize) < row_count => {
+                        rejected.insert(index);
+                    }
+                    _ => {
+                        return CloudExportResult {
+                            success: false,
+                            rows_exported: 0,
+                            message: "BigQuery reported rejected rows in a form \
+                                      that does not name them; treating the \
+                                      export as failed"
+                                .to_string(),
+                        };
+                    }
+                }
+                // Only the first entry's reason may be reported as
+                // the "first error"; if it is unusable, a later
+                // entry's reason is not relabelled as the first.
+                if !seen_first_entry {
+                    seen_first_entry = true;
+                    first_reason = entry
+                        .get("errors")
+                        .and_then(serde_json::Value::as_array)
+                        .and_then(|errs| errs.first())
+                        .and_then(|e| e.get("reason"))
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|reason| {
+                            !reason.is_empty()
+                                && reason.len() <= 64
+                                && reason.chars().all(|c| {
+                                    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
+                                })
+                        });
+                }
+            }
+            return CloudExportResult {
+                success: false,
+                rows_exported: (row_count - rejected.len()) as u64,
+                message: match first_reason {
+                    Some(reason) => format!(
+                        "BigQuery rejected {} of {} rows (first error: {reason})",
+                        rejected.len(),
+                        row_count
+                    ),
+                    None => format!("BigQuery rejected {} of {} rows", rejected.len(), row_count),
+                },
+            };
         }
+        Some(_) => {
+            return CloudExportResult {
+                success: false,
+                rows_exported: 0,
+                message: "BigQuery reported rejected rows in a form that does \
+                          not name them; treating the export as failed"
+                    .to_string(),
+            };
+        }
+    }
+    CloudExportResult {
+        success: true,
+        rows_exported: row_count as u64,
+        message: format!(
+            "Exported {} rows to BigQuery {}.{}",
+            row_count, config.dataset, config.table
+        ),
     }
 }
 
@@ -852,9 +1104,14 @@ fn snowflake_login_body(config: &SnowflakeConfig) -> serde_json::Value {
 }
 
 /// The session token from a Snowflake login response body.
+///
+/// A blank/whitespace token is no session: it refuses here, like a
+/// missing token (and like the GCP access-token parser), rather than
+/// travelling to the statements endpoint as an empty bearer.
 fn snowflake_session_token(body: &serde_json::Value) -> Result<&str, ExportError> {
     body["data"]["token"]
         .as_str()
+        .filter(|token| !token.trim().is_empty())
         .ok_or_else(|| ExportError::Internal("Snowflake auth failed — no token returned".into()))
 }
 
@@ -931,21 +1188,29 @@ fn snowflake_insert_failure(status: &str, body: &serde_json::Value) -> CloudExpo
 fn build_gcp_jwt_assertion(key: &serde_json::Value, now: u64) -> Result<String, String> {
     let client_email = key["client_email"]
         .as_str()
+        .filter(|email| !email.trim().is_empty())
         .ok_or("missing client_email in service-account key")?;
     let private_key = key["private_key"]
         .as_str()
         .ok_or("missing private_key in service-account key")?;
 
-    let header = serde_json::json!({
+    // kid is optional; "kid": null is not a kid. Only a usable
+    // private_key_id is carried, anything else is omitted.
+    let mut header = serde_json::json!({
         "alg": "RS256",
         "typ": "JWT",
-        "kid": key["private_key_id"],
     });
+    if let Some(kid) = key["private_key_id"]
+        .as_str()
+        .filter(|kid| !kid.trim().is_empty())
+    {
+        header["kid"] = serde_json::Value::String(kid.to_string());
+    }
 
     let claims = serde_json::json!({
         "iss": client_email,
         "scope": "https://www.googleapis.com/auth/bigquery.insertdata",
-        "aud": "https://oauth2.googleapis.com/token",
+        "aud": GCP_TOKEN_URL,
         "exp": now + 3600,
         "iat": now,
     });
@@ -973,16 +1238,36 @@ fn build_gcp_jwt_assertion(key: &serde_json::Value, now: u64) -> Result<String, 
 }
 
 /// The access token from a GCP token-endpoint response body.
+///
+/// A blank token refuses here rather than travelling to BigQuery as an
+/// empty bearer. The refusal names the OAuth `error` code when it is
+/// code-shaped (short, no whitespace) for diagnosability, but never
+/// echoes the response body: the error reaches operator logs and the
+/// body's other fields are not ours to republish.
 fn parse_gcp_access_token(body: &serde_json::Value) -> Result<String, String> {
-    body["access_token"]
-        .as_str()
-        .map(std::string::ToString::to_string)
-        .ok_or_else(|| {
-            format!(
-                "no access_token in response: {}",
-                serde_json::to_string(body).unwrap_or_default()
-            )
-        })
+    if let Some(token) = body["access_token"].as_str()
+        && !token.trim().is_empty()
+    {
+        return Ok(token.to_string());
+    }
+    Err(match gcp_oauth_error_code(body) {
+        Some(code) => format!("no access_token in response (error: {code})"),
+        None => "no access_token in response".to_string(),
+    })
+}
+
+/// The OAuth `error` code from a token-endpoint body, when it is
+/// code-shaped (short, no whitespace). Anything else is not echoed:
+/// the error reaches operator logs and the body's other fields are
+/// not ours to republish.
+fn gcp_oauth_error_code(body: &serde_json::Value) -> Option<&str> {
+    body["error"].as_str().filter(|code| {
+        !code.is_empty()
+            && code.len() <= 64
+            && code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    })
 }
 
 #[cfg(test)]

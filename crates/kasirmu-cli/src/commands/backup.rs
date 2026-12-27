@@ -29,15 +29,38 @@ pub(crate) fn run_backup(conn: &Connection, output: &str, verify: bool) -> Resul
         .backup(output)
         .with_context(|| format!("backup to {output}"))?;
 
-    let mut findings = Vec::new();
-    if verify {
-        let snapshot = Connection::open_with_flags(output, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .with_context(|| format!("reopening the backup at {output}"))?;
-        if let Err(error) = Store::new(&snapshot).check_integrity() {
-            findings.push(error.to_string());
-        }
-    }
+    let findings = if verify {
+        verify_backup_snapshot(output)?
+    } else {
+        Vec::new()
+    };
+    finish_backup(output, verify, findings)
+}
 
+/// Reopen a promoted snapshot read-only and collect its integrity findings.
+///
+/// The core snapshot already verifies itself before promotion, so this is a
+/// second belt: it catches damage between promotion and this reopen (and
+/// stays honest if the core check ever narrows). Split out of [`run_backup`]
+/// because that ordering makes a non-empty findings list unreachable through
+/// the command itself, which left the findings report unpinned.
+pub(crate) fn verify_backup_snapshot(output: &str) -> Result<Vec<String>> {
+    let snapshot = Connection::open_with_flags(output, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("reopening the backup at {output}"))?;
+    Ok(match Store::new(&snapshot).check_integrity() {
+        Ok(()) => Vec::new(),
+        Err(error) => vec![error.to_string()],
+    })
+}
+
+/// Report a finished backup, turning any verify findings into a
+/// [`CliError::Finding`](crate::error::CliError::Finding) (exit 1).
+///
+/// The file is kept either way: a snapshot that failed verification is
+/// evidence an operator may still need, so the error names where it was
+/// kept instead of deleting it. Split out of [`run_backup`] with
+/// [`verify_backup_snapshot`] so the findings arm is directly pinnable.
+pub(crate) fn finish_backup(output: &str, verify: bool, findings: Vec<String>) -> Result<()> {
     if crate::output::is_json() {
         crate::output::json(&serde_json::json!({
             "ok": findings.is_empty(),
@@ -132,7 +155,9 @@ pub(crate) fn run_export_window(
 
     let (csv, rows) = match &window {
         Some((from, to)) => render_export_csv_between(conn, kind, from, to)?,
-        None => (render_export_csv(conn, kind)?, 0),
+        // No window still writes today's rows; report how many, never a
+        // hardcoded zero a reader would take for an empty day.
+        None => render_export_csv_counted(conn, kind)?,
     };
 
     match output {
@@ -230,32 +255,46 @@ pub(crate) fn render_export_csv_between(
 /// report from a failed or truncated export: both look like an empty stream.
 /// Every report now carries its header line, including when it has no rows.
 pub(crate) fn render_export_csv(conn: &Connection, kind: &str) -> Result<String> {
+    Ok(render_export_csv_counted(conn, kind)?.0)
+}
+
+/// [`render_export_csv`] with its data-row count, for the file report.
+fn render_export_csv_counted(conn: &Connection, kind: &str) -> Result<(String, usize)> {
     let store = Store::new(conn);
 
     let mut wtr = csv::Writer::from_writer(Vec::new());
-    match kind {
+    let rows = match kind {
         "daily-summary" => {
             let rows = store.export_daily_summary()?;
             write_report_rows(&mut wtr, &rows, DAILY_SUMMARY_HEADER)?;
+            rows.len()
         }
         "sales-by-hour" => {
             let rows = store.export_sales_by_hour()?;
             write_report_rows(&mut wtr, &rows, SALES_BY_HOUR_HEADER)?;
+            rows.len()
         }
         other => {
             // CLI-EXPORT-CSV-UNKNOWN-KIND-01: the handler printed the
             // refusal itself and then returned an Err the shell also prints,
             // so an unknown kind produced the same sentence twice. Put the
             // available kinds in the error so the shell prints one message
-            // that names the typo and the valid choices.
-            return Err(anyhow::anyhow!(
-                "unknown export kind '{other}'; available kinds: daily-summary, sales-by-hour"
-            ));
+            // that names the typo and the valid choices. Typed validation,
+            // exactly like the windowed lane, so the exit code (4) does not
+            // depend on whether --from/--to were given.
+            return Err(crate::error::CliError::Validation {
+                field: "kind",
+                message: format!(
+                    "unknown export kind '{other}'; available kinds: daily-summary, sales-by-hour"
+                ),
+            }
+            .into());
         }
-    }
+    };
 
     let bytes = wtr.into_inner().context("reading rendered CSV report")?;
-    String::from_utf8(bytes).context("rendered CSV report is not valid UTF-8")
+    let csv = String::from_utf8(bytes).context("rendered CSV report is not valid UTF-8")?;
+    Ok((csv, rows))
 }
 
 /// The header `daily-summary` emits, matching `DailySummaryRow`'s serialized

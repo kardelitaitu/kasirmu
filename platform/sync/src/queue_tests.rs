@@ -2437,9 +2437,9 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 ///
 /// None of the six is ever a queue producer on the paths that matter, so refusing
 /// them at the ingest door drops no working traffic: sync_server_url's five writers
-/// are crates/kasirmu-bridge/src/sync.rs:169, apps/mobile-tauri/src/commands/sync.rs:119
+/// are crates/kasirmu-bridge/src/sync.rs:198, apps/mobile-tauri/src/commands/sync.rs:106
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
-/// crates/kasirmu-core/src/sync_auth.rs:653 and platform/sync/src/daemon_tick.rs:385,
+/// crates/kasirmu-core/src/sync_auth.rs:725 and platform/sync/src/daemon_tick.rs:392,
 /// none of which calls Store::enqueue_settings_update_superseding
 /// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). That is what makes this set safe to
 /// refuse while the wider allow-list is not.
@@ -4275,6 +4275,106 @@ fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
         queue.apply_remote_atomic(&store, &malformed).is_err(),
         "an empty customer_id must refuse, not receipt"
     );
+}
+
+/// A whitespace-padded tombstone identity names a row that does not
+/// exist under that spelling, and both tombstone arms tolerate an
+/// absent row as already satisfied — so ` cust-1 ` / ` TEA ` used to
+/// receipt as applied while the customer stayed unscrubbed and the
+/// product stayed sellable, with no trace. Padding is payload drift
+/// (the producer sends the stored identity verbatim), so it refuses
+/// permanently like the empty shape, and the clean spelling still
+/// applies afterwards. A garbage or far-future `erased_at` likewise
+/// landed verbatim as the row's `erased_at`/`updated_at`; a missing
+/// stamp falls back to the item's own enqueue instant.
+#[test]
+fn padded_tombstone_identities_and_garbage_erasure_stamps_refuse() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO customers (id, name, email, phone, notes, total_spent_minor,
+                                    created_at, updated_at)
+             VALUES ('cust-1', 'Alice', 'alice@example.com', '+1-555-0101', 'Regular', 2500,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                   product_type, version)
+             VALUES ('prod-tea', 'TEA', 'Tea', 500, 'USD',
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1);",
+        )
+        .unwrap();
+
+    for payload in [
+        r#"{"customer_id":" cust-1 ","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+        r#"{"customer_id":"cust-1","erased_at":"not-a-date"}"#,
+        r#"{"customer_id":"cust-1","erased_at":"2999-01-01T00:00:00.000Z"}"#,
+        r#"{"customer_id":"cust-1","erased_at":42}"#,
+        r#"{"customer_id":"cust-1","erased_at":"  "}"#,
+    ] {
+        let item = OfflineQueueItem::new("customer.erased", payload);
+        let err = queue
+            .apply_remote_atomic(&store, &item)
+            .expect_err("a drifted erasure payload must refuse, not receipt");
+        assert!(
+            matches!(err, CoreError::Validation { .. }),
+            "payload {payload} must refuse as permanent Validation, got {err:?}"
+        );
+        assert!(
+            store.is_remote_failure_dead_lettered(&item.id).unwrap(),
+            "payload {payload} must dead-letter on first failure"
+        );
+        let name: String = store
+            .conn()
+            .query_row("SELECT name FROM customers WHERE id = 'cust-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, "Alice", "a refused tombstone must scrub nothing");
+    }
+
+    for payload in [r#"{"sku":" TEA "}"#, r#"{"sku":"   "}"#] {
+        let item = OfflineQueueItem::new("product.deleted", payload);
+        let err = queue
+            .apply_remote_atomic(&store, &item)
+            .expect_err("a padded sku must refuse, not receipt as absent");
+        assert!(
+            matches!(err, CoreError::Validation { .. }),
+            "payload {payload} must refuse as permanent Validation, got {err:?}"
+        );
+        assert!(store.is_remote_failure_dead_lettered(&item.id).unwrap());
+        assert!(
+            store.get_product("TEA").unwrap().is_some(),
+            "a refused deletion must remove nothing"
+        );
+    }
+
+    // Missing stamp: the item's own enqueue instant is the fallback,
+    // and the refusals above must not block the clean tombstone.
+    let mut unstamped = OfflineQueueItem::new("customer.erased", r#"{"customer_id":"cust-1"}"#);
+    unstamped.created_at = "2026-12-26T01:02:03.000Z".to_string();
+    assert!(
+        queue.apply_remote_atomic(&store, &unstamped).unwrap(),
+        "the clean unstamped tombstone must apply"
+    );
+    let erased_at: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT erased_at FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        erased_at.as_deref(),
+        Some("2026-12-26T01:02:03.000Z"),
+        "a missing erased_at falls back to the item instant"
+    );
+
+    let clean = OfflineQueueItem::new("product.deleted", r#"{"sku":"TEA"}"#);
+    assert!(queue.apply_remote_atomic(&store, &clean).unwrap());
+    assert!(store.get_product("TEA").unwrap().is_none());
 }
 
 /// SETTINGS-SYNC-LAST-WRITE-LOST-01: successive remote updates to the
@@ -7750,6 +7850,100 @@ fn malformed_location_payloads_quarantine_on_first_failure() {
     assert!(store.get_location_profile("loc-bad-1").unwrap().is_none());
 }
 
+/// A whitespace-padded location id names a row that does not exist:
+/// a padded create/update lands verbatim as a distinct location no
+/// delete, quota count, or stock row naming the real id can match
+/// (and the real location never arrives, receipted as applied),
+/// while a padded delete matches zero rows and reads as "already
+/// satisfied", receipting a deletion that never happened. No
+/// producer pads an identity it minted, so padding is payload drift:
+/// permanent Validation on both dispatchers, quarantined on the
+/// first failure, no row written, the real row untouched.
+#[test]
+fn padded_location_identities_refuse_instead_of_landing_verbatim() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    // The real row a padded delete must not silently miss.
+    let created = OfflineQueueItem::new(
+        "location.created",
+        remote_location_payload("loc-real-1", "Real One", "2025-06-01T10:00:00.000Z"),
+    );
+    assert!(queue.apply_remote_atomic(&store, &created).unwrap());
+
+    for (id, action, payload) in [
+        (
+            "loc-padded-create",
+            "location.created",
+            remote_location_payload(" loc-padded-1 ", "Padded", "2025-06-01T10:00:00.000Z"),
+        ),
+        (
+            "loc-padded-update",
+            "location.updated",
+            remote_location_payload(" loc-real-1 ", "Renamed", "2025-06-01T11:00:00.000Z"),
+        ),
+        (
+            "loc-padded-delete",
+            "location.deleted",
+            r#"{"id":" loc-real-1 "}"#.to_string(),
+        ),
+    ] {
+        let mut remote = OfflineQueueItem::new(action, &payload);
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(result, Err(CoreError::Validation { .. })),
+            "{action} with a padded id must refuse as permanent Validation, got {result:?}"
+        );
+        assert!(
+            store.is_remote_failure_dead_lettered(id).unwrap(),
+            "{id} must quarantine on the first failure"
+        );
+        assert!(!store.is_remote_item_applied(id).unwrap());
+        let legacy = OfflineQueueItem::new(action, &payload);
+        assert!(
+            matches!(
+                queue.apply_remote(&store, &legacy),
+                Err(CoreError::Validation { .. })
+            ),
+            "legacy arm must refuse {action} with a padded id"
+        );
+    }
+    assert!(
+        store
+            .get_location_profile(" loc-padded-1 ")
+            .unwrap()
+            .is_none(),
+        "no padded location row may land"
+    );
+    let real = store
+        .get_location_profile("loc-real-1")
+        .unwrap()
+        .expect("the real row survives the padded update and delete");
+    assert_eq!(real.name, "Real One", "padded update must not rename it");
+
+    // A padded identity names no effect either, so no receipt can
+    // be keyed on the padded spelling.
+    assert_eq!(
+        remote_effect_key(
+            "location.created",
+            &remote_location_payload(" loc-padded-1 ", "Padded", "2025-06-01T10:00:00.000Z")
+        ),
+        None
+    );
+    assert_eq!(
+        remote_effect_key("location.deleted", r#"{"id":" loc-real-1 "}"#),
+        None
+    );
+
+    // Control: the same delete unpadded applies, so the gate refuses
+    // padding, not the deletion.
+    let deleted = OfflineQueueItem::new("location.deleted", r#"{"id":"loc-real-1"}"#);
+    assert!(queue.apply_remote_atomic(&store, &deleted).unwrap());
+    assert!(store.get_location_profile("loc-real-1").unwrap().is_none());
+}
+
 /// Effect keys: a create and a delete each name one effect; an
 /// update deliberately names none (the settings lesson — successive
 /// updates to the same row are distinct effects, and keying by id
@@ -7803,4 +7997,164 @@ fn unknown_remote_action_quarantines_instead_of_silent_success() {
         queue.apply_remote(&store, &legacy),
         Err(CoreError::Validation { .. })
     ));
+}
+
+/// Older servers / relay terminals omit `terminal_id` from a
+/// `settings.update` payload. The write must still land, and the delta
+/// ledger + reported change must name the default `sync` origin —
+/// never an empty terminal, which would mint a delta row no terminal
+/// owns and report a change from nobody.
+#[test]
+fn apply_remote_atomic_settings_update_without_terminal_id_defaults_to_sync() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let mut remote = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"store.name","value":"Relayed Acme"}"#,
+    );
+    remote.id = "remote-setting-no-terminal".into();
+
+    let outcome = queue.apply_remote_atomic_full(&store, &remote).unwrap();
+    assert!(outcome.applied);
+    assert_eq!(
+        outcome.settings_change,
+        Some(("store.name".to_string(), "sync".to_string())),
+        "an omitted terminal_id must report the default sync origin"
+    );
+    assert_eq!(
+        kasirmu_core::settings::Settings::get(store.conn(), "store.name")
+            .unwrap()
+            .as_deref(),
+        Some("Relayed Acme")
+    );
+    assert_eq!(
+        kasirmu_core::settings::Settings::get_version(store.conn(), "store.name", "sync").unwrap(),
+        Some(1),
+        "the delta row must be written under the default sync terminal"
+    );
+}
+
+/// A payload that is not even the shape its action promises is
+/// permanent drift, not a satisfied no-op: the absent-tolerant arms
+/// (`product.deleted`, `customer.erased`) and the envelope
+/// `stock.movement` delta must refuse as `Validation`, quarantine on
+/// the first failure, and leave no applied receipt — otherwise the
+/// delivery receipts as success while the delete/erasure/movement
+/// never landed here.
+#[test]
+fn malformed_pull_payloads_quarantine_instead_of_receipting() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let cases = [
+        ("product.deleted", "{not json", "malformed-delete"),
+        ("customer.erased", "{", "malformed-erasure"),
+        (
+            "stock.movement",
+            r#"{"merge_type":"crdt_delta","local":{"id":"sm-x"}}"#,
+            "malformed-movement",
+        ),
+    ];
+    for (action, payload, id) in cases {
+        let mut remote = OfflineQueueItem::new(action, payload);
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(result, Err(CoreError::Validation { .. })),
+            "{action} with a malformed payload must refuse permanently, got {result:?}"
+        );
+        assert!(
+            store.is_remote_failure_dead_lettered(id).unwrap(),
+            "{action} malformed payload must quarantine on the first failure"
+        );
+        assert!(
+            !store.is_remote_item_applied(id).unwrap(),
+            "{action} malformed payload must not receipt as applied"
+        );
+    }
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "no malformed payload may mutate local stock"
+    );
+}
+
+/// A `crdt_delta` envelope whose sides are both null and whose
+/// `extra` is empty carries no fact: it applies as a no-op and names
+/// NO effect, so a second empty envelope under a fresh id is not
+/// suppressed as a redelivery of the first — an invented shared key
+/// for emptiness would receipt-skip distinct deliveries.
+#[test]
+fn empty_crdt_envelope_applies_as_noop_and_names_no_effect() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let empty = r#"{"merge_type":"crdt_delta","local":null,"remote":null,"extra":[]}"#;
+
+    let first = OfflineQueueItem::new("stock.adjusted", empty);
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    let second = OfflineQueueItem::new("stock.adjusted", empty);
+    assert_ne!(second.id, first.id);
+    assert!(
+        queue.apply_remote_atomic(&store, &second).unwrap(),
+        "an empty envelope names no effect, so the next one is not its redelivery"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "no delta, no stock move"
+    );
+    let keyed: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM sync_applied_items WHERE effect_key IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(keyed, 0, "empty envelopes must record no effect key");
+}
+
+/// The merged-payload effect key canonicalises object key order but
+/// NOT array order: the same union redelivered with keys reordered
+/// dedupes, while a delta whose array field is reordered is a
+/// different payload identity and applies. Collapsing arrays in the
+/// canonical form would silently swallow the second union.
+#[test]
+fn merged_stock_effect_key_canonicalises_keys_not_array_order() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let first = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":5,"tags":["a","b"]},"remote":{"sku":"COFFEE","delta":1}}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 56, "50 + 5 + 1");
+
+    let rekeyed = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"remote":{"delta":1,"sku":"COFFEE"},"local":{"tags":["a","b"],"delta":5,"sku":"COFFEE"},"merge_type":"crdt_delta"}"#,
+    );
+    assert!(
+        !queue.apply_remote_atomic(&store, &rekeyed).unwrap(),
+        "key order is serialisation, not identity: same union must dedupe"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 56);
+
+    let reordered_array = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":5,"tags":["b","a"]},"remote":{"sku":"COFFEE","delta":1}}"#,
+    );
+    assert!(
+        queue.apply_remote_atomic(&store, &reordered_array).unwrap(),
+        "array order is payload meaning: a reordered array is a different union"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 62, "56 + 5 + 1");
 }

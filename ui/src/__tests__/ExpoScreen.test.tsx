@@ -21,7 +21,7 @@
 // that file's /9.)
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, fireEvent, act } from '@testing-library/react';
+import { screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { renderWithFluent, renderWithFluentSync } from '@/__tests__/test-utils/render';
 import ExpoScreen, {
   groupByStation,
@@ -33,6 +33,13 @@ import ExpoScreen, {
 import kdsFtl from '@/locales/kds.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import type { KdsOrder } from '@/api/kds';
+import { KDS_EXPO_STATION_KEY_PREFIX } from '@/features/kds/kdsStationPrefs';
+
+const { wsBox } = vi.hoisted(() => ({
+  // Mutable so a case can place the board in a STORE scope (the store filter is
+  // skipped entirely when the scope is null, which is what every older case does).
+  wsBox: { token: 'tok-expo', scope: null as { storeId?: string } | null },
+}));
 
 const { mockList, mockUpdateStatus, mockUpdateLineItem, mockLines, mockSpeak } = vi.hoisted(() => ({
   mockList: vi.fn(),
@@ -76,10 +83,10 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
     lastWorkspace: null,
     switchStore: vi.fn(),
     resolvedStoreId: 'default',
-    sessionToken: 'tok-expo',
+    sessionToken: wsBox.token,
     swapSessionToken: vi.fn(),
   }),
-  useWorkspaceScope: () => null,
+  useWorkspaceScope: () => wsBox.scope,
 }));
 
 // ── Seam: the Tauri event plugin (the subscription arm only) ─────────
@@ -98,16 +105,18 @@ interface FakeListen {
   unlisten: () => void;
   /** How many times this subscription's unlisten has been called. */
   calls: () => number;
+  /** The handler the screen registered — fired by the push-arm case. */
+  handler: (payload: unknown) => void;
 }
 
 const tauri = vi.hoisted(() => {
-  const subs: Array<{ event: string; unlisten: () => void; calls: () => number }> = [];
-  const listen = (event: string, _handler: (payload: unknown) => void): Promise<() => void> => {
+  const subs: Array<{ event: string; unlisten: () => void; calls: () => number; handler: (payload: unknown) => void }> = [];
+  const listen = (event: string, handler: (payload: unknown) => void): Promise<() => void> => {
     let n = 0;
     const unlisten = (): void => {
       n += 1;
     };
-    subs.push({ event, unlisten, calls: () => n });
+    subs.push({ event, unlisten, calls: () => n, handler });
     return Promise.resolve(unlisten);
   };
   return { subs, listen };
@@ -121,6 +130,16 @@ vi.mock('@/api/tauri', async (importOriginal) => ({
 /** The kds:orders-changed subscriptions made so far — the seam this case pins. */
 function expoSubs(): FakeListen[] {
   return tauri.subs.filter((s) => s.event === 'kds:orders-changed');
+}
+
+/** Remove every persisted Expo station selection, whatever user id wrote it. */
+function clearExpoStationPrefs() {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(KDS_EXPO_STATION_KEY_PREFIX)) keys.push(key);
+  }
+  for (const key of keys) localStorage.removeItem(key);
 }
 
 function makeOrder(overrides: Partial<KdsOrder>): KdsOrder {
@@ -656,5 +675,141 @@ describe('ExpoScreen', () => {
       timers.restore();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('ExpoScreen — store scoping and the push arm (round 66)', () => {
+  beforeEach(() => {
+    wsBox.token = 'tok-expo';
+    wsBox.scope = null;
+    mockList.mockReset();
+    // The station choice is PERSISTED per user (kdsStationPrefs.ts:21), so a
+    // case that ran earlier can leave the board filtered to a zone these
+    // fixtures do not use. Sweep EVERY user's key rather than the one id this
+    // file happens to assert on: the board latches its station from
+    // localStorage at mount (ExpoScreen.tsx:158), so a sticky pref under any
+    // other id silently drops the fixture tickets.
+    clearExpoStationPrefs();
+  });
+
+  it('drops tickets belonging to another store and keeps the unscoped ones', async () => {
+    // The server answers for the TOKEN, and a token can be store-scoped while a
+    // workspace switch is still in flight; the board must not show another store's
+    // tickets in the meantime. An order with no store_id is tenant-wide and stays.
+    wsBox.scope = { storeId: 'store-1' };
+    mockList.mockResolvedValue([
+      makeOrder({ id: 'o-mine', display_number: 11, store_id: 'store-1', kitchen_zone: 'Grill' }),
+      makeOrder({ id: 'o-global', display_number: 12, store_id: null, kitchen_zone: 'Grill' }),
+      makeOrder({ id: 'o-other', display_number: 13, store_id: 'store-2', kitchen_zone: 'Grill' }),
+    ]);
+
+    await renderExpo();
+    expect(await screen.findByTestId('kds-order-card-11')).toBeInTheDocument();
+    expect(screen.getByTestId('kds-order-card-12')).toBeInTheDocument();
+    expect(screen.queryByTestId('kds-order-card-13')).toBeNull();
+  });
+
+  it('reloads on the kds:orders-changed push and on becoming visible, never while hidden', async () => {
+    mockList.mockResolvedValue([makeOrder({ id: 'o-1', display_number: 1, kitchen_zone: 'Grill' })]);
+    await renderExpo();
+    await screen.findByTestId('kds-order-card-1');
+    await waitFor(() => expect(mockList).toHaveBeenCalled());
+    const before = mockList.mock.calls.length;
+
+    // Push: the backend says something changed, so the board reads again without
+    // waiting for the 15s poll.
+    const sub = expoSubs()[0]!;
+    await act(async () => {
+      sub.handler(null);
+    });
+    await waitFor(() => expect(mockList.mock.calls.length).toBe(before + 1));
+
+    // Visibility: a tab coming back to the front must re-read, because the poll
+    // was skipped while it was hidden.
+    const afterPush = mockList.mock.calls.length;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(mockList.mock.calls.length).toBe(afterPush + 1));
+
+    // Hidden: no IPC. jsdom reports document.hidden as false, so the gate is
+    // driven by shadowing the getter for this case only.
+    const hiddenBefore = mockList.mock.calls.length;
+    const spy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(mockList.mock.calls.length, 'a hidden board spent IPC on a repaint it cannot show').toBe(hiddenBefore);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('ExpoScreen — the item ladder and its refusals (round 67)', () => {
+  beforeEach(() => {
+    wsBox.token = 'tok-expo';
+    wsBox.scope = null;
+    mockList.mockReset();
+    mockUpdateStatus.mockReset();
+    mockUpdateLineItem.mockReset();
+    mockSpeak.mockReset();
+    localStorage.removeItem('oz-kds-expo-station-user-1');
+  });
+
+  const item = (over: Record<string, unknown>) => ({
+    id: 'item-1', kds_order_id: 'o-1', sku: 'SKU-1', display_name: 'Nasi Goreng', qty: 1,
+    course: 'main', modifiers: [], line_position: 1, item_status: 'pending',
+    ...over,
+  }) as never;
+
+  it('advances a single dish through the item ladder and reverts when the write fails', async () => {
+    mockList.mockResolvedValue([makeOrder({ id: 'o-1', display_number: 7, status: 'pending', kitchen_zone: 'Grill' })]);
+    mockLines.mockResolvedValue([item({})]);
+    mockUpdateLineItem.mockResolvedValue(undefined);
+    await renderExpo();
+
+    const dish = await screen.findByTestId('kds-order-card-7-item-item-1');
+    await act(async () => { fireEvent.click(dish); });
+    await waitFor(() => {
+      expect(mockUpdateLineItem).toHaveBeenCalledWith('item-1', 'preparing');
+    });
+
+    // The same tap on a REFUSED write must put the dish back where it was and say
+    // why: a poll replaces the display, not the write (see ExpoScreen.tsx:319-327).
+    mockUpdateLineItem.mockRejectedValueOnce(new Error('kitchen link down'));
+    await act(async () => { fireEvent.click(dish); });
+    expect(await screen.findByText('Failed to update the order — try again')).toBeInTheDocument();
+  });
+
+  it('speaks the ticket number when a whole ticket reaches the pass', async () => {
+    mockList.mockResolvedValue([makeOrder({ id: 'o-2', display_number: 9, status: 'preparing', kitchen_zone: 'Grill' })]);
+    mockLines.mockResolvedValue([]);
+    mockUpdateStatus.mockResolvedValue(undefined);
+    await renderExpo();
+
+    const advance = await screen.findByTestId('kds-order-card-9-status-advance');
+    await act(async () => { fireEvent.click(advance); });
+    await waitFor(() => { expect(mockUpdateStatus).toHaveBeenCalledWith('o-2', 'ready'); });
+    await waitFor(() => {
+      expect(mockSpeak).toHaveBeenCalledWith(expect.stringContaining('9'));
+    });
+
+  });
+
+  it('reports a refused ticket advance through the banner, not a silent no-op', async () => {
+    mockList.mockResolvedValue([makeOrder({ id: 'o-3', display_number: 10, status: 'preparing', kitchen_zone: 'Grill' })]);
+    mockLines.mockResolvedValue([]);
+    mockUpdateStatus.mockRejectedValue(new Error('link down'));
+    await renderExpo();
+
+    const advance = await screen.findByTestId('kds-order-card-10-status-advance');
+    await act(async () => { fireEvent.click(advance); });
+    await waitFor(() => { expect(mockUpdateStatus).toHaveBeenCalledWith('o-3', 'ready'); });
+    expect(await screen.findByText('Failed to update the order — try again')).toBeInTheDocument();
+    // The ticket must still be on the board: a refused write is not a served ticket.
+    expect(screen.getByTestId('kds-order-card-10')).toBeInTheDocument();
   });
 });

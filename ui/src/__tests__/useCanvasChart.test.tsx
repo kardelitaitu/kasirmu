@@ -182,4 +182,122 @@ describe('useCanvasChart', () => {
     const value = result.current.getCssVar('--nonexistent');
     expect(value).toBe('#888');
   });
+
+  // ── Round 152: the schedule guards and the ResizeObserver lifecycle ─────
+
+  it('draws nothing when the canvas, its context or its parent is missing', async () => {
+    const draw = vi.fn();
+    const { result } = renderHook(() => useCanvasChart(draw, []));
+
+    // No canvas attached at all: the mount frame has nothing to draw on.
+    await act(async () => {
+      rafCallbacks.shift()?.(performance.now());
+    });
+
+    // A 2d context can be unavailable (a detached or exhausted canvas).
+    const ctxless = document.createElement('canvas');
+    container.appendChild(ctxless);
+    vi.spyOn(ctxless, 'getContext').mockReturnValue(null);
+    (result.current.canvasRef as React.MutableRefObject<HTMLCanvasElement | null>).current = ctxless;
+    act(() => {
+      result.current.redraw();
+    });
+    await act(async () => {
+      rafCallbacks.shift()?.(performance.now());
+    });
+
+    // A canvas with no parent has no box to measure.
+    const orphan = document.createElement('canvas');
+    vi.spyOn(orphan, 'getContext').mockReturnValue(mockCtx);
+    (result.current.canvasRef as React.MutableRefObject<HTMLCanvasElement | null>).current = orphan;
+    act(() => {
+      result.current.redraw();
+    });
+    await act(async () => {
+      rafCallbacks.shift()?.(performance.now());
+    });
+
+    expect(draw).not.toHaveBeenCalled();
+  });
+
+  it('re-draws on a parent resize and disconnects the observer on unmount', async () => {
+    type Entry = { callback: () => void; target: Element | null; disconnected: boolean };
+    const observers: Entry[] = [];
+    class FakeResizeObserver {
+      private entry: Entry;
+      constructor(callback: () => void) {
+        this.entry = { callback, target: null, disconnected: false };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.target = target;
+      }
+      disconnect() {
+        this.entry.disconnected = true;
+      }
+    }
+    const original = globalThis.ResizeObserver;
+    Object.defineProperty(globalThis, 'ResizeObserver', { value: FakeResizeObserver, configurable: true });
+
+    try {
+      const draw = vi.fn();
+      const view = renderHook(({ n }: { n: number }) => useCanvasChart(draw, [n]), {
+        initialProps: { n: 0 },
+      });
+      (view.result.current.canvasRef as React.MutableRefObject<HTMLCanvasElement | null>).current = canvas;
+      // The mount effect ran before the ref existed; a deps change is what a consumer's
+      // data flow does, and it re-runs the effect with the canvas attached.
+      view.rerender({ n: 1 });
+
+      const entry = observers.at(-1);
+      expect(entry).toBeDefined();
+      expect(entry?.target).toBe(container);
+
+      await act(async () => {
+        rafCallbacks.shift()?.(performance.now());
+      });
+      const before = draw.mock.calls.length;
+      act(() => {
+        entry?.callback();
+      });
+      await act(async () => {
+        rafCallbacks.shift()?.(performance.now());
+      });
+      expect(draw.mock.calls.length).toBeGreaterThan(before);
+
+      view.unmount();
+      expect(entry?.disconnected).toBe(true);
+    } finally {
+      Object.defineProperty(globalThis, 'ResizeObserver', { value: original, configurable: true });
+    }
+  });
+
+  it('falls back when an attached canvas has no value for the variable', async () => {
+    const draw = vi.fn();
+    const { result } = renderHook(() => useCanvasChart(draw, []));
+    (result.current.canvasRef as React.MutableRefObject<HTMLCanvasElement | null>).current = canvas;
+
+    // jsdom computes no custom properties, so the read is an empty string.
+    expect(result.current.getCssVar('--chart-accent', '#123456')).toBe('#123456');
+  });
+
+  it('returns before observing when the runtime has no ResizeObserver', async () => {
+    const original = globalThis.ResizeObserver;
+    Object.defineProperty(globalThis, 'ResizeObserver', { value: undefined, configurable: true });
+    try {
+      const draw = vi.fn();
+      const view = renderHook(({ n }: { n: number }) => useCanvasChart(draw, [n]), {
+        initialProps: { n: 0 },
+      });
+      (view.result.current.canvasRef as React.MutableRefObject<HTMLCanvasElement | null>).current = canvas;
+      view.rerender({ n: 1 });
+      await act(async () => {
+        rafCallbacks.shift()?.(performance.now());
+      });
+      // The initial draw still happened; only the resize subscription was skipped.
+      expect(draw).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'ResizeObserver', { value: original, configurable: true });
+    }
+  });
 });

@@ -1025,3 +1025,224 @@ fn open_refuses_a_sparse_oversize_archive_from_metadata() {
         "got: {err}"
     );
 }
+
+#[test]
+fn archive_entry_over_uncompressed_cap_is_rejected_before_ratio_check() {
+    // PLG-06: the per-entry uncompressed cap is its own boundary,
+    // distinct from the compressed cap and the ratio check. All-zero
+    // payload compresses to almost nothing, so only the uncompressed
+    // size can refuse this entry — and the refusal must name that
+    // limit, not the zip-bomb ratio it would also trip.
+    let manifest = br#"{"id": "big", "name": "Big", "version": "1.0.0"}"#;
+    let files = vec![
+        ("manifest.json".to_string(), manifest.to_vec()),
+        (
+            "huge.lua".to_string(),
+            vec![0u8; (MAX_ENTRY_UNCOMPRESSED_SIZE + 1) as usize],
+        ),
+    ];
+    let bytes = build_kasirpkg_owned(&files);
+    let err = KasirpkArchive::from_bytes(&bytes, "big.kasirpkg")
+        .expect_err("entry over the uncompressed cap must refuse")
+        .to_string();
+    assert!(
+        err.contains("huge.lua") && err.contains("maximum uncompressed size"),
+        "refusal must name the entry and the uncompressed cap, got: {err}"
+    );
+}
+
+#[test]
+fn archive_total_uncompressed_over_cap_is_rejected() {
+    // PLG-06 aggregate boundary: every entry individually satisfies
+    // the compressed, uncompressed, and ratio caps, but together
+    // they exceed the total uncompressed budget — the archive must
+    // still refuse rather than buffering the full expansion.
+    // Payload: 32 KiB chunks of 512 pseudo-random bytes followed by
+    // zeros, so each entry deflates to roughly 1/64 of its size
+    // (ratio under the 100 cap, compressed far under 8 MiB) while
+    // five 13 MiB entries total 65 MiB > 64 MiB.
+    let mut entry: Vec<u8> = Vec::with_capacity(13 * 1024 * 1024);
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    while entry.len() < 13 * 1024 * 1024 {
+        for _ in 0..64 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            entry.extend_from_slice(&seed.to_le_bytes());
+        }
+        entry.resize(entry.len() + (32 * 1024 - 512), 0);
+    }
+    entry.truncate(13 * 1024 * 1024);
+    let manifest = br#"{"id": "total", "name": "Total", "version": "1.0.0"}"#;
+    let mut files: Vec<(String, Vec<u8>)> = vec![("manifest.json".to_string(), manifest.to_vec())];
+    for i in 0..5 {
+        files.push((format!("part{i}.lua"), entry.clone()));
+    }
+    let bytes = build_kasirpkg_owned(&files);
+    let err = KasirpkArchive::from_bytes(&bytes, "total.kasirpkg")
+        .expect_err("archive over the total uncompressed cap must refuse")
+        .to_string();
+    assert!(
+        err.contains("total uncompressed size"),
+        "refusal must name the aggregate cap, got: {err}"
+    );
+}
+
+#[test]
+fn from_bytes_over_archive_cap_is_refused_before_parsing() {
+    // The in-memory door (network source) must enforce the same
+    // whole-archive cap as `open`, and before any zip parsing: the
+    // payload here is not a zip at all, so a parse-first
+    // implementation would report a zip error instead of the cap.
+    // One byte over MAX_ARCHIVE_BYTES is the smallest refusal.
+    let bytes = vec![0u8; (MAX_ARCHIVE_BYTES + 1) as usize];
+    let err = KasirpkArchive::from_bytes(&bytes, "huge.kasirpkg")
+        .expect_err("archive over the whole-archive cap must refuse")
+        .to_string();
+    assert!(
+        err.contains("maximum archive size") && err.contains("rejected before parsing"),
+        "refusal must name the archive cap, got: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn extract_to_refuses_to_write_through_preexisting_symlinks() {
+    // PLG-01 containment is checked on the lexical target path, but
+    // the destination may already contain symlinks (a prior install,
+    // a planted link): writing `link/evil.lua` where `link` points
+    // outside dest, or `evil.lua` where that name is itself a symlink
+    // to an outside file, must refuse instead of following the link
+    // and writing outside the destination.
+    let manifest = br#"{"id": "linked", "name": "Linked", "version": "1.0.0"}"#;
+
+    // Directory symlink inside dest pointing outside.
+    let outside = kasirmu_test_support::tempdir();
+    let dest = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(outside.path(), dest.path().join("link")).unwrap();
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("link/evil.lua", b"-- escaped"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let result = archive.extract_to(dest.path());
+    assert!(
+        result.is_err(),
+        "extract through a directory symlink escaping dest must refuse"
+    );
+    assert!(
+        !outside.path().join("evil.lua").exists(),
+        "no bytes may land outside the destination"
+    );
+
+    // File symlink inside dest pointing at an outside file.
+    let outside_file = outside.path().join("victim.lua");
+    std::fs::write(&outside_file, "-- original").unwrap();
+    let dest2 = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(&outside_file, dest2.path().join("evil.lua")).unwrap();
+    let bytes = build_kasirpkg(&[("manifest.json", manifest), ("evil.lua", b"-- overwritten")]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let result = archive.extract_to(dest2.path());
+    assert!(
+        result.is_err(),
+        "extract onto a file symlink escaping dest must refuse"
+    );
+    assert_eq!(
+        std::fs::read(&outside_file).unwrap(),
+        b"-- original",
+        "the outside file must be untouched"
+    );
+}
+
+#[test]
+fn extract_scripts_and_migrations_flattens_nested_entry_paths() {
+    // Entries may live in subdirectories inside the archive; the
+    // scripts/migrations door flattens them into dest/scripts and
+    // dest/migrations by filename (the entry name stored at parse
+    // time is the last component).
+    let manifest = br#"{"id": "nested", "name": "Nested", "version": "1.0.0"}"#;
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("hooks/on_sale.lua", b"-- nested script"),
+        ("db/001_create.sql", b"CREATE TABLE t (id);"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "nested.kasirpkg").unwrap();
+    let dest = kasirmu_test_support::tempdir();
+    archive
+        .extract_scripts_and_migrations(dest.path())
+        .expect("nested script/migration entries must extract");
+    assert_eq!(
+        std::fs::read(dest.path().join("scripts/on_sale.lua")).unwrap(),
+        b"-- nested script"
+    );
+    assert_eq!(
+        std::fs::read(dest.path().join("migrations/001_create.sql")).unwrap(),
+        b"CREATE TABLE t (id);"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn extract_scripts_and_migrations_refuses_symlinked_output_dir() {
+    // Same PLG-01 boundary as extract_to: a pre-existing dest/scripts
+    // symlink pointing outside dest must not receive the extracted
+    // bytes.
+    let manifest = br#"{"id": "linked", "name": "Linked", "version": "1.0.0"}"#;
+    let bytes = build_kasirpkg(&[("manifest.json", manifest), ("a.lua", b"-- escaped")]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let outside = kasirmu_test_support::tempdir();
+    let dest = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(outside.path(), dest.path().join("scripts")).unwrap();
+    let result = archive.extract_scripts_and_migrations(dest.path());
+    assert!(
+        result.is_err(),
+        "extract through a symlinked scripts dir must refuse"
+    );
+    assert!(
+        !outside.path().join("a.lua").exists(),
+        "no bytes may land outside the destination"
+    );
+}
+
+#[test]
+fn archive_entry_with_lying_size_header_is_rejected_on_actual_stream() {
+    // PLG-06 defense in depth: the header caps are checked before
+    // buffering, but a crafted archive can declare a small
+    // uncompressed size in both headers while the deflate stream
+    // actually expands past the per-entry cap. The bounded read
+    // (`take(MAX + 1)`) plus the post-read length check must refuse
+    // it naming the cap — trusting the header would buffer the full
+    // expansion the caps exist to prevent.
+    let manifest = br#"{"id": "liar", "name": "Liar", "version": "1.0.0"}"#;
+    let actual = (MAX_ENTRY_UNCOMPRESSED_SIZE + 1) as usize;
+    let files = vec![
+        ("manifest.json".to_string(), manifest.to_vec()),
+        ("huge.lua".to_string(), vec![0u8; actual]),
+    ];
+    let mut bytes = build_kasirpkg_owned(&files);
+
+    // Patch every header copy of the true uncompressed size (local
+    // header + central directory) down to a plausible small value.
+    let true_size = (actual as u32).to_le_bytes();
+    let lied_size = 1024u32.to_le_bytes();
+    let mut patched = 0;
+    for window in bytes.windows(4) {
+        if window == true_size {
+            patched += 1;
+        }
+    }
+    assert_eq!(patched, 2, "expected local + central size fields only");
+    for i in 0..bytes.len() - 3 {
+        if bytes[i..i + 4] == true_size {
+            bytes[i..i + 4].copy_from_slice(&lied_size);
+        }
+    }
+
+    let err = KasirpkArchive::from_bytes(&bytes, "liar.kasirpkg")
+        .expect_err("entry expanding past the cap must refuse despite its header")
+        .to_string();
+    assert!(
+        err.contains("huge.lua") && err.contains("maximum uncompressed size"),
+        "refusal must name the entry and the uncompressed cap, got: {err}"
+    );
+}

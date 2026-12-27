@@ -31,7 +31,7 @@
 // past-tense list, an `AS OF <sha>` stamp within two lines or anywhere in the comment
 // block above the citation, and its own `comment-citation: allow` pragma (the
 // `dead-ref: ok:` idiom). Cost: under a second for the whole repo, no service, no net.
-
+// skipcq: JS-0833 -- .mjs is an ES module by extension; the JavaScript analyzer parses it as a script despite module_system = "es-modules" (see .deepsource.toml)
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -528,10 +528,10 @@ function selfTest() {
 // vendored tauri-plugin-opener / tauri-utils sources and the matching check.sh
 // opener comment now carry comment-citation: allow pragmas, and its self-test
 // fixture labels no longer spell a path:line, so eight rows left the set.
-// Lowered 113 -> 112 on 2026-12-27: the census at HEAD measured 112
-// unresolvable, so the ratchet follows it down rather than leaving slack
-// for a new ungraded citation to hide in.
-const UNRESOLVED_BASELINE = 112;
+// Lowered 113 -> 111 on 2026-12-27: the check-cite-lines.py shorthand
+// examples now carry a comment-citation: allow pragma (illustrative
+// shapes, not live pins), so two rows left the unresolvable set.
+const UNRESOLVED_BASELINE = 111;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with
