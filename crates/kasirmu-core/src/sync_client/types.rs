@@ -264,48 +264,6 @@ pub async fn take_sync_error_text(mut resp: reqwest::Response, max_bytes: usize)
     text
 }
 
-/// Blocking twin of [`read_sync_response_bytes`] for the legacy
-/// `reqwest::blocking` push path: same cap, same refusal. The
-/// blocking response is a `Read`, so `take(cap + 1)` is the streaming
-/// bound — at most one byte past the cap is ever buffered, and that
-/// byte is the proof of overflow.
-pub fn read_sync_response_bytes_blocking(
-    resp: reqwest::blocking::Response,
-    max_bytes: usize,
-    what: &str,
-) -> Result<Vec<u8>, SyncHttpError> {
-    use std::io::Read;
-    let mut body = Vec::new();
-    resp.take(max_bytes as u64 + 1)
-        .read_to_end(&mut body)
-        .map_err(|e| SyncHttpError::Network(e.to_string()))?;
-    if body.len() > max_bytes {
-        return Err(SyncHttpError::Parse(format!(
-            "{what} response exceeds {max_bytes} byte cap"
-        )));
-    }
-    Ok(body)
-}
-
-/// Blocking twin of [`take_sync_error_text`].
-pub fn take_sync_error_text_blocking(
-    resp: reqwest::blocking::Response,
-    max_bytes: usize,
-) -> String {
-    use std::io::Read;
-    let mut body = Vec::new();
-    // cap+1 so truncation is detected, then the marker replaces the
-    // overflow byte in the diagnostic.
-    let _ = resp.take(max_bytes as u64 + 1).read_to_end(&mut body);
-    let truncated = body.len() > max_bytes;
-    body.truncate(max_bytes);
-    let mut text = String::from_utf8_lossy(&body).into_owned();
-    if truncated {
-        text.push_str(TRUNCATED_MARKER);
-    }
-    text
-}
-
 /// Classify a 401 response body (ADR sync-auth-hardening P4).
 ///
 /// Servers with structured errors say `token_expired` / `invalid_token` /
