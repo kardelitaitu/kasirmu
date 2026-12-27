@@ -1587,3 +1587,166 @@ async fn s29c_padded_po_line_sku_is_stored_trimmed_and_receivable() {
         .unwrap();
     assert_eq!(scoped_received.status, "received");
 }
+
+// ── Slice 35d: view gate, scoped-create fault, scoped broken tables ─
+//
+// The slice-34 ranking left purchasing.rs one line short: the scoped
+// create-supplier store call's closing `)?;`, reached only when that
+// write faults (the unscoped twin's duplicate-code pin never crossed
+// to the scoped door). The view gate on the scoped reads and the
+// broken-table faults on the scoped reads / supplier updates were
+// likewise unreached regions.
+
+#[tokio::test]
+async fn s35d_purchasing_read_doors_refuse_a_token_without_view() {
+    // The view token reads and the manage token writes are pinned;
+    // the mirror is a token with neither purchasing permission: the
+    // scoped reads must deny rather than answer from the store.
+    let tb = crate::testing::TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let no_view = tb
+        .token_granting(kasirmu_core::permissions::PRODUCTS_READ)
+        .await;
+    let ctx = tb.ctx();
+    let supplier = create_supplier_scoped(&ctx, &supplier_args(), &manage)
+        .await
+        .unwrap();
+
+    for (door, result) in [
+        (
+            "list_suppliers_scoped",
+            list_suppliers_scoped(&ctx, &no_view).await.map(|_| ()),
+        ),
+        (
+            "get_supplier_scoped",
+            get_supplier_scoped(&ctx, &supplier.id, &no_view)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_purchase_order_scoped",
+            get_purchase_order_scoped(&ctx, "po-x", &no_view)
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door} without purchasing:view must deny: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s35d_scoped_create_supplier_duplicate_code_refuses_and_preserves() {
+    let tb = crate::testing::TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let view = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_VIEW)
+        .await;
+    let ctx = tb.ctx();
+
+    let first = create_supplier_scoped(&ctx, &supplier_args(), &manage)
+        .await
+        .unwrap();
+    let mut dupe = supplier_args();
+    dupe.name = "Impostor Co".into();
+    let err = create_supplier_scoped(&ctx, &dupe, &manage)
+        .await
+        .expect_err("re-using a live supplier code must refuse on the scoped door");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "duplicate code must fault as Core: {err:?}"
+    );
+    let listed = list_suppliers_scoped(&ctx, &view).await.unwrap();
+    assert_eq!(listed.len(), 1, "the refused create writes no second row");
+    assert_eq!(listed[0].id, first.id);
+    assert_eq!(
+        listed[0].name, "Slice Four Co",
+        "the original row is untouched by the refused create"
+    );
+}
+
+#[tokio::test]
+async fn s35d_broken_tables_fault_scoped_reads_and_supplier_updates() {
+    // Scoped twins of the dropped-table pin: with the purchasing
+    // tables gone from the session store, the scoped reads fault as
+    // Core — never an empty supplier book or a missing order — and
+    // the scoped supplier update faults on its existing-row read
+    // before it can write anything.
+    let tb = crate::testing::TestBridge::new();
+    let view = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_VIEW)
+        .await;
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let ctx = tb.ctx();
+    let supplier = create_supplier_scoped(&ctx, &supplier_args(), &manage)
+        .await
+        .unwrap();
+    assert_eq!(list_suppliers_scoped(&ctx, &view).await.unwrap().len(), 1);
+
+    {
+        let conn = ctx.db_manager.open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF; DROP TABLE purchase_order_lines; \
+             DROP TABLE purchase_orders; DROP TABLE suppliers;",
+        )
+        .unwrap();
+    }
+    for (door, result) in [
+        (
+            "list_suppliers_scoped",
+            list_suppliers_scoped(&ctx, &view).await.map(|_| ()),
+        ),
+        (
+            "get_supplier_scoped",
+            get_supplier_scoped(&ctx, &supplier.id, &view)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_purchase_orders_scoped",
+            list_purchase_orders_scoped(&ctx, &manage).await.map(|_| ()),
+        ),
+        (
+            "get_purchase_order_scoped",
+            get_purchase_order_scoped(&ctx, "po-x", &view)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update_supplier_scoped",
+            update_supplier_scoped(&ctx, &update_args(&supplier.id, None), &manage)
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::Core { .. })),
+            "{door} over dropped tables must fault as Core: {result:?}"
+        );
+    }
+
+    // The unscoped update's existing-row read faults the same way
+    // over a dropped global suppliers table.
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    let supplier = create_supplier(&ctx, &supplier_args()).await.unwrap();
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE suppliers;")
+            .unwrap();
+    }
+    let result = update_supplier(&ctx, &update_args(&supplier.id, None)).await;
+    assert!(
+        matches!(result, Err(BridgeError::Core { .. })),
+        "unscoped update over a dropped suppliers table must fault as Core: {result:?}"
+    );
+}
