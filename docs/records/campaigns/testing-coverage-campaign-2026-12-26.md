@@ -11449,3 +11449,76 @@ Hits: :2167 test → 6, consequent → 1; :2168 consequent → 0 with the editor
 Commit: 509001163 (2 cases, 76 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 220 — the instrument refreshed: a confirming pair, one branch of jitter, four area floors raised (2026-12-27, UI)
+
+Round 195 closed the last reachable arm I could find in `PosScreen.tsx`'s Escape cascade, and
+the harvest that followed (round 196's exploration) proved four more candidate arms dead rather
+than untested. So this round was spent on the instrument itself: the full-UI confirming pair the
+goal notes have owed since round 191, which is also the only artifact that can be trusted to say
+what is still dark.
+
+**Why the pair, and why now.** Every per-line rank this campaign has used since round 191 came
+from `/tmp/uicov191b/coverage-final.json`. That file is a *snapshot of one run*, and rounds
+192–195 added tests after it: it still calls `PaymentModal.tsx:986-988`, `:1025-1028` and
+`:2242` dark when they are covered, which is exactly the misdirection that costs a round. A
+fresh identical pair also proves HEAD green end-to-end before any floor moves.
+
+**The pair.** Snapshot `git archive HEAD` (HEAD `9019d9a` at snapshot time) into a scratch
+checkout with `ui/node_modules` symlinked and a throwaway `git init` (vitest's root resolves),
+then `npx vitest run --coverage` twice, sequentially, into separate report directories:
+
+| run | window | files | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|---|---|
+| A | 21:00:52 → 21:03:20 | 1009 | 16,605 passed / 3 skipped / 1 todo | 36,659/37,055 = 98.93 | 41,429/42,325 = 97.88 | 11,043/11,246 = 98.19 | 26,651/29,424 = 90.57 |
+| B | 21:03:20 → 21:05:49 | 1009 | 16,605 passed / 3 skipped / 1 todo | 36,659/37,055 = 98.93 | 41,429/42,325 = 97.88 | 11,043/11,246 = 98.19 | 26,652/29,424 = 90.57 |
+
+Denominators identical (718 summary entries, same file set, every `total` block equal). Exit 0
+both runs. `verify-ui-coverage-floors.py --summary …` returns **OK, 34 areas graded** on both
+reports.
+
+**The one jitter, and what it means.** Exactly one file differs between the runs:
+`features/kds/KdsScreenFooter.tsx`, one covered branch (A 93.098% area, B 93.178%). A single
+branch in one file, inside a suite that runs in worker pools — an interleaving-dependent branch,
+not a coverage change. The lesson is for the *reader* of these artifacts: **a single run's
+per-file branch counts are not ground truth at 1-branch granularity.** Lines/statements/functions
+were bit-identical across all 718 files; treat a 1-branch delta as noise and never as a gap.
+
+**Ratchet, computed not guessed.** Aggregate floors stay where they are — measured minus 2 rounds
+to the same 96.9 / 95.8 / 96.1 / 88.5 the manifest already carried. The per-area pass is where
+the movement was: `features/sales` (the area rounds 190–195 have been working) cleared its old
+floors by more than the policy allows:
+
+| metric | floor was | measured (A/B) | floor now |
+|---|---|---|---|
+| lines | 95.8 | 97.99 / 97.99 | 95.9 |
+| statements | 94.3 | 96.63 / 96.63 | 94.6 |
+| functions | 93.8 | 96.19 / 96.19 | 94.1 |
+| branches | 85.7 | 88.06 / 88.06 | 86.0 |
+
+All four are raises (never a lowering), and the ratchet script asserts `json.loads` still parses,
+that the whole `ui_area_floors` map is untouched except this one entry, and that `ui_floors` did
+not move. The other 33 areas each still sit at measured−2 and had nothing to raise.
+
+**Dead arms recorded here so no later round re-researches them:**
+- `features/customers/CustomerManagementScreen.tsx:57` and `:72` are unreachable: `validateForm`
+  only invokes each validator when the field is non-empty (:84, :87), so the private
+  `if (!trimmed) return true` cannot run. `:370` (blank-name error) sits behind a Create button
+  the suite already asserts is disabled (:378).
+- `features/shifts/ShiftManagementScreen.tsx:277-278` and `:340-341` are dead for the same
+  reason the EOD modal was recorded dead in round 214: their confirm buttons are
+  `disabled` on exactly the inputs that would reach the guards (:1041-1045, :872).
+- `components/QrisQrDisplay.tsx:193-196` needs 101 mount+notify rounds against a module-level
+  `Set` with `MAX_CONFIRMED_FINGERPRINTS = 100` (:70-71) — a test that would assert the number
+  100, not the behaviour. Not worth a round.
+- `features/locations/topologyApply.ts:243-245` is an else-branch whose `buildDiagramPayloads`
+  (:191) is not exported and whose miss case the normalizer makes unreachable from the payloads
+  it builds; likely defensive.
+
+**Instrument note:** the gate takes its report through `--summary`; a bare positional path exits
+2 with an `unrecognized arguments` argparse error, which reads like a coverage failure if you
+only look at `$? `. Pass the flag.
+
+Commit: ratchet + this record. Nothing pushed.
+
+Open objectives: keep improving test coverage.
