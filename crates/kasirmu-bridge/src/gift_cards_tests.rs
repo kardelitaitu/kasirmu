@@ -498,3 +498,230 @@ async fn gift_card_scoped_refusals_permissions_unknown_and_invalid_amounts() {
         .expect("present");
     assert_eq!(balance.balance_minor, 2_000, "refusals must not move money");
 }
+
+// ── Slice 30d: gift-card fault doors ────────────────────────────────
+//
+// Slice 10 pinned the lifecycle and the permission split, but no fault
+// ever reached a gift-card door: the `store db lock` arm of all eight
+// scoped doors and the query-error closing lines were unexercised. A
+// fault swallowed as `None` / an empty list would present a broken
+// store as "no such card" / "no cards", and a lock fault misreported
+// as a denial would send the operator chasing permissions.
+
+/// Every scoped gift-card door with valid arguments, normalised to
+/// `Result<(), BridgeError>` so one assertion shape covers all eight.
+async fn s30d_all_gift_doors(
+    bridge: &crate::testing::TestBridge,
+    issue: &str,
+    manage: &str,
+    redeem: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    use kasirmu_core::gift_card::GiftCardFilter;
+
+    let ctx = bridge.ctx();
+    vec![
+        (
+            "issue",
+            issue_gift_card_scoped(&ctx, slice10_input("GC-S30D-NEW", 100), issue)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get",
+            get_gift_card_scoped(&ctx, "GC-S30D", manage)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list",
+            list_gift_cards_scoped(&ctx, GiftCardFilter::default(), manage)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "balance",
+            get_gift_card_balance_scoped(&ctx, "GC-S30D", manage)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "redeem",
+            redeem_gift_card_scoped(&ctx, "GC-S30D", 100, "IDR", "sale-slice10", redeem)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "top_up",
+            top_up_gift_card_scoped(&ctx, "GC-S30D", 100, "IDR", issue)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "freeze",
+            freeze_gift_card_scoped(&ctx, "GC-S30D", manage)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "unfreeze",
+            unfreeze_gift_card_scoped(&ctx, "GC-S30D", manage)
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+async fn s30d_gift_tokens(bridge: &crate::testing::TestBridge) -> (String, String, String) {
+    use kasirmu_core::permissions;
+
+    (
+        bridge.token_granting(permissions::GIFTCARDS_ISSUE).await,
+        bridge.token_granting(permissions::GIFTCARDS_MANAGE).await,
+        bridge.token_granting(permissions::GIFTCARDS_REDEEM).await,
+    )
+}
+
+#[tokio::test]
+async fn s30d_poisoned_store_lock_is_internal_for_every_gift_door() {
+    let bridge = crate::testing::TestBridge::new();
+    let (issue, manage, redeem) = s30d_gift_tokens(&bridge).await;
+    slice10_seed_store_user(&bridge, &issue);
+    issue_gift_card_scoped(&bridge.ctx(), slice10_input("GC-S30D", 2_000), &issue)
+        .await
+        .expect("seed card");
+    // Control: the same setup answers before the poison.
+    assert!(
+        get_gift_card_balance_scoped(&bridge.ctx(), "GC-S30D", &manage)
+            .await
+            .expect("balance before poison")
+            .is_some()
+    );
+
+    let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("s30d deliberate poison");
+    });
+    assert!(poisoner.join().is_err());
+
+    // Even redeem — whose core lane refuses before any query — must
+    // surface the lock fault first: the door takes the lock before it
+    // can learn the refusal, so Internal is the honest answer here.
+    let doors = s30d_all_gift_doors(&bridge, &issue, &manage, &redeem).await;
+    assert_eq!(doors.len(), 8, "every scoped gift-card door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s30d_broken_gift_tables_refuse_not_empty_for_every_gift_door() {
+    let bridge = crate::testing::TestBridge::new();
+    let (issue, manage, redeem) = s30d_gift_tokens(&bridge).await;
+    slice10_seed_store_user(&bridge, &issue);
+    issue_gift_card_scoped(&bridge.ctx(), slice10_input("GC-S30D", 2_000), &issue)
+        .await
+        .expect("seed card");
+    {
+        let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS gift_card_transactions;
+             DROP TABLE IF EXISTS gift_cards;",
+        )
+        .unwrap();
+    }
+
+    let doors = s30d_all_gift_doors(&bridge, &issue, &manage, &redeem).await;
+    assert_eq!(doors.len(), 8, "every scoped gift-card door is swept");
+    for (door, result) in doors {
+        if door == "redeem" {
+            // ADR-82: the standalone redeem lane refuses before it ever
+            // queries, so broken tables cannot change its answer — the
+            // settlement refusal (Validation), never a success and
+            // never a Db fault masquerading as one.
+            assert!(
+                matches!(&result, Err(BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Validation,
+                    message,
+                }) if message.to_lowercase().contains("settlement")),
+                "redeem over broken tables must keep the settlement refusal: {result:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    &result,
+                    Err(BridgeError::Core {
+                        sub_kind: kasirmu_core::CoreErrorKind::Db,
+                        ..
+                    })
+                ),
+                "{door} over broken gift tables must fault as Core/Db, \
+                 never None/empty/success: {result:?}"
+            );
+        }
+    }
+}
+
+/// Slice 10 checked the permission split on some doors and an unknown
+/// token on two. The remaining doors — unfreeze above all, the one
+/// that makes a frozen card spendable again — get the same sweep:
+/// every door refuses an unknown token, and no single-permission
+/// token can drive a door outside its grant. The card must survive
+/// the whole sweep untouched.
+#[tokio::test]
+async fn s30d_every_gift_door_refuses_unknown_token_and_wrong_permission() {
+    let bridge = crate::testing::TestBridge::new();
+    let (issue, manage, redeem) = s30d_gift_tokens(&bridge).await;
+    slice10_seed_store_user(&bridge, &issue);
+    issue_gift_card_scoped(&bridge.ctx(), slice10_input("GC-S30D", 2_000), &issue)
+        .await
+        .expect("seed card");
+    freeze_gift_card_scoped(&bridge.ctx(), "GC-S30D", &manage)
+        .await
+        .expect("freeze the seed card");
+
+    // Unknown token: InvalidSession at every door, before any gate.
+    let doors = s30d_all_gift_doors(&bridge, "bogus", "bogus", "bogus").await;
+    assert_eq!(doors.len(), 8);
+    for (door, result) in doors {
+        assert!(
+            matches!(result, Err(BridgeError::InvalidSession)),
+            "{door} with an unknown token must be InvalidSession: {result:?}"
+        );
+    }
+
+    // Wrong permission: rotate the grants so each door is driven by a
+    // real session that lacks exactly its permission — issue doors by
+    // the manage token, manage doors by the redeem token, redeem by
+    // the issue token.
+    let doors = s30d_all_gift_doors(&bridge, &manage, &redeem, &issue).await;
+    assert_eq!(doors.len(), 8);
+    for (door, result) in doors {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door} driven outside its grant must be PermissionDenied: {result:?}"
+        );
+    }
+
+    // Nothing moved: still frozen, still 2_000, and no second card was
+    // issued by the refused issue attempts.
+    let balance = get_gift_card_balance_scoped(&bridge.ctx(), "GC-S30D", &manage)
+        .await
+        .expect("balance")
+        .expect("card present");
+    assert_eq!(balance.balance_minor, 2_000);
+    assert_eq!(balance.status, "frozen", "refused unfreeze must not thaw");
+    assert!(
+        get_gift_card_scoped(&bridge.ctx(), "GC-S30D-NEW", &manage)
+            .await
+            .expect("get refused card")
+            .is_none(),
+        "a refused issue must not create the card"
+    );
+}

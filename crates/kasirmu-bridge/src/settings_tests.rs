@@ -4707,3 +4707,440 @@ async fn s28b_deprecated_set_setting_poisoned_session_map_is_internal() {
         "the faulted deprecated write stored nothing"
     );
 }
+
+// ── Slice 30d: settings fault doors ─────────────────────────────────
+//
+// s16 pinned the gates and round-trips, s20c the poisoned-lock and
+// unopenable-store arms, s28b the remaining enqueue combos. What no
+// fault had reached: the scoped doors over a BROKEN store table (the
+// global readers' broken-table arm is s16's, the store-scoped closing
+// lines are not), the settle door's per-stage query faults, a write
+// fault landing MID-transaction in the three DTO writers, the two
+// gateway arms s16 never flipped, and the unregistered-terminal
+// hardware identity. Every fault asserts the state that must survive
+// it — a fault swallowed as defaults/empty would present a broken
+// store as a fresh one.
+
+/// Broken STORE settings table: every scoped settings reader/writer
+/// faults as Core, never defaults, never a silent write — while the
+/// gate-free global readers (a different database) still answer, and
+/// no refused write reaches the sync queue.
+#[tokio::test]
+async fn s30d_broken_store_settings_table_faults_scoped_doors_not_defaults() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    // Control: the scoped reader answers before the break.
+    assert_eq!(
+        get_store_settings_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .currency,
+        "IDR"
+    );
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch("ALTER TABLE settings RENAME TO settings_away;")
+            .unwrap();
+    }
+
+    macro_rules! core_fault {
+        ($door:expr) => {
+            assert!(
+                matches!($door.await, Err(BridgeError::Core { .. })),
+                "a broken store settings table must fault as Core at every scoped door"
+            );
+        };
+    }
+    core_fault!(get_receipt_settings_scoped(&ctx, &read));
+    core_fault!(get_store_settings_scoped(&ctx, &read));
+    core_fault!(get_credit_settings_scoped(&ctx, &read));
+    core_fault!(get_setting_scoped(&ctx, "store.name", &read));
+    core_fault!(set_receipt_settings_scoped(
+        &ctx,
+        &edit,
+        s16_receipt_dto("x")
+    ));
+    core_fault!(set_store_settings_scoped(
+        &ctx,
+        &edit,
+        s16_store_dto("x", "IDR")
+    ));
+    core_fault!(set_credit_settings_scoped(
+        &ctx,
+        &edit,
+        CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: 1,
+        }
+    ));
+    core_fault!(set_setting_scoped(&ctx, &edit, "store.name", "x"));
+    core_fault!(set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([("store.name".to_string(), "x".to_string())])
+    ));
+
+    // The global database is a different database: its readers and the
+    // deployment door are unaffected by the store fault.
+    assert!(get_store_settings(&ctx).await.is_ok());
+    assert!(get_deployment_info(&ctx, &read).await.is_ok());
+    assert!(
+        s20c_global_queue(&ctx).await.is_empty(),
+        "no faulted write may reach the sync queue"
+    );
+}
+
+/// Broken credit/preference tables in the store: the credit list must
+/// fault rather than answer "no credit sales", settling must fault
+/// rather than claim a settlement, and preferences must fault rather
+/// than answer "no preferences" / silently drop a write.
+#[tokio::test]
+async fn s30d_broken_credit_and_preference_tables_fault_not_empty() {
+    let tb = TestBridge::new();
+    let sales = tb.token_granting(permissions::SALES_VIEW).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    // Control: the seeded sale has no credit tender yet and
+    // The sale must exist or settle refuses it as unknown before it
+    // ever reaches the broken payments table.
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at, updated_at)
+             VALUES ('s-1', 25000, 'IDR', 1, 'completed', 'u-x', '2026-01-01', '2026-01-01');",
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        list_credit_sales_scoped(&ctx, &sales).await.unwrap().len(),
+        0,
+        "no credit tender yet, so the credit list is empty"
+    );
+    assert!(
+        get_user_preferences_scoped(&ctx, &edit)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             ALTER TABLE payments RENAME TO payments_away;
+             ALTER TABLE user_preferences RENAME TO user_preferences_away;",
+        )
+        .unwrap();
+    }
+
+    assert!(
+        matches!(
+            list_credit_sales_scoped(&ctx, &sales).await,
+            Err(BridgeError::Core { .. })
+        ),
+        "a broken payments table must not read as an empty credit list"
+    );
+    assert!(
+        matches!(
+            settle_credit_scoped(&ctx, &edit, "s-1").await,
+            Err(BridgeError::Core { .. })
+        ),
+        "a broken payments table must not read as a settled sale"
+    );
+    assert!(
+        matches!(
+            get_user_preferences_scoped(&ctx, &edit).await,
+            Err(BridgeError::Core { .. })
+        ),
+        "a broken preferences table must not read as no preferences"
+    );
+    assert!(
+        matches!(
+            set_user_preferences_scoped(
+                &ctx,
+                &edit,
+                vec![UserPrefEntry {
+                    key: "theme".into(),
+                    value: "dark".into(),
+                }]
+            )
+            .await,
+            Err(BridgeError::Core { .. })
+        ),
+        "a broken preferences table must not swallow a write"
+    );
+}
+
+/// The settle door queries sales, then payments, then receivables
+/// twice before it stamps. Breaking each table in turn must fault as
+/// Core/Db at that stage and — the money assertion — leave
+/// `settled_at` NULL every time; once the tables are whole the same
+/// call settles exactly once.
+#[tokio::test]
+async fn s30d_settle_credit_stage_faults_never_stamp_settled_at() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-s30d-settle", "credit");
+    let ctx = bridge.ctx();
+    let settled_at = |bridge: &TestBridge| -> Option<String> {
+        bridge
+            .db_manager()
+            .open_store("default")
+            .unwrap()
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+                rusqlite::params![sale_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(settled_at(&bridge), None);
+
+    for table in ["sales", "payments", "receivables"] {
+        {
+            let arc = bridge.db_manager().open_store("default").unwrap();
+            let conn = arc.lock().unwrap();
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 ALTER TABLE {table} RENAME TO {table}_away;"
+            ))
+            .unwrap();
+        }
+        let result = settle_credit_scoped(&ctx, "tok", &sale_id).await;
+        {
+            let arc = bridge.db_manager().open_store("default").unwrap();
+            let conn = arc.lock().unwrap();
+            conn.execute_batch(&format!("ALTER TABLE {table}_away RENAME TO {table};"))
+                .unwrap();
+        }
+        assert!(
+            matches!(
+                &result,
+                Err(BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Db,
+                    ..
+                })
+            ),
+            "broken {table} must fault the settle as Core/Db: {result:?}"
+        );
+        assert_eq!(
+            settled_at(&bridge),
+            None,
+            "broken {table} must not stamp a settlement that never happened"
+        );
+    }
+
+    // Whole again: the same call settles, proving the faults above
+    // were the tables and not the fixture.
+    settle_credit_scoped(&ctx, "tok", &sale_id).await.unwrap();
+    assert!(settled_at(&bridge).is_some());
+}
+
+/// A fault landing on the LAST setter of each DTO writer must roll
+/// back the earlier fields of the same payload: the three writers
+/// run inside one transaction, so a half-written receipt/store/
+/// credit configuration is never observable. The fault is a trigger
+/// that aborts exactly the last key each writer touches.
+#[test]
+fn s30d_dto_writers_roll_back_when_the_last_setter_faults() {
+    fn abort_on(conn: &Connection, key: &str) {
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s30d_abort_insert BEFORE INSERT ON settings
+             WHEN NEW.key = '{key}'
+             BEGIN SELECT RAISE(ABORT, 's30d injected fault'); END;
+             CREATE TRIGGER s30d_abort_update BEFORE UPDATE ON settings
+             WHEN NEW.key = '{key}'
+             BEGIN SELECT RAISE(ABORT, 's30d injected fault'); END;"
+        ))
+        .unwrap();
+    }
+
+    // Receipt: margin_right is the last margin; the tax mode after it
+    // must not land either.
+    let conn = fresh_conn();
+    let mut before = s16_receipt_dto("before");
+    before.margin_right = 1;
+    run_set_receipt_settings(&conn, &before).unwrap();
+    abort_on(&conn, "receipt.margin_right");
+    let mut after = s16_receipt_dto("must not land");
+    after.margin_right = 9;
+    after.tax_rounding_mode = Some("half_up".into());
+    assert!(
+        run_set_receipt_settings(&conn, &after).is_err(),
+        "the injected fault must surface"
+    );
+    let got = run_get_receipt_settings(&conn).unwrap();
+    assert_eq!(got.footer, "before", "earlier receipt fields roll back");
+    assert_eq!(got.margin_right, 1);
+    assert_eq!(
+        got.tax_rounding_mode.as_deref(),
+        Some("truncate"),
+        "the setter after the fault never ran"
+    );
+
+    // Store: logo is the last field written.
+    let conn = fresh_conn();
+    run_set_store_settings(&conn, &s16_store_dto("Before Warung", "IDR")).unwrap();
+    abort_on(&conn, "store.logo");
+    let mut after = s16_store_dto("Must Not Land", "USD");
+    after.logo = "logo-must-not-land".into();
+    assert!(run_set_store_settings(&conn, &after).is_err());
+    let got = run_get_store_settings(&conn).unwrap();
+    assert_eq!(got.name, "Before Warung", "earlier store fields roll back");
+    assert_eq!(got.currency, "IDR");
+    assert_eq!(got.logo, "");
+
+    // Credit: max_limit is the last field written — and the ceiling
+    // is the control a half-write would silently move.
+    let conn = fresh_conn();
+    run_set_credit_settings(
+        &conn,
+        &CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: 500_000,
+        },
+    )
+    .unwrap();
+    abort_on(&conn, "credit.max_limit");
+    assert!(
+        run_set_credit_settings(
+            &conn,
+            &CreditSettingsDto {
+                enabled: false,
+                reminder_interval_hours: 1,
+                max_limit_minor: 1,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        Settings::is_credit_enabled(&conn).unwrap(),
+        "earlier credit fields roll back"
+    );
+    assert_eq!(Settings::get_credit_reminder_interval(&conn).unwrap(), 24);
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), 500_000);
+}
+
+/// s16 flipped only Stripe. Square and Midtrans each flip exactly
+/// their own entry, and clearing a credential un-configures it again
+/// — the booleans track the stored rows, not a latch.
+#[tokio::test]
+async fn s30d_gateway_status_square_and_midtrans_flip_only_their_own_entry() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let configured = |entries: &[GatewayStatusEntry], name: &str| {
+        entries.iter().find(|g| g.name == name).unwrap().configured
+    };
+
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES
+               ('square.api_key', 'sq-live-s30d'),
+               ('midtrans.server_key', '');",
+        )
+        .unwrap();
+    }
+    let after = gateway_status(&ctx).await.unwrap();
+    assert!(!configured(&after, "Stripe"));
+    assert!(
+        configured(&after, "Square"),
+        "square credential flips Square"
+    );
+    assert!(
+        !configured(&after, "QRIS (Midtrans)"),
+        "an empty midtrans key is not configured"
+    );
+    let wire = serde_json::to_string(&after).unwrap();
+    assert!(!wire.contains("sq-live-s30d"), "the secret never leaves");
+
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES
+               ('square.api_key', ''),
+               ('midtrans.server_key', 'mid-live-s30d');",
+        )
+        .unwrap();
+    }
+    let after = gateway_status(&ctx).await.unwrap();
+    assert!(
+        !configured(&after, "Square"),
+        "clearing the credential un-configures the gateway"
+    );
+    assert!(configured(&after, "QRIS (Midtrans)"));
+    assert!(!configured(&after, "Stripe"));
+}
+
+/// An unregistered terminal has no id to key a profile by: both
+/// hardware doors fall back to the literal `unknown` identity, so a
+/// write before registration is the profile the next unregistered
+/// read answers with — row and JSON file alike — instead of erroring
+/// or scattering across identities.
+#[tokio::test]
+async fn s30d_hardware_doors_use_the_unknown_terminal_identity() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    assert_eq!(ctx.terminal_id().await, None, "fixture is unregistered");
+
+    set_hardware_settings_scoped(&ctx, &edit, s16_hw_dto("/dev/unknown-term"), &base)
+        .await
+        .unwrap();
+    let got = get_hardware_settings_scoped(&ctx, &read, &base)
+        .await
+        .unwrap();
+    assert_eq!(got.printer_device_path, "/dev/unknown-term");
+    assert!(
+        TerminalProfile::profile_path(&base, "unknown").exists(),
+        "the JSON fallback is keyed by the unknown identity"
+    );
+    let row: Option<String> = {
+        let conn = ctx.db.lock().await;
+        conn.query_row(
+            "SELECT profile_json FROM hardware_profiles WHERE terminal_id = 'unknown'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    assert!(row.is_some(), "the canonical row is keyed 'unknown'");
+
+    // The gate-free reader resolves the same identity.
+    let got = get_hardware_settings(&ctx, &base).await.unwrap();
+    assert_eq!(got.printer_device_path, "/dev/unknown-term");
+}
+
+/// A credit sale row whose total cannot be read as minor units must
+/// fault the list, not be skipped or zeroed: a reminders list that
+/// silently drops a debt is worse than one that errors.
+#[test]
+fn s30d_list_credit_sales_faults_on_an_unreadable_total() {
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at, updated_at)
+         VALUES ('s30d-credit', 'not-a-number', 'IDR', 1, 'completed', 'u-x', '2026-01-01', '2026-01-01');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-s30d-credit', 's30d-credit', 'credit', 40000, 'IDR', '2026-01-01');",
+    )
+    .expect("seeding a corrupt-total credit sale");
+    let result = run_list_credit_sales(&conn);
+    assert!(
+        matches!(
+            &result,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            })
+        ),
+        "an unreadable total must fault as Core/Db: {result:?}"
+    );
+}
