@@ -326,4 +326,65 @@ describe("useCartKeyboardNav — the cart key handler", () => {
     result.current.handleCartPanelKeyDown(k.ev as never);
     expect(k.wasPrevented(), "an unhandled key must not be consumed").toBe(false);
   });
+
+  it('ignores the arrow keys entirely when the cart holds no lines', async () => {
+    const h = harness();
+    const { result } = await renderHookInAct(() =>
+      useCartKeyboardNav({
+        cartLineRefs: { current: h.refs },
+        lines: [],
+        total: null,
+        handlePay: vi.fn(),
+        handleIncreaseQty: vi.fn(),
+        handleDecreaseQty: vi.fn(),
+        handleRemoveLine: vi.fn(),
+      }),
+    );
+
+    const focused = focusableDiv();
+    for (const k of ['ArrowDown', 'ArrowUp']) {
+      const ev = key(k, focused);
+      result.current.handleCartPanelKeyDown(ev.ev as never);
+      // An empty cart must not consume the key: the browser keeps its own behaviour,
+      // and no phantom focus target is invented.
+      expect(ev.wasPrevented(), `${k} on an empty cart must not be consumed`).toBe(false);
+    }
+  });
+
+  it('does nothing when the row under the key names a line that is no longer in the cart', async () => {
+    // A row can outlive its line by one commit (the panel has not re-rendered yet).
+    // Acting on the STALE id would adjust or delete whatever `lines[0]` happens to be.
+    const handleIncreaseQty = vi.fn();
+    const handleDecreaseQty = vi.fn();
+    const handleRemoveLine = vi.fn();
+    const h = harness();
+    const { result } = await renderHookInAct(() =>
+      useCartKeyboardNav({
+        cartLineRefs: { current: h.refs },
+        lines: [line('a')],
+        total: null,
+        handlePay: vi.fn(),
+        handleIncreaseQty,
+        handleDecreaseQty,
+        handleRemoveLine,
+      }),
+    );
+
+    // POSITIVE CONTROL: the same keys on a row that IS in the cart do act.
+    const live = row('a');
+    const control = key('+', live.child);
+    result.current.handleCartPanelKeyDown(control.ev as never);
+    expect(handleIncreaseQty).toHaveBeenCalledTimes(1);
+    handleIncreaseQty.mockClear();
+
+    const { child } = row('ghost');
+    for (const k of ['+', '=', '-', '_', 'Delete', 'Backspace']) {
+      const ev = key(k, child);
+      result.current.handleCartPanelKeyDown(ev.ev as never);
+      expect(ev.wasPrevented(), `${k} on a stale row must not be consumed`).toBe(false);
+    }
+    expect(handleIncreaseQty).not.toHaveBeenCalled();
+    expect(handleDecreaseQty).not.toHaveBeenCalled();
+    expect(handleRemoveLine).not.toHaveBeenCalled();
+  });
 });
