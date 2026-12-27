@@ -1601,3 +1601,27 @@ async fn s28a_export_accepts_a_bare_output_filename() {
     assert_eq!(result.path, name);
     assert_eq!(result.files_included.len(), 3);
 }
+
+// ── slice 34a: unmeasurable storage volume ──────────────────────────
+
+/// A db_path the disk-space query refuses (a NUL byte names no path
+/// that can exist) must not fail the export: the system report
+/// records zero available/total and flags low space, so support sees
+/// "storage unknown, treat as low" rather than no archive at all.
+#[tokio::test]
+async fn s34a_export_reports_zero_storage_when_volume_is_unmeasurable() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-nuldb");
+    let out = scratch.path().join("diagnostics.zip");
+    let unmeasurable = std::path::Path::new("kasirmu\0db");
+
+    let result = export_to(&bridge, &token, &out, unmeasurable, None)
+        .await
+        .expect("an unmeasurable volume must not fail the export");
+    assert_eq!(result.files_included.len(), 3);
+    let sys = zip_json(&read_zip(&out), "system_info.json");
+    assert_eq!(sys["storageAvailableBytes"], 0);
+    assert_eq!(sys["storageTotalBytes"], 0);
+    assert_eq!(sys["isLowSpace"], true);
+}

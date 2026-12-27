@@ -488,3 +488,67 @@ async fn refund_scoped_doors_process_list_lookup_and_gates() {
             .is_none()
     );
 }
+
+// ── slice 34a: poisoned store lock on every refund door ─────────────
+
+/// A poisoned store lock is an Internal refusal naming the lock on
+/// all three scoped doors — never a panic, a denial, or an empty
+/// list that reads as "no refunds".
+#[tokio::test]
+async fn s34a_poisoned_store_lock_is_internal_for_every_refund_door() {
+    use kasirmu_core::permissions;
+
+    let bridge = TestBridge::new();
+    let refund_token = bridge.token_granting(permissions::SALES_REFUND).await;
+    let process_token = bridge.token_granting(permissions::SALES_PROCESS).await;
+    let ctx = bridge.ctx();
+    // Control: the same setup answers before the poison.
+    assert!(
+        list_refunds_scoped(&ctx, &process_token, "sale-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    let args = ProcessRefundScopedArgs {
+        sale_id: "sale-1".into(),
+        reason: "s34a".into(),
+        note: None,
+        lines: vec![slice10_line("USD", 100)],
+    };
+    let doors: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "process_refund",
+            process_refund_scoped(&ctx, &refund_token, &args)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_refunds",
+            list_refunds_scoped(&ctx, &process_token, "sale-1")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "lookup_sale_by_receipt_barcode",
+            lookup_sale_by_receipt_barcode_scoped(&ctx, &process_token, "BC-S34A")
+                .await
+                .map(|_| ()),
+        ),
+    ];
+    assert_eq!(doors.len(), 3, "every scoped refund door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}

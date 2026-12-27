@@ -149,3 +149,40 @@ async fn low15_host_probes_degrade_to_usable_values() {
     let parsed: std::net::IpAddr = ip.parse().expect("local ip must parse");
     assert!(!parsed.is_unspecified());
 }
+
+// ── slice 34a: host-probe degradation arms ──────────────────────────
+
+/// Device-id resolution: COMPUTERNAME wins over HOSTNAME, either alone
+/// is used verbatim, and neither present degrades to the documented
+/// "unknown-device" terminal-binding fallback instead of blank.
+#[test]
+fn s34a_device_id_precedence_and_unknown_fallback() {
+    assert_eq!(
+        device_id_from(Some("win-box".into()), Some("unix-box".into())),
+        "win-box"
+    );
+    assert_eq!(device_id_from(None, Some("unix-box".into())), "unix-box");
+    assert_eq!(device_id_from(Some("win-box".into()), None), "win-box");
+    assert_eq!(device_id_from(None, None), "unknown-device");
+}
+
+/// Local-IP resolution: a failed bind and a failed connect (an IPv6
+/// socket asked to reach an IPv4 target) both degrade to loopback,
+/// while a routable socket answers a parseable, specified address.
+#[test]
+fn s34a_local_ip_degrades_to_loopback_on_bind_or_connect_failure() {
+    let bind_err = Err(std::io::Error::from_raw_os_error(13));
+    assert_eq!(local_ip_from(bind_err, "8.8.8.8:80"), "127.0.0.1");
+
+    if let Ok(v6) = std::net::UdpSocket::bind("[::1]:0") {
+        assert_eq!(
+            local_ip_from(Ok(v6), "8.8.8.8:80"),
+            "127.0.0.1",
+            "a connect that cannot route must degrade to loopback"
+        );
+    }
+
+    let ip = local_ip_from(std::net::UdpSocket::bind("0.0.0.0:0"), "8.8.8.8:80");
+    let parsed: std::net::IpAddr = ip.parse().expect("local ip must parse");
+    assert!(!parsed.is_unspecified());
+}

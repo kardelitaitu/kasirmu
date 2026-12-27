@@ -430,9 +430,9 @@ pub fn run_list_category_tax_rates(
 
     let mut rows = Vec::with_capacity(categories.len());
     for cat in categories {
-        if let Some(ids) = rate_map.remove(&cat.id)
-            && !ids.is_empty()
-        {
+        // The batch map only carries categories with assignments, so
+        // presence in the map is the whole inclusion rule.
+        if let Some(ids) = rate_map.remove(&cat.id) {
             rows.push(CategoryTaxRateRow {
                 category_id: cat.id,
                 tax_rate_ids: ids,
@@ -458,6 +458,18 @@ pub fn run_list_tax_rate_rounding_modes(
 }
 
 // ── Session-scoped operations ────────────────────────────────────────
+
+/// Lock the session store connection, naming a poisoned lock as
+/// Internal. One shared door for every scoped tax operation: the
+/// update door locks twice (stored-scope gate, then the write), and
+/// a per-site copy of this arm could never be exercised on the
+/// second lock — the first lock's refusal returns first.
+fn lock_store(
+    conn: &std::sync::Mutex<Connection>,
+) -> Result<std::sync::MutexGuard<'_, Connection>, BridgeError> {
+    conn.lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
+}
 
 /// List tax rates for the store resolved from a session token. ADR #7.
 ///
@@ -485,9 +497,7 @@ pub async fn list_rates_scoped(
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     let rows = run_list_tax_rates(&db);
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     rows
@@ -516,8 +526,9 @@ async fn authorize_tax_scope(
         (Some(_), Some(_)) => {
             ctx.require_session_permission(session, kasirmu_core::permissions::SETTINGS_EDIT)
                 .await?;
-            scoped_scope(legal_entity_id, location_id)?;
-            return Ok(());
+            // Both-set is refused by `scoped_scope` itself; mapping its
+            // (unreachable) success to `Ok` keeps one refusal shape.
+            return scoped_scope(legal_entity_id, location_id).map(|_| ());
         }
     };
     ctx.require_permission_for_session_resource(
@@ -541,9 +552,7 @@ async fn authorize_stored_tax_scope(
     rate_id: &str,
 ) -> Result<(), BridgeError> {
     let stored = {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store(conn)?;
         Store::new(&db)
             .list_tax_rate_scopes()?
             .into_iter()
@@ -582,9 +591,7 @@ pub async fn create_rate_scoped(
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     run_create_tax_rate(&db, args)
 }
 
@@ -614,9 +621,7 @@ pub async fn update_rate_scoped(
     .await?;
     let conn = ctx.resolve_store(session_token)?;
     authorize_stored_tax_scope(ctx, &session, &conn, &args.id).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     run_update_tax_rate(&db, args)
 }
 
@@ -652,9 +657,7 @@ pub async fn delete_rate_scoped(
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     let store = Store::new(&db);
 
     store.delete_tax_rate(id)?;
@@ -688,9 +691,7 @@ pub async fn dependency_counts_scoped(
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     let store = Store::new(&db);
     let counts = store.tax_rate_dependency_counts(id)?;
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -721,9 +722,7 @@ pub async fn list_category_rates_scoped(
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     let rows = run_list_category_tax_rates(&db);
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     rows
@@ -749,9 +748,7 @@ pub async fn set_category_rates_scoped(
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     let store = Store::new(&db);
 
     store.set_category_tax_rates(&args.category_id, &args.tax_rate_ids)?;
@@ -789,9 +786,7 @@ pub async fn rounding_modes_scoped(
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     let refs: Vec<&str> = rate_ids.iter().map(String::as_str).collect();
     let out = run_list_tax_rate_rounding_modes(&db, &refs);
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
