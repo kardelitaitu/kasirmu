@@ -1,12 +1,15 @@
 // ── Hardware: Barcode scanner, cash drawer, printer ──────────────
 //
-// Specta migration: the twelve hardware doors are collected on the
-// desktop shell (generated/desktop.ts); the tablet registers the same
-// twelve names hand-written with identical bridge DTOs, so the
-// generated calls (identical invoke names and named payloads) work on
-// both shells until the tablet files join the registry. The scale
-// doors below stay on the tablet bindings as before. Generated calls
-// route through loggedInvoke; wrapper signatures are preserved.
+// Specta migration: the twelve hardware doors are collected on BOTH
+// shells with identical bridge DTOs (verified type-identical in the
+// generated bindings); these wrappers route through the tablet
+// bindings (generated/tablet.ts) — identical invoke names and named
+// payloads work on the desktop shell too. Positional order follows
+// the tablet signatures, which differ from desktop on
+// open_cash_drawer_scoped / print_receipt_scoped /
+// start_scanner_scoped (session token first). The scale doors below
+// stay on the tablet bindings as before. Generated calls route
+// through loggedInvoke; wrapper signatures are preserved.
 //
 // Wire truth the hand mirrors got wrong: `OpenCashDrawerArgs` is
 // `device_id` and `DisplayShowArgs` is `display_id` (snake_case, no
@@ -21,7 +24,6 @@
 
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { commands } from './generated/tablet';
-import { commands as desktopCommands } from './generated/desktop';
 import type { WeightReading as GeneratedWeightReading } from './generated/tablet';
 import type {
   DeviceCategory as GeneratedDeviceCategory,
@@ -36,7 +38,7 @@ import type {
   PrintSalesReceiptResult as GeneratedPrintSalesReceiptResult,
   ScannerInfo as GeneratedScannerInfo,
   UsbDeviceInfo_Serialize,
-} from './generated/desktop';
+} from './generated/tablet';
 
 // ── Cash Drawer ──────────────────────────────────────────────────
 
@@ -64,7 +66,7 @@ export type PrintSalesReceiptResult = GeneratedPrintSalesReceiptResult;
 export const printSalesReceiptScoped = (
   sessionToken: string,
   args: PrintSalesReceiptArgs,
-): Promise<PrintSalesReceiptResult> => desktopCommands.printSalesReceiptScoped(sessionToken, args);
+): Promise<PrintSalesReceiptResult> => commands.printSalesReceiptScoped(sessionToken, args);
 
 /** Arguments for printing a Kasbon / receivable settlement slip (generated). */
 export type PrintKasbonSettlementArgs = PrintKasbonSettlementArgs_Deserialize;
@@ -74,7 +76,7 @@ export const printKasbonSettlementSlipScoped = (
   sessionToken: string,
   args: PrintKasbonSettlementArgs,
 ): Promise<PrintSalesReceiptResult> =>
-  desktopCommands.printKasbonSettlementSlipScoped(sessionToken, args);
+  commands.printKasbonSettlementSlipScoped(sessionToken, args);
 
 /** Arguments for printing an EDC settlement slip (generated). */
 export type PrintEdcSettlementArgs = PrintEdcSettlementArgs_Deserialize;
@@ -83,7 +85,7 @@ export type PrintEdcSettlementArgs = PrintEdcSettlementArgs_Deserialize;
 export const printEdcSettlementSlipScoped = (
   sessionToken: string,
   args: PrintEdcSettlementArgs,
-): Promise<PrintSalesReceiptResult> => desktopCommands.printEdcSettlementSlipScoped(sessionToken, args);
+): Promise<PrintSalesReceiptResult> => commands.printEdcSettlementSlipScoped(sessionToken, args);
 
 // ── Barcode Scanner ──────────────────────────────────────────────
 
@@ -174,45 +176,45 @@ export type UsbDeviceInfo = UsbDeviceInfo_Serialize;
 export const openCashDrawerScoped = (
   sessionToken: string,
   args: OpenCashDrawerArgs = {},
-): Promise<OpenCashDrawerResult> => desktopCommands.openCashDrawerScoped(args, sessionToken);
+): Promise<OpenCashDrawerResult> => commands.openCashDrawerScoped(sessionToken, args);
 
 /** Print a raw text receipt (scoped). */
 export const printReceiptScoped = (
   sessionToken: string,
   args: PrintReceiptArgs,
-): Promise<PrintReceiptResult> => desktopCommands.printReceiptScoped(args, sessionToken);
+): Promise<PrintReceiptResult> => commands.printReceiptScoped(sessionToken, args);
 
 /** List all registered barcode scanners (scoped). */
 export const listScannersScoped = (sessionToken: string): Promise<ScannerInfo[]> =>
-  desktopCommands.listScannersScoped(sessionToken);
+  commands.listScannersScoped(sessionToken);
 
 /** Start a barcode scanner (scoped). */
 export const startScannerScoped = async (sessionToken: string, scannerId: string): Promise<void> => {
-  await desktopCommands.startScannerScoped(scannerId, sessionToken);
+  await commands.startScannerScoped(sessionToken, scannerId);
 };
 
 /** Stop the active barcode scanner (scoped). */
 export const stopScannerScoped = async (sessionToken: string): Promise<void> => {
-  await desktopCommands.stopScannerScoped(sessionToken);
+  await commands.stopScannerScoped(sessionToken);
 };
 
 /** List all registered customer displays (scoped). */
 export const listDisplaysScoped = (sessionToken: string): Promise<string[]> =>
-  desktopCommands.listDisplaysScoped(sessionToken);
+  commands.listDisplaysScoped(sessionToken);
 
 /** Show content on a customer-facing pole display (scoped). */
 export const displayShowScoped = async (sessionToken: string, args: DisplayShowArgs): Promise<void> => {
-  await desktopCommands.displayShowScoped(args, sessionToken);
+  await commands.displayShowScoped(args, sessionToken);
 };
 
 /** Clear a customer-facing pole display (scoped). */
 export const displayClearScoped = async (sessionToken: string, displayId: string): Promise<void> => {
-  await desktopCommands.displayClearScoped(displayId, sessionToken);
+  await commands.displayClearScoped(displayId, sessionToken);
 };
 
 /** Discover all connected USB hardware devices (scoped). */
 export const discoverHardwareScoped = (sessionToken: string): Promise<UsbDeviceInfo[]> =>
-  desktopCommands.discoverHardwareScoped(sessionToken);
+  commands.discoverHardwareScoped(sessionToken);
 
 /** Read the current weight from the registered scale (scoped). */
 export const readScaleWeightScoped = (sessionToken: string): Promise<WeightReading | null> =>

@@ -8,20 +8,22 @@ import type {
   RemoteSyncFailureDto as GeneratedRemoteSyncFailureDto,
   SyncResult_Serialize,
 } from './generated/tablet';
-import { commands as desktopCommands } from './generated/desktop';
 import type {
-  PgDaemonStatus_Serialize,
-  PgSyncSettingsDto_Serialize,
   PingResult_Serialize,
   PullResult_Serialize,
   SyncAttemptResult_Serialize,
-  SyncIdleReason as GeneratedSyncIdleReason,
   SyncPullArgs as GeneratedSyncPullArgs,
   SyncSettingsDto_Serialize,
   TenantPlanResult_Serialize,
   TokenResult_Serialize,
-  UpdatePgSyncSettingsArgs_Deserialize,
   UpdateSyncSettingsArgs_Deserialize,
+} from './generated/tablet';
+import { commands as desktopCommands } from './generated/desktop';
+import type {
+  PgDaemonStatus_Serialize,
+  PgSyncSettingsDto_Serialize,
+  SyncIdleReason as GeneratedSyncIdleReason,
+  UpdatePgSyncSettingsArgs_Deserialize,
 } from './generated/desktop';
 
 // ── Offline Queue ────────────────────────────────────────────────
@@ -90,12 +92,15 @@ export const requeueRemoteFailureScoped = (sessionToken: string, itemId: string)
 
 // ── Cloud Sync Settings ──────────────────────────────────────────
 //
-// Specta migration: the sixteen sync doors are collected on the
-// desktop shell (generated/desktop.ts). Ten names are also registered
-// hand-written on the tablet with identical bridge/core DTOs, so the
-// generated calls (identical invoke names and named payloads) work
-// on both shells until the tablet files join the registry; the PG
-// trio, PG settings pair and settings-changed sink are desktop-only
+// Specta migration: the ten cloud-sync doors are collected on BOTH
+// shells with identical bridge/core DTOs (verified type-identical in
+// the generated bindings); their wrappers route through the tablet
+// bindings (generated/tablet.ts) — identical invoke names and named
+// payloads work on the desktop shell too. Positional order follows
+// the tablet signatures, which differ from desktop on
+// update_sync_settings_scoped / sync_pull_scoped (session token
+// first). The PG trio, PG settings pair and settings-changed sink
+// (sixteen desktop sync doors in total) stay on the desktop bindings
 // and reject on tablet exactly as the hand-invoked calls did.
 // Generated calls route through loggedInvoke; wrapper signatures are
 // preserved, with the plan narrowing kept as a UI-side intersection.
@@ -123,19 +128,19 @@ export type PullResult = PullResult_Serialize;
 
 /** Get cloud sync settings resolved from a session token. ADR #7. */
 export const getSyncSettingsScoped = (sessionToken: string): Promise<SyncSettingsDto> =>
-  desktopCommands.getSyncSettingsScoped(sessionToken);
+  commands.getSyncSettingsScoped(sessionToken);
 
 /** Update the cloud sync settings (scoped — ADR #7). */
 export const updateSyncSettingsScoped = async (
   sessionToken: string,
   args: UpdateSyncSettingsArgs,
 ): Promise<void> => {
-  await desktopCommands.updateSyncSettingsScoped(args, sessionToken);
+  await commands.updateSyncSettingsScoped(sessionToken, args);
 };
 
 /** Run a sync cycle (scoped — ADR #7). */
 export const syncRunScoped = (sessionToken: string): Promise<SyncAttemptResult> =>
-  desktopCommands.syncRunScoped(sessionToken);
+  commands.syncRunScoped(sessionToken);
 
 // ── PostgreSQL sync settings & daemon ──────────────────────────────
 
@@ -197,7 +202,7 @@ export type SyncPullArgs = GeneratedSyncPullArgs;
  * confirmation dialog. (scoped — ADR #7)
  */
 export const syncPullScoped = (sessionToken: string, args: SyncPullArgs): Promise<PullResult> =>
-  desktopCommands.syncPullScoped(args, sessionToken);
+  commands.syncPullScoped(sessionToken, args);
 
 // ── Tenant plan (ADR sync-plan-gating) ─────────────────────────
 
@@ -209,7 +214,7 @@ export type SyncPlanResult = Omit<TenantPlanResult_Serialize, 'plan'> & {
 
 /** Get sync plan (scoped — ADR #7). */
 export const getSyncPlanScoped = (sessionToken: string): Promise<SyncPlanResult> =>
-  desktopCommands.getSyncPlanScoped(sessionToken) as Promise<SyncPlanResult>;
+  commands.getSyncPlanScoped(sessionToken) as Promise<SyncPlanResult>;
 
 // ── Connection Test ──────────────────────────────────────────────
 
@@ -221,11 +226,11 @@ export const getSyncPlanScoped = (sessionToken: string): Promise<SyncPlanResult>
 export type PingResult = PingResult_Serialize;
 
 /** Test connectivity to the configured cloud server (H-6: URL always resolved from saved settings). */
-export const testSyncConnection = (): Promise<PingResult> => desktopCommands.testSyncConnection();
+export const testSyncConnection = (): Promise<PingResult> => commands.testSyncConnection();
 
 /** Test connectivity (scoped — ADR #7). */
 export const testSyncConnectionScoped = (sessionToken: string): Promise<PingResult> =>
-  desktopCommands.testSyncConnectionScoped(sessionToken);
+  commands.testSyncConnectionScoped(sessionToken);
 
 // ── Token Request ────────────────────────────────────────────────
 
@@ -234,4 +239,4 @@ export type TokenResult = TokenResult_Serialize;
 
 /** Request a new JWT token (scoped — ADR #7). */
 export const requestSyncTokenScoped = (sessionToken: string): Promise<TokenResult> =>
-  desktopCommands.requestSyncTokenScoped(sessionToken);
+  commands.requestSyncTokenScoped(sessionToken);

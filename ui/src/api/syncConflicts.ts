@@ -5,10 +5,11 @@
 // (`high` | `medium` | `low`) — no second vocabulary may be invented here,
 // or the filter tabs would silently stop matching rows.
 //
-// Specta migration: both doors are collected on the desktop shell
-// (generated/desktop.ts); the tablet registers the same names
-// hand-written with identical bridge DTOs, so the generated calls
-// work on both shells until the tablet files join the registry.
+// Specta migration: both doors are collected on BOTH shells with
+// identical bridge DTOs (verified type-identical in the generated
+// bindings); these wrappers route through the tablet bindings
+// (generated/tablet.ts) — identical invoke names, named payloads and
+// positional order work on the desktop shell too.
 // Generated calls route through loggedInvoke; the severity/status
 // narrowing is kept as a documented UI-side intersection.
 //
@@ -16,12 +17,12 @@
 // `tenant_id`, and `resolve_sync_conflict_scoped` returns a boolean
 // (`false` when the row was not open), not a result object.
 
-import { commands as desktopCommands } from './generated/desktop';
+import { commands } from './generated/tablet';
 import type {
   ListSyncConflictsArgs_Deserialize,
   ResolveSyncConflictArgs as GeneratedResolveSyncConflictArgs,
   SyncConflictDto_Serialize,
-} from './generated/desktop';
+} from './generated/tablet';
 
 /** How urgent a flagged conflict is. Mirrors the SQL CHECK constraint. */
 export type ConflictSeverity = 'high' | 'medium' | 'low';
@@ -60,7 +61,7 @@ export function listSyncConflictsScoped(
   sessionToken: string,
   args: ListSyncConflictsArgs = {},
 ): Promise<SyncConflictDto[]> {
-  return desktopCommands.listSyncConflictsScoped(sessionToken, args as ListSyncConflictsArgs_Deserialize) as Promise<SyncConflictDto[]>;
+  return commands.listSyncConflictsScoped(sessionToken, args as ListSyncConflictsArgs_Deserialize) as Promise<SyncConflictDto[]>;
 }
 
 /** Record a manager's decision on a conflict. Returns `false` when the row was not open. */
@@ -68,5 +69,5 @@ export function resolveSyncConflictScoped(
   sessionToken: string,
   args: ResolveSyncConflictArgs,
 ): Promise<boolean> {
-  return desktopCommands.resolveSyncConflictScoped(sessionToken, args);
+  return commands.resolveSyncConflictScoped(sessionToken, args);
 }

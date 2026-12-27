@@ -54,6 +54,7 @@ use test_seams::*;
 
 /// Open cash drawer resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn open_cash_drawer_scoped(
     session_token: String,
     args: OpenCashDrawerArgs,
@@ -68,6 +69,7 @@ pub async fn open_cash_drawer_scoped(
 /// Print receipt resolved from a session token. ADR #7. A printer
 /// that reports a fault is refused before printing (bridge body).
 #[command]
+#[specta::specta]
 pub async fn print_receipt_scoped(
     session_token: String,
     args: PrintReceiptArgs,
@@ -83,6 +85,7 @@ pub async fn print_receipt_scoped(
 /// Settings are loaded from the store-scoped database; the session
 /// resolves before any printer state is reported.
 #[command]
+#[specta::specta]
 pub async fn print_sales_receipt_scoped(
     session_token: String,
     args: PrintSalesReceiptArgs,
@@ -96,6 +99,7 @@ pub async fn print_sales_receipt_scoped(
 
 /// Print an EDC settlement slip (scoped — requires valid session).
 #[command]
+#[specta::specta]
 pub async fn print_edc_settlement_slip_scoped(
     session_token: String,
     args: PrintEdcSettlementArgs,
@@ -110,6 +114,7 @@ pub async fn print_edc_settlement_slip_scoped(
 /// Print a Kasbon (receivable) settlement slip (scoped — requires
 /// valid session).
 #[command]
+#[specta::specta]
 pub async fn print_kasbon_settlement_slip_scoped(
     session_token: String,
     args: PrintKasbonSettlementArgs,
@@ -125,6 +130,7 @@ pub async fn print_kasbon_settlement_slip_scoped(
 /// token. ADR #7. Preference-ordered: the saved scanner device is
 /// fronted, and the saved input mode can veto the list.
 #[command]
+#[specta::specta]
 pub async fn list_scanners_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -138,6 +144,7 @@ pub async fn list_scanners_scoped(
 /// Start a background polling task for the named scanner resolved
 /// from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn start_scanner_scoped(
     session_token: String,
     scanner_id: String,
@@ -154,6 +161,7 @@ pub async fn start_scanner_scoped(
 /// Stop the active barcode scanner background task (if any) resolved
 /// from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn stop_scanner_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -166,6 +174,7 @@ pub async fn stop_scanner_scoped(
 
 /// List all registered customer displays (scoped).
 #[command]
+#[specta::specta]
 pub async fn list_displays_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -178,6 +187,7 @@ pub async fn list_displays_scoped(
 
 /// Show content on a customer-facing pole display (scoped).
 #[command]
+#[specta::specta]
 pub async fn display_show_scoped(
     args: DisplayShowArgs,
     session_token: String,
@@ -191,6 +201,7 @@ pub async fn display_show_scoped(
 
 /// Clear a customer-facing pole display (scoped).
 #[command]
+#[specta::specta]
 pub async fn display_clear_scoped(
     display_id: String,
     session_token: String,
@@ -207,6 +218,7 @@ pub async fn display_clear_scoped(
 /// rather than an empty list, which the setup wizard treats as "no
 /// devices".
 #[command]
+#[specta::specta]
 pub async fn discover_hardware_scoped(
     session_token: String,
     state: State<'_, AppState>,

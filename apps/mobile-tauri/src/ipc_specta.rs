@@ -10,7 +10,7 @@
 //! product-variants / gift-cards / tax / history / branding / refunds /
 //! tables / inventory-counts / kds / offline / desktop-link /
 //! health / data / memo / kds-device / local-api / payables / email / security /
-//! terminals / license / workspaces / updater).
+//! terminals / license / workspaces / updater / hardware / sync).
 //! Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
@@ -436,6 +436,28 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "check_app_update",
     "start_apk_download",
     "prepare_and_launch_update",
+    "open_cash_drawer_scoped",
+    "print_receipt_scoped",
+    "print_sales_receipt_scoped",
+    "print_edc_settlement_slip_scoped",
+    "print_kasbon_settlement_slip_scoped",
+    "list_scanners_scoped",
+    "start_scanner_scoped",
+    "stop_scanner_scoped",
+    "list_displays_scoped",
+    "display_show_scoped",
+    "display_clear_scoped",
+    "discover_hardware_scoped",
+    "get_sync_settings_scoped",
+    "update_sync_settings_scoped",
+    "sync_run_scoped",
+    "request_sync_token_scoped",
+    "get_sync_plan_scoped",
+    "test_sync_connection",
+    "test_sync_connection_scoped",
+    "sync_pull_scoped",
+    "list_sync_conflicts_scoped",
+    "resolve_sync_conflict_scoped",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -875,6 +897,28 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::updater::check_app_update,
             commands::updater::start_apk_download,
             commands::updater::prepare_and_launch_update,
+            commands::hardware::open_cash_drawer_scoped,
+            commands::hardware::print_receipt_scoped,
+            commands::hardware::print_sales_receipt_scoped,
+            commands::hardware::print_edc_settlement_slip_scoped,
+            commands::hardware::print_kasbon_settlement_slip_scoped,
+            commands::hardware::list_scanners_scoped,
+            commands::hardware::start_scanner_scoped,
+            commands::hardware::stop_scanner_scoped,
+            commands::hardware::list_displays_scoped,
+            commands::hardware::display_show_scoped,
+            commands::hardware::display_clear_scoped,
+            commands::hardware::discover_hardware_scoped,
+            commands::sync::get_sync_settings_scoped,
+            commands::sync::update_sync_settings_scoped,
+            commands::sync::sync_run_scoped,
+            commands::sync::request_sync_token_scoped,
+            commands::sync::get_sync_plan_scoped,
+            commands::sync::test_sync_connection,
+            commands::sync::test_sync_connection_scoped,
+            commands::sync::sync_pull_scoped,
+            commands::sync::list_sync_conflicts_scoped,
+            commands::sync::resolve_sync_conflict_scoped,
         ])
         // ProcessRefundArgs is reachable from no registered command
         // (only the scoped twin is); typ-export it so ui/src/api/sales.ts
@@ -915,7 +959,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // gift-cards + tax + history + branding + refunds\n\
-         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces + updater\n\
+         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces + updater + hardware + sync\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );
