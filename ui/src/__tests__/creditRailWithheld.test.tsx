@@ -24,7 +24,8 @@
 // `coreRailWithheld` fails open. This file mocks the two IPC calls the hook reads.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithFluentSync } from './test-utils/render';
 import { ToastProvider } from '@/components/Toast';
 import salesFtl from '@/locales/sales.ftl?raw';
@@ -130,5 +131,91 @@ describe('a switched-off credit rail withdraws the credit tender', () => {
           '`coreRailWithheld` reports a disabled row and nothing consumed it.',
       ).toBeNull();
     });
+  });
+
+  it('falls back to cash when the token change withdraws the qris rail', async () => {
+    // The only route to the downgrade effects: rails are read once per token, so the
+    // value CAN change during the modal's life when the session token does (renewal,
+    // workspace activation). Here tok-b withdraws qris while the cashier has it picked.
+    getLocalPaymentMethodsScoped.mockImplementation((t: string) => Promise.resolve(
+      t === 'tok-b'
+        ? [rail('cash', true), rail('qris', false)]
+        : [rail('cash', true), rail('qris', true)],
+    ));
+    function TokenHarness() {
+      const [token, setToken] = useState('tok-a');
+      return (
+        <>
+          <PaymentModal
+            open
+            sessionToken={token}
+            lineItems={[
+              { id: 'l1', sku: 'SKU-1', name: 'Nasi Goreng', qty: 1, unit_price: { minor_units: 700, currency: 'USD' } },
+            ] as never}
+            total={{ minor_units: 700, currency: 'USD' }}
+            userId="u1"
+            onComplete={vi.fn()}
+            onClose={vi.fn()}
+          />
+          <button type="button" data-testid="switch-token" onClick={() => setToken('tok-b')}>switch</button>
+        </>
+      );
+    }
+    renderWithFluentSync(<ToastProvider><TokenHarness /></ToastProvider>, salesFtl);
+
+    const qrisRadio = await screen.findByRole('radio', { name: /qris/i });
+    fireEvent.click(qrisRadio);
+    await waitFor(() => expect((qrisRadio as HTMLInputElement).checked).toBe(true));
+
+    fireEvent.click(screen.getByTestId('switch-token'));
+
+    // The qris radio disappears with the rail AND the method must not stay on it: a
+    // hidden tender would leave the settle button pointing at a rail that is gone.
+    await waitFor(() => expect(screen.queryByRole('radio', { name: /qris/i })).toBeNull());
+    expect((screen.getByRole('radio', { name: /cash/i }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('moves cash to card when the cash rail closes, then back to cash when card closes', async () => {
+    // The cash/card fallbacks (PaymentModal.tsx:490-491) each pick the OTHER core rail,
+    // but only while that rail is still offered: withdrawing cash lands on card, and
+    // withdrawing card (with cash back on) lands on cash again.
+    getLocalPaymentMethodsScoped.mockImplementation((t: string) => {
+      if (t === 'tok-b') return Promise.resolve([rail('cash', false), rail('card', true), rail('qris', true)]);
+      if (t === 'tok-c') return Promise.resolve([rail('cash', true), rail('card', false), rail('qris', true)]);
+      return Promise.resolve([rail('cash', true), rail('card', true), rail('qris', true)]);
+    });
+    function RailHarness() {
+      const [token, setToken] = useState('tok-a');
+      return (
+        <>
+          <PaymentModal
+            open
+            sessionToken={token}
+            lineItems={[
+              { id: 'l1', sku: 'SKU-1', name: 'Nasi Goreng', qty: 1, unit_price: { minor_units: 700, currency: 'USD' } },
+            ] as never}
+            total={{ minor_units: 700, currency: 'USD' }}
+            userId="u1"
+            onComplete={vi.fn()}
+            onClose={vi.fn()}
+          />
+          <button type="button" data-testid="to-b" onClick={() => setToken('tok-b')}>b</button>
+          <button type="button" data-testid="to-c" onClick={() => setToken('tok-c')}>c</button>
+        </>
+      );
+    }
+    const methodRadio = (value: string) =>
+      document.querySelector(`input[name="payment-method"][value="${value}"]`) as HTMLInputElement | null;
+    renderWithFluentSync(<ToastProvider><RailHarness /></ToastProvider>, salesFtl);
+
+    await waitFor(() => expect(methodRadio('cash')?.checked).toBe(true));
+
+    fireEvent.click(screen.getByTestId('to-b'));
+    await waitFor(() => expect(methodRadio('cash')).toBeNull());
+    await waitFor(() => expect(methodRadio('card')?.checked).toBe(true));
+
+    fireEvent.click(screen.getByTestId('to-c'));
+    await waitFor(() => expect(methodRadio('card')).toBeNull());
+    await waitFor(() => expect(methodRadio('cash')?.checked).toBe(true));
   });
 });

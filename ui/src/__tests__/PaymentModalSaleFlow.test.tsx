@@ -5334,4 +5334,65 @@ describe('PaymentModal — the gift-card tender door (round 160)', () => {
     expect(cashRadio?.checked).toBe(true);
     expect(document.querySelector('.gift-card-payment')).toBeNull();
   });
+
+  // ── Round 176: the two kitchen-ticket catch arms ────────────────────
+  it('warns on the cash path when the KDS order itself is refused', async () => {
+    // printKitchenChits failing is one thing (the case above); the CREATE failing is
+    // another arm of the same try. The sale is already committed, so the operator has
+    // to be told the kitchen never received it.
+    const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'create_kds_order_from_sale_scoped') return Promise.reject(new Error('kds down'));
+      return prev(cmd);
+    });
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        autoPrintKitchen={true}
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByLabelText(/amount tendered/i)).toBeInTheDocument());
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const shown = screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+      expect(shown, 'a refused KDS order stayed silent').toMatch(/kitchen/i);
+    });
+  });
+
+  it('warns on the gateway settle path when the KDS order itself is refused', async () => {
+    // `settleGatewaySale` carries its own copy of the KDS block, so the cash proof
+    // above does not cover it.
+    const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'create_kds_order_from_sale_scoped') return Promise.reject(new Error('kds down'));
+      return prev(cmd);
+    });
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+
+    await waitFor(() => {
+      const shown = screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+      expect(shown, 'the gateway path reported nothing').toMatch(/kitchen/i);
+    });
+  });
 });
