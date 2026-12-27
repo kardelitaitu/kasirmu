@@ -52,7 +52,10 @@ pub struct UserProfile {
 impl UserProfile {
     /// Whether all 8 profile-side required fields are present (username +
     /// full name are enforced by `create_user`). A missing required field
-    /// means the user is in the incomplete-profile state.
+    /// means the user is in the incomplete-profile state. A blank
+    /// emergency-contact name/phone counts as missing: it is the only
+    /// required pair with no shape check below, so presence alone would
+    /// call a profile with no reachable emergency contact complete.
     pub fn is_complete(&self) -> bool {
         self.date_of_birth.is_some()
             && self.phone.is_some()
@@ -60,8 +63,8 @@ impl UserProfile {
             && self.national_id.is_some()
             && self.email.is_some()
             && self.monthly_take_home_minor.is_some()
-            && self.emergency_contact_name.is_some()
-            && self.emergency_contact_phone.is_some()
+            && non_blank(self.emergency_contact_name.as_deref())
+            && non_blank(self.emergency_contact_phone.as_deref())
     }
 
     /// Field-specific validation for creation and profile updates: every
@@ -118,12 +121,12 @@ impl UserProfile {
                 "monthly take-home pay is required",
             ),
             (
-                self.emergency_contact_name.is_none(),
+                !non_blank(self.emergency_contact_name.as_deref()),
                 "emergency_contact_name",
                 "emergency contact name is required",
             ),
             (
-                self.emergency_contact_phone.is_none(),
+                !non_blank(self.emergency_contact_phone.as_deref()),
                 "emergency_contact_phone",
                 "emergency contact phone is required",
             ),
@@ -211,6 +214,11 @@ impl UserProfile {
 
         Ok(())
     }
+}
+
+/// True when an optional text field carries a non-blank value.
+fn non_blank(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.trim().is_empty())
 }
 
 fn validation(field: &'static str, message: impl Into<String>) -> ValidationError {
