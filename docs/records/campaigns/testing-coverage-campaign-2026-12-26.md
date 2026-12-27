@@ -13335,3 +13335,58 @@ the same rounding line.
 3. **A button that renders only under a truthy guard kills its own fallback arm.** When the handler
    has an `|| null` default, check whether the control can exist with the empty value -- here it
    cannot, so the arm is dead rather than missing.
+
+## Round 247 — a printer slower than the floor (2026-12-28, UI)
+
+`RestaurantReceiptsScreen.tsx` had one dark statement and 33 dark arms, and five of those arms were
+the SAME shape in five places:
+
+    const elapsed = Date.now() - start;
+    if (elapsed < 500) { await new Promise((r) => setTimeout(r, 500 - elapsed)); }
+
+The screen keeps a spinner up for at least half a second so a fast mock cannot be mistaken for a
+stale success. Every mocked print, chit and save in the suite resolved on the same tick, so only the
+`elapsed < 500` side had ever run -- the arm that says "this one was slow enough, do not wait" was
+never executed in any of the five handlers.
+
+### Six cases
+
+The trick is to answer LATE, not to fake the timer: a `mockImplementationOnce` that resolves or
+rejects after 560 ms makes the real `Date.now()` delta exceed the floor.
+
+1. A test print that answers after the floor still reports ONE success (a double toast would render
+   two status nodes).
+2. A test print that FAILS after the floor is classified the same way.
+3. A kitchen chit that answers after the floor still says `Kitchen Chit Sent`.
+4. A kitchen chit that fails after the floor never claims it was sent.
+5. A save whose workspace write is slow still shows `Settings saved successfully`.
+6. A save whose workspace write FAILS after the floor shows the error, not the success.
+
+Two traps worth recording: the chit button refuses a disabled kitchen, so the printer has to be
+wired (`network` + host) before the click; and Save is gated on a dirty form, so a real edit (the
+thousands-separator toggle) has to happen first -- without it the button does nothing and the case
+asserts a toast that never had a reason to appear.
+
+### Evidence
+
+`features/restaurant/screens/RestaurantReceiptsScreen.tsx`: dark arms **33 -> 28** of 592; dark
+statements unchanged at 1 (the `if (!sessionToken) return` guard whose button is disabled without a
+token). The five flips are `:965`, `:988`, `:1107`, `:1126`, `:1334`.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,779 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,959/29,424 = 91.62% |
+| B | 16,779 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,956/29,424 = 91.61% |
+
+Both runs proposed the same two raises, applied: aggregate ui branches 89.5 -> 89.6 and
+`features/restaurant branches 91.0 -> 91.2`.
+
+### Lessons
+
+1. **A deliberate delay has two arms, and a fast mock only ever runs one.** Any `if (elapsed < N)`
+   needs a case whose IPC answers after N; asserting the happy toast does not do it.
+2. **Answer late in real time; do not fake the clock.** The code measures wall time, so a 560 ms
+   `setTimeout` in the mock is honest and needs no timer plumbing.
+3. **A button gated on `dirty` (or on a configured device) makes the handler's failure unreachable
+   until the gate is satisfied.** Make the edit first -- otherwise the case asserts a toast that
+   nothing had a reason to show.

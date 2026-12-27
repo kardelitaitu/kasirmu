@@ -2538,3 +2538,117 @@ describe('RestaurantReceiptsScreen — port, table and plan arms (round 210)', (
     );
   });
 });
+
+// ── A printer slower than the test-print floor ──
+//
+// Both test-print handlers sleep up to 500 ms so a too-fast success cannot be mistaken
+// for a stale one, and BOTH arms of that floor were dark: every mocked print resolved
+// on the same tick. Telling jsdom to resolve after the floor is the only way to run the
+// `elapsed < 500` false side -- and the behaviour it guards is that the flash still
+// arrives, once, however slow the spooler was.
+describe('RestaurantReceiptsScreen — a printer slower than the floor (round 247)', () => {
+  const slow = <T,>(value: T, ms = 560) =>
+    new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+  const slowReject = (err: Error, ms = 560) =>
+    new Promise<never>((_resolve, reject) => setTimeout(() => reject(err), ms));
+
+  it('still reports one success when the printer answers after the floor', async () => {
+    const user = userEvent.setup();
+    await renderScreen();
+    vi.mocked(printSalesReceipt).mockImplementationOnce(() => slow({ printed: true }));
+    await user.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+    const status = await screen.findByTestId('restaurant-receipts-test-print-status', {}, { timeout: 4000 });
+    expect(status).toHaveClass('resto-test-print-status--success');
+    // One flash, not one per tick: a double-toast would render two status nodes.
+    expect(screen.getAllByTestId('restaurant-receipts-test-print-status')).toHaveLength(1);
+  });
+
+  it('classifies a failure that arrives after the floor the same way', async () => {
+    const user = userEvent.setup();
+    await renderScreen();
+    vi.mocked(printSalesReceipt).mockImplementationOnce(() =>
+      slowReject(new Error('spooler timed out')),
+    );
+    await user.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+    const status = await screen.findByTestId('restaurant-receipts-test-print-status', {}, { timeout: 4000 });
+    expect(status).toHaveClass('resto-test-print-status--error');
+  });
+
+  it('waits out a slow kitchen chit as well', async () => {
+    const user = userEvent.setup();
+    await renderScreen();
+    // The chit button refuses a disabled kitchen, so the printer has to be wired first.
+    await user.selectOptions(
+      document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement,
+      'network',
+    );
+    const host = screen.getByLabelText(/Kitchen Printer IP \/ Device Path/i) as HTMLInputElement;
+    await user.clear(host);
+    await user.type(host, '192.168.1.200:9100');
+    vi.mocked(printKdsChitScoped).mockImplementationOnce(() => slow(true));
+    await user.click(screen.getByTestId('restaurant-kitchen-test-chit-btn'));
+    await waitFor(
+      () => expect(printKdsChitScoped).toHaveBeenCalledWith('mock-session-token', 'test-order-chit'),
+      { timeout: 4000 },
+    );
+    expect(await screen.findByText('Kitchen Chit Sent')).toBeInTheDocument();
+  });
+
+  it('classifies a chit failure that arrives after the floor too', async () => {
+    const user = userEvent.setup();
+    await renderScreen();
+    await user.selectOptions(
+      document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement,
+      'network',
+    );
+    const host = screen.getByLabelText(/Kitchen Printer IP \/ Device Path/i) as HTMLInputElement;
+    await user.clear(host);
+    await user.type(host, '192.168.1.200:9100');
+    vi.mocked(printKdsChitScoped).mockImplementationOnce(() =>
+      slowReject(new Error('kitchen spooler closed the socket')),
+    );
+    await user.click(screen.getByTestId('restaurant-kitchen-test-chit-btn'));
+    // The failure classification is what the floor guard must not skip: it still ends in an
+    // error, and it must never claim the chit was sent.
+    await waitFor(
+      () => expect(printKdsChitScoped).toHaveBeenCalledWith('mock-session-token', 'test-order-chit'),
+      { timeout: 4000 },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 900));
+    });
+    expect(screen.queryByText('Kitchen Chit Sent')).toBeNull();
+  });
+
+  it('does not stall a save that the store takes its time over', async () => {
+    const user = userEvent.setup();
+    await renderScreen();
+    // Save only writes setSettingScoped once something actually changed; the thousands
+    // separator is the cheapest real edit, and it takes the SAME slow path the floor
+    // guards, so the write is made to answer after it.
+    await user.click(screen.getByLabelText(/Show Thousands Separator/i));
+    setSettingScopedMock.mockImplementation(() => slow(undefined));
+    const { setReceiptSettingsScoped } = await import('@/api/settings');
+    vi.mocked(setReceiptSettingsScoped).mockImplementation(() => slow(undefined));
+    await user.click(screen.getByRole('button', { name: /save/i }));
+    expect(await screen.findByText('Settings saved successfully', {}, { timeout: 4000 })).toBeInTheDocument();
+  });
+
+  it('reports a save failure that arrives after the floor', async () => {
+    const user = userEvent.setup();
+    await renderScreen();
+    const { setReceiptSettingsScoped } = await import('@/api/settings');
+    // The legacy workspace write is the first task in the save's Promise.all, so it is
+    // the one that can push the elapsed window past the floor and still fail.
+    vi.mocked(setReceiptSettingsScoped).mockImplementationOnce(() =>
+      slowReject(new Error('workspace write refused')),
+    );
+    // Save is gated on a dirty form, so make one real edit before pressing it.
+    await user.click(screen.getByLabelText(/Show Thousands Separator/i));
+    await user.click(screen.getByRole('button', { name: /save/i }));
+    expect(
+      await screen.findByText('Failed to save settings. Please try again.', {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Settings saved successfully')).toBeNull();
+  });
+});
