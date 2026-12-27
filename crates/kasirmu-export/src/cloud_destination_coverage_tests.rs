@@ -621,6 +621,37 @@ fn parse_gcp_access_token_shapes() {
 }
 
 #[test]
+fn parse_gcp_access_token_refuses_blank_and_never_echoes_the_body() {
+    // A blank token is not a token: proceeding would send an empty
+    // bearer to BigQuery and report the warehouse's refusal instead of
+    // the real fault. Whitespace is blank too.
+    for bad in [
+        serde_json::json!({ "access_token": "" }),
+        serde_json::json!({ "access_token": "   " }),
+    ] {
+        assert!(parse_gcp_access_token(&bad).is_err(), "{bad} must refuse");
+    }
+
+    // The error reaches operator logs. It must name the OAuth error
+    // code for diagnosability without echoing the response body, whose
+    // other fields are not ours to republish.
+    let err = parse_gcp_access_token(&serde_json::json!({
+        "error": "invalid_grant",
+        "error_description": "assertion carried MARKER-SECRET-VALUE",
+    }))
+    .unwrap_err();
+    assert!(err.contains("invalid_grant"), "got: {err}");
+    assert!(!err.contains("MARKER-SECRET-VALUE"), "got: {err}");
+
+    // A non-code-shaped error value is not echoed either.
+    let err = parse_gcp_access_token(&serde_json::json!({
+        "error": "MARKER SECRET VALUE with spaces and length beyond a code",
+    }))
+    .unwrap_err();
+    assert!(!err.contains("MARKER"), "got: {err}");
+}
+
+#[test]
 fn base64_decode_round_trip_and_refusal() {
     assert_eq!(base64_decode(&b64_of("kasir")).unwrap(), b"kasir");
     assert_eq!(base64_decode("").unwrap(), Vec::<u8>::new());

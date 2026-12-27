@@ -1049,16 +1049,29 @@ fn build_gcp_jwt_assertion(key: &serde_json::Value, now: u64) -> Result<String, 
 }
 
 /// The access token from a GCP token-endpoint response body.
+///
+/// A blank token refuses here rather than travelling to BigQuery as an
+/// empty bearer. The refusal names the OAuth `error` code when it is
+/// code-shaped (short, no whitespace) for diagnosability, but never
+/// echoes the response body: the error reaches operator logs and the
+/// body's other fields are not ours to republish.
 fn parse_gcp_access_token(body: &serde_json::Value) -> Result<String, String> {
-    body["access_token"]
-        .as_str()
-        .map(std::string::ToString::to_string)
-        .ok_or_else(|| {
-            format!(
-                "no access_token in response: {}",
-                serde_json::to_string(body).unwrap_or_default()
-            )
-        })
+    if let Some(token) = body["access_token"].as_str() {
+        if !token.trim().is_empty() {
+            return Ok(token.to_string());
+        }
+    }
+    let code = body["error"].as_str().filter(|code| {
+        !code.is_empty()
+            && code.len() <= 64
+            && code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    });
+    Err(match code {
+        Some(code) => format!("no access_token in response (error: {code})"),
+        None => "no access_token in response".to_string(),
+    })
 }
 
 #[cfg(test)]
