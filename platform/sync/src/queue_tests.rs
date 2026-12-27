@@ -5254,6 +5254,150 @@ fn a_remote_refund_line_money_above_the_sold_line_ceiling_is_refused() {
     );
 }
 
+/// Overflow audit (2026-12-27): the cumulative money cap adds the new
+/// refund total to the already-refunded SUM. A prior row near
+/// `i64::MAX` (a corrupt or divergent writer's row) plus any positive
+/// total must quarantine as a permanent Validation, never wrap past
+/// the cap and apply.
+#[test]
+fn a_remote_refund_total_overflowing_the_cumulative_cap_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-total-overflow", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note,
+                                  processed_by, created_at, tenant_id)
+             VALUES ('refund-prior-huge', 'sale-total-overflow', ?1, 'USD', 'damaged', '',
+                     'user-1', '2026-01-01T00:00:00.000Z', 'default')",
+            rusqlite::params![i64::MAX - 5],
+        )
+        .unwrap();
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-total-overflow", "sale-total-overflow", 10),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("a cumulative refund total past i64::MAX must refuse, not wrap");
+    assert!(
+        matches!(&err, CoreError::Validation { field, message }
+            if *field == "total" && message.contains("overflow")),
+        "expected Validation overflow on total, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-total-overflow"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
+/// Overflow audit (2026-12-27): claimed line money is aggregated per
+/// sale line before the pro-rata ceiling check. Two lines each
+/// claiming `i64::MAX` must quarantine as a permanent Validation;
+/// a wrapped (negative) aggregate would slip under the ceiling and
+/// the poison lines would be inserted verbatim.
+#[test]
+fn a_remote_refund_with_overflowing_line_money_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-line-money-overflow", 2);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    let payload = format!(
+        concat!(
+            "{{\"id\":\"refund-line-money-overflow\",\"sale_id\":\"sale-line-money-overflow\",",
+            "\"total_minor\":0,\"currency\":\"USD\",\"reason\":\"damaged\",\"note\":\"\",",
+            "\"processed_by\":\"user-1\",\"created_at\":\"2026-01-02T00:00:00.000Z\",",
+            "\"lines\":[",
+            "{{\"id\":\"rl-money-a\",\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",",
+            "\"qty\":1,\"unit_minor\":0,\"line_minor\":{max},\"currency\":\"USD\",",
+            "\"created_at\":\"2026-01-02T00:00:00.000Z\"}},",
+            "{{\"id\":\"rl-money-b\",\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",",
+            "\"qty\":1,\"unit_minor\":0,\"line_minor\":{max},\"currency\":\"USD\",",
+            "\"created_at\":\"2026-01-02T00:00:00.000Z\"}}]}}"
+        ),
+        max = i64::MAX
+    );
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("overflowing claimed line money must refuse, not wrap under the ceiling");
+    assert!(
+        matches!(&err, CoreError::Validation { field, message }
+            if *field == "refund_line.line_minor" && message.contains("overflow")),
+        "expected Validation overflow on refund_line.line_minor, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-line-money-overflow"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
+/// Overflow audit (2026-12-27): the per-line quantity cap adds the
+/// requested units to the already-refunded SUM. A prior refund line
+/// carrying `i64::MAX` units plus one more requested unit must
+/// quarantine as a permanent Validation, never wrap negative and
+/// pass under the sold quantity.
+#[test]
+fn a_remote_refund_qty_overflowing_the_already_refunded_sum_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-qty-sum-overflow", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note,
+                                  processed_by, created_at, tenant_id)
+             VALUES ('refund-prior-qty', 'sale-qty-sum-overflow', 0, 'USD', 'damaged', '',
+                     'user-1', '2026-01-01T00:00:00.000Z', 'default')",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty,
+                                       unit_minor, line_minor, currency, created_at)
+             VALUES ('rl-prior-qty', 'refund-prior-qty', 'sl-1', 'COFFEE', ?1,
+                     0, 0, 'USD', '2026-01-01T00:00:00.000Z')",
+            rusqlite::params![i64::MAX],
+        )
+        .unwrap();
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-qty-sum-overflow", "sale-qty-sum-overflow", 0),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("already-refunded qty plus one more must refuse, not wrap");
+    assert!(
+        matches!(&err, CoreError::Validation { field, message }
+            if *field == "refund_line.qty" && message.contains("overflow")),
+        "expected Validation overflow on refund_line.qty, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-qty-sum-overflow"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
 /// Numeric-bounds audit (2026-12-25): a replicated non-cash tender above
 /// the sale total was inserted verbatim (up to `i64::MAX`), while the
 /// originator's split validation refuses any non-cash overage — only cash
