@@ -65,7 +65,7 @@ platform-core = { workspace = true }
 platform-kernel = { workspace = true }
 platform-startup = { workspace = true }
 platform-instance-guard = { workspace = true }
-platform-sync = { workspace = true }
+platform-sync = { workspace = true, features = ["pg"] }
 kasirmu-notification = { workspace = true }
 tauri = { workspace = true, features = ["protocol-asset"] }
 specta = { workspace = true }

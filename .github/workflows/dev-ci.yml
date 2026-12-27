@@ -981,7 +981,7 @@ jobs:
         if: matrix.shard == 1
         env:
           PG_SYNC_TEST_URL: postgresql://oz_test:oz_test_password@localhost:5432/oz_test_db
-        run: cargo test -p platform-sync --test pg_integration -- --ignored
+        run: cargo test -p platform-sync --features pg --test pg_integration -- --ignored
 
   # ── 3c. RLS cutover acceptance ──────────────────────────────────────
   #

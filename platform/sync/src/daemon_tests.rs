@@ -912,6 +912,7 @@ async fn run_tick_surfaces_an_unreadable_pull_anchor_instead_of_replaying() {
 fn daemon_pending_count_unknown_sentinel_is_shared_and_distinct_from_zero() {
     // One value, defined on the base daemon module, re-exported by the PG one.
     assert_eq!(PENDING_COUNT_UNKNOWN, -1);
+    #[cfg(feature = "pg")]
     assert_eq!(
         PENDING_COUNT_UNKNOWN,
         crate::pg_daemon::PENDING_COUNT_UNKNOWN

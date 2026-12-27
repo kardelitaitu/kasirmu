@@ -44,7 +44,9 @@ pub mod conflict;
 pub mod crdt;
 pub mod daemon;
 pub mod image_push;
+#[cfg(feature = "pg")]
 pub mod pg_daemon;
+#[cfg(feature = "pg")]
 pub mod pg_transport;
 pub mod queue;
 pub mod replication;
@@ -1060,7 +1062,8 @@ impl SyncEngine {
     ///
     /// This engine has NO caller in the shipped application. Both dependents of
     /// this crate reach past it: `apps/desktop-tauri` drives
-    /// [`crate::daemon::SyncDaemon`] / [`crate::pg_daemon::PgSyncDaemon`], and
+    /// [`crate::daemon::SyncDaemon`] / `crate::pg_daemon::PgSyncDaemon`
+    /// (the latter behind the `pg` feature), and
     /// `apps/cloud-server` consumes only the transport and CRDT types. The
     /// production push path is the daemon, which stamps every push and persists
     /// the counter through `daemon_tick::persist_stamped_counter`.
