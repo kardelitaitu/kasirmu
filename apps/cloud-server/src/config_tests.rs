@@ -870,3 +870,76 @@ fn debug_never_prints_secret_values() {
         "absent database URL must read as None: {rendered}"
     );
 }
+
+/// A present-but-unusable `OZ_API_PORT` must refuse the boot, naming the
+/// variable. The documented contract is that the value parses as a valid
+/// port; silently substituting 3099 instead binds a port the operator did
+/// not choose (and `0` binds an ephemeral one), so the deployment looks
+/// healthy while nothing answers where clients and health checks look.
+/// The core config validator only warns on a normal boot, so the refusal
+/// has to live here, where the port is resolved.
+#[test]
+fn malformed_api_port_refuses_instead_of_silently_defaulting() {
+    for value in ["abc", "0", "65536", "-1", "30.99"] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_API_PORT", value),
+        ]))
+        .expect_err(&format!("OZ_API_PORT={value:?} must refuse the boot"));
+        assert!(
+            err.contains("OZ_API_PORT"),
+            "the error must name the variable: {err}"
+        );
+    }
+}
+
+/// Blank is absent, not malformed: Docker/compose pass `""` for an unset
+/// host variable, and that shape must keep the documented default. A
+/// padded value from a CRLF env file is the value the operator wrote.
+#[test]
+fn blank_api_port_defaults_and_padded_api_port_is_honoured() {
+    for value in ["", "   "] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_API_PORT", value),
+        ]))
+        .unwrap_or_else(|e| panic!("OZ_API_PORT={value:?} is absent, not malformed: {e}"));
+        assert_eq!(config.port, 3099, "OZ_API_PORT={value:?}");
+    }
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_API_PORT", " 3199 "),
+    ]))
+    .expect("a padded port is the port the operator wrote");
+    assert_eq!(config.port, 3199);
+}
+
+/// The SMTP relay port carries the same contract: a typo must not
+/// silently reroute alert mail to 587 (or to port 0, where every send
+/// fails obscurely long after boot).
+#[test]
+fn malformed_smtp_port_refuses_instead_of_silently_defaulting() {
+    for value in ["abc", "0", "65536"] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_SMTP_PORT", value),
+        ]))
+        .expect_err(&format!("OZ_SMTP_PORT={value:?} must refuse the boot"));
+        assert!(
+            err.contains("OZ_SMTP_PORT"),
+            "the error must name the variable: {err}"
+        );
+    }
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SMTP_PORT", " 465 "),
+    ]))
+    .expect("a padded SMTP port is the port the operator wrote");
+    assert_eq!(config.smtp_port, 465);
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SMTP_PORT", ""),
+    ]))
+    .expect("blank OZ_SMTP_PORT is absent, not malformed");
+    assert_eq!(config.smtp_port, 587);
+}

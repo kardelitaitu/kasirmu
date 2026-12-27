@@ -408,7 +408,9 @@ impl CloudServerConfig {
     /// # Validation
     ///
     /// * `OZ_REDIRECT_ONLY=true` requires `OZ_SYNC_REDIRECT_URL` to be set.
-    /// * `OZ_API_PORT` must parse as a valid `u16`.
+    /// * `OZ_API_PORT` / `OZ_SMTP_PORT`, when set and non-blank, must be
+    ///   usable ports (1-65535); a malformed value refuses the boot
+    ///   instead of silently substituting the default.
     /// * `OZ_ADMIN_KEY` is treated as unset when empty (Docker passes `""`
     ///   for absent host variables). It is REQUIRED in every environment
     ///   (ADR-83 D1): a boot without it fails unless `OZ_ALLOW_OPEN_MINT=1`
@@ -489,9 +491,7 @@ impl CloudServerConfig {
             return Err("OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set".into());
         }
 
-        let port: u16 = lookup("OZ_API_PORT")
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(3099);
+        let port = parse_port_via(&lookup, "OZ_API_PORT", 3099)?;
 
         let log_format = match lookup("OZ_LOG_FORMAT").as_deref() {
             Some("json") => LogFormat::Json,
@@ -563,9 +563,7 @@ impl CloudServerConfig {
         let smtp_host = lookup("OZ_SMTP_HOST")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let smtp_port: u16 = lookup("OZ_SMTP_PORT")
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(587);
+        let smtp_port = parse_port_via(&lookup, "OZ_SMTP_PORT", 587)?;
         let smtp_user = lookup("OZ_SMTP_USER")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -657,6 +655,40 @@ fn parse_sync_min_app_version(raw: Option<String>) -> Result<Option<String>, Str
         ));
     }
     Ok(Some(v))
+}
+
+/// Parse a TCP port variable from an injectable lookup.
+///
+/// Unset or blank (the Docker/compose shape for an absent host variable)
+/// yields `default`, and surrounding whitespace is stripped, matching the
+/// other string settings in this file. Anything else present must be a
+/// usable port: a value that does not parse, is out of range, or is `0`
+/// refuses the boot naming the variable. Silently substituting the
+/// default instead would bind (or send mail to) a port the operator did
+/// not choose while the process reports healthy — the same typo class
+/// `parse_sync_min_app_version` already refuses. The core config
+/// validator only warns on a normal boot, so the refusal lives here,
+/// where the port is resolved. Privileged ports (< 1024) stay legal:
+/// binding one is a deployment choice, not a typo.
+fn parse_port_via(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: u16,
+) -> Result<u16, String> {
+    let Some(raw) = lookup(name) else {
+        return Ok(default);
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(default);
+    }
+    match raw.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(port),
+        _ => Err(format!(
+            "{name} must be a port number between 1 and 65535, got {raw:?}; \
+             refusing to boot on a substituted default"
+        )),
+    }
 }
 
 fn env_bool_via(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
