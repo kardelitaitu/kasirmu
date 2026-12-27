@@ -310,3 +310,7 @@ pub struct UpdateInstanceRequest {
     #[serde(default)]
     pub purpose_key: Option<String>,
 }
+
+#[cfg(test)]
+#[path = "topology_model_tests.rs"]
+mod tests;
