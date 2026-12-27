@@ -1038,3 +1038,82 @@ async fn pg_image_spine_lifecycle_refcount_quota_and_gc_boundaries() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// Page boundaries the walk test does not reach: an empty catalogue is an
+/// empty last page (no cursor, no `has_more`), a zero limit is clamped UP
+/// to one rather than serving an empty page that claims more exists, a
+/// catalogue that is an EXACT multiple of the page size ends on its last
+/// full page, and resuming after the final row is an empty last page.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_products_page_boundaries_empty_zero_and_exact_multiple() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_page_bounds").await else {
+        return;
+    };
+    let empty = list_products_page(&pool, "tenant-a", None, None)
+        .await
+        .expect("empty page");
+    assert!(empty.products.is_empty());
+    assert!(!empty.has_more, "an empty catalogue has no next page");
+    assert_eq!(empty.next_after, None);
+
+    for i in 1..=4 {
+        create_product(
+            &pool,
+            "tenant-a",
+            &format!("PAGE-{i}"),
+            &format!("Product {i}"),
+            usd(100),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("create page product");
+    }
+
+    let zero = list_products_page(&pool, "tenant-a", Some(0), None)
+        .await
+        .expect("zero-limit page");
+    assert_eq!(
+        zero.products.len(),
+        1,
+        "a zero limit clamps to one, never an empty page claiming more"
+    );
+    assert!(zero.has_more);
+    assert_eq!(zero.next_after.as_deref(), Some("PAGE-1"));
+
+    // Exact multiple: 4 products at 2 per page ends on the second FULL
+    // page. Deriving has_more from page length would invent a third page.
+    let first = list_products_page(&pool, "tenant-a", Some(2), None)
+        .await
+        .expect("first page");
+    assert_eq!(first.products.len(), 2);
+    assert!(first.has_more);
+    let second = list_products_page(&pool, "tenant-a", Some(2), first.next_after.as_deref())
+        .await
+        .expect("second page");
+    assert_eq!(second.products.len(), 2);
+    assert!(
+        !second.has_more,
+        "an exact multiple ends on its last full page"
+    );
+    assert_eq!(second.next_after, None);
+
+    // Resuming after the final row: empty, and honestly the last page.
+    let past_end = list_products_page(&pool, "tenant-a", Some(2), Some("PAGE-4"))
+        .await
+        .expect("past-end page");
+    assert!(past_end.products.is_empty());
+    assert!(!past_end.has_more);
+    assert_eq!(past_end.next_after, None);
+
+    // No limit asked: the default page holds the whole small catalogue.
+    let defaulted = list_products_page(&pool, "tenant-a", None, None)
+        .await
+        .expect("default-limit page");
+    assert_eq!(defaulted.products.len(), 4);
+    assert!(!defaulted.has_more);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
