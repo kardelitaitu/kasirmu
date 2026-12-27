@@ -8450,3 +8450,35 @@ to parse with 'Unexpected end of file' - append to EOF, never splice, when addin
 
 Verification: 273 passed | 1 skipped across the fourteen suites; UI typecheck at the standing
 26 production errors; ESLint exit 0.
+
+## Round 126 (analytics cache) - a hydration double-count, found by pinning a metric
+
+Target ui/src/features/analytics/analytics-cache.ts (160 statements), own suite
+analytics-cache.test.ts (28 cases): statements 150/160, functions 25/26, branches 67/79.
+
+RESULT after fixes and four new cases: statements 151/160, functions 25/26, branches 68/79.
+Commit 845d487bc (fix + tests).
+
+THE DEFECT (HYDRATION-DOUBLE-COUNT-01): snapshotKeys() seeds the list with the base
+storage key and then enumerates persistence.keys(), whose entries also start with that
+base - so the base key appeared TWICE and hydrate() walked the same snapshot twice.
+Every restored row was hydrated twice and hydration().restored reported double the truth.
+Caught while pinning the malformed-row case: a snapshot with six rows (two valid) reported
+restored 4. Repair: return [...new Set(keys)] with a comment naming the measurement;
+the new assertion requires restored === 2 and fails on the old code.
+
+Four cases appended to ui/src/__tests__/analytics-cache.test.ts: corrupt JSON, a
+version-mismatched snapshot and a non-array entry list are each discarded rather than
+half-applied; malformed rows are SKIPPED while the good rows of the same snapshot restore
+(the arm that exposed the defect); a cache over capacity evicts its oldest entry and counts
+the eviction; and a cache constructed with NO persistence still stores, reads and clears.
+
+Remaining dark: the persistence-null branches inside snapshotKeys/hydrateFrom (a cache
+without persistence never reaches them from a public method), plus the storage-enumeration
+failure arms (:431/:440/:442/:447) which need a Storage whose length getter throws - jsdom
+exposes Storage with own properties, so a throwing stub replaces the object rather than
+one read.
+
+Verification: 496 tests green across the six suites (analytics cache, AnalyticsScreen,
+analyticsCardFrame, screenExtraction, errorPolicyCompliance, featureCommentPaths); UI
+typecheck at the standing 26 production errors; ESLint exit 0 on both changed files.
