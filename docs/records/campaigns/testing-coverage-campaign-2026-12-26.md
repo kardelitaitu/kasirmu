@@ -8482,3 +8482,31 @@ one read.
 Verification: 496 tests green across the six suites (analytics cache, AnalyticsScreen,
 analyticsCardFrame, screenExtraction, errorPolicyCompliance, featureCommentPaths); UI
 typecheck at the standing 26 production errors; ESLint exit 0 on both changed files.
+
+## Round 127 (held carts) - the resume's two silent failure shapes
+
+Target ui/src/features/sales/hooks/usePosHeldCarts.ts (141 statements), own-suite basis over
+its two suites (usePosHeldCarts.test.tsx, usePosHeldCarts.leaseConflict.test.tsx): statements
+129/141, functions 14/19, branches 163/204.
+
+RESULT: statements 132/141, functions 14/19, branches 164/204. Two cases appended to
+ui/src/__tests__/hooks/usePosHeldCarts.test.tsx (commit f0e9213a8):
+
+- a resume whose record the backend no longer holds returns false, writes no lines and keeps
+  activeOpenBillId null - and says NOTHING, because the cashier did not do anything wrong.
+- a REFUSED held-cart read returns false and reports pos-toast-bill-resume-failed as an error,
+  with the cart and the active tab untouched.
+
+Both share the property that makes them worth pinning: a resume failure must never look like
+a successful switch. The destructive path is the wholesale setLines replace, so a silent
+failure would leave the operator on a half-loaded tab.
+
+TESTING NOTE: the hook's first suite already covers the permission-denied swallow and the
+double-open guard; the earlier measurement that made this file look 8 statements short was a
+UNION figure from the board, and its own suites were closer than that. The remaining 9 dark
+statements are the two exit-animation callbacks (:157/:160/:214), the tabs:changed listener
+arms (:187/:190/:196), one permission-kind edge (:177), the open-bill re-entry arm (:246) and
+a restore branch (:538) - all recorded rather than forced.
+
+Verification: 29 tests green across the two suites; UI typecheck at the standing 26 production
+errors; ESLint exit 0.
