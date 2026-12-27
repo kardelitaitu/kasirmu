@@ -8038,3 +8038,96 @@ ESLint exit 0 on both files; no production file touched, so no guard group was o
 The aggregate gain since the round-128 pair (measured basis 97.47 / 95.68 / 95.69 / 88.01) is
 still under one point, so the next UI ratchet stays batched rather than paying two full runs
 for a sub-point move.
+
+## Round 117 — the gift-card status filter and both refusal writers
+
+Date: 2026-12-27. Target chosen by percentage with reachable arms (the board's 91.1% was a
+union): ui/src/features/gift-cards/GiftCardsScreen.tsx. Own-suite basis 83/96 statements;
+union with GiftCardsSearchRace.test.tsx 87/96.
+
+| metric | before (union) | after |
+|---|---|---|
+| statements | 87/96 | 96/96 (100%) |
+| functions | 17/20 | 20/20 (100%) |
+| branches | 59/72 | 67/72 |
+
+Commit 5a4372bdc (suite +104), with the import fix in 61a3351c5 (the typecheck COUNT caught
+it: 26 -> 27 for a missing beforeEach, a green suite would not have).
+
+Dark because the fixtures never varied the stamp SHAPE: every card carried a date-only
+issue_date and every ledger row a date-only created_at, so formatDate's instant arm and its
+unparsable fallback had never run. The status <select> was only counted (`options.length`),
+never driven, so neither its writer nor the filter object it builds was covered; and neither
+write (freeze, top-up) had ever been REFUSED, so both error writers were dark.
+
+Cases:
+- an instant issue_date ('2026-07-07T17:30:00.000Z') prints the store day, while a ledger row
+  with 'not-a-date' prints the raw value instead of NaN;
+- choosing a status asks the BACKEND for it (asserted on the second call's filter argument
+  `{ status: 'frozen' }`, not on a client-side row count);
+- a refused freeze reports 'Failed to toggle freeze', keeps the IPC text out (ERR-05) and
+  leaves the row on screen;
+- a refused top-up reports 'Top-up failed' in the form, keeps the IPC text out, and leaves the
+  typed amount in place for the retry;
+- the issue modal's own close dismisses it WITHOUT re-reading the list (call count unchanged).
+
+### Verification
+
+34 tests green across the two gift-card suites; UI typecheck back at exactly 26 production
+errors; ESLint exit 0. No production file touched.
+
+### Observation, not a target
+
+Every features/*/register.tsx carries its lazy factory arrows dark (about one to five
+statements per feature) because no suite ever invokes the loader: the page registries are
+exercised through their components, not through React.lazy. Covering them would mean rendering
+each registered page through a Suspense boundary and awaiting its real module, which pulls whole
+screens and their IPC surface into one suite. Recorded here so the next lane can decide; not
+pursued.
+
+## Round 118 (staff) - StaffManagementScreen: the exit ladder, mid-write dismissals and a refused impersonation
+
+Target: ui/src/features/staff/StaffManagementScreen.tsx (194 statements), own suite
+ui/src/__tests__/StaffManagementScreen.test.tsx.
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 179/194 (92.27%) | 186/194 (95.88%) |
+| functions | 32/35 | 35/35 (100%) |
+| branches | 91/105 | 95/105 (90.48%) |
+| cases | 79 | 86 |
+
+Seven cases appended in a new describe with its own measured ceilings. What was dark and why:
+
+- **The exit ladder.** The suite clicked the back control ONCE at the default motion setting, so
+  the second-press guard (:103) and the zero-delay branch (:107-108) had never run. `animDuration`
+  captures its MediaQueryList at MODULE LOAD (ui/src/utils/animation.ts:9-11), so stubbing
+  window.matchMedia after import cannot reach the reduced-motion branch - the case flips a hoisted
+  flag through a partial mock of the helper instead, and the double press proves the picker is
+  entered exactly once (`setActiveWorkspace` call count 1).
+- **Dismissal while a write is in flight.** Both confirm dialogs disable their Cancel button while
+  loading, but the Modal's own close path (overlay click / Escape) still calls onCancel. The cases
+  hold update_staff_scoped and delete_staff_scoped open, request the close, and prove the dialog is
+  STILL up after the 300 ms fade - cancelDeactivate and cancelDelete refuse while pending (:456,
+  :501).
+- **A refused delete** (:478-479): localized copy 'Could not delete staff member', backend text kept
+  out (ERR-05), and the member stays on the roster.
+- **A refused impersonation** (:433): same sanitized copy, 'Could not start impersonation'.
+- **The context menu** is suppressed on the screen root (:520) - fireEvent returns false when a
+  listener called preventDefault.
+
+HARNESS FINDING that cost three runs: firing the close and waiting for the fade inside ONE act()
+leaves the exit timer's setState uncommitted, so the cancel callback never runs and the guard looks
+unreachable (a 185/194 measurement with :456 and :501 still dark). Splitting them into two acts -
+click, then `await act(async () => sleep 500)` - is what makes the mid-write dismissal observable.
+
+CEILINGS (8 statements, proven rather than assumed): :377-378 and :422-423 are the no-session arms of
+performActivate and handleImpersonate; :478-479 is confirmDelete's no-session arm; :438 and :476 are
+the !confirmTarget / !deleteTarget guards. A mounted row cannot reach a no-session arm - load()
+paints the session alert and CLEARS staff when the token is null (:196-203), so no control survives
+to dispatch (measured: 'Unable to find an element by: [data-testid="staff-edit-staff-2"]'). Each
+!target guard's own mount condition is the same state it tests, and the dialog unmounts in the
+commit that clears it.
+
+Verification: 86/86 suite green; UI typecheck at the standing 26 production errors (the COUNT is the
+gate); ESLint exit 0. Commit c8d65275c.

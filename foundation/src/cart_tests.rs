@@ -1034,3 +1034,56 @@ fn set_note_stores_verbatim_and_clears_on_blank_or_none() {
     line.set_note(Some(String::default()));
     assert_eq!(line.note, None);
 }
+
+#[test]
+fn percent_and_fixed_discounts_stack_percent_first() {
+    // Both discounts set at once (a percentage promotion plus loyalty
+    // points) was untested: each alone was pinned, the stack was not.
+    // Order is money: percent first, then fixed off the discounted total.
+    // Fixed-first would give (2000 - 300) * 90% = 1530, not 1500.
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(
+        Sku::new("ITEM"),
+        2,
+        Money {
+            minor_units: 1000,
+            currency: usd(),
+        },
+    ))
+    .unwrap();
+    cart.set_discount(Percentage::new(10).unwrap(), Some("10%".into()));
+    cart.set_fixed_discount(300, Some("Loyalty points".into()));
+    assert_eq!(cart.total().unwrap().minor_units, 1500);
+    assert_eq!(cart.discount_amount().unwrap().minor_units, 500);
+    // The two views of the same cart must reconcile to the subtotal.
+    assert_eq!(
+        cart.total().unwrap().minor_units + cart.discount_amount().unwrap().minor_units,
+        2000
+    );
+}
+
+#[test]
+fn stacked_fixed_discount_caps_at_the_discounted_total_not_the_subtotal() {
+    // The fixed cap applies after the percentage: a fixed discount larger
+    // than the discounted total zeroes the cart and the discount amount is
+    // the whole subtotal — never the fixed amount, never negative payable.
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(
+        Sku::new("ITEM"),
+        2,
+        Money {
+            minor_units: 1000,
+            currency: usd(),
+        },
+    ))
+    .unwrap();
+    cart.set_discount(Percentage::new(10).unwrap(), None);
+    cart.set_fixed_discount(5000, None);
+    assert_eq!(cart.total().unwrap().minor_units, 0);
+    assert_eq!(cart.discount_amount().unwrap().minor_units, 2000);
+
+    // Exactly the discounted total also lands on zero, not below it.
+    cart.set_fixed_discount(1800, None);
+    assert_eq!(cart.total().unwrap().minor_units, 0);
+    assert_eq!(cart.discount_amount().unwrap().minor_units, 2000);
+}

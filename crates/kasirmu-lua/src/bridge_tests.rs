@@ -781,3 +781,75 @@ fn clone_value_copies_raw_entries_ignoring_hostile_pairs_metamethod() {
         "copy must not inherit the metatable"
     );
 }
+
+#[test]
+fn snapshot_callbacks_from_a_foreign_vm_refuses_per_callback() {
+    // Registry keys belong to the VM that created them. Snapshotting
+    // against a different VM (a caller wiring bug) must surface as a
+    // per-callback retrieval Err that dispatch accounts as a failure,
+    // never as a panic and never as a silently empty snapshot that
+    // would read as "no plugins subscribed".
+    let lua_a = make_lua();
+    let lua_b = make_lua();
+    let mut bridge = LuaEventBridge::new();
+    let func = lua_a.create_function(|_, ()| Ok(())).unwrap();
+    bridge
+        .register_for("plug".into(), &lua_a, "evt".into(), func)
+        .unwrap();
+
+    let foreign = bridge.snapshot_callbacks(&lua_b, "evt");
+    assert_eq!(foreign.len(), 1, "snapshot must keep the callback slot");
+    let err = foreign
+        .into_iter()
+        .next()
+        .unwrap()
+        .expect_err("foreign-VM retrieval must refuse");
+    assert!(
+        err.contains("failed to retrieve callback for 'evt'"),
+        "retrieval error must name the event, got: {err}"
+    );
+
+    // Dispatching that snapshot follows the all-fail contract.
+    let dispatch = LuaEventBridge::fire_snapshot(
+        &lua_b,
+        "evt",
+        bridge.snapshot_callbacks(&lua_b, "evt"),
+        Value::Nil,
+    );
+    let err = dispatch.expect_err("all-foreign snapshot must fail dispatch");
+    assert!(
+        err.to_string().contains("all 1 callbacks for 'evt' failed"),
+        "got: {err}"
+    );
+
+    // The owning VM still snapshots the same registration cleanly.
+    let own = bridge.snapshot_callbacks(&lua_a, "evt");
+    assert_eq!(own.len(), 1);
+    assert!(own[0].is_ok(), "owning-VM retrieval must succeed");
+}
+
+#[test]
+fn clone_value_under_exhausted_memory_refuses_instead_of_truncating() {
+    // The per-plugin event copy allocates a fresh table per level.
+    // Past the memory cap the copy must Err whole; returning a
+    // truncated/empty table would hand plugins silently wrong event
+    // data (a sale total reading as absent) instead of a failure
+    // dispatch can account.
+    let lua = make_lua();
+    let tbl = lua.create_table().unwrap();
+    tbl.set("total_minor", 500).unwrap();
+
+    lua.set_memory_limit(1).unwrap();
+    let refused = clone_value(&lua, &Value::Table(tbl.clone()));
+    assert!(
+        refused.is_err(),
+        "event copy past the memory cap must refuse, got: {refused:?}"
+    );
+
+    lua.set_memory_limit(0).unwrap();
+    let cloned = clone_value(&lua, &Value::Table(tbl)).unwrap();
+    let Value::Table(copy) = cloned else {
+        panic!("clone of a table must be a table, got {cloned:?}");
+    };
+    assert_eq!(copy.raw_get::<i64>("total_minor").unwrap(), 500);
+}

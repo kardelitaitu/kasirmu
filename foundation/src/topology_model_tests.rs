@@ -1,0 +1,106 @@
+//! Tests for the topology wire model's resilient serde — sibling test file
+//! per AGENTS.md, wired from `topology_model.rs`.
+//!
+//! The contract under test: one corrupt coordinate or direction in a stored
+//! diagram must not poison the whole topology on load, and an unknown
+//! node/port/direction spelling must land in the `Unknown` catch-all (which
+//! save-time validation rejects) rather than being silently read as a real
+//! value.
+
+use super::*;
+
+fn node_json(x: &str, y: &str) -> String {
+    format!(r#"{{"id":"store-1","type":"store","name":"Main","x":{x},"y":{y}}}"#)
+}
+
+#[test]
+fn non_finite_coordinates_serialise_as_zero_not_null() {
+    // serde_json writes NaN/Infinity as `null`, which cannot roundtrip back
+    // to f64 — one bad canvas coordinate would make the stored diagram
+    // unloadable. The guard writes 0.0 instead.
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let node = TopologyNodePayload {
+            id: "store-1".into(),
+            node_type: NodeType::Store,
+            name: "Main".into(),
+            subtitle: None,
+            x: bad,
+            y: 12.5,
+            tier_requirement: None,
+            telemetry_badge: None,
+            telemetry_status: None,
+            metadata: None,
+        };
+        let json = serde_json::to_string(&node).unwrap();
+        assert!(
+            !json.contains("null,\"y\""),
+            "x must not serialise as null: {json}"
+        );
+        let back: TopologyNodePayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.x, 0.0);
+        assert_eq!(back.y, 12.5, "finite coordinates are preserved verbatim");
+    }
+}
+
+#[test]
+fn null_coordinates_load_as_zero_but_a_string_coordinate_is_refused() {
+    // A diagram already stored with `null` coordinates (written before the
+    // serialise guard, or by the frontend) still loads, at the origin.
+    let node: TopologyNodePayload = serde_json::from_str(&node_json("null", "null")).unwrap();
+    assert_eq!((node.x, node.y), (0.0, 0.0));
+
+    // Resilience is for null, not for garbage: a string coordinate is a
+    // corrupt payload and must refuse rather than guess a position.
+    assert!(serde_json::from_str::<TopologyNodePayload>(&node_json("\"left\"", "0")).is_err());
+}
+
+#[test]
+fn wire_direction_absent_or_null_defaults_but_unknown_stays_unknown() {
+    let wire = |direction: Option<&str>| -> TopologyWirePayload {
+        let field = direction.map_or(String::new(), |d| format!(r#","direction":{d}"#));
+        serde_json::from_str(&format!(
+            r#"{{"id":"w1","from_node_id":"a","to_node_id":"b"{field}}}"#
+        ))
+        .unwrap()
+    };
+    assert_eq!(wire(None).direction, WireDirection::OneWay);
+    assert_eq!(wire(Some("null")).direction, WireDirection::OneWay);
+    assert_eq!(wire(Some("\"two-way\"")).direction, WireDirection::TwoWay);
+    assert_eq!(wire(Some("\"reverse\"")).direction, WireDirection::Reverse);
+    // An unrecognised spelling is NOT the default: it lands in the catch-all
+    // so save-time validation can reject it instead of silently rewiring.
+    assert_eq!(wire(Some("\"sideways\"")).direction, WireDirection::Unknown);
+    assert_eq!(default_direction(), WireDirection::OneWay);
+}
+
+#[test]
+fn unknown_node_and_port_spellings_land_in_the_catch_all_and_match_nothing() {
+    assert_eq!(NodeType::from("store"), NodeType::Store);
+    assert_eq!(NodeType::from("workspace"), NodeType::Workspace);
+    assert_eq!(NodeType::from("warehouse"), NodeType::Warehouse);
+    assert_eq!(NodeType::from("hardware"), NodeType::Hardware);
+    assert_eq!(NodeType::from("spaceship"), NodeType::Unknown);
+    assert!(NodeType::Store == "store");
+    assert!(NodeType::Store != "workspace");
+    // The catch-all equals no spelling — not even its own name — so a
+    // comparison against a known kind can never pass for a corrupt node.
+    assert!(NodeType::Unknown != "unknown");
+    assert!(NodeType::Unknown != "store");
+
+    assert_eq!(PortName::from("top"), PortName::Top);
+    assert_eq!(PortName::from("right"), PortName::Right);
+    assert_eq!(PortName::from("bottom"), PortName::Bottom);
+    assert_eq!(PortName::from("left"), PortName::Left);
+    assert_eq!(PortName::from("middle"), PortName::Unknown);
+    assert!(PortName::Left == "left");
+    assert!(PortName::Unknown != "unknown");
+
+    assert_eq!(WireDirection::from("one-way"), WireDirection::OneWay);
+    assert!(WireDirection::TwoWay == "two-way");
+    assert!(WireDirection::Unknown != "unknown");
+
+    // The same catch-all applies on the wire, not just via `From`.
+    let node: TopologyNodePayload =
+        serde_json::from_str(r#"{"id":"n1","type":"spaceship","name":"?","x":0,"y":0}"#).unwrap();
+    assert_eq!(node.node_type, NodeType::Unknown);
+}
