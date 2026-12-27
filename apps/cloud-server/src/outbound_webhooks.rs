@@ -644,14 +644,34 @@ fn plan_delivery(payload: &str) -> Result<DeliveryPlan, String> {
     let event = parsed["event"]
         .as_str()
         .ok_or("webhook payload missing event")?;
-    let event_id = parsed["event_id"].as_str().unwrap_or("").to_owned();
+    // The producer (fanout_inner) always embeds these fields, so a
+    // payload without them is corrupt. Refuse by name, like url/secret/
+    // event above, rather than signing a body with a null id/tenant:
+    // that would destroy the receiver's dedupe key and tenant
+    // attribution while the outbox marks the event sent.
+    let event_id = parsed["event_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("webhook payload missing event_id")?;
+    let occurred_at = parsed["occurred_at"]
+        .as_str()
+        .ok_or("webhook payload missing occurred_at")?;
+    let tenant_id = parsed["tenant_id"]
+        .as_str()
+        .ok_or("webhook payload missing tenant_id")?;
+    // `data` may legitimately be JSON null (a queue payload of `null`
+    // fans out as data:null), so presence of the key is the contract.
+    let data = parsed
+        .get("data")
+        .ok_or("webhook payload missing data")?
+        .clone();
 
     let body = serde_json::json!({
-        "id": parsed["event_id"],
+        "id": event_id,
         "type": event,
-        "occurred_at": parsed["occurred_at"],
-        "tenant_id": parsed["tenant_id"],
-        "data": parsed["data"],
+        "occurred_at": occurred_at,
+        "tenant_id": tenant_id,
+        "data": data,
     })
     .to_string();
     let signature = signature(secret, body.as_bytes());
@@ -659,7 +679,7 @@ fn plan_delivery(payload: &str) -> Result<DeliveryPlan, String> {
     Ok(DeliveryPlan {
         url: url.to_owned(),
         event: event.to_owned(),
-        event_id,
+        event_id: event_id.to_owned(),
         body,
         signature,
     })

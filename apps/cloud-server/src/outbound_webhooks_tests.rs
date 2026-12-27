@@ -1563,3 +1563,50 @@ async fn oversized_success_body_is_capped_and_still_delivered() {
         .await
         .unwrap();
 }
+
+/// The fan-out producer always embeds event_id, occurred_at, tenant_id
+/// and data alongside url/secret/event. A stored payload missing any of
+/// them is corrupt, and planning must refuse it by name — the same
+/// refusal url/secret/event already get — instead of signing and
+/// delivering a body whose id/tenant are null: the receiver's dedupe
+/// key and tenant attribution would be silently destroyed, and the
+/// outbox would mark the event sent, so it could never be recovered.
+#[test]
+fn plan_delivery_refuses_payloads_missing_producer_fields() {
+    let full: serde_json::Value =
+        serde_json::from_str(&webhook_payload("http://hook.test/hook")).unwrap();
+    for field in ["event_id", "occurred_at", "tenant_id", "data"] {
+        let mut payload = full.clone();
+        payload.as_object_mut().unwrap().remove(field);
+        let err = plan_delivery(&payload.to_string())
+            .err()
+            .unwrap_or_else(|| panic!("payload without {field} must be refused"));
+        assert!(
+            err.contains(field),
+            "the refusal must name the missing field {field}: {err}"
+        );
+    }
+    // Wrong-typed and empty identity fields are the same corruption:
+    // an empty event_id defeats receiver dedupe exactly like a missing
+    // one, and a numeric tenant_id is not the tenant that produced it.
+    for (field, value) in [
+        ("event_id", serde_json::json!("")),
+        ("event_id", serde_json::json!(42)),
+        ("tenant_id", serde_json::json!(42)),
+        ("occurred_at", serde_json::json!(null)),
+    ] {
+        let mut payload = full.clone();
+        payload[field] = value;
+        let err = plan_delivery(&payload.to_string())
+            .err()
+            .unwrap_or_else(|| panic!("payload with bad {field} must be refused"));
+        assert!(err.contains(field), "must name {field}: {err}");
+    }
+    // The intact producer shape still plans, carrying every field.
+    let plan = plan_delivery(&full.to_string()).expect("producer shape plans");
+    assert_eq!(plan.event_id, "01abc");
+    let body: serde_json::Value = serde_json::from_str(&plan.body).unwrap();
+    assert_eq!(body["id"], "01abc");
+    assert_eq!(body["tenant_id"], "default");
+    assert_eq!(body["occurred_at"], "2026-09-03T00:00:00Z");
+}
