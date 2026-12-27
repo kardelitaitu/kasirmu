@@ -608,6 +608,36 @@ fn location_payload_refuses_missing_or_blank_required_fields() {
     }
 }
 
+/// A whitespace-bearing location id names no terminal location: the
+/// cloud row id is `{tenant}:{id}` verbatim, so `" branch-1 "` would
+/// materialize a SECOND row beside `branch-1` — double-counting the
+/// location against quota — and a padded delete would miss the real
+/// row and leave the quota inflated. Refuse, never trim into an
+/// identity the payload did not name (same rule as QRIS sale ids).
+#[test]
+fn location_payload_refuses_whitespace_bearing_location_id() {
+    for id in [" branch-1", "branch-1 ", "branch 1", "branch\t1"] {
+        for action in ["location.created", "location.updated"] {
+            let payload = json!({
+                "id": id,
+                "name": "Branch",
+                "updated_at": "2026-01-02T00:00:00Z"
+            })
+            .to_string();
+            let parsed = parse_location_item(action, &payload);
+            assert!(
+                matches!(parsed, Some(Err(_))),
+                "{action} with id {id:?} must be refused, got {parsed:?}"
+            );
+        }
+        let parsed = parse_location_item("location.deleted", &json!({"id": id}).to_string());
+        assert!(
+            matches!(parsed, Some(Err(_))),
+            "location.deleted with id {id:?} must be refused, got {parsed:?}"
+        );
+    }
+}
+
 #[test]
 fn location_deleted_payload_and_non_location_actions() {
     let parsed = parse_location_item(

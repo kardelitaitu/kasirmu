@@ -590,6 +590,11 @@ pub(crate) enum LocationPayloadError {
     Malformed(String),
     /// A required string field is present but blank.
     BlankField(&'static str),
+    /// The location id is empty or bears whitespace: the cloud row id
+    /// is `{tenant}:{id}` verbatim, so a padded id would materialize a
+    /// second row beside the real location (double-counting quota)
+    /// and a padded delete would miss the real row.
+    InvalidId,
     /// A timestamp field does not parse as RFC 3339.
     InvalidTimestamp(&'static str),
     /// `currency` is present but not a 3-letter ISO-4217 code.
@@ -601,6 +606,7 @@ impl std::fmt::Display for LocationPayloadError {
         match self {
             Self::Malformed(e) => write!(f, "malformed location payload: {e}"),
             Self::BlankField(field) => write!(f, "blank location {field}"),
+            Self::InvalidId => f.write_str("location id must be non-blank without whitespace"),
             Self::InvalidTimestamp(field) => {
                 write!(f, "location {field} is not an RFC 3339 timestamp")
             }
@@ -632,14 +638,22 @@ fn check_stamp(field: &'static str, stamp: &str) -> Result<(), LocationPayloadEr
     Ok(())
 }
 
-/// Validate a parsed [`LocationPayload`]: non-blank identity/name,
-/// parseable stamps, and a real currency when one is claimed.
+/// The location identity rule, shared by upsert and delete: non-blank
+/// and whitespace-free, never trimmed into a location the payload did
+/// not name (same rule as QRIS sale identities).
+fn check_location_id(id: &str) -> Result<(), LocationPayloadError> {
+    if id.is_empty() || id.chars().any(char::is_whitespace) {
+        return Err(LocationPayloadError::InvalidId);
+    }
+    Ok(())
+}
+
+/// Validate a parsed [`LocationPayload`]: whitespace-free identity,
+/// non-blank name, parseable stamps, and a real currency when claimed.
 pub(crate) fn validate_location_payload(
     payload: &LocationPayload,
 ) -> Result<(), LocationPayloadError> {
-    if payload.id.trim().is_empty() {
-        return Err(LocationPayloadError::BlankField("id"));
-    }
+    check_location_id(&payload.id)?;
     if payload.name.trim().is_empty() {
         return Err(LocationPayloadError::BlankField("name"));
     }
@@ -719,9 +733,7 @@ pub(crate) fn parse_location_item(
             serde_json::from_str::<LocationDeletedPayload>(payload)
                 .map_err(|e| LocationPayloadError::Malformed(e.to_string()))
                 .and_then(|p| {
-                    if p.id.trim().is_empty() {
-                        return Err(LocationPayloadError::BlankField("id"));
-                    }
+                    check_location_id(&p.id)?;
                     if let Some(updated_at) = &p.updated_at {
                         check_stamp("updated_at", updated_at)?;
                     }
