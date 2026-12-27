@@ -2685,4 +2685,110 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     expect(mockHoldCart).not.toHaveBeenCalled();
     expect(mockDeleteHeldCart).not.toHaveBeenCalled();
   });
+
+  // ── Round 165: the arrange canvas's own gestures ────────────────────
+  const enterArrange = async (table = makeTable()) => {
+    mockListTables.mockResolvedValue([table]);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-arrange-mode-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-arrange-mode-btn'));
+    await userEvent.click(screen.getByText(table.name).closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-arrange-inspector')).toBeDefined());
+    const floorplan = document.querySelector('.tables-floorplan') as HTMLElement;
+    floorplan.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 800, width: 800, height: 600 }) as DOMRect;
+    return floorplan;
+  };
+  const tableButton = () => document.querySelector('.tables-table') as HTMLElement;
+
+  it('grows a selected table by dragging its resize handle and persists the size', async () => {
+    await enterArrange(makeTable({ width: 8, height: 8 }));
+    const before = tableButton().style.width;
+    expect(before).toBe('8%');
+
+    const handle = screen.getByTestId('tables-resize-handle-Table 1');
+    fireEvent.pointerDown(handle, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 500, clientY: 400, pointerId: 1 });
+
+    // 400/800 and 300/600 of the stubbed box: +50% each, rounded to even, capped at 40.
+    await waitFor(() => expect(tableButton().style.width).toBe('40%'));
+    expect(tableButton().style.height).toBe('40%');
+
+    fireEvent.pointerUp(handle, { clientX: 500, clientY: 400, pointerId: 1 });
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't-1', width: 40, height: 40 }),
+      ),
+    );
+  });
+
+  it('puts the saved size back when the resize write is refused', async () => {
+    mockUpdateTable.mockRejectedValue(new Error('locked'));
+    await enterArrange(makeTable({ width: 8, height: 10 }));
+
+    const handle = screen.getByTestId('tables-resize-handle-Table 1');
+    fireEvent.pointerDown(handle, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 300, clientY: 300, pointerId: 1 });
+    await waitFor(() => expect(tableButton().style.width).not.toBe('8%'));
+
+    fireEvent.pointerUp(handle, { clientX: 300, clientY: 300, pointerId: 1 });
+    // The refused write must not leave the floor plan claiming a size the server
+    // never stored.
+    await waitFor(() => expect(tableButton().style.width).toBe('8%'));
+    expect(tableButton().style.height).toBe('10%');
+  });
+
+  it('keeps a circle square while growing it from the inspector', async () => {
+    await enterArrange(makeTable({ shape: 'circle', width: 10, height: 10 }));
+    await userEvent.click(screen.getByTestId('tables-arrange-width-inc'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't-1', width: 12, height: 12 }),
+      ),
+    );
+  });
+
+  it('clamps the rectangle and booth shapes to their minimum footprints', async () => {
+    await enterArrange(makeTable({ shape: 'circle', width: 8, height: 10 }));
+    await userEvent.click(screen.getByTestId('tables-arrange-shape-rectangle'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(
+        expect.objectContaining({ shape: 'rectangle', width: 16, height: 10 }),
+      ),
+    );
+    await userEvent.click(screen.getByTestId('tables-arrange-shape-booth'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenCalledWith(
+        expect.objectContaining({ shape: 'booth', width: 18, height: 14 }),
+      ),
+    );
+  });
+
+  it('reports a refused shape change and a refused size step instead of drifting', async () => {
+    mockUpdateTable.mockRejectedValue(new Error('locked'));
+    await enterArrange(makeTable({ shape: 'circle', width: 10, height: 10 }));
+    await userEvent.click(screen.getByTestId('tables-arrange-shape-rectangle'));
+    // A refused write must SURFACE (the localized tables-action-error toast),
+    // never be swallowed while the floor plan shows the unsaved shape.
+    await waitFor(() => expect(document.querySelectorAll('.toast--error').length).toBeGreaterThan(0));
+    await userEvent.click(screen.getByTestId('tables-arrange-height-inc'));
+    await waitFor(() => expect(mockUpdateTable.mock.calls.length).toBeGreaterThanOrEqual(2));
+    await waitFor(() =>
+      expect(document.querySelectorAll('.toast--error').length).toBeGreaterThanOrEqual(2),
+    );
+  });
+
+  it('deletes a section once the confirm dialog is accepted', async () => {
+    mockListSections.mockResolvedValue(['Main', 'Terrace']);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await waitFor(() => expect(manageDialog()).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-delete-section-Terrace'));
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+    await waitFor(() => expect(mockSetSetting).toHaveBeenCalled());
+    // The section list persisted is the one WITHOUT the deleted entry.
+    const [, , value] = mockSetSetting.mock.calls[0] as [string, string, string];
+    expect(JSON.parse(value)).toEqual(['Main']);
+  });
 });
