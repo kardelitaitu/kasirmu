@@ -7777,3 +7777,47 @@ here as dark.
    `@/utils/upgrade`: that is the same mistake round 141 recorded for the staff screen.
 
 Commits: 466a77717 (suite). Nothing pushed.
+
+## Round 143 — EDC terminal card: the form's writers and both replay latches
+
+Date: 2026-12-27. Commit fe844cc8f (suite).
+
+| file | statements | functions | branches | cases |
+|---|---|---|---|---|
+| ui/src/features/settings/components/EdcTerminalsCard.tsx | 120/136 (88.24%) -> 136/136 (100%) | 19/25 -> 25/25 | 65/81 (80.25%) -> 80/81 (98.77%) | 20 -> 30 |
+
+Basis: the module's own two suites (ui/src/__tests__/edcTerminalsCardFlows.test.tsx and
+ui/src/__tests__/EdcTerminalFormDoubleSubmit.test.tsx), before /tmp/sp143 and after
+/tmp/edc143cov3. Ten cases were appended to the flows suite in a new describe.
+
+What was dark: the connection-type switch's transport re-pick, the lapsed-session submit
+guard, both double-write latches (create and delete), the edit form's transport / model /
+active writers, the Modal X and footer Cancel, the no-session Test Connection warning, the
+no-session delete guard, the ?? '' seeds and || null folds for a terminal with no vendor or
+model, and the busy status label.
+
+Two harness facts worth keeping. First, SettingsSelect puts its id on a HIDDEN native
+<select>; the visible trigger is a sibling button (className ssel-trigger). Reading the id
+therefore returns the select and its textContent is the whole option list ('Serial (COM /
+tty)USB'), which is how a first draft 'proved' the transport never changed. A change on the
+hidden select is the same call the popover's option click makes, so the cases drive it with
+fireEvent.change and read the value back the same way.
+
+Second, the no-session arms are reachable only after a re-render: a row handler closes over
+the token that was current at render time, so lapsing the token alone leaves the stale
+closure in place. Opening the add form re-renders the card, and for the delete guard that is
+enough while the confirmation stays mounted - which is how handleDelete's
+'if (!sessionToken || !deleteConfirmId) return;' (EdcTerminalsCard.tsx:233) was reached. The
+same case is the proof that the guard exists at all: without a re-render the confirm deleted
+with the stale token.
+
+Also recorded: settingsFtl and sharedFtl do not carry pos-toast-auth-required (it lives in
+sales.ftl), so the lapsed submit renders the missing-key fallback id itself. The case asserts
+that id, so a bundle change that starts resolving it fails the test instead of passing quietly.
+
+Residual: one branch, EdcTerminalsCard.tsx:336, the falsy arm of the currentStatus && guard
+around the status pill. Rows render it only once a probe or a persisted status answers, so the
+arm is not worth a synthetic statusless row.
+
+Verification: 30/30 across the two suites; UI typecheck at the standing 26 production errors
+with none from the suite; ESLint exit 0 on the file.
