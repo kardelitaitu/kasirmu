@@ -620,3 +620,53 @@ fn hash16_newtype_parses_only_the_grammar() {
         "error must not echo the refused hash: {err}"
     );
 }
+
+#[test]
+fn ref_image_refuses_negative_bytes_instead_of_minting_quota_headroom() {
+    // `bytes` is the quota accounting `image_bytes_used` sums, and the
+    // column carries no CHECK: a negative value stored here subtracts
+    // from the tenant total. Mirror of the pg `ref_image` refusal.
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store
+        .ref_image("tenant-a", "0123456789abcdef", 100)
+        .unwrap();
+    for negative in [-1, i64::MIN] {
+        // Fresh insert path.
+        let err = store
+            .ref_image("tenant-a", "0123456789abcde0", negative)
+            .expect_err("negative bytes must be refused, not subtracted from quota");
+        assert!(
+            matches!(err, CoreError::Validation { field: "bytes", .. }),
+            "bytes={negative}: expected bytes validation error, got {err:?}"
+        );
+        // Conflict/update path: must not overwrite the stored bytes or
+        // bump the refcount either.
+        let err = store
+            .ref_image("tenant-a", "0123456789abcdef", negative)
+            .expect_err("negative bytes must be refused on the update path too");
+        assert!(
+            matches!(err, CoreError::Validation { field: "bytes", .. }),
+            "bytes={negative}: expected bytes validation error, got {err:?}"
+        );
+    }
+    let (refcount, bytes): (i64, i64) = conn
+        .query_row(
+            "SELECT refcount, bytes FROM image_refs \
+             WHERE tenant_id = 'tenant-a' AND hash = '0123456789abcdef'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((refcount, bytes), (1, 100), "refused calls stored nothing");
+    assert!(
+        !store
+            .image_ref_exists("tenant-a", "0123456789abcde0")
+            .unwrap(),
+        "no row may be created by a refused call"
+    );
+    assert_eq!(store.image_bytes_used("tenant-a").unwrap(), 100);
+    // Zero stays legitimate (empty upload bookkeeping costs nothing).
+    store.ref_image("tenant-a", "0123456789abcde0", 0).unwrap();
+    assert_eq!(store.image_bytes_used("tenant-a").unwrap(), 100);
+}

@@ -150,6 +150,18 @@ impl Store<'_> {
     /// (refcount simply increases).
     pub fn ref_image(&self, tenant_id: &str, hash: &str, bytes: i64) -> Result<(), CoreError> {
         let hash = Hash16::parse(hash)?;
+        // `bytes` is the quota accounting `image_bytes_used` sums: a
+        // negative value would subtract from the tenant's total and mint
+        // headroom, and the column carries no CHECK. Refuse before the
+        // upsert, like the hash grammar above (mirror of the pg
+        // `ref_image` refusal). Zero stays legitimate (an empty upload's
+        // bookkeeping row costs nothing).
+        if bytes < 0 {
+            return Err(CoreError::Validation {
+                field: "bytes",
+                message: "bytes must be ≥ 0".into(),
+            });
+        }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         self.conn.execute(
             "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at)
