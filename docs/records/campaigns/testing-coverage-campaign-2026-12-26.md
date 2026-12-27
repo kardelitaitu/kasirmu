@@ -6466,3 +6466,69 @@ That control builds an in-process RlsFacts with five hardcoded 31s; commit bfd56
 ### Why the probe is run from a HEAD snapshot, not the live tree
 
 A full workspace nextest with --no-fail-fast (15,116 tests, no instrumentation) then ran against the live checkout: 15,115 passed, 1 failed, and the single failure was in another lane's UNCOMMITTED edits to platform/sync (git --no-optional-locks status shows queue.rs, queue/legacy_apply.rs and queue_payload_tests.rs modified while the run was in flight; the same test passes against the settled working tree a minute later). That settles the protocol question for this gate: the coverage probe must be built from a git archive of HEAD, exactly as the UI pairs are, because a live-tree probe measures whatever another lane is halfway through writing. The snapshot probe (separate CARGO_TARGET_DIR, fresh database oz_cov_head) was started at the end of this round and is expected to be the first workspace coverage-probe.json this repo has ever produced.
+
+## Round 115 - the Rust coverage gate is green for the first time, and the crate floors are re-based (2026-12-27)
+
+### What the gate does now
+
+Three defects stood between this repo and a graded Rust floor. All three were fixed in round 114-115, and with them cleared the canonical probe runs to completion:
+
+| run | scope | tests | result |
+|---|---|---|---|
+| 1 (round 114) | `--exclude kasirmu-app --exclude kasirmu-mobile` | 15,115 | aborted: the PG flag-type defect |
+| 2 (round 114) | same | 15,116 | 15,115 passed, 1 failed (another lane's in-flight sync edit) |
+| 3 (round 114, snapshot) | `--exclude` both shells | 15,115 | GREEN, exit 0 - first report ever |
+| 4 (round 115, snapshot) | `--workspace --all-features` (no excludes) | 16,198 | GREEN, exit 0, 505.9s - the canonical CI command |
+
+The fourth run is the one that counts: it is the command `.github/workflows/dev-ci.yml` actually issues, 55.2 MB of report, 16,198 passed and 17 skipped. Graded against the 38 recorded floors it is `coverage floors: OK.` for the first time in this lane's history.
+
+### The third defect: a gate-census pin left stale by a bridge edit
+
+Including the two shells (which every local run had excluded by inherited habit) instantly failed `kasirmu-app::gate_audit desktop_command_census_matches_pin`:
+
+    gate-census drift: 1 of 72 pinned rows disagree.
+      module               drift
+      categories           count    pin 4, source 5
+
+The pin merges `apps/desktop-tauri/src/commands` with `crates/kasirmu-bridge/src`, and 239aac782 (2026-12-27 01:52, "close scope and temp-link side entrances") added a second `require_session_permission` call at `crates/kasirmu-bridge/src/categories.rs:158` without touching the row. The shell suite had been red for five and a half hours. Re-pinned in da2335c7d with the reason in the table; `cargo nextest run -p kasirmu-app --all-features census` is 16/16 green. A first pass bumped the TABLET row instead - the two rows carry near-identical comment blocks - which the tablet test caught immediately; that is the pin doing its job.
+
+Registered as DESKTOP-GATE-CENSUS-PIN-DRIFT-01 (FIXED).
+
+### The measurement
+
+Snapshot `git archive HEAD` -> `/tmp/kasirmu-head-rust114` (HEAD at archive time 97347dc64 + the da2335c7d test-file fix), fresh database `oz_cov_head` in the `oz-pg-test-15432` container, isolated `CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-headcov`, `cargo llvm-cov clean --profraw-only` before the run, dev profile, `--workspace --all-features`.
+
+Workspace total 118,647/142,002 lines = 83.6% - the two Tauri shells carry 15,702 mostly-uncovered lines between them (desktop 1,241/7,502 = 16.5%, mobile 3,568/8,200 = 43.5%), and they are the reason a total that reads 83.6% sits under the shell-free 93.2% the earlier partial report showed.
+
+ONE run, not the two-identical-denominator pair `_measurement_protocol` asks for: an instrumented workspace build is ~8 minutes and the suite ~8.5 more. The floors were therefore set at measured-2 (the floor formula) rather than pushed to the measurement, so 0.1-0.2 points of jitter cannot flip the gate; the confirming pair is owed before the next crate ratchet, and the manifest says so in `_measured_workspace_2026_12_27`.
+
+### The ratchet
+
+17 of the 38 floors were raised, every one of them a RAISE (per `_moving_a_floor` a raise needs only the measurement):
+
+| crate | floor | measured | new floor |
+|---|---|---|---|
+| platform-core | 89.7 | 94.6 | 92.5 |
+| platform-instance-guard | 86.4 | 92.1 | 90.0 |
+| kasirmu-core | 88.3 | 92.2 | 90.2 |
+| kasirmu-hal | 88.2 | 92.3 | 90.2 |
+| kasirmu-lan | 85.9 | 90.3 | 88.3 |
+| kasirmu-security | 90.0 | 94.7 | 92.7 |
+| kasirmu-cloud | 88.1 | 91.3 | 89.3 |
+| platform-sync | 88.5 | 91.7 | 89.7 |
+| kasirmu-reporting | 94.7 | 98.1 | 96.1 |
+| platform-startup | 93.9 | 96.4 | 94.4 |
+| modules-currency | 94.3 | 97.1 | 95.1 |
+| kasirmu-cli | 84.5 | 87.5 | 85.5 |
+| kasirmu-license | 92.9 | 95.3 | 93.2 |
+| kasirmu-local-api | 88.7 | 91.0 | 89.0 |
+| qris-core | 91.0 | 93.2 | 91.1 |
+| kasirmu-app | 13.2 | 16.5 | 14.5 |
+| kasirmu-mobile | 41.4 | 43.5 | 41.5 |
+
+The other 21 crates already sat at or above measured-2 and were left alone - several of them (kasirmu-bridge 97.7 measured against a 96.0 floor, kasirmu-media 98.4/96.4, kasirmu-plugin 90.8/90.1) because their own lanes ratcheted them faster than the formula would. The manifest gained `_ratchet_crates_2026_12_27` with the whole table and the reason, and `verify-coverage-floors.py` re-grades OK (self-test, ladder and 38 crates) on the new floors at commit be89f0ff7.
+
+### Still open
+
+PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 stays OPEN: an existing deployment provisioned before the BIGINT flag flip cannot boot, because `$oz_reconcile$` adds columns but never converges a TYPE, and the partial indexes then raise `operator does not exist: boolean = integer`. Every probe so far used a fresh database because of it.
+
