@@ -1054,3 +1054,46 @@ fn seed_days_validation_bounds_the_window_at_both_ends() {
     let err = validate_seed_days(u32::MAX).expect_err("u32::MAX must be refused");
     assert!(err.to_string().contains("3650"), "names the cap: {err}");
 }
+
+// ── CLI-SEED-DEMO-FK-LEAK-01: a failed seed left foreign_keys OFF ──
+
+/// `run_seed_demo` relaxes FK checks for the bulk slice and re-enables
+/// them only on the success path. A refused write halfway (here a
+/// trigger aborting the first payment, the same refusal shape as the
+/// atomicity tests above) propagated with `?` and left the caller's
+/// connection with FK enforcement OFF, so every later write on that
+/// connection silently skipped referential checks. The temporary
+/// relaxation must be restored on the failure path too.
+#[test]
+fn failed_seed_demo_restores_the_callers_foreign_key_setting() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("fk-leak.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TRIGGER seed_demo_refuse_payment BEFORE INSERT ON payments
+         BEGIN SELECT RAISE(ABORT, 'seeded payment refused'); END;",
+    )
+    .unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+
+    let err = run_seed_demo(&conn, &args).expect_err("a refused payment must fail the seed");
+    assert!(
+        format!("{err:#}").contains("seeded payment refused"),
+        "the refusal must surface, got: {err:#}"
+    );
+
+    let foreign_keys: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        foreign_keys, 1,
+        "a failed seed must not leave the caller's connection with FK checks off"
+    );
+}

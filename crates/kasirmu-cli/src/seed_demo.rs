@@ -181,6 +181,31 @@ fn seed_main_slices(conn: &Connection, args: &SeedDemoArgs, days: u32) -> Result
     Ok(())
 }
 
+/// Restores the caller's `foreign_keys` pragma when dropped.
+///
+/// CLI-SEED-DEMO-FK-LEAK-01: the bulk slice relaxes FK checks and the
+/// success path re-enables them before the opening-stock pass, but a
+/// refused write propagated with `?` and left the caller's connection
+/// with enforcement OFF for every later write. The guard restores the
+/// setting the caller arrived with on every exit path.
+struct ForeignKeysRestore<'a> {
+    conn: &'a Connection,
+    was_enabled: bool,
+}
+
+impl Drop for ForeignKeysRestore<'_> {
+    fn drop(&mut self) {
+        let pragma = if self.was_enabled {
+            "PRAGMA foreign_keys = ON;"
+        } else {
+            "PRAGMA foreign_keys = OFF;"
+        };
+        // Best effort: a failed restore cannot be reported from Drop,
+        // and the pragma itself only fails on a broken connection.
+        let _ = self.conn.execute_batch(pragma);
+    }
+}
+
 /// Entry point: dispatch seed-demo based on CLI flags.
 ///
 /// Seeds the main database (for cross-store data) and also all per-store
@@ -189,6 +214,12 @@ fn seed_main_slices(conn: &Connection, args: &SeedDemoArgs, days: u32) -> Result
 /// are used by ADR #7 scoped commands (`list_products_scoped`, etc.).
 pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
     let _db_label = validate_seed_demo_request(conn, args)?;
+
+    let was_enabled: i64 = conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+    let _foreign_keys_restore = ForeignKeysRestore {
+        conn,
+        was_enabled: was_enabled != 0,
+    };
 
     // Disable FK checks during bulk seeding for performance and to avoid
     // ordering issues. Demo data is self-consistent; FKs will be checked
