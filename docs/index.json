@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 10999,
+   "lines": 11019,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16662,9 +16662,10 @@
     "Round 202 — RetailPosScreen: serial capture, the picker's stock gate, and four dead ends (2026-12-27, UI)",
     "Round 203 — RetailPosScreen: the close-shift refusals and the modifier dialog's other door (2026-12-27, UI)",
     "Round 204 — RetailPosScreen: the money-input refusals and the dead hold tab (2026-12-27, UI)",
-    "Round 205 — the red parity exception, the 2026-12-27 pair, and the ratchet it paid for (2026-12-27, UI + floors)"
+    "Round 205 — the red parity exception, the 2026-12-27 pair, and the ratchet it paid for (2026-12-27, UI + floors)",
+    "Round 206 — sidebar Settings door, modifier IPC fallback, category-less hue (2026-12-27, UI)"
    ],
-   "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota langganan lanjutkan lokasi must opname outlet pause pelanggan pembayaran printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 v8 void"
+   "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi must opname outlet pause pelanggan pembayaran printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 v8 void"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

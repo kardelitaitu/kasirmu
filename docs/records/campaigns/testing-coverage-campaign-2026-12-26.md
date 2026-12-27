@@ -10996,3 +10996,23 @@ Commits this round: 4fd4e8835 (parity exception), 0de3f4e65 (2 cases, 81 inserti
 files), e61e7564b (floors), and this record. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 206 — sidebar Settings door, modifier IPC fallback, category-less hue (2026-12-27, UI)
+
+`RetailPosScreen.tsx` over its seven suites (213 tests, up from 210): **1106 -> 1109 of 1203
+statements** (91.94% -> 92.19%), **97 -> 94 dark**.
+
+- **:1924** — the sidebar's Options tile is the only path to Settings from the till
+  (`onOpenOptions` -> `handleOpenSettings` -> `onNavigate('settings')`). The case opens the
+  drawer, clicks `retail-sidebar-options` and asserts the route.
+- **:1446** — the modifier button's IPC fallback: the cart line's SKU is no longer in
+  `listProductsScoped` (a delisted shelf item), `lookupProductBySkuScoped` finds it, and because
+  it carries no modifier groups the dialog must stay shut with the "no modifiers" toast. Driving
+  the not-found half alone (already covered) had left the found-assignment dark.
+- **:882** — `catHue('')`: a product whose category is empty maps to the neutral 210, not 0. The
+  grid renders the same product in both card and row views, so the case selects the element that
+  actually carries `retail-product-btn` before reading `--cat-hue`.
+
+Commit: 139f1c9c1 (3 cases, 71 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
