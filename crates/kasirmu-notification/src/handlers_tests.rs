@@ -995,3 +995,31 @@ fn production_handlers_share_one_global_limiter() {
     assert!(Arc::ptr_eq(&receipt.limiter, &stock.limiter));
     assert!(Arc::ptr_eq(&order.limiter, &NotificationLimiter::global()));
 }
+
+#[tokio::test]
+async fn failed_stock_alert_releases_dedupe_claim_for_redelivery() {
+    // The receipt handler's failed-send release is pinned above; the
+    // stock handler has its own Err arm. If it kept the claim, a
+    // transient provider failure would suppress the low-stock alert
+    // for the whole dedupe window even though nothing was sent.
+    let mock = Arc::new(MockNotificationClient::new());
+    mock.set_should_fail(true);
+    let handler = stock_handler(mock.clone(), 5, "+6289876543210");
+    let event = StockAdjusted {
+        sku: "COFFEE".into(),
+        delta: -1,
+        new_qty: 3,
+        reason: "sale".into(),
+    };
+    handler.handle(&event).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(mock.sent_count(), 0);
+    mock.set_should_fail(false);
+    handler.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+    assert_eq!(mock.sent_count(), 1);
+    // Once accepted, the same event is a duplicate again.
+    handler.handle(&event).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(mock.sent_count(), 1);
+}
