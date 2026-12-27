@@ -1193,3 +1193,55 @@ fn custom_report_end_date_refusal_propagates_without_querying() {
     );
     assert!(store.queries.borrow().is_empty());
 }
+
+#[test]
+fn write_csv_section_surfaces_header_row_and_flush_failures() {
+    // The bundle writer's sections all go through this helper; a
+    // failure at the header, a row, or the final flush must refuse
+    // the export, never list a truncated section file as complete.
+    let header: &[u8] = b"sku,name\n";
+    let rows = vec![
+        vec!["SKU-1".to_string(), "Widget".to_string()],
+        vec!["=cmd".to_string(), "a,b".to_string()],
+    ];
+    let expected = "sku,name\nSKU-1,Widget\n'=cmd,\"a,b\"\n";
+    for budget in 0..expected.len() {
+        let mut w = FailingWriter {
+            budget,
+            written: Vec::new(),
+        };
+        let err = write_csv_section(&mut w, header, rows.clone())
+            .expect_err("a failed section write must surface");
+        assert!(
+            matches!(err, ExportError::Internal(_)),
+            "budget {budget}: got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("disk full"),
+            "budget {budget}: got {err}"
+        );
+        assert_eq!(w.written, expected.as_bytes()[..budget]);
+    }
+
+    // Writes all land but the flush fails: still a refusal.
+    struct FlushFailWriter(Vec<u8>);
+    impl std::io::Write for FlushFailWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("disk full on flush"))
+        }
+    }
+    let mut w = FlushFailWriter(Vec::new());
+    let err =
+        write_csv_section(&mut w, header, rows.clone()).expect_err("a failed flush must surface");
+    assert!(err.to_string().contains("disk full on flush"), "got {err}");
+    assert_eq!(w.0, expected.as_bytes());
+
+    // Success writes the exact section bytes.
+    let mut buf: Vec<u8> = Vec::new();
+    write_csv_section(&mut buf, header, rows).unwrap();
+    assert_eq!(buf, expected.as_bytes());
+}
