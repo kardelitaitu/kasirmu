@@ -1728,3 +1728,72 @@ fn a_generated_secret_that_cannot_persist_is_not_returned() {
         "the error must name the persist step, got: {err}"
     );
 }
+
+/// A store id is joined into a filename, so a traversal id must be
+/// refused by this door rather than opening a database outside the
+/// data directory.
+#[test]
+fn open_api_store_connection_refuses_a_traversal_store_id() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-traversal");
+    let data_dir = scratch.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let manager = platform_core::StoreDatabaseManager::new(data_dir, kasirmu_core::migrations::ALL);
+
+    let err = match open_api_store_connection(&manager, "../escape") {
+        Ok(_) => panic!("a traversal store id must be refused"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("preparing store db"),
+        "the refusal must name the step, got: {err}"
+    );
+    assert!(
+        !scratch.path().join("escape.sqlite").exists() && !scratch.path().join("store-..").exists(),
+        "no database file may be created outside the data directory"
+    );
+}
+
+/// start binds before it builds the router, so a failure after the
+/// bind (here: the image directory cannot be created because a regular
+/// file stands where its parent must be) must release the listener --
+/// the same explicit port binds cleanly on the retry instead of
+/// reporting a phantom conflict with a server that never started.
+#[tokio::test]
+async fn a_failed_start_releases_the_bound_port() {
+    let (dir, _scratch) = temp_image_dir("failed-start");
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let db = Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db()));
+    let err = match start(
+        db.clone(),
+        PathBuf::from(":memory:"),
+        blocker.join("images"),
+        "f".repeat(32),
+        port,
+    )
+    .await
+    {
+        Ok(_) => panic!("an uncreatable image dir must fail the start"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("creating image dir"),
+        "the error must name the failing step, got: {err}"
+    );
+
+    let handle = start(
+        db,
+        PathBuf::from(":memory:"),
+        dir.join("images"),
+        "f".repeat(32),
+        port,
+    )
+    .await
+    .expect("the failed start must have released the port");
+    assert_eq!(handle.port, port);
+    handle.stop_async().await;
+}
