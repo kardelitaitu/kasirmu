@@ -23,7 +23,7 @@
 //! lets the next caller create and lock a different inode while a previous
 //! waiter still holds the old one.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::path::Path;
 
 /// An exclusive advisory lock on an open file.
@@ -76,7 +76,27 @@ pub fn try_lock_exclusive(path: &Path) -> Result<ExclusiveFileLock, FileLockErro
     // `metadata` on the OPEN handle (fstat), not the path, so the check
     // describes the inode actually opened and cannot be raced by swapping
     // the path between a stat and the open.
-    let metadata = file.metadata().map_err(|error| {
+    ensure_regular_file(path, file.metadata())?;
+
+    let attempt = try_lock_handle(&file);
+    finish_lock(path, file, attempt)
+}
+
+/// Refuse an opened handle that is not a regular file, or whose metadata
+/// cannot be read at all.
+///
+/// Split from [`try_lock_exclusive`] so both refusal arms are testable: no
+/// filesystem shape a test can create makes `fstat` on a live handle fail,
+/// yet the arm is real (an I/O error reading the inode), and its verdict
+/// matters exactly as much as the non-regular one. Both are `Unusable`,
+/// never `Held`: `Held` tells the caller another process owns the claim
+/// and it must stand down quietly, while a lock location that cannot even
+/// be inspected is a broken installation whose failure must surface.
+fn ensure_regular_file(
+    path: &Path,
+    metadata: std::io::Result<Metadata>,
+) -> Result<(), FileLockError> {
+    let metadata = metadata.map_err(|error| {
         FileLockError::Unusable(format!("cannot lock '{}': {error}", path.display()))
     })?;
     if !metadata.is_file() {
@@ -85,9 +105,7 @@ pub fn try_lock_exclusive(path: &Path) -> Result<ExclusiveFileLock, FileLockErro
             path.display()
         )));
     }
-
-    let attempt = try_lock_handle(&file);
-    finish_lock(path, file, attempt)
+    Ok(())
 }
 
 /// Map a finished lock attempt onto the caller's verdict.
