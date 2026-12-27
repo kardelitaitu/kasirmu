@@ -488,16 +488,41 @@ pub fn open_device(
         .open()
         .map_err(|e| HalError::Usb(format!("failed to open USB device: {e}")))?;
 
-    handle
-        .claim_interface(interface)
-        .map_err(|e| HalError::Usb(format!("failed to claim interface {interface}: {e}")))?;
-
-    // On Linux, detach the kernel driver if it's attached.
-    if handle.kernel_driver_active(interface).unwrap_or(false) {
-        let _ = handle.detach_kernel_driver(interface);
-    }
+    claim_interface_in_order(
+        interface,
+        |iface| handle.kernel_driver_active(iface),
+        |iface| handle.detach_kernel_driver(iface),
+        |iface| handle.claim_interface(iface),
+    )?;
 
     Ok(handle)
+}
+
+/// Claim `interface`, detaching an attached kernel driver first.
+///
+/// On Linux a kernel driver bound to the interface (usbhid for a scanner,
+/// usblp for a printer) makes `claim_interface` fail with BUSY, so the
+/// detach has to happen BEFORE the claim — detaching afterwards is
+/// unreachable exactly when it is needed. A failed detach is not fatal on
+/// its own: the claim that follows is the operation that must succeed, and
+/// its error is the one reported. A `kernel_driver_active` error (the
+/// normal answer on macOS/Windows, where the call is unsupported) reads as
+/// "no driver attached", as it always did.
+///
+/// The three handle operations are parameters so the ordering — the whole
+/// behaviour — is testable without USB hardware.
+fn claim_interface_in_order(
+    interface: u8,
+    kernel_driver_active: impl FnOnce(u8) -> Result<bool, rusb::Error>,
+    detach_kernel_driver: impl FnOnce(u8) -> Result<(), rusb::Error>,
+    claim_interface: impl FnOnce(u8) -> Result<(), rusb::Error>,
+) -> Result<(), HalError> {
+    if kernel_driver_active(interface).unwrap_or(false) {
+        let _ = detach_kernel_driver(interface);
+    }
+    claim_interface(interface)
+        .map_err(|e| HalError::Usb(format!("failed to claim interface {interface}: {e}")))?;
+    Ok(())
 }
 
 #[cfg(test)]
