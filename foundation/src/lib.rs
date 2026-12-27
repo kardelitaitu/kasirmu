@@ -77,6 +77,7 @@ live work.
 //! - [`topology_revision`] — topology revision shapes and normalisation rules
 //! - [`sync_dto`] — cloud-sync wire types, settings validation and write plans
 //! - [`workspace_type`] — workspace vertical keys
+//! - [`regional`] — regional scope chain, market presets and axis validation
 
 #![deny(unsafe_code)]
 
@@ -108,6 +109,7 @@ pub mod products_dto;
 pub mod profile;
 pub mod receipt_code;
 pub mod receipt_format;
+pub mod regional;
 pub mod sales;
 pub mod sku;
 pub mod staff_dto;
@@ -151,7 +153,7 @@ pub use money::{Currency, InvalidCurrencyCode, Money, format_minor};
 pub use percentage::Percentage;
 pub use sales::{Refund, RefundLine, Sale, SaleLine, default_version};
 pub use sku::{LineId, Sku};
-pub use tax::{RoundingMode, TaxRate};
+pub use tax::{RoundingMode, TaxRate, TaxRateScope};
 pub use terminal::{Terminal, TerminalId};
 pub use topology::TopologyValidationError;
 pub use validation::{

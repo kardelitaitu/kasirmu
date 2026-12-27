@@ -218,3 +218,37 @@ fn tax_rate_serde_roundtrip() {
     assert!(back.is_default);
     assert!(back.is_inclusive);
 }
+
+// ── TaxRateScope classify / scope_columns ───────────────────────
+
+#[test]
+fn tax_rate_scope_classify_maps_each_column_pair() {
+    assert_eq!(
+        TaxRateScope::classify(None, None),
+        Some(TaxRateScope::Global)
+    );
+    assert_eq!(
+        TaxRateScope::classify(Some("ent-1"), None),
+        Some(TaxRateScope::LegalEntity("ent-1".into()))
+    );
+    assert_eq!(
+        TaxRateScope::classify(None, Some("loc-1")),
+        Some(TaxRateScope::Location("loc-1".into()))
+    );
+    // Both set is the ambiguous row the enum refuses to name.
+    assert_eq!(TaxRateScope::classify(Some("ent-1"), Some("loc-1")), None);
+}
+
+#[test]
+fn tax_rate_scope_columns_round_trip_through_classify() {
+    for scope in [
+        TaxRateScope::Global,
+        TaxRateScope::LegalEntity("ent-1".into()),
+        TaxRateScope::Location("loc-1".into()),
+    ] {
+        let (entity, location) = scope.scope_columns();
+        assert_eq!(TaxRateScope::classify(entity, location), Some(scope));
+    }
+    assert!(TaxRateScope::Global.is_global());
+    assert!(!TaxRateScope::Location("loc-1".into()).is_global());
+}

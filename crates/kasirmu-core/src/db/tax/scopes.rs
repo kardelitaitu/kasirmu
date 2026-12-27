@@ -780,58 +780,11 @@ impl Store<'_> {
 
 // ── Scoped-resolution support types ─────────────────────────────────────────
 
-/// Which applicability level a tax-rate row belongs to.
-///
-/// The point of this enum is what it CANNOT hold: a row scoped to both a legal
-/// entity and a location is not a third, narrower scope — it is an ambiguous
-/// one, and there is no variant for it. SQLite cannot add a CHECK constraint by
-/// `ALTER TABLE`, so this type is where the one-or-the-other-or-neither rule
-/// lives until the write-side slice can put a guard on the only path able to
-/// create such a row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TaxRateScope {
-    /// Both scope columns NULL — the tenant-global legacy default, which is
-    /// what every row in this table is today.
-    Global,
-    /// Applies to every location under this legal entity.
-    LegalEntity(String),
-    /// Applies to this location only; outranks the entity row above it.
-    Location(String),
-}
-
-impl TaxRateScope {
-    /// Classify a stored scope pair, or return `None` when the pair is
-    /// ambiguous (both set).
-    #[must_use]
-    pub fn classify(legal_entity_id: Option<&str>, location_id: Option<&str>) -> Option<Self> {
-        match (legal_entity_id, location_id) {
-            (None, None) => Some(Self::Global),
-            (Some(e), None) => Some(Self::LegalEntity(e.to_owned())),
-            (None, Some(l)) => Some(Self::Location(l.to_owned())),
-            (Some(_), Some(_)) => None,
-        }
-    }
-
-    /// Whether this is the tenant-global legacy row.
-    #[must_use]
-    pub fn is_global(&self) -> bool {
-        matches!(self, Self::Global)
-    }
-    /// The `(legal_entity_id, location_id)` pair this scope stores as.
-    ///
-    /// The inverse of [`Self::classify`], and total: every variant produces a
-    /// pair `classify` accepts, so a scoped write cannot mint the ambiguous row
-    /// the enum cannot name — and, since migration
-    /// 20260926_tax_rate_scoped_authoring, neither can anything else.
-    #[must_use]
-    pub fn scope_columns(&self) -> (Option<&str>, Option<&str>) {
-        match self {
-            Self::Global => (None, None),
-            Self::LegalEntity(id) => (Some(id.as_str()), None),
-            Self::Location(id) => (None, Some(id.as_str())),
-        }
-    }
-}
+/// Re-exported from `foundation::tax`: the scope vocabulary is pure (no
+/// database driver), and `foundation::regional::RegionalConfig::tax_regime`
+/// composes it, so the type lives in the foundation tier. This path is
+/// unchanged for every existing caller.
+pub use foundation::tax::TaxRateScope;
 
 /// The validity window stored on a rate row, exactly as written.
 ///
