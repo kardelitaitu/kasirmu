@@ -3239,3 +3239,19 @@ describe('NodeTopologyEditor — restore seed, pan arming and canvas affordances
     expect(onSave).not.toHaveBeenCalled();
   });
 });
+
+describe('NodeTopologyEditor — auto-layout on an empty canvas', () => {
+  it('leaves an empty diagram empty when Auto-layout is asked to lay it out', async () => {
+    // A fresh install has no nodes at all. Auto-layout is still offered in the
+    // View rack, so its guard has to answer for a diagram with nothing to place.
+    renderEditor({ branchLocations: [], workspaceInstances: [] });
+    await waitFor(() => expect(getNodeCount()).toBe(0));
+
+    openRackPanel('view');
+    fireEvent.click(screen.getByText('Auto-layout'));
+
+    // Nothing to place, nothing placed, and no crash: the canvas keeps its hint.
+    expect(getNodeCount()).toBe(0);
+    expect(screen.getByText('Build your store topology')).toBeInTheDocument();
+  });
+});

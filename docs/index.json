@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 13829,
+   "lines": 13876,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16712,7 +16712,8 @@
     "Round 225 — a preference payload with no numbers in it (2026-12-28, UI)",
     "Round 226 — a ripple that must survive its own cleanup, and a red HEAD from another lane (2026-12-28, UI)",
     "Round 227 — the recent list behind a session, and the pad's two limits (2026-12-28, UI)",
-    "The residual dark floor, classified (2026-12-28)"
+    "The residual dark floor, classified (2026-12-28)",
+    "Round 230 — auto-layout with nothing to lay out (2026-12-28, UI)"
    ],
    "keywords": "amplop because bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

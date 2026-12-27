@@ -13826,3 +13826,50 @@ Eleven dark statements, read one by one against the control that could reach the
 | `:2022`/`:2023` | `previewCursor?.x ?? mousePosRef.current.x` | arm 0 is the pre-mousemove render; the two-click `connectRows` path completes a wire before the preview is read |
 
 Two of the eleven are genuinely owed (`:615`, `:1253`); the rest are dead or race-only, with the reason stated. The file's 44 dark arms are the same population and were left alone rather than chased arm by arm.
+
+## Round 230 — auto-layout with nothing to lay out (2026-12-28, UI)
+
+Round 229 left two statements owed on `NodeTopologyEditor.tsx`. This round paid the first.
+
+`:1253` -- `if (placed.length === 0) return` inside `autoLayout` -- was REACHABLE but unowned: the
+Auto-layout card sits in the View rack (`topologyToolRack.tsx:149`) and is never `disabled`, yet
+every editor suite seeds `RETAIL_SEED`, so the empty branch had never run. A fresh install, or a
+store whose nodes were all deleted, is exactly that state.
+
+One case: render with provided-but-EMPTY branches and instances (the same seed the onboarding test
+already uses for the 'Build your store topology' hint), open the View rack, click Auto-layout. The
+canvas stays empty, no node is invented, and the onboarding hint is still on screen -- the guard
+answers for a diagram with nothing to place.
+
+### Evidence
+
+`features/locations/NodeTopologyEditor.tsx`: dark statements **11 -> 10**, dark arms **44 -> 43**
+(`:1253` now reads `[1, 1]`). At workspace level statements 41,525 -> 41,526 and branches
+27,003 -> 27,007.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,797 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,526/42,346 = 98.06% | 11,087/11,267 = 98.40% | 27,007/29,424 = 91.78% |
+| B | 16,797 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,526/42,346 = 98.06% | 11,087/11,267 = 98.40% | 27,004/29,424 = 91.77% |
+
+One raise survived the lower-of-both rule: `features/locations statements 96.4 -> 96.5`.
+`features/tables 82.2` was proposed by run A only and rejected.
+
+Still owed on the same file: `:615`, the `getCanvas` callback body -- the relationship picker's own
+suite stubs `getCanvas`, so its position effect never reaches the editor's real ref.
+
+### A second red HEAD, from another lane
+
+The first pair run died on `featureCommentPaths`: `GiftCardsScreen.tsx:143` cited
+`crates/kasirmu-core/src/db/gift_cards.rs:915` and `:1015`, and that file had SHRUNK to 876 lines
+when the top-up validation moved into `validate_card_for_top_up`. The comment was re-pointed to
+`top_up_gift_card:673` and `validate_card_for_top_up:687` in `47ea12a17`, and the guard went green.
+
+### Lessons
+
+1. **"The button is never disabled" is a claim to test, not a bug to report.** A tool card offered
+   on an empty diagram is a guard waiting for its state.
+2. **A fresh-install seed is usually already written.** The onboarding-hint test had the empty
+   diagram staged; the new case reuses that seed rather than inventing one.
+3. **A core refactor that shrinks a file breaks every citation into it.** After money or ledger code
+   moves, the comment-path guard catches past-EOF numbers -- and only the full run sees it.
