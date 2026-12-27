@@ -9,6 +9,7 @@ next: none — files carry current stamps from 25-07-26 / 31-08-26 audits | perf
 //! consumed by all other crates and modules in the kasir.mu workspace:
 //!
 //! - [`database`] — migration runner and connection pool
+//! - [`desktop_link`] — loopback listener for the browser device-link redirect
 //! - [`auth`] — PIN hashing, verification, and login session types
 //! - [`rbac`] — Role-Based Access Control primitives (Role, Permission)
 //! - [`permission_registry`] — code-resident permission registry with
@@ -36,6 +37,7 @@ next: none — files carry current stamps from 25-07-26 / 31-08-26 audits | perf
 
 pub mod auth;
 pub mod database;
+pub mod desktop_link;
 pub mod error;
 pub mod file_hardening;
 pub mod permission_registry;
