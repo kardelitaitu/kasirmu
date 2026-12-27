@@ -1630,7 +1630,7 @@
     "lines": 97.0,
     "statements": 96.0,
     "functions": 96.3,
-    "branches": 89.3
+    "branches": 89.4
   },
   "ui_area_floors": {
     "api": { "prefixes": ["api"], "lines": 97.9, "statements": 97.8, "functions": 97.7, "branches": 88.7 },
@@ -1650,7 +1650,7 @@
     "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 84.8 },
     "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 97.0, "functions": 96.7, "branches": 89.3 },
     "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.3, "statements": 96.4, "functions": 96.7, "branches": 90.5 },
-    "features/retail": { "prefixes": ["features/retail"], "lines": 95.6, "statements": 93.0, "functions": 91.4, "branches": 86.0 },
+    "features/retail": { "prefixes": ["features/retail"], "lines": 95.6, "statements": 93.0, "functions": 91.4, "branches": 86.9 },
     "features/sales": { "prefixes": ["features/sales"], "lines": 96.0, "statements": 94.7, "functions": 94.1, "branches": 87.5 },
     "features/settings": { "prefixes": ["features/settings"], "lines": 97.1, "statements": 96.5, "functions": 96.7, "branches": 90.3 },
     "features/setup": { "prefixes": ["features/setup"], "lines": 97.5, "statements": 97.1, "functions": 96.5, "branches": 92.0 },

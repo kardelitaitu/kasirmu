@@ -12798,3 +12798,98 @@ graded)` on both reports, and ESLint is clean with tsc at its 29-error baseline.
 4. `within` had to be added to an existing `@testing-library/react` import line before the new
    describe could scope its assertions; a suite that has never needed it will fail with
    `ReferenceError: within is not defined` before a single assertion runs.
+
+## Round 239 — the printed sheet's missing rows, and the keys a panel does not own (2026-12-28, UI)
+
+Two files, one theme: a guard had only ever been driven from its happy side. Eighteen branch
+arms went from dark to covered, measured with targeted v8 runs before the confirming pair.
+
+**`ui/src/features/sales/EodReportScreen.tsx` — the sheet a restaurant hands its accountant.**
+
+The print case asserted that `printReceiptScoped` was CALLED and that its toast appeared; the
+CSV cases asserted the row LABELS. No fixture had ever had a day with a receivable collection
+on it, an over drawer, or a drawer whose difference was never recorded, so three real rows were
+typed but never rendered:
+
+| arm | what reached it |
+|---|---|
+| :372 | a POSITIVE cash difference, printed as `+Rp 50.000` — the sign is the only thing separating an over from a short on a printed sheet |
+| :482 | the CSV's cash-reconciliation `reduce` over a drawer whose counted/expected/difference are all null |
+| :1041 | `minorUnitExponent(currency) > 0` — a USD report, so the currency-aware placeholder is computed at all |
+
+Three cases appended in a new describe (suite 59 → 62): the printed body for a day with a
+receivable (2 tx, Rp 100.000) plus one over drawer and one unreconciled drawer; the CSV for the
+same day; and a USD report's close-shift panel.
+
+**Finding, recorded rather than fixed: the currency-aware placeholder never reaches the operator.**
+`EodReportScreen.tsx:1041` carries
+`placeholder={minorUnitExponent(currency) > 0 ? 'e.g. 150.00' : 'e.g. 150000'}`, but the input sits
+inside `<Localized attrs={{ placeholder: true }}>`, which overwrites the attribute from
+`eod-close-counted-placeholder` — a single static string. The ternary IS evaluated (the arm flipped)
+and its result IS discarded, so a USD store is still shown the IDR-shaped hint. The new case pins
+the bundle value and says so in its comment: the day that key is localised, the change is a test
+change instead of a silent one.
+
+**`ui/src/features/retail/RetailModals.tsx` — ten Escape guards, one key.**
+
+Every overlay guards Escape with its own `onKeyDown`. The suites had only ever fired Escape at
+them, so the else side of every guard — the reason a guard exists — had never run. And only the
+clear-cart panel had ever been rendered mid-exit, so the `--exiting` modifier was asserted once
+out of six panels.
+
+Two cases (suite 35 → 37): all twelve panels opened at once and a `Tab` fired at each (asserting
+that every `requestClose` spy stayed uncalled), and four panels rendered with `exiting: true`
+(asserting the overlay AND panel modifier on each). 15 arms:
+
+| line | arm |
+|---|---|
+| :300, :310 | close-shift overlay + panel `--exiting` |
+| :380 | shift-summary Escape guard, else side |
+| :421, :426, :431 | credit overlay + guard + panel |
+| :489, :512, :517, :522 | clear-confirm and held-cart-delete overlays, guards, panels |
+| :614 | customer overlay guard, else side |
+| :752, :757, :762 | held-carts overlay, guard, panel |
+| :809 | shortcuts overlay guard, else side |
+
+The close-shift panel renders only with `shift.activeShift` set, which is why its `--exiting`
+modifier had stayed dark: the fixture default is `activeShift: null`.
+
+**Recorded dead.** `EodReportScreen.tsx:155` — the `: '—'` arm for a closed shift with no
+`closedAt`: `closedShiftsOnStoreDay` filters on `!!s.closedAt`, so a row without one can never
+reach the render. `:307`/`:423` — the `if (!r) return` guards in print/export: both buttons are
+`disabled={… || !report}`. `:382` — `if (r.hourly_breakdown.length === 0) break;` inside a loop
+over the groups of that same (empty) list. `:538`/`:541` — the close-shift guards mirror
+`disabled={… parseBalanceInput(...) === null || < 0}`. `:1085` is that same mirror.
+
+**Pair.** `/Volumes/External/kasirmu-tmp/uicov239/{a,b}`, 1,016 files / 16,745 passed | 3 skipped |
+1 todo, both exit 0, every total IDENTICAL:
+
+| metric | run A | run B | pct |
+|---|---|---|---|
+| lines | 36,701 / 37,054 | 36,701 / 37,054 | 99.04 |
+| statements | 41,486 / 42,324 | 41,486 / 42,324 | 98.02 |
+| functions | 11,059 / 11,245 | 11,059 / 11,245 | 98.34 |
+| branches | 26,897 / 29,424 | 26,897 / 29,424 | 91.41 |
+
+Both reports propose the same two raises, so neither is jitter:
+
+| level | scope | metric | from | to | measured |
+|---|---|---|---|---|---|
+| aggregate | ui | branches | 89.3 | 89.4 | 91.41 / 91.41 |
+| area | features/retail | branches | 86.0 | 86.9 | 88.85 / 88.85 |
+
+`features/sales` did NOT move: the EOD screen's three arms are a rounding error in a 40k-line
+workspace, which is the honest reason the raise is on `features/retail` and the aggregate only.
+`--suggest` is silent afterwards, the gate prints OK on both reports, the 19-case self-test and
+the 11-rung shell ladder pass, ESLint is clean and tsc sits at its 29-error baseline.
+
+**Lessons.**
+
+1. A panel behind a `disabled=` mirror is dead code, and the mirror is one grep away: read the
+   button before writing a test for the guard inside its handler.
+2. `<Localized attrs={{ placeholder: true }}>` OVERRIDES a JSX placeholder. A currency-aware
+   attribute is not a currency-aware hint until the Fluent message itself is per-currency.
+3. A keydown guard's else side is one `fireEvent.keyDown(el, { key: 'Tab' })` away, and firing
+   Tab at every open panel at once is both the cheapest and the most realistic form of it.
+4. A panel whose `--exiting` modifier is dark is usually a panel the fixture never opened: the
+   close-shift overlay needs `activeShift`, not just `shouldRender`.
