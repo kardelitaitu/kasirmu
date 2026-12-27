@@ -11696,3 +11696,63 @@ an unreachable "real gap" left on the list costs the next round the same discove
 Commits: the suite, this record, the ratchet. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 223 — the long-press that would have sold a second unit, and a palette that outlives its rows (2026-12-27, UI)
+
+Two slices, five new cases, and a census that retired five more guard families.
+
+**A long-press must not ALSO add the item.** `MenuItemTile` carries two touch paths that meet
+on the same click: pointerdown starts a 500 ms timer (:130-166) that opens the pin/colour
+context menu and arms `suppressClickRef`; `handleClick` (:105-110) spends that flag on exactly
+one click and returns before `onAdd`. New file
+[`MenuItemTileLongPress.test.tsx`](ui/src/__tests__/MenuItemTileLongPress.test.tsx) drives the
+whole seam with fake timers: the long-press opens the menu for SKU-1 and the synthetic click
+adds nothing; the click after that DOES add (the flag is spent, not sticky); a fresh pointer
+sequence disarms an older suppression; a finger that moves 75 px cancels the timer and never
+suppresses the tap; and the 86'd-card flash expires after 600 ms and RE-ARMS on every repeated
+tap (a cashier jabbing at the card gets one reaction per tap, not a card that goes quiet).
+Covers :106-107 and :117-118.
+
+**A palette that outlives its rows.** `editColour` is seeded from the stored category (:237)
+and Save is gated only on the NAME (`saveDisabled={!editName.trim()}`, :615). So a category
+whose colour predates the current palette opens with a value `COLOURS` does not contain, Save
+stays ENABLED, and `handleEdit` refuses at :251-253. The new case asserts exactly that: the
+button is not disabled, the refusal is the localized "Choose a colour from the palette", and
+no write is dispatched. Every other fixture in that suite uses a palette colour, which is why
+the arm was dark. The create-side twin (:189-190) stays dead — `newColour` is only ever
+`randomColour()` or a palette click.
+
+**The census — five families proven dead, each behind a render gate:**
+
+| file | dark arms | why nothing can reach them |
+|---|---|---|
+| RestaurantPaymentsScreen.tsx | :633/:640, :659, :696/:703, :736/:740 | every drafts list carries the five core rails plus midtrans+stripe (initializer :253-256, load :425-431); `updateRailParams` callers are exactly those codes (:1099-1636), `updateRailLabel`'s only caller is `'cash'` (:1099), `handleToggleCode` is called with those five (:1084-1527), and the add-custom guard sits behind `disabled={!newRailCode.trim()}` (:1753) while `sanitizeRailCode` maps any non-empty input to a non-empty code (paymentRailsLogic.ts:18) |
+| EditProductModal.tsx | :110-111, :147-148 | the image block renders only under `canEditImages = Boolean(sessionToken && product?.id)` (:83) and the token is a PROP — a parent that nulls it unmounts the buttons |
+| EditProductModal.tsx | :154-155 | the primary Remove renders only when `!isMenu` (:532) |
+| StaffManagementScreen.tsx | :377-378, :422-423, :478-479 | a null token sets `loadError` (:192-198), which replaces the roster with the session-error alert (:625) |
+| TerminalManagementScreen.tsx | :514-515, :518-519 | `saveDisabled={!form.name.trim() \|\| !form.deviceId.trim()}` (:750) |
+
+**Pair.** 1,011 files / 16,617 passed | 3 skipped | 1 todo, both runs exit 0:
+
+| run | lines | statements | functions | branches |
+|---|---|---|---|---|
+| A | 36,675/37,055 = 98.97 | 41,446/42,325 = 97.92 | 11,045/11,246 = 98.21 | 26,658/29,424 = 90.59 |
+| B | 36,675/37,055 = 98.97 | 41,445/42,325 = 97.92 | 11,045/11,246 = 98.21 | 26,656/29,424 = 90.59 |
+
+The statements/branches delta (one statement, two branches) is the usual one-file interleaving.
+
+**Ratchet — three raises, confirmed by both runs:** `features/restaurant` lines 97.0→97.1,
+statements 96.0→96.1, functions 96.4→96.5. Run A alone also proposed `features/kds branches`
+91.2→91.3 and `i18n` statements/branches; B proposed none of them, and the i18n movement comes
+from other lanes' commits that entered the archive after round 198, so none of the three can be
+charged to this slice. Min-of-pair, as since round 197.
+
+**Lesson.** A refusal behind a hidden or disabled control is not a coverage gap — it is dead
+code with a comment. Before reading a guard's handler, grep the RENDER gate that decides
+whether the control exists: `canEditImages`, `saveDisabled=`, `disabled={`, `!isMenu`. The
+reachable refusals are the ones whose control stays visible and enabled, which is why the two
+slices above were found by chasing the control, not the catch.
+
+Commits: the two suites, this record, the ratchet. Nothing pushed.
+
+Open objectives: keep improving test coverage.

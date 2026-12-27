@@ -1627,7 +1627,7 @@
     "features/products": { "prefixes": ["features/products"], "lines": 98.0, "statements": 97.5, "functions": 98.0, "branches": 90.1 },
     "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 84.8 },
     "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 96.9, "functions": 96.7, "branches": 86.1 },
-    "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.0, "statements": 96.0, "functions": 96.4, "branches": 87.2 },
+    "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.1, "statements": 96.1, "functions": 96.5, "branches": 87.2 },
     "features/retail": { "prefixes": ["features/retail"], "lines": 95.6, "statements": 93.0, "functions": 91.4, "branches": 86.0 },
     "features/sales": { "prefixes": ["features/sales"], "lines": 95.9, "statements": 94.6, "functions": 94.1, "branches": 86.0 },
     "features/settings": { "prefixes": ["features/settings"], "lines": 97.0, "statements": 96.3, "functions": 96.2, "branches": 89.5 },
