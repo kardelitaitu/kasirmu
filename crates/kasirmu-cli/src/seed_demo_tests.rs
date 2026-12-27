@@ -1192,3 +1192,61 @@ fn seed_demo_populates_an_empty_per_store_file() {
         "the empty per-store file must carry the opening-stock ledger"
     );
 }
+
+// ── opening-stock baseline is one transaction ────────────────────────
+
+/// The baseline writes a `stock_movements` row AND its `stock_summary`
+/// twin per product; the pair only means anything together
+/// (`SUM(delta) == summary.qty`). A refused write on either side must
+/// roll the whole baseline back — a movement without its summary (or
+/// the reverse) is exactly the ledger/summary disagreement the
+/// baseline exists to prevent, and a later re-run would skip the
+/// product because movement history already exists, cementing it.
+fn assert_opening_stock_baseline_is_atomic(trigger: &str, refusal: &str) {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('p1','COFFEE','Coffee',350,'USD','retail'),
+                    ('p2','TEA','Tea',300,'USD','retail');
+         INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('p1', 7, '2026-12-22T00:00:00.000Z'),
+                    ('p2', 3, '2026-12-22T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute_batch(trigger).unwrap();
+
+    let err = super::seed_opening_stock_baseline(&conn)
+        .expect_err("a refused baseline write must fail the baseline");
+    assert!(
+        format!("{err:#}").contains(refusal),
+        "the refusal must surface: {err:#}"
+    );
+
+    for table in ["stock_movements", "stock_summary"] {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            rows, 0,
+            "{table} kept {rows} rows from a refused baseline — ledger and summary can now disagree"
+        );
+    }
+}
+
+#[test]
+fn opening_stock_baseline_rolls_back_when_the_movement_write_is_refused() {
+    assert_opening_stock_baseline_is_atomic(
+        "CREATE TRIGGER refuse_movement BEFORE INSERT ON stock_movements
+         BEGIN SELECT RAISE(ABORT, 'movement refused'); END;",
+        "movement refused",
+    );
+}
+
+#[test]
+fn opening_stock_baseline_rolls_back_when_the_summary_write_is_refused() {
+    assert_opening_stock_baseline_is_atomic(
+        "CREATE TRIGGER refuse_summary BEFORE INSERT ON stock_summary
+         BEGIN SELECT RAISE(ABORT, 'summary refused'); END;",
+        "summary refused",
+    );
+}
