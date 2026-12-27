@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 8801,
+   "lines": 8817,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16612,7 +16612,8 @@
     "Round 152 — useKdsOffline from 90.1% to 100% on all four metrics",
     "Round 153 — analytics-cache: hydration cap and the sessionStorage adapter",
     "Round 154 — LocationPicker: the session guard, stale answers and the auto-pick",
-    "Round 155 — StockCountDetail: six lapsed-session guards, the read-only table and a late catalogue failure"
+    "Round 155 — StockCountDetail: six lapsed-session guards, the read-only table and a late catalogue failure",
+    "Round 156 — AuditLogScreen: the lapsed-session guards, plus a stale citation another lane left red"
    ],
    "keywords": "amplop bindings cabang case cashier diskon empty envelope features file gudang harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src stok struk tmp toko v1 v8"
   },

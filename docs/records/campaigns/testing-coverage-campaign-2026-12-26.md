@@ -8798,3 +8798,19 @@ Cases:
 CEILING (1 statement, recorded in the suite): StockCountDetail.tsx:129 `if (!selectedSku || !expectedQty) return;` — the Add button only renders once selectedSku is set (:370) and is disabled while expectedQty is empty (:383), so neither operand can be observed false. The other 6 residual branch arms are the Fluent bundle-locale fallback (:62) and JSX optional-chaining twins.
 
 VERIFICATION: 35/35 across both suites; guard group errorPolicyCompliance + screenExtraction + featureCommentPaths 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 156 — AuditLogScreen: the lapsed-session guards, plus a stale citation another lane left red
+
+TARGET ui/src/features/audit/AuditLogScreen.tsx (692 lines), own suite (ui/src/__tests__/AuditLogScreen.test.tsx, 46 cases, /tmp/aud1): 167/177 statements, 32/32 functions, 125/141 branches. RESULT (52 tests, /tmp/aud3): 175/177 statements = 98.87%, 32/32 functions, 133/141 branches; both remaining statements are proven ceilings.
+
+WHY DARK: the sibling suite pins sessionToken to a literal, so six guards could never run — load (:162), load's stale-failure re-check (:195), loadReviewStatus (:230), handleMarkReviewed (:263), handleExport (:292) and handleSecurityExport (:340). The audit log is exactly the screen an operator leaves open, so a token that lapses under it is ordinary.
+
+NEW ui/src/__tests__/auditLogSessionGuards.test.tsx (6 cases), commit e09285c9a (with the citation fix below): a REACTIVE token store read through useSyncExternalStore, the real LocalizationProvider with shared.ftl, and an open §B gate.
+
+Cases: no session at all — neither the page read nor the review-status read is issued, and no write path is reachable; Mark Reviewed after the lapse writes no checkpoint; both exports (audit CSV and security CSV) are refused after the lapse; a REFUSED checkpoint write re-reads the review status (the server is authoritative — the screen must not keep a stale unreviewed count); a stale load failure landing after a newer filtered page succeeded paints no error; and a double tap on Export security CSV sends exactly ONE export (the screen's own ref, not the state flag).
+
+CEILINGS (2 statements, recorded in the suite): AuditLogScreen.tsx:44 activeLocale's `return 'en'` needs a ReactLocalization with no locale — the provider always carries one; :62 formatDate's catch cannot fire, because `new Date(<garbage>` yields an Invalid Date rather than throwing (`toLocaleDateString` then returns 'Invalid Date').
+
+SIDE REPAIR: the guard group went red on ui/src/features/settings/hooks/useRestore.ts:135, which cited crates/kasirmu-bridge/src/data/restore.rs:260 for the UNCONDITIONAL request write — that line now reads '}' because the file was rewritten under it. Re-pointed to :277 (`std::fs::write(&request_path, bytes)`), the actual write the comment is about. Committed in the same pathspec line; guard group back to 335/335 and useRestore's own suite 3/3.
+
+VERIFICATION: 52/52 across both audit suites; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
