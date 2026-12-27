@@ -578,3 +578,81 @@ fn parking_overflow_is_a_counted_loss_at_the_exact_boundary() {
         "the overflowed event is the counted loss, not a parked event"
     );
 }
+
+/// THE BUG: `flush_inner`'s idle shortcut read an empty QUEUE as a durable
+/// trail. When the writer had already taken the last row off the queue and
+/// was still inside its INSERT, the queue was empty and flush returned Ok
+/// for a row that was not committed yet — exactly the "accepted but not on
+/// disk" state flush exists to rule out. Flush must wait for the in-flight
+/// row, not just for the queue to empty.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flush_waits_for_the_row_the_writer_is_still_inserting() {
+    struct Gated {
+        entered: Arc<std::sync::atomic::AtomicBool>,
+        release: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+        inserted: Arc<AtomicU64>,
+    }
+    impl AuditTarget for Gated {
+        fn insert(&self, _entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
+            self.entered
+                .store(true, std::sync::atomic::Ordering::Release);
+            let (lock, cvar) = &*self.release;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cvar.wait(open).unwrap();
+            }
+            self.inserted.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let inserted = Arc::new(AtomicU64::new(0));
+    let sink = Arc::new(StoreAuditSink::start_writer(
+        Gated {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            inserted: Arc::clone(&inserted),
+        },
+        "store-flush-inflight".to_string(),
+    ));
+    sink.record(&write_event("/api/v1/sales", 201, Some("script")));
+
+    // Wait until the writer is INSIDE the insert: the row is off the queue
+    // (backlog 0) but not yet committed.
+    let inside = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !entered.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(inside.is_ok(), "the writer must enter the gated insert");
+    assert_eq!(sink.backlog(), 0, "the in-flight row left the queue");
+
+    let mut flushing = {
+        let sink = Arc::clone(&sink);
+        tokio::spawn(async move { sink.flush_inner().await })
+    };
+    let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut flushing).await;
+    // Release the gate before asserting, so a failure cannot wedge the writer.
+    {
+        let (lock, cvar) = &*release;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    assert!(
+        early.is_err(),
+        "flush must not report durable while the writer is still inserting"
+    );
+    let flushed = tokio::time::timeout(std::time::Duration::from_secs(10), flushing)
+        .await
+        .expect("flush must finish once the insert is released")
+        .expect("the flush task must not panic");
+    assert!(
+        flushed.is_ok(),
+        "flush after the insert must be Ok: {flushed:?}"
+    );
+    assert_eq!(inserted.load(Ordering::Relaxed), 1, "the row landed");
+    assert_eq!(sink.failure_count(), 0, "nothing was lost");
+}
