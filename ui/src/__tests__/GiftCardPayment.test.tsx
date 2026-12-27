@@ -264,4 +264,38 @@ describe('GiftCardPayment', () => {
     expect(screen.queryByText(/Available balance/i)).not.toBeInTheDocument();
     expect(redeemGiftCard).not.toHaveBeenCalled();
   });
+  it('refuses a card that cannot cover a zero-total sale and redeems nothing', async () => {
+    // The Apply button is gated on the CARD's balance, not on the amount, so a card with
+    // money on it against a Rp 0 total still renders Apply; min(0, balance) is 0 and the
+    // redemption must stop there rather than redeeming nothing and telling the operator
+    // it applied. Reachable only with totalMinor 0, which is why it had never run.
+    const mockBalance = getGiftCardBalance as ReturnType<typeof vi.fn>;
+    mockBalance.mockResolvedValueOnce({ balance_minor: 50000, currency: 'IDR', status: 'active' });
+    const onError = vi.fn();
+    const onApplied = vi.fn();
+    renderWithFluentSync(
+      <GiftCardPayment {...defaultProps} totalMinor={0} onError={onError} onApplied={onApplied} />,
+      giftCardsFtl,
+    );
+    await userEvent.type(screen.getByLabelText('Gift card number'), 'GC-ZERO');
+    await userEvent.click(screen.getByRole('button', { name: /check/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /apply gift card/i }));
+    await vi.waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(onError.mock.calls[0]![0]).toEqual({ message: 'Insufficient balance on gift card' });
+    expect(redeemGiftCard).not.toHaveBeenCalled();
+    expect(onApplied).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused balance read and leaves no balance to apply', async () => {
+    const mockBalance = getGiftCardBalance as ReturnType<typeof vi.fn>;
+    mockBalance.mockRejectedValueOnce(new Error('bridge down'));
+    renderWithFluentSync(<GiftCardPayment {...defaultProps} />, giftCardsFtl);
+    await userEvent.type(screen.getByLabelText('Gift card number'), 'GC-NET');
+    await userEvent.click(screen.getByRole('button', { name: /check/i }));
+    // l10nErrorMessage sanitises a plain Error onto the caller's fallback, so the raw
+    // IPC text never reaches the cashier (ERR-05).
+    expect(await screen.findByText('Lookup failed')).toBeInTheDocument();
+    expect(screen.queryByText('Available Balance')).not.toBeInTheDocument();
+    expect(redeemGiftCard).not.toHaveBeenCalled();
+  });
 });
