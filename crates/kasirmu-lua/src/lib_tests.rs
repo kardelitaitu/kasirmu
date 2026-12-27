@@ -1870,3 +1870,29 @@ fn nested_invocation_guards_share_the_outermost_budget() {
         .unwrap();
     assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
 }
+
+#[test]
+fn load_dir_loads_lua_files_in_name_order_and_ignores_others() {
+    // Successful load_dir: only `.lua` files load, in file-name
+    // order, so a later file may build on an earlier file's
+    // definitions at load time. A non-Lua file with invalid Lua in
+    // it must not be read as a script.
+    let dir = std::env::temp_dir().join(format!("kasirmu-lua-load-dir-ok-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.lua"), "helper_value = 41").unwrap();
+    std::fs::write(dir.join("b.lua"), "marker = helper_value + 1").unwrap();
+    std::fs::write(dir.join("c.txt"), "this is not lua !!!").unwrap();
+    std::fs::write(dir.join("d.lua.bak"), "error('must not load')").unwrap();
+
+    let lua = runtime();
+    let result = lua.load_dir(&dir);
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    result.unwrap();
+    assert!(
+        matches!(marker, mlua::Value::Integer(42)),
+        "b.lua must load after a.lua, got {marker:?}"
+    );
+}
