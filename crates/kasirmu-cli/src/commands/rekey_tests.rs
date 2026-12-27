@@ -1626,3 +1626,49 @@ fn a_write_failure_mid_walk_propagates_and_leaves_the_row_unchanged() {
         "a-sealed-gateway-config"
     );
 }
+
+/// The verification walk runs INSIDE the sweep transaction so that a
+/// disagreement between the two instruments rolls the whole conversion
+/// back. Here a trigger corrupts the rewritten row after the sweep writes
+/// it (a concurrent writer, a bad page, a second process racing the
+/// rotation): the sweep counts the row rewritten and readable, verification
+/// finds it does not open under the new key, and the two counts disagree.
+/// The rotation must refuse and the ORIGINAL ciphertext must be back in
+/// place — committing the corrupted row and retiring the outgoing key is
+/// exactly the stranding this ordering exists to prevent.
+#[test]
+fn a_verification_disagreement_rolls_the_whole_sweep_back() {
+    let conn = fresh_db();
+    let sealed = encrypt_sync_api_key("race-victim").expect("encrypt the row");
+    set_setting(&conn, keys::SYNC_API_KEY, &sealed);
+    let damaged = "A".repeat(64);
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER corrupt_after_rewrite AFTER UPDATE OF value ON settings \
+         WHEN NEW.key = '{sync}' \
+         BEGIN UPDATE settings SET value = '{damaged}' WHERE key = NEW.key; END;",
+        sync = keys::SYNC_API_KEY,
+    ))
+    .expect("arm the corrupting trigger");
+
+    let err = rotate_at_rest_rows(&conn)
+        .expect_err("a sweep/verification disagreement must refuse the rotation");
+    assert!(
+        err.to_string().contains("counts disagree"),
+        "the refusal names the disagreement, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("NOT retired"),
+        "the refusal states the outgoing key stays, got: {err}"
+    );
+    assert_eq!(
+        read_setting(&conn, keys::SYNC_API_KEY),
+        sealed,
+        "the transaction rolled back: the original ciphertext is restored, \
+         not the corrupted rewrite"
+    );
+    assert_eq!(
+        decrypt_sync_api_key(&read_setting(&conn, keys::SYNC_API_KEY)).expect("read back"),
+        "race-victim",
+        "the restored row still opens, so no credential was lost"
+    );
+}
