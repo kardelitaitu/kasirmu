@@ -6875,3 +6875,28 @@ strict validator doing its job, not the handler.
 Verification: 12/12 new; 214/214 with topologyExport, nodeTopologyEditorSweepsAndExport
 and errorPolicyCompliance; UI typecheck at the standing 26 production errors; ESLint
 exit 0.
+
+## Round 121 - the impersonation revoke contract (19/19 statements)
+
+Target: ui/src/contexts/ImpersonationContext.tsx (71 lines). The staff screen
+mounts the provider, so start() had run once and NOTHING ever called stop(): the
+revoke, its best-effort catch and the no-provider throw were dark. Own-suite basis
+over StaffManagementScreen + StaffDetailDrawerCreate (/tmp/imp1): statements
+13/19 = 68.42%, functions 4/5, branches 1/4 = 25%.
+
+New suite: ui/src/__tests__/impersonationContext.test.tsx, 6 cases, commit
+75627e4dc. destroySession is mocked; everything else is the real provider.
+
+RESULT (/tmp/imp2): statements 19/19 = 100%, functions 5/5 = 100%, lines
+19/19 = 100%, branches 4/4 = 100%. No ceiling.
+
+Cases: the hook refuses to be read outside its provider; start publishes the
+token and target for the banner; stop revokes destroySession(token) and then
+clears; a REFUSED revoke still clears the banner (the TTL is the backstop); stop
+with nothing active touches no IPC; and - the contract the ref exists for - a stale
+stop closure revokes the LATEST token, never the first.
+
+Verification: 6/6; UI typecheck at the standing 26 production errors; ESLint
+exit 0. The provider's throw case logs a React render error to the jsdom console
+(the virtual console reports it before any spy can swallow it); the assertion is
+unchanged.
