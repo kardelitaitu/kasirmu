@@ -8237,3 +8237,54 @@ fn apply_remote_legacy_customer_erasure_scrubs_and_tolerates_absent() {
         "a garbled payload must refuse, not receipt"
     );
 }
+
+/// Legacy parity: a `refund_sale` whose sale this terminal never had
+/// still credits the returned stock exactly once through the
+/// non-atomic mirror. The effect receipt is the only thing standing
+/// between a redelivery and a second credit, because the absent-sale
+/// path writes no refunds row for the already-applied probe to find —
+/// so the replay assertions are the behaviour, not decoration. No
+/// sales or refunds row may be fabricated to make the effect fit.
+#[test]
+fn apply_remote_legacy_refund_without_the_sale_credits_once() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-legacy-orphan", "sale-not-here"),
+    );
+    queue.apply_remote(&store, &remote).unwrap();
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        51,
+        "the effect lands even with no sale row"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-legacy-orphan"), 0);
+    assert_eq!(sales_row_count(&store), 0, "no sales row may be fabricated");
+
+    // Redelivery of the same item, and the same refund under a fresh
+    // item id, both recognise the recorded effect and credit nothing.
+    queue.apply_remote(&store, &remote).unwrap();
+    let rekeyed = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-legacy-orphan", "sale-not-here"),
+    );
+    queue.apply_remote(&store, &rekeyed).unwrap();
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        51,
+        "a replayed absent-sale refund must not credit stock twice"
+    );
+
+    // A garbled payload refuses instead of crediting anything.
+    assert!(
+        queue
+            .apply_remote(&store, &OfflineQueueItem::new("refund_sale", "not json"))
+            .is_err(),
+        "a garbled refund payload must refuse"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 51);
+}
