@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, screen, waitFor, fireEvent, within } from '@testing-library/react';
-import { renderWithWorkspace, MOCK_SESSION_TOKEN } from '@/test-utils';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, screen, waitFor, fireEvent, within, render } from '@testing-library/react';
+import { renderWithWorkspace, MOCK_SESSION_TOKEN, defaultWorkspaceValue } from '@/test-utils';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
@@ -2897,5 +2898,131 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     await waitFor(() => expect(mockSetSetting).toHaveBeenCalled());
     const [, , value] = mockSetSetting.mock.calls[0] as [string, string, string];
     expect(JSON.parse(value)).toEqual(['Main']);
+  });
+
+  // ── Round 167: the token-less refusal guards ─────────────────────────
+  // `@/contexts/WorkspaceContext` is globally mocked (src/test-setup.ts:223), so a
+  // real provider in the tree is IGNORED by `useWorkspace` — a flip written as a
+  // state change in a local provider leaves the screen reading the mock's fixed
+  // value (measured: the handler still saw the mount token). The flip therefore
+  // goes through the mock's implementation, and a rerender of the same tree makes
+  // the screen read it again. These arms only exist for the window where a token
+  // is LOST after the floor plan has loaded.
+  const workspaceImpl = vi.mocked(useWorkspace).getMockImplementation()!;
+  let tokenOverride: string | null = MOCK_SESSION_TOKEN;
+
+  const screenTree = () => (
+    <LocalizationProvider l10n={l10n}>
+      <ToastProvider>
+        <TableManagementScreen />
+      </ToastProvider>
+    </LocalizationProvider>
+  );
+
+  function renderLive() {
+    const r = render(screenTree());
+    return {
+      loseToken: () => {
+        tokenOverride = null;
+        r.rerender(screenTree());
+      },
+    };
+  }
+
+  const warningCount = () => document.querySelectorAll('.toast--warning').length;
+
+  beforeEach(() => {
+    tokenOverride = MOCK_SESSION_TOKEN;
+    vi.mocked(useWorkspace).mockImplementation(
+      () => ({ ...defaultWorkspaceValue, sessionToken: tokenOverride }) as never,
+    );
+  });
+
+  afterEach(() => {
+    vi.mocked(useWorkspace).mockImplementation(workspaceImpl);
+  });
+
+  it('refuses the edit save, the delete and the quick seat once the token is gone', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', status: 'available' }),
+      makeTable({ id: 't-2', name: 'Table 2', status: 'available' }),
+    ]);
+    const { loseToken } = renderLive();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+
+    act(() => loseToken());
+
+    // Quick seat (first, while the detail panel is still in its loaded state).
+    await userEvent.click(screen.getByTestId('tables-quick-seat-2'));
+    await waitFor(() => expect(warningCount()).toBe(1));
+
+    // Edit -> submit.
+    await userEvent.click(screen.getByTestId('tables-edit-table-btn'));
+    await waitFor(() => expect(modalDialog()).not.toBeNull());
+    await userEvent.click(within(modalDialog()!).getByRole('button', { name: /save table/i }));
+    await waitFor(() => expect(warningCount()).toBe(2));
+    expect(mockUpdateTable).not.toHaveBeenCalled();
+    await userEvent.click(document.querySelector('.tables-modal-close-btn') as HTMLElement);
+    await waitFor(() => expect(modalDialog()).toBeNull());
+
+    // Delete -> confirm.
+    await userEvent.click(screen.getByTestId('tables-delete-table-btn'));
+    await waitFor(() => expect(document.querySelector('.tables-warning-banner')).not.toBeNull());
+    await userEvent.click(
+      within(document.querySelector('.tables-warning-banner') as HTMLElement).getByRole('button', {
+        name: /^delete$/i,
+      }),
+    );
+    await waitFor(() => expect(warningCount()).toBe(3));
+    expect(mockDeleteTable).not.toHaveBeenCalled();
+  });
+
+  it('refuses the move and the merge once the token is gone', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' }),
+      makeTable({ id: 't-2', name: 'Table 2', status: 'occupied' }),
+      makeTable({ id: 't-3', name: 'Table 3', status: 'available' }),
+    ]);
+    mockListOpenBills.mockResolvedValue([
+      {
+        id: 'bill-1',
+        label: 'Table 1 - Order #101',
+        table_name: 'Table 1',
+        item_count: 2,
+        total_minor: 50000,
+        currency: 'IDR',
+        held_at: '2026-10-12T00:00:00Z',
+      },
+      {
+        id: 'bill-2',
+        label: 'Table 2 - Order #102',
+        table_name: 'Table 2',
+        item_count: 1,
+        total_minor: 25000,
+        currency: 'IDR',
+        held_at: '2026-10-12T00:00:00Z',
+      },
+    ]);
+    const { loseToken } = renderLive();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+
+    act(() => loseToken());
+
+    // Move -> confirm (the destination defaults to the first available table).
+    await userEvent.click(screen.getByTestId('tables-move-table-btn'));
+    await waitFor(() => expect(document.querySelector('#tables-move-dest-select')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-move-confirm-btn'));
+    await waitFor(() => expect(warningCount()).toBe(1));
+
+    // Merge -> confirm.
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    await waitFor(() => expect(document.querySelector('#tables-merge-dest-select')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-merge-confirm-btn'));
+    await waitFor(() => expect(warningCount()).toBe(2));
+    expect(mockUpdateTableStatus).not.toHaveBeenCalled();
   });
 });
