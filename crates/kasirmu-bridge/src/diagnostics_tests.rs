@@ -1402,7 +1402,7 @@ fn s28a_archive_write_failure_names_its_stage_at_every_budget() {
     let mut stages = std::collections::BTreeSet::new();
     let mut succeeded_at = None;
     for budget in (0..4096usize).step_by(8) {
-        let zip = zip::ZipWriter::new(BudgetWriter::new(budget));
+        let zip = zip::ZipWriter::new(Box::new(BudgetWriter::new(budget)) as Box<dyn ArchiveSink>);
         match write_archive_entries(zip, options, &sys_info, &sync_rep, &audit_rep, Some(&logs)) {
             Ok(files) => {
                 assert_eq!(
@@ -1455,10 +1455,17 @@ fn s28a_write_json_entry_refuses_unserializable_duplicate_and_dead_sink() {
     }
     let options = zip::write::FileOptions::<()>::default();
 
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut zip =
+        zip::ZipWriter::new(Box::new(std::io::Cursor::new(Vec::new())) as Box<dyn ArchiveSink>);
     let mut files = Vec::new();
-    let err = write_json_entry(&mut zip, options, "bad.json", &Unserializable, &mut files)
-        .expect_err("an unserializable value must refuse");
+    let err = write_json_entry(
+        &mut zip,
+        options,
+        "bad.json",
+        serde_json::to_vec_pretty(&Unserializable),
+        &mut files,
+    )
+    .expect_err("an unserializable value must refuse");
     assert!(
         matches!(&err, BridgeError::Internal(m) if m.contains("serializing bad.json")),
         "{err:?}"
@@ -1469,7 +1476,7 @@ fn s28a_write_json_entry_refuses_unserializable_duplicate_and_dead_sink() {
         &mut zip,
         options,
         "dup.json",
-        &serde_json::json!({"a": 1}),
+        serde_json::to_vec_pretty(&serde_json::json!({"a": 1})),
         &mut files,
     )
     .unwrap();
@@ -1477,7 +1484,7 @@ fn s28a_write_json_entry_refuses_unserializable_duplicate_and_dead_sink() {
         &mut zip,
         options,
         "dup.json",
-        &serde_json::json!({"a": 2}),
+        serde_json::to_vec_pretty(&serde_json::json!({"a": 2})),
         &mut files,
     )
     .expect_err("a duplicate entry name must refuse");
@@ -1494,13 +1501,13 @@ fn s28a_write_json_entry_refuses_unserializable_duplicate_and_dead_sink() {
     // A sink with room for the local header but not the entry body:
     // the payload is large enough that the writer cannot buffer it
     // whole and defer the failure to finalize time.
-    let mut zip = zip::ZipWriter::new(BudgetWriter::new(1_000));
+    let mut zip = zip::ZipWriter::new(Box::new(BudgetWriter::new(1_000)) as Box<dyn ArchiveSink>);
     let mut files = Vec::new();
     let err = write_json_entry(
         &mut zip,
         options.compression_method(zip::CompressionMethod::Stored),
         "body.json",
-        &serde_json::json!({"payload": "x".repeat(100_000)}),
+        serde_json::to_vec_pretty(&serde_json::json!({"payload": "x".repeat(100_000)})),
         &mut files,
     )
     .expect_err("a dead sink must refuse");
@@ -1526,7 +1533,8 @@ fn s28a_add_log_entries_duplicate_app_log_refuses_crash_log_skips() {
     let options = zip::write::FileOptions::<()>::default();
 
     // Pre-start the newest app log's entry: the sweep must refuse.
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut zip =
+        zip::ZipWriter::new(Box::new(std::io::Cursor::new(Vec::new())) as Box<dyn ArchiveSink>);
     zip.start_file::<&str, ()>("logs/app-1.log", options)
         .unwrap();
     let mut files = Vec::new();
@@ -1540,7 +1548,8 @@ fn s28a_add_log_entries_duplicate_app_log_refuses_crash_log_skips() {
     // Pre-start only the crash entry (not recorded in `files`, so the
     // always-include step still attempts it): the three app logs pack
     // and the crash duplicate is skipped without failing the export.
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut zip =
+        zip::ZipWriter::new(Box::new(std::io::Cursor::new(Vec::new())) as Box<dyn ArchiveSink>);
     zip.start_file::<&str, ()>("logs/crash_telemetry.log", options)
         .unwrap();
     let mut files = Vec::new();
@@ -1729,7 +1738,7 @@ fn s35a_add_log_entries_refuses_when_the_log_write_fails_mid_entry() {
     let options =
         zip::write::FileOptions::<()>::default().compression_method(zip::CompressionMethod::Stored);
 
-    let mut zip = zip::ZipWriter::new(BudgetWriter::new(1_000));
+    let mut zip = zip::ZipWriter::new(Box::new(BudgetWriter::new(1_000)) as Box<dyn ArchiveSink>);
     let mut files = Vec::new();
     let err = add_log_entries(&mut zip, options, &logs, &mut files)
         .expect_err("a dead sink mid-log must refuse the sweep");
@@ -1785,4 +1794,34 @@ fn s35a_panic_hook_retargets_after_the_log_dir_lock_is_poisoned() {
     // hook test does: install is once-only, so taking the hook
     // would disable crash logging for later tests in-process.
     install_panic_hook(None);
+}
+
+// ── slice 36: remaining non-design residue ─────────────────────────
+//
+// The slice-35 measurement left diagnostics.rs with two counted
+// uncovered lines and no uncovered DA entry: generic-instantiation
+// accounting across the archive writers' sink and payload types.
+// The writers now take one erased sink and pre-encoded JSON, and
+// packing three logs through the budget sink pins the newest-first
+// log order on that path.
+
+#[test]
+fn s36_add_log_entries_budget_sink_packs_newest_logs_first() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-budget-sort");
+    let logs = scratch.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    write_log(&logs, "app-old.log", "oldest", 30);
+    write_log(&logs, "app-new.log", "newest", 10);
+    write_log(&logs, "app-mid.log", "middle", 20);
+    let options = zip::write::FileOptions::<()>::default();
+
+    let mut zip = zip::ZipWriter::new(Box::new(BudgetWriter::new(100_000)) as Box<dyn ArchiveSink>);
+    let mut files = Vec::new();
+    add_log_entries(&mut zip, options, &logs, &mut files)
+        .expect("a fitting budget packs the log sweep");
+    assert_eq!(
+        files,
+        vec!["logs/app-new.log", "logs/app-mid.log", "logs/app-old.log"],
+        "the budget sink packs logs newest first"
+    );
 }

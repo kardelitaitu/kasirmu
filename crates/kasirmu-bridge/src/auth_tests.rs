@@ -6167,13 +6167,15 @@ fn s30a_pin_verification_maps_library_faults_to_internal() {
     // A library fault is Internal with the door's exact text —
     // never a mismatch a caller could read as a wrong PIN, and
     // never a pass. Both clean answers pass through untouched.
-    assert!(pin_verification::<&str>(Ok(true)).expect("match"));
-    assert!(!pin_verification::<&str>(Ok(false)).expect("mismatch"));
-    let err =
-        pin_verification(Err("argon2 exploded")).expect_err("a verifier library fault must refuse");
+    assert!(pin_verification(Ok(true)).expect("match"));
+    assert!(!pin_verification(Ok(false)).expect("mismatch"));
+    let err = pin_verification(Err(platform_core::PlatformError::Internal(
+        "argon2 exploded".into(),
+    )))
+    .expect_err("a verifier library fault must refuse");
     assert!(
         matches!(&err, BridgeError::Internal(m)
-            if m.as_str() == "PIN verification failed: argon2 exploded"),
+            if m.as_str() == "PIN verification failed: internal error: argon2 exploded"),
         "got {err:?}"
     );
 }
@@ -6512,7 +6514,7 @@ fn s32a_pin_verification_production_error_type_is_internal() {
             if m.as_str() == "PIN verification failed: internal error: argon2 exploded"),
         "got {err:?}"
     );
-    assert!(pin_verification::<platform_core::PlatformError>(Ok(true)).expect("match"));
+    assert!(pin_verification(Ok(true)).expect("match"));
 }
 
 #[test]
@@ -6586,7 +6588,7 @@ fn s32a_persist_device_registry_encode_fault_writes_nothing() {
     let conn = crate::testing::temp_conn();
     Settings::set(&conn, &device_registry_key("user-owner"), "[\"dev-keep\"]").unwrap();
 
-    persist_device_registry(&conn, "user-owner", &Boom);
+    persist_device_registry(&conn, "user-owner", serde_json::to_string(&Boom));
     assert_eq!(
         read_registered_device_ids(&conn, "user-owner"),
         vec!["dev-keep".to_string()],
@@ -6594,7 +6596,11 @@ fn s32a_persist_device_registry_encode_fault_writes_nothing() {
     );
 
     // The clean payload still persists through the same seam.
-    persist_device_registry(&conn, "user-owner", &vec!["dev-a".to_string()]);
+    persist_device_registry(
+        &conn,
+        "user-owner",
+        serde_json::to_string(&vec!["dev-a".to_string()]),
+    );
     assert_eq!(
         read_registered_device_ids(&conn, "user-owner"),
         vec!["dev-a".to_string()],

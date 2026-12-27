@@ -77,17 +77,27 @@ struct AuditDiagnosticReport {
     pub last_event_at: Option<String>,
 }
 
-/// Serialize `value` as pretty JSON and append it as a zip entry,
-/// recording the entry name in `files_included`.
-fn write_json_entry<W: Write + Seek, T: Serialize>(
-    zip: &mut zip::ZipWriter<W>,
+/// The archive sink, erased to one concrete type: production passes
+/// the created output `File`, tests pass a budget-limited writer that
+/// dies at a chosen byte. Erasure keeps one instantiation of the
+/// archive writers below instead of one per sink type.
+trait ArchiveSink: Write + Seek {}
+impl<T: Write + Seek> ArchiveSink for T {}
+type ArchiveZip = zip::ZipWriter<Box<dyn ArchiveSink>>;
+
+/// Append an encoded JSON entry, recording the entry name in
+/// `files_included`. The encoded result is passed in so the
+/// serialize-fault arm is reachable in a test — the report structs
+/// cannot fail to serialize, and the arm must stay pinned against a
+/// payload that one day can.
+fn write_json_entry(
+    zip: &mut ArchiveZip,
     options: zip::write::FileOptions<'_, ()>,
     name: &str,
-    value: &T,
+    encoded: Result<Vec<u8>, serde_json::Error>,
     files_included: &mut Vec<String>,
 ) -> Result<(), BridgeError> {
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|e| BridgeError::Internal(format!("serializing {name}: {e}")))?;
+    let bytes = encoded.map_err(|e| BridgeError::Internal(format!("serializing {name}: {e}")))?;
     zip.start_file::<&str, ()>(name, options)
         .map_err(|e| BridgeError::Internal(format!("writing {name}: {e}")))?;
     zip.write_all(&bytes)
@@ -178,8 +188,8 @@ fn read_sync_audit_reports(
 
 /// Package the newest rolling logs (top 3, sanitized) plus the crash
 /// telemetry log when present.
-fn add_log_entries<W: Write + Seek>(
-    zip: &mut zip::ZipWriter<W>,
+fn add_log_entries(
+    zip: &mut ArchiveZip,
     options: zip::write::FileOptions<'_, ()>,
     dir: &Path,
     files_included: &mut Vec<String>,
@@ -236,14 +246,14 @@ fn add_log_entries<W: Write + Seek>(
 
 /// Write every archive entry and finalize the zip.
 ///
-/// Generic over the sink so a failing writer can be injected in tests:
-/// each stage (the three JSON reports, the log sweep, finalizing) must
-/// surface its own failure as an `Internal` naming the stage, never as
-/// a silently truncated archive reported as success. Production passes
-/// the created output `File`; the entry order and names are the wire
-/// contract support tooling reads.
-fn write_archive_entries<W: Write + Seek>(
-    mut zip: zip::ZipWriter<W>,
+/// The sink is erased (see `ArchiveSink`) so a failing writer can be
+/// injected in tests: each stage (the three JSON reports, the log
+/// sweep, finalizing) must surface its own failure as an `Internal`
+/// naming the stage, never as a silently truncated archive reported
+/// as success. Production passes the created output `File`; the entry
+/// order and names are the wire contract support tooling reads.
+fn write_archive_entries(
+    mut zip: ArchiveZip,
     options: zip::write::FileOptions<'_, ()>,
     sys_info: &SystemInfoDiagnostic,
     sync_rep: &SyncDiagnosticReport,
@@ -255,21 +265,21 @@ fn write_archive_entries<W: Write + Seek>(
         &mut zip,
         options,
         "system_info.json",
-        sys_info,
+        serde_json::to_vec_pretty(sys_info),
         &mut files_included,
     )?;
     write_json_entry(
         &mut zip,
         options,
         "sync_diagnostics.json",
-        sync_rep,
+        serde_json::to_vec_pretty(sync_rep),
         &mut files_included,
     )?;
     write_json_entry(
         &mut zip,
         options,
         "audit_summary.json",
-        audit_rep,
+        serde_json::to_vec_pretty(audit_rep),
         &mut files_included,
     )?;
     if let Some(dir) = log_dir {
@@ -324,7 +334,7 @@ pub async fn export_diagnostics(
             ))
         })?;
 
-    let zip = zip::ZipWriter::new(file);
+    let zip = zip::ZipWriter::new(Box::new(file) as Box<dyn ArchiveSink>);
     let options = zip::write::FileOptions::<()>::default()
         .compression_method(zip::CompressionMethod::Deflated);
 

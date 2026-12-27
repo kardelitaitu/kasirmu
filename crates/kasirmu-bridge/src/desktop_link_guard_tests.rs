@@ -176,3 +176,59 @@ async fn a_link_that_earned_nothing_is_not_an_error() {
     assert_eq!(Settings::get_sync_terminal_id(&conn).unwrap(), None);
     assert_eq!(Settings::get(&conn, keys::LICENSE_TENANT_ID).unwrap(), None);
 }
+
+// ── slice 36: remaining guard fault arms ───────────────────────────
+//
+// The slice-35 measurement left desktop_link_guard.rs with two
+// counted uncovered lines: the binding-read error mapping and the
+// storage-failure warning. Both are fail-closed / fail-soft doors
+// whose posture must not drift: an unreadable binding refuses the
+// store, while a credential that cannot be stored does not turn a
+// completed link into a failed sign-in.
+
+#[tokio::test]
+async fn s36_unreadable_binding_refuses_the_credential_store() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.lock_global().await;
+        conn.execute_batch("DROP TABLE settings;").unwrap();
+    }
+    let err = store_earned_credential(&ctx, Some("tenant-a"), Some(&issued("term-1")))
+        .await
+        .expect_err("an unreadable binding must refuse the store");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("reading the device link binding")),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s36_unstorable_credential_does_not_fail_the_completed_link() {
+    // `issued` without the secret half is a server contract
+    // violation `store_linked_terminal` refuses. The guard logs and
+    // swallows that storage failure: the account link itself
+    // completed, the proved tenant binding is recorded, and no
+    // half-credential is stored for sync to trip over.
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let broken = TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-broken".into()),
+        device_secret: None,
+        reason: None,
+    };
+    store_earned_credential(&ctx, Some("tenant-a"), Some(&broken))
+        .await
+        .expect("a storage failure must not fail the completed link");
+    let conn = ctx.lock_global().await;
+    assert_eq!(Settings::get_sync_terminal_id(&conn).unwrap(), None);
+    assert_eq!(
+        Settings::get(&conn, keys::LICENSE_TENANT_ID)
+            .unwrap()
+            .as_deref(),
+        Some("tenant-a"),
+        "the proved binding is still recorded"
+    );
+}
