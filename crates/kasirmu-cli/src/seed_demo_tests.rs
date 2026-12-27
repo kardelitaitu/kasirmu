@@ -1097,3 +1097,53 @@ fn failed_seed_demo_restores_the_callers_foreign_key_setting() {
         "a failed seed must not leave the caller's connection with FK checks off"
     );
 }
+
+// ── restaurant-only dispatch through run_seed_demo ──
+
+/// The restaurant slice is exercised directly (`seed_restaurant`) and
+/// through `--all`, but a restaurant-only `run_seed_demo` dispatch was
+/// not pinned: a routing slip there would seed the retail catalogue
+/// (or nothing) while reporting success. Restaurant-only must seed
+/// menu items and sales, and no retail-type products.
+#[test]
+fn seed_demo_restaurant_only_seeds_no_retail_products() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("restaurant-only.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: false,
+        restaurant: true,
+        all: false,
+        days: 1,
+    };
+
+    run_seed_demo(&conn, &args).expect("restaurant-only seed-demo must succeed");
+
+    let restaurant_products: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE product_type = 'restaurant'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        restaurant_products > 0,
+        "restaurant-only must seed menu items"
+    );
+    let retail_products: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE product_type = 'retail'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        retail_products, 0,
+        "restaurant-only must not seed the retail catalogue"
+    );
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert!(sales > 0, "restaurant-only must seed sales history");
+}
