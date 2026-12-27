@@ -65,45 +65,57 @@ pub fn probe_ports(only_known: bool) -> Result<Vec<SerialPortInfo>, HalError> {
     let ports =
         available_ports().map_err(|e| HalError::Io(std::io::Error::other(e.to_string())))?;
 
-    let mut results = Vec::new();
+    Ok(ports
+        .into_iter()
+        .filter_map(|port| candidate_port_info(only_known, port))
+        .collect())
+}
 
-    for port in ports {
-        let (vid, pid) = match &port.port_type {
-            SerialPortType::UsbPort(UsbPortInfo { vid, pid, .. }) => (Some(*vid), Some(*pid)),
-            SerialPortType::BluetoothPort => (None, None),
-            SerialPortType::PciPort => (None, None),
-            _ => (None, None),
-        };
+/// Classify one enumerated port for [`probe_ports`]: `Some` keeps it as a
+/// candidate, `None` drops it.
+///
+/// Extracted pure because the decision is the part that can go wrong — a
+/// Bluetooth SPP port kept here as well as in [`probe_bluetooth`] gives one
+/// physical port two registry entries, and an unrecognised USB adapter kept
+/// under `only_known` offers a random serial gadget as POS hardware — while
+/// the enumeration around it needs real ports to reach.
+fn candidate_port_info(
+    only_known: bool,
+    port: serialport::SerialPortInfo,
+) -> Option<SerialPortInfo> {
+    let (vid, pid) = match &port.port_type {
+        SerialPortType::UsbPort(UsbPortInfo { vid, pid, .. }) => (Some(*vid), Some(*pid)),
+        SerialPortType::BluetoothPort => (None, None),
+        SerialPortType::PciPort => (None, None),
+        _ => (None, None),
+    };
 
-        if only_known {
-            // Bluetooth SPP has its own enumeration and its own drivers;
-            // binding it here as well would give one physical port two
-            // registry entries under two different drivers.
-            if matches!(port.port_type, SerialPortType::BluetoothPort) {
-                continue;
-            }
-
-            let adapter_matched = vid
-                .zip(pid)
-                .is_some_and(|(v, p)| KNOWN_SERIAL_ADAPTERS.contains(&(v, p)));
-
-            // If vid/pid are available but not in our known list, skip.
-            // If no vid/pid (e.g. PCI serial card), include it — the
-            // user might have explicitly configured it.
-            if vid.is_some() && pid.is_some() && !adapter_matched {
-                continue;
-            }
+    if only_known {
+        // Bluetooth SPP has its own enumeration and its own drivers;
+        // binding it here as well would give one physical port two
+        // registry entries under two different drivers.
+        if matches!(port.port_type, SerialPortType::BluetoothPort) {
+            return None;
         }
 
-        results.push(SerialPortInfo {
-            port_name: port.port_name,
-            description: description_for_type(&port.port_type),
-            vid,
-            pid,
-        });
+        let adapter_matched = vid
+            .zip(pid)
+            .is_some_and(|(v, p)| KNOWN_SERIAL_ADAPTERS.contains(&(v, p)));
+
+        // If vid/pid are available but not in our known list, skip.
+        // If no vid/pid (e.g. PCI serial card), include it — the
+        // user might have explicitly configured it.
+        if vid.is_some() && pid.is_some() && !adapter_matched {
+            return None;
+        }
     }
 
-    Ok(results)
+    Some(SerialPortInfo {
+        port_name: port.port_name,
+        description: description_for_type(&port.port_type),
+        vid,
+        pid,
+    })
 }
 
 /// Open a serial port at the given baud rate with typical POS device
@@ -136,7 +148,15 @@ pub fn probe_bluetooth() -> Result<Vec<SerialPortInfo>, HalError> {
     let ports =
         available_ports().map_err(|e| HalError::Io(std::io::Error::other(e.to_string())))?;
 
-    Ok(ports
+    Ok(bluetooth_port_infos(ports))
+}
+
+/// Keep only the Bluetooth SPP ports from an enumeration, as
+/// [`probe_bluetooth`] reports them: no VID/PID (a paired SPP port has
+/// neither), the Bluetooth description. Extracted pure for the same
+/// reason as [`candidate_port_info`].
+fn bluetooth_port_infos(ports: Vec<serialport::SerialPortInfo>) -> Vec<SerialPortInfo> {
+    ports
         .into_iter()
         .filter(|p| matches!(p.port_type, SerialPortType::BluetoothPort))
         .map(|p| SerialPortInfo {
@@ -145,7 +165,7 @@ pub fn probe_bluetooth() -> Result<Vec<SerialPortInfo>, HalError> {
             vid: None,
             pid: None,
         })
-        .collect())
+        .collect()
 }
 
 fn description_for_type(port_type: &SerialPortType) -> String {
