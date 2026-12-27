@@ -78,6 +78,7 @@ live work.
 //! - [`sync_dto`] — cloud-sync wire types, settings validation and write plans
 //! - [`workspace_type`] — workspace vertical keys
 //! - [`regional`] — regional scope chain, market presets and axis validation
+//! - [`popularity`] — product popularity scoring/forecast formula (ADR #37)
 
 #![deny(unsafe_code)]
 
@@ -104,6 +105,7 @@ pub mod loyalty;
 pub mod memo;
 pub mod money;
 pub mod percentage;
+pub mod popularity;
 pub mod pre_pull_backup;
 pub mod products_dto;
 pub mod profile;

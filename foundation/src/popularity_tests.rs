@@ -186,3 +186,18 @@ fn window_edge_is_lossless() {
     let edge = decayed_sum(&[day(WINDOW_DAYS - 1, 1)]);
     assert!(edge < 0.01);
 }
+
+#[test]
+fn parse_period_start_accepts_daily_and_monthly_buckets() {
+    assert_eq!(
+        parse_period_start("2026-07-15"),
+        chrono::NaiveDate::from_ymd_opt(2026, 7, 15)
+    );
+    assert_eq!(
+        parse_period_start("2026-07"),
+        chrono::NaiveDate::from_ymd_opt(2026, 7, 1)
+    );
+    assert_eq!(parse_period_start("2026-13"), None);
+    assert_eq!(parse_period_start("not-a-date"), None);
+    assert_eq!(TREND_GRANULARITIES, ["daily", "weekly", "monthly"]);
+}

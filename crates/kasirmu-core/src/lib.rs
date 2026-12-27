@@ -298,8 +298,11 @@ pub mod offline;
 pub mod payable;
 /// Payment processing and split-tender allocation.
 pub mod payment;
-/// Product popularity scoring (ADR #37) — pure decayed/smoothed blend.
-pub mod popularity;
+/// Product popularity scoring (ADR #37) — pure decayed/smoothed blend,
+/// re-exported from `foundation` (core-ceiling extraction: the formula is
+/// pure computation over event counts, so it lives below core; the
+/// `kasirmu_core::popularity` path is unchanged for callers).
+pub use foundation::popularity;
 /// Product catalog — SKU, price, type, metadata.
 pub mod product;
 /// Product bundles — sell multiple SKUs as one item.

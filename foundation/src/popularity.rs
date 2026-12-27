@@ -268,6 +268,56 @@ pub fn score_from_raw(
     WEIGHT_SALES * s + WEIGHT_SEARCH * q + WEIGHT_EDITS * e
 }
 
+/// One (period, category) point of the popularity trend series.
+///
+/// Pure row shape shared by the SQLite store layer
+/// (`kasirmu_core::db::popularity`, which re-exports it) and the Postgres
+/// mirror, so the two trend implementations emit identical points.
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+pub struct CategoryTrendPoint {
+    /// Period bucket start: `YYYY-MM-DD` (daily/weekly) or `YYYY-MM` (monthly).
+    pub period_start: String,
+    /// Category id; empty string for uncategorized products.
+    pub category_id: String,
+    /// Category name; `None` for uncategorized (the UI localizes the label).
+    pub category_name: Option<String>,
+    /// Period popularity score — the ADR #37 blend evaluated over the
+    /// period's raw signals, smoothed toward the cached category means, so
+    /// the series is on the same scale as the current `popularity_score`.
+    pub score: f64,
+    /// Units sold in the period (completed sales).
+    pub units_sold: i64,
+    /// Distinct transactions in the period (breadth input).
+    pub distinct_transactions: i64,
+    /// Acted-upon searches in the period.
+    pub searches: i64,
+    /// Edit events in the period.
+    pub edits: i64,
+}
+
+/// Accepted granularities for the category popularity trend query.
+pub const TREND_GRANULARITIES: [&str; 3] = ["daily", "weekly", "monthly"];
+
+/// Parse a trend bucket key into a date: `YYYY-MM-DD` for the daily and
+/// weekly buckets, `YYYY-MM` for the monthly one (anchored to the first of
+/// the month).
+///
+/// The per-period unit series only needs the periods in chronological order,
+/// but the key must still parse or the point is dropped from the series — a
+/// monthly key fed to the day parser alone silently empties the series and
+/// every monthly forecast collapses to zero.
+///
+/// Shared with the Postgres mirror (`apps/cloud-server`,
+/// `email_pg::popularity`) so the two implementations cannot drift on which
+/// bucket-key shapes the trend can emit.
+pub fn parse_period_start(period_start: &str) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(period_start, "%Y-%m-%d")
+        .ok()
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(&format!("{period_start}-01"), "%Y-%m-%d").ok()
+        })
+}
+
 #[cfg(test)]
 #[path = "popularity_tests.rs"]
 mod tests;
