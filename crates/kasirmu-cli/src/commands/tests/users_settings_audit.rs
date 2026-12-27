@@ -739,6 +739,93 @@ fn export_csv_window_writes_the_requested_file_with_a_header() {
     assert_eq!(written, "hour,currency,total_minor,sale_count\n");
 }
 
+/// The remaining bound refusals: a lone `--to` is refused like a lone
+/// `--from`, and a malformed `--to` names the `to` field (not `from`), so
+/// an operator fixing the command line is pointed at the right flag.
+#[test]
+fn export_csv_window_rejects_a_lone_to_and_a_malformed_to() {
+    let conn = setup_in_memory_db();
+
+    let lone = super::run_export_window(&conn, "daily-summary", None, Some("2026-01-02"), None)
+        .expect_err("a lone --to must be refused");
+    let cli = lone.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "from", .. }));
+
+    let malformed = super::run_export_window(
+        &conn,
+        "daily-summary",
+        Some("2026-01-01"),
+        Some("2026-02-30"),
+        None,
+    )
+    .expect_err("a nonexistent calendar date must be refused");
+    let cli = malformed.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "to", .. }));
+    assert_eq!(cli.exit_code(), 4);
+}
+
+/// Equal bounds are a valid one-day inclusive window: a completed sale on
+/// that date is in the daily-summary file, a sale the day after is not.
+#[test]
+fn export_csv_window_equal_bounds_include_that_day_only() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES ('sale-in', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 '2026-01-01T10:00:00.000Z', '2026-01-01T10:00:00.000Z'),
+                ('sale-out', 'u1', 'completed', 2200, 'cash', 'USD', 1, 2200, 0,
+                 '2026-01-02T10:00:00.000Z', '2026-01-02T10:00:00.000Z');",
+    )
+    .unwrap();
+    let dir = kasirmu_test_support::ScratchDir::new("kasir-export-equal-bounds");
+    let path = dir.path().join("report.csv");
+
+    super::run_export_window(
+        &conn,
+        "daily-summary",
+        Some("2026-01-01"),
+        Some("2026-01-01"),
+        Some(path.to_str().unwrap()),
+    )
+    .unwrap();
+
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with("sale_id,total_minor,currency,line_count,status,created_at\n"),
+        "header first: {written}"
+    );
+    assert!(
+        written.contains("sale-in"),
+        "the day itself is in: {written}"
+    );
+    assert!(
+        !written.contains("sale-out"),
+        "the next day is out: {written}"
+    );
+}
+
+/// `--output` without a window writes today's report to the file (header
+/// included) instead of stdout, creating a missing parent directory.
+#[test]
+fn export_csv_output_without_a_window_writes_todays_file() {
+    let conn = setup_in_memory_db();
+    let dir = kasirmu_test_support::ScratchDir::new("kasir-export-output-only");
+    let path = dir.path().join("nested").join("today.csv");
+
+    super::run_export_window(
+        &conn,
+        "sales-by-hour",
+        None,
+        None,
+        Some(path.to_str().unwrap()),
+    )
+    .unwrap();
+
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(written, "hour,currency,total_minor,sale_count\n");
+}
+
 #[test]
 fn export_csv_unknown_kind_is_a_validation_error() {
     let conn = setup_in_memory_db();
