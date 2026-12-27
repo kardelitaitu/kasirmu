@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import TableManagementScreen from '@/features/tables/TableManagementScreen';
+import { listen } from '@/api/tauri';
 import { ToastProvider } from '@/components/Toast';
 import tablesFtl from '@/locales/tables.ftl?raw';
 import type { Table } from '@/api/tables';
@@ -3096,5 +3097,46 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     expect(document.querySelector('[data-testid="tables-manage-section-Terrace"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="tables-manage-section-Patio"]')).not.toBeNull();
     expect(document.querySelectorAll('.tables-manage-section-item').length).toBe(3);
+  });
+
+  // ── Round 169: the event bridge's late and refused subscriptions ───────
+  it('unsubscribes when a listener resolves after unmount', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1' })]);
+    const pending: Array<(fn: () => void) => void> = [];
+    const listenSpy = vi.mocked(listen);
+    listenSpy.mockImplementation((() => new Promise((resolve: (fn: () => void) => void) => {
+      pending.push(resolve);
+    })) as never);
+    const unlisten = vi.fn();
+    try {
+      const r = renderScreen();
+      await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+      const subscriptionCount = pending.length;
+      expect(subscriptionCount).toBeGreaterThanOrEqual(3);
+      r.unmount();
+      act(() => {
+        pending.forEach((resolve) => resolve(unlisten));
+      });
+      await new Promise((res) => setTimeout(res, 0));
+      // Only the screen's own three subscriptions hand a cleanup back; the other
+      // pendings belong to sibling hooks in the tree and drop their late result.
+      expect(unlisten).toHaveBeenCalledTimes(3);
+    } finally {
+      listenSpy.mockImplementation(() => Promise.resolve(() => {}));
+    }
+  });
+
+  it('renders the floor plan when the event bridge refuses to subscribe', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1' })]);
+    const listenSpy = vi.mocked(listen);
+    listenSpy.mockImplementation(() => Promise.reject(new Error('ipc down')));
+    try {
+      renderScreen();
+      await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+      await new Promise((res) => setTimeout(res, 0));
+      expect(document.querySelector('.tables-table')).not.toBeNull();
+    } finally {
+      listenSpy.mockImplementation(() => Promise.resolve(() => {}));
+    }
   });
 });
