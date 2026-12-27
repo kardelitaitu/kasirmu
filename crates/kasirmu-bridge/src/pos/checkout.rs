@@ -1207,12 +1207,8 @@ pub async fn complete_sale_scoped(
 
         if args.document_kind.as_deref() == Some("invoice") {
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let primary = kasirmu_core::location_resolver::resolve_primary_location(
-                &db,
-                deduction_instance_id,
-                None,
-            )?;
-            if let Ok(inv_num) = store.issue_tax_invoice_for_sale(&sale_id, primary.as_str(), &now)
+            if let Some(inv_num) =
+                invoice_number_best_effort(&store, &sale_id, deduction_instance_id, &now)
             {
                 statutory_number = Some(inv_num);
             }
@@ -1258,4 +1254,33 @@ pub async fn complete_sale_scoped(
         statutory_number,
         stock_warnings,
     })
+}
+
+/// The statutory invoice number for a sale that has ALREADY committed,
+/// or `None` when it cannot be claimed.
+///
+/// Best-effort is the whole contract: the deduction transaction has
+/// committed and the cart is consumed by the time this runs, so a
+/// fault here — the location resolver failing after its cache entry
+/// expired mid-checkout, no legal entity or invoice sequence
+/// configured — must never turn a settled sale into a reported
+/// failure the cashier retries into a second basket. The issuance
+/// call was already `if let Ok`; the resolver beside it propagated
+/// with `?`, which was the one post-commit fault that could still
+/// fail the door. Both halves answer `None` now.
+pub(super) fn invoice_number_best_effort(
+    store: &Store<'_>,
+    sale_id: &str,
+    deduction_instance_id: &str,
+    now: &str,
+) -> Option<String> {
+    let primary = kasirmu_core::location_resolver::resolve_primary_location(
+        store.conn(),
+        deduction_instance_id,
+        None,
+    )
+    .ok()?;
+    store
+        .issue_tax_invoice_for_sale(sale_id, primary.as_str(), now)
+        .ok()
 }

@@ -8504,3 +8504,303 @@ fn s29b_shortfall_basket_key_binds_every_field_and_ignores_order() {
         "basket field boundaries must not be forgeable by concatenation"
     );
 }
+
+// ── Slice 30c: pos uncovered doors ───────────────────────────────────
+//
+// The slice-30 measurement (full bridge llvm-cov at ba3ca6eb6, 2943
+// passed) left five uncovered lines in the pos module: the
+// malformed-route skip in the runtime-plan reader, the main
+// checkout's stock-location dedup, the post-commit invoice resolver
+// fault, and two replay-verdict arms. Each is driven here; the
+// invoice arm was a real defect (a resolver fault after the sale
+// committed propagated and failed a settled sale) and is fixed by
+// `invoice_number_best_effort`.
+
+#[test]
+fn s30c_runtime_plan_skips_malformed_stock_routes_and_keeps_valid_ones() {
+    // A route that matches a stock shape but names no usable target
+    // (absent, or not a string) is skipped, never a panic and never
+    // a phantom warehouse; the valid route after it still routes,
+    // once, in plan order.
+    let plan = serde_json::json!({
+        "routes": [
+            {
+                "source_instance_id": "pos-s30c",
+                "from_port_id": "stock-out",
+                "to_port_id": "stock-in",
+                "relationship_type": "stock-routing"
+            },
+            {
+                "source_instance_id": "pos-s30c",
+                "target_instance_id": 42,
+                "from_port_id": "operation-out",
+                "to_port_id": "operation-in",
+                "relationship_type": "generic",
+                "target_node_kind": "warehouse"
+            },
+            {
+                "source_instance_id": "pos-s30c",
+                "target_instance_id": "warehouse-s30c",
+                "from_port_id": "stock-out",
+                "to_port_id": "stock-in",
+                "relationship_type": "stock-routing"
+            },
+            {
+                "source_instance_id": "pos-s30c",
+                "target_instance_id": "warehouse-s30c",
+                "from_port_id": "stock-out",
+                "to_port_id": "stock-in",
+                "relationship_type": "stock-routing"
+            }
+        ]
+    });
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "pos-s30c"),
+        vec!["warehouse-s30c".to_string()],
+        "malformed routes are skipped and the valid target is named once"
+    );
+}
+
+#[test]
+fn s30c_replay_verdict_voided_latest_rekey_epoch_rekeys_to_the_next() {
+    // The latest re-key epoch settled and was then voided: the retry
+    // must settle under the NEXT epoch, never replay the voided
+    // receipt and never dead-end on the voided stem.
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-voided-epoch",
+        "voided",
+        "att-s30c:rekey:cart:c1:v0:0",
+    );
+    match replay_verdict(&conn, Some("att-s30c"), Some("cart:c1"), None).unwrap() {
+        ReplayVerdict::Rekey(stem) => assert_eq!(
+            stem, "att-s30c:rekey:cart:c1:v1",
+            "a voided latest epoch re-keys to the next epoch"
+        ),
+        _ => panic!("a voided latest re-key epoch must re-key, not replay or settle fresh"),
+    }
+}
+
+#[test]
+fn s30c_replay_verdict_missing_latest_epoch_falls_through_to_the_base_key() {
+    // Settlements exist at v0 and v2, so the count says the latest
+    // epoch is v1 — which has no payment row (a partial deletion).
+    // The guard must not invent a receipt for the missing epoch and
+    // must not fault: it falls through to the base key, which here
+    // is absent (Fresh) and then, in the second store, live with its
+    // cart consumed (that sale's receipt).
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-v0",
+        "completed",
+        "att-s30c:rekey:cart:c1:v0:0",
+    );
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-v2",
+        "completed",
+        "att-s30c:rekey:cart:c1:v2:0",
+    );
+    assert!(
+        matches!(
+            replay_verdict(&conn, Some("att-s30c"), Some("cart:c1"), None).unwrap(),
+            ReplayVerdict::Fresh
+        ),
+        "a missing latest epoch with no base sale settles fresh"
+    );
+
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-v0",
+        "completed",
+        "att-s30c:rekey:cart:c1:v0:0",
+    );
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-s30c-v2",
+        "completed",
+        "att-s30c:rekey:cart:c1:v2:0",
+    );
+    s29b_seed_keyed_sale(&conn, "sale-s30c-base", "completed", "att-s30c:0");
+    match replay_verdict(&conn, Some("att-s30c"), Some("cart:c1"), None).unwrap() {
+        ReplayVerdict::Replayed(receipt) => assert_eq!(
+            receipt.sale_id, "sale-s30c-base",
+            "the fall-through answers with the base sale, never a missing epoch"
+        ),
+        _ => panic!("a missing latest epoch must fall through to the base key"),
+    }
+}
+
+#[tokio::test]
+async fn s30c_main_checkout_dedups_two_warehouses_bound_to_one_location() {
+    // Two routed warehouse instances bound to the SAME inventory
+    // location: the main door's allocation list must name that
+    // location once, or its stock is double-counted as available
+    // (30 wanted against 20 on hand would look covered). The
+    // shortfall door's dedup is pinned by slice23c; this is the main
+    // door's own loop.
+    let store_id = "store-s30c-dedup";
+    let bridge = s25d_bridge_with_instance(store_id, "pos-s30c-dedup");
+    {
+        let plan = serde_json::json!({
+            "routes": [
+                {
+                    "source_instance_id": "pos-s30c-dedup",
+                    "target_instance_id": "wh-s30c-a",
+                    "from_port_id": "stock-out",
+                    "to_port_id": "stock-in",
+                    "relationship_type": "stock-routing"
+                },
+                {
+                    "source_instance_id": "pos-s30c-dedup",
+                    "target_instance_id": "wh-s30c-a2",
+                    "from_port_id": "stock-out",
+                    "to_port_id": "stock-in",
+                    "relationship_type": "stock-routing"
+                }
+            ]
+        });
+        let ctx = bridge.ctx();
+        let global = ctx.lock_global().await;
+        kasirmu_core::Settings::set(
+            &global,
+            &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{store_id}"),
+            &plan.to_string(),
+        )
+        .unwrap();
+    }
+    s25d_store_exec(
+        &bridge,
+        store_id,
+        "INSERT INTO inventory_locations (id, name, type) VALUES
+            ('loc-s30c-pos', 'S30C POS', 'store'),
+            ('loc-s30c-wh', 'S30C Warehouse', 'warehouse');
+         INSERT INTO workspace_instances (id, type_key, location_id, name, bound_location_id) VALUES
+            ('wh-s30c-a', 'warehouse', 'store-s30c-dedup-loc', 'S30C WH A', 'loc-s30c-wh'),
+            ('wh-s30c-a2', 'warehouse', 'store-s30c-dedup-loc', 'S30C WH A2', 'loc-s30c-wh');
+         INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+            VALUES ('s30c-product', 'S30C-COFFEE', 'S30C Coffee', 1000, 'USD', 'retail');
+         INSERT INTO stock_summary (item_id, location_id, qty) VALUES
+            ('s30c-product', 'loc-s30c-pos', 20),
+            ('s30c-product', 'loc-s30c-wh', 20);",
+    );
+
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("S30C-COFFEE"),
+            qty: 30,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut complete_args = s25d_complete_args(started.cart_id);
+    complete_args.tendered_minor = Some(30000);
+    let completed = complete_sale_scoped(&bridge.ctx(), "tok", complete_args).await;
+    if !seeded_row_loads() {
+        assert_signature_denial(&bridge, completed, "free").await;
+        return;
+    }
+    let err = completed.expect_err(
+        "30 wanted, 20 at the one shared location: the shortfall must refuse, \
+         not double-count the location through its two warehouse instances",
+    );
+    assert!(
+        matches!(&err, BridgeError::Core { sub_kind: kasirmu_core::CoreErrorKind::Validation, message }
+            if message.contains("\"primaryQtyAvailable\":20") && message.contains("\"deficit\":10")),
+        "the shortfall names the one location's real availability: {err:?}"
+    );
+    assert_eq!(
+        s25d_sales_count(&bridge, store_id),
+        0,
+        "the refused sale writes nothing"
+    );
+
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    let qty = |location: &str| -> i64 {
+        db.query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 's30c-product' AND location_id = ?1",
+            rusqlite::params![location],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        qty("loc-s30c-wh"),
+        20,
+        "the shared warehouse stock is untouched by the refusal"
+    );
+    assert_eq!(
+        qty("loc-s30c-pos"),
+        20,
+        "POS stock is untouched by the route"
+    );
+}
+
+#[test]
+fn s30c_invoice_number_is_best_effort_after_the_sale_commits() {
+    // The invoice claim runs after the deduction committed. A
+    // resolver fault (here: the workspace table is gone and the
+    // instance was never resolved, so no cache entry answers) and an
+    // unconfigured invoice sequence both answer None — neither may
+    // fail a settled sale. The configured success arm is pinned at
+    // the door by slice19c.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO locations (id, name, is_primary)
+            VALUES ('loc-s30c-invoice-store', 'S30C Invoice Store', 0);
+         INSERT INTO inventory_locations (id, name, type)
+            VALUES ('loc-s30c-invoice', 'S30C Invoice', 'store');
+         INSERT INTO workspace_instances (id, type_key, location_id, name, bound_location_id)
+            VALUES ('instance-s30c-unbound', 'store-pos', 'loc-s30c-invoice-store',
+                    'S30C Invoice POS', 'loc-s30c-invoice');
+         INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+            VALUES ('sale-s30c', 'completed', 700, 'USD', 1,
+                    '2026-12-27T00:00:00.000Z', '2026-12-27T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert_eq!(
+        invoice_number_best_effort(
+            &store,
+            "sale-s30c",
+            "instance-s30c-unbound",
+            "2026-12-27T00:00:00.000Z"
+        ),
+        None,
+        "no invoice sequence configured claims no number"
+    );
+
+    conn.execute_batch("ALTER TABLE workspace_instances RENAME TO workspace_instances_away;")
+        .unwrap();
+    assert_eq!(
+        invoice_number_best_effort(
+            &store,
+            "sale-s30c",
+            "instance-s30c-never-resolved",
+            "2026-12-27T00:00:00.000Z"
+        ),
+        None,
+        "a resolver fault after commit claims no number instead of failing the sale"
+    );
+}

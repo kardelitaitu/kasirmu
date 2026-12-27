@@ -112,6 +112,27 @@ pub(super) fn candidate_store_name(candidate: &Path) -> Result<Option<String>, B
     Ok(Store::new(&conn).get_store_name()?)
 }
 
+/// A candidate's size and modification stamp for the list.
+///
+/// A metadata fault answers `(0, None)` rather than failing the
+/// list: the candidate was just seen on disk and validated, so a
+/// stat that loses a race with a rotation must not hide every other
+/// generation behind an error. Split out so the fault arm is
+/// reachable in a test — the race it guards against cannot be
+/// scheduled by a fixture.
+fn candidate_size_and_modified(path: &Path) -> (u64, Option<String>) {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let modified = meta.modified().ok().map(|t| {
+                let dt: chrono::DateTime<chrono::Local> = t.into();
+                dt.format("%Y-%m-%d %H:%M:%S").to_string()
+            });
+            (meta.len(), modified)
+        }
+        Err(_) => (0, None),
+    }
+}
+
 /// Enumerate the backup generations beside the database, each with its verdict.
 ///
 /// Generation 0 is the current backup (`<db>.backup.db`), generations 1 and 2
@@ -139,16 +160,7 @@ pub async fn list_restore_candidates(
             continue;
         }
         let report = validate_candidate(&path);
-        let (size_bytes, modified) = match std::fs::metadata(&path) {
-            Ok(meta) => {
-                let modified = meta.modified().ok().map(|t| {
-                    let dt: chrono::DateTime<chrono::Local> = t.into();
-                    dt.format("%Y-%m-%d %H:%M:%S").to_string()
-                });
-                (meta.len(), modified)
-            }
-            Err(_) => (0, None),
-        };
+        let (size_bytes, modified) = candidate_size_and_modified(&path);
         candidates.push(RestoreCandidate {
             generation,
             path: path.display().to_string(),
