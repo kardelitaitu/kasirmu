@@ -18,7 +18,7 @@
 import { createRef } from 'react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { screen, cleanup, waitFor, fireEvent, act } from '@testing-library/react';
-import { renderWithProvidersSync } from '@/__tests__/test-utils/render';
+import { renderWithProvidersSync, rerenderWithProviders } from '@/__tests__/test-utils/render';
 import staffFtl from '@/locales/staff.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import RoleAuthoringPanel, { type RoleAuthoringPanelHandle } from '@/features/staff/components/RoleAuthoringPanel';
@@ -694,5 +694,259 @@ describe('RoleAuthoringPanel', () => {
     // And both sentences survive side by side, because they now describe
     // different things: one foreign-key row, zero accounts.
     expect(screen.getByText('Carries 1 workspace grant')).toBeInTheDocument();
+  });
+  // ── Round 139: holder scope matrix, the inactive tab hole, and the field writes ──
+  it('renders every holder scope and dimension combination', async () => {
+    scripted({
+      roleLists: [[AUTHORED]],
+      holderPage: holdersPage([
+        holderDto({ user_id: 'u-legacy', display_name: 'Legacy', has_assignment: false }),
+        holderDto({ user_id: 'u-le', display_name: 'Le', scope_type: 'legal_entity', scope_id: null }),
+        holderDto({ user_id: 'u-loc', display_name: 'Loc', scope_type: 'location', scope_id: null }),
+        holderDto({
+          user_id: 'u-br',
+          display_name: 'Br',
+          branch_scope: 'list',
+          workspace_scope: 'all',
+          branch_count: 3,
+        }),
+        holderDto({
+          user_id: 'u-ws',
+          display_name: 'Ws',
+          branch_scope: 'all',
+          workspace_scope: 'list',
+          workspace_count: 2,
+        }),
+        holderDto({
+          user_id: 'u-both',
+          display_name: 'Both',
+          branch_scope: 'list',
+          workspace_scope: 'list',
+          branch_count: 1,
+          workspace_count: 4,
+        }),
+        holderDto({ user_id: 'u-off', display_name: 'Gone', is_active: false }),
+      ]),
+    });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Night Manager')).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText('Show the accounts holding the Night Manager role'));
+
+    // HolderResource: the legacy row has no assignment at all; a legal entity and a
+    // location with a null id still name their kind (the ?? '' arm).
+    await waitFor(() => expect(screen.getByText('No assignment record')).toBeInTheDocument());
+    expect(screen.getByText('Legal entity')).toBeInTheDocument();
+    expect(screen.getByText('Location')).toBeInTheDocument();
+    // The dims holders inherit the organization scope too, so count rather than expect one.
+    expect(screen.getAllByText('Organization-wide').length).toBeGreaterThanOrEqual(2);
+    // HolderDims: three of the four combinations, plus the both-lists tail.
+    expect(screen.getByText('3 branches')).toBeInTheDocument();
+    expect(screen.getByText('2 workspaces')).toBeInTheDocument();
+    expect(screen.getByText('1 branches, 4 workspaces')).toBeInTheDocument();
+    // An inactive account is marked instead of looking like a live one.
+    expect(screen.getByText('inactive')).toBeInTheDocument();
+  });
+
+  it('closes the editor and the delete dialog when the tab goes inactive', async () => {
+    scripted({ roleLists: [[AUTHORED]] });
+    const view = renderScreen();
+    await waitFor(() => expect(screen.getByText('Night Manager')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText('Delete the Night Manager role'));
+    expect(screen.getByText('Delete this role?')).toBeInTheDocument();
+    act(() => {
+      handle.current!.openCreate();
+    });
+    expect(screen.getByLabelText('Role name')).toBeInTheDocument();
+
+    vi.mocked(useWorkspace).mockReturnValue({ ...workspaceValue, sessionToken: HARNESS_SESSION_TOKEN });
+    rerenderWithProviders(
+      view,
+      <RoleAuthoringPanel active={false} handleRef={handle} />,
+      staffFtl,
+      sharedFtl,
+    );
+
+    await waitFor(() => expect(screen.queryByLabelText('Role name')).toBeNull());
+    expect(screen.queryByText('Delete this role?')).toBeNull();
+  });
+
+  it('refuses Save with a session error instead of pretending to save', async () => {
+    const calls = scripted({ roleLists: [[AUTHORED]] });
+    const view = renderScreen();
+    await waitFor(() => expect(screen.getByText('Night Manager')).toBeInTheDocument());
+    act(() => {
+      handle.current!.openCreate();
+    });
+    fireEvent.change(screen.getByLabelText('Role name'), { target: { value: 'Temp' } });
+
+    // The token lapses while the editor is open; the click closes over the new render.
+    vi.mocked(useWorkspace).mockReturnValue({ ...workspaceValue, sessionToken: null });
+    rerenderWithProviders(
+      view,
+      <RoleAuthoringPanel active handleRef={handle} />,
+      staffFtl,
+      sharedFtl,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save role' }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
+    expect(calls.create_role_scoped ?? []).toHaveLength(0);
+  });
+
+  it('carries the description into the payload and cancels a delete without a write', async () => {
+    const calls = scripted({ roleLists: [[AUTHORED]] });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Night Manager')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText('Delete the Night Manager role'));
+    const cancel = screen.getByRole('button', { name: /Cancel/i });
+    fireEvent.click(cancel);
+    await waitFor(() => expect(screen.queryByText('Delete this role?')).toBeNull());
+    expect(calls.delete_role_scoped ?? []).toHaveLength(0);
+
+    act(() => {
+      handle.current!.openCreate();
+    });
+    fireEvent.change(screen.getByLabelText('Role name'), { target: { value: 'Temp' } });
+    fireEvent.change(screen.getByLabelText('Role description'), {
+      target: { value: 'Runs the night shift' },
+    });
+    expect(screen.getByLabelText('Role description')).toHaveValue('Runs the night shift');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save role' }));
+    await waitFor(() => expect(calls.create_role_scoped ?? []).toHaveLength(1));
+    expect(calls.create_role_scoped![0][0]).toMatchObject({
+      args: expect.objectContaining({ description: 'Runs the night shift' }),
+    });
+  });
+  it('renders zero counts when a list-scoped holder carries no count', async () => {
+    scripted({
+      roleLists: [[AUTHORED]],
+      holderPage: holdersPage([
+        holderDto({
+          user_id: 'u-br',
+          display_name: 'Br',
+          branch_scope: 'list',
+          workspace_scope: 'all',
+          branch_count: null,
+        }),
+        holderDto({
+          user_id: 'u-both',
+          display_name: 'Both',
+          branch_scope: 'list',
+          workspace_scope: 'list',
+          branch_count: null,
+          workspace_count: null,
+        }),
+      ]),
+    });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Night Manager')).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText('Show the accounts holding the Night Manager role'));
+
+    await waitFor(() => expect(screen.getByText('0 branches')).toBeInTheDocument());
+    // Both-lists with no counts: the ?? 0 arms, never 'undefined branches'.
+    expect(screen.getByText('0 branches, 0 workspaces')).toBeInTheDocument();
+  });
+
+  it('prints a description line only for a role that has one', async () => {
+    const described = roleDto({ id: 'role-desc', name: 'Described', description: 'Runs the floor' });
+    scripted({ roleLists: [[described]] });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Described')).toBeInTheDocument());
+    expect(screen.getByText('Runs the floor')).toBeInTheDocument();
+  });
+
+  it('closes the editor when the role it is editing is deleted', async () => {
+    const calls = scripted({ roleLists: [[AUTHORED]] });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Night Manager')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText('Edit the Night Manager role'));
+    expect(screen.getByLabelText('Role name')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Delete the Night Manager role'));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => expect(calls.delete_role_scoped ?? []).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByLabelText('Role name')).toBeNull());
+  });
+
+  it('refuses a delete confirmed with no session token', async () => {
+    const calls = scripted({ roleLists: [[AUTHORED]] });
+    const view = renderScreen();
+    await waitFor(() => expect(screen.getByText('Night Manager')).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText('Delete the Night Manager role'));
+    expect(screen.getByText('Delete this role?')).toBeInTheDocument();
+
+    vi.mocked(useWorkspace).mockReturnValue({ ...workspaceValue, sessionToken: null });
+    rerenderWithProviders(
+      view,
+      <RoleAuthoringPanel active handleRef={handle} />,
+      staffFtl,
+      sharedFtl,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => expect(calls.delete_role_scoped ?? []).toHaveLength(0));
+  });
+  it('renders zero workspaces for a workspace-only holder with no count', async () => {
+    scripted({
+      roleLists: [[AUTHORED]],
+      holderPage: holdersPage([
+        holderDto({
+          user_id: 'u-ws',
+          display_name: 'Ws',
+          branch_scope: 'all',
+          workspace_scope: 'list',
+          workspace_count: null,
+        }),
+      ]),
+    });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Night Manager')).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText('Show the accounts holding the Night Manager role'));
+    await waitFor(() => expect(screen.getByText('0 workspaces')).toBeInTheDocument());
+  });
+
+  it('clears only the row whose holder read finished', async () => {
+    // Two reads overlap: the first row's finally must not clear the second row's
+    // spinner, which is what the `id === role.id` arm of the updater is for.
+    const second = roleDto({ id: 'role-second', name: 'Second Role' });
+    const gates: Record<string, (value: unknown) => void> = {};
+    handler.set(async (cmd, args) => {
+      if (cmd === 'get_brand_settings') return BRAND_SETTINGS;
+      if (cmd === 'list_permission_keys_scoped') return PERMISSION_KEYS;
+      if (cmd === 'list_roles_scoped') return [AUTHORED, second];
+      if (cmd === 'list_role_holders_scoped') {
+        const id = String((args as { id?: string } | undefined)?.id ?? '');
+        return new Promise((resolve) => {
+          gates[id] = resolve;
+        });
+      }
+      return undefined;
+    });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Second Role')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText('Show the accounts holding the Night Manager role'));
+    fireEvent.click(screen.getByLabelText('Show the accounts holding the Second Role role'));
+    await waitFor(() => expect(Object.keys(gates)).toHaveLength(2));
+
+    // Resolve the FIRST while the second is still in flight.
+    await act(async () => {
+      gates['role-night-manager']!(holdersPage([]));
+    });
+    expect(screen.getByText('No accounts hold this role.')).toBeInTheDocument();
+    // The second row's read is still open, so its answer is not on screen yet.
+    expect(screen.getAllByText('No accounts hold this role.')).toHaveLength(1);
+
+    await act(async () => {
+      gates['role-second']!(holdersPage([]));
+    });
+    await waitFor(() =>
+      expect(screen.getAllByText('No accounts hold this role.')).toHaveLength(2),
+    );
   });
 });
