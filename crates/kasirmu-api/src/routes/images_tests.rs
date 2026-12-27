@@ -1737,3 +1737,148 @@ fn init_image_quota_from_env_is_idempotent() {
     assert_eq!(init_image_quota_from_env(), first);
     assert_eq!(image_quota_bytes(), first);
 }
+
+// ── Quota accounting failure arms ────────────────────────────────────
+
+/// The quota figure itself unreadable (the `bytes` column gone, while
+/// the existence lookup still answers): the upload must fail CLOSED
+/// with a 500 and store nothing. Reading an unreadable usage figure
+/// as "0 bytes used" would let a broken spine mint unlimited quota.
+#[tokio::test]
+async fn quota_lookup_failure_fails_closed_and_stores_nothing() {
+    let (state, dir, _scratch) = temp_image_dir();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("ALTER TABLE image_refs RENAME COLUMN bytes TO bytes_gone")
+            .unwrap();
+    }
+    let claims = claims_for("tenant-a");
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims,
+        PutImageQuery::default(),
+        Bytes::from(img),
+        DEFAULT_IMAGE_QUOTA_BYTES,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .contains("image spine lookup failed"),
+        "error must name the spine lookup: {json}"
+    );
+    assert!(
+        !dir.join(format!("{hash}.webp")).exists(),
+        "a quota lookup failure must not write the file"
+    );
+    cleanup(&dir);
+}
+
+/// A hand-edited spine row with negative `bytes` (the column carries
+/// no CHECK) must not wrap through `as u64` into a usage figure that
+/// refuses every later upload: the sum is clamped at zero, so an
+/// upload that fits the cap on its own still passes.
+#[tokio::test]
+async fn negative_spine_bytes_do_not_brick_the_quota() {
+    let (state, dir, _scratch) = temp_image_dir();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at) \
+             VALUES ('tenant-a', 'ffffffffffffffff', 1, -1000000, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
+    let claims = claims_for("tenant-a");
+    let img = make_webp_body();
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims,
+        PutImageQuery::default(),
+        Bytes::from(img.clone()),
+        img.len() as u64,
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "negative stored bytes clamp to zero used, never wrap"
+    );
+    cleanup(&dir);
+}
+
+// ── Refcount-write failure: orphan cleanup ───────────────────────────
+
+/// Install a trigger that makes every `image_refs` insert abort, so
+/// the refcount write fails AFTER the quota lookups and the atomic
+/// file store have both succeeded.
+async fn break_refcount_writes(state: &AppState) {
+    let db = state.db.lock().await;
+    db.execute_batch(
+        "CREATE TRIGGER fail_image_ref_insert BEFORE INSERT ON image_refs \
+         BEGIN SELECT RAISE(ABORT, 'refcount write broken'); END;",
+    )
+    .unwrap();
+}
+
+/// Refcount write fails for a file THIS upload created: the orphan
+/// is removed (nobody references it, and the GC grace window is the
+/// only other reclaimer) and the answer is a 500 naming the refcount
+/// write — never a 201 for bytes no spine row makes fetchable.
+#[tokio::test]
+async fn refcount_failure_removes_the_orphan_it_created() {
+    let (state, dir, _scratch) = temp_image_dir();
+    break_refcount_writes(&state).await;
+    let token = test_token(&state, "tenant-a");
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+    let resp = router(state)
+        .oneshot(image_req("PUT", "/api/v1/images", &token, img))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .contains("image refcount write failed"),
+        "error must name the refcount write: {json}"
+    );
+    assert!(
+        !dir.join(format!("{hash}.webp")).exists(),
+        "the orphan file this upload created must be removed"
+    );
+    cleanup(&dir);
+}
+
+/// Refcount write fails for a DUPLICATE file (already on the volume,
+/// e.g. another tenant's copy of the same content-addressed bytes):
+/// the shared file must NOT be removed — this upload did not create
+/// it, and deleting it would break the tenant still serving it.
+#[tokio::test]
+async fn refcount_failure_keeps_a_pre_existing_duplicate_file() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+    std::fs::write(dir.join(format!("{hash}.webp")), &img).unwrap();
+    break_refcount_writes(&state).await;
+    let token = test_token(&state, "tenant-a");
+    let resp = router(state)
+        .oneshot(image_req("PUT", "/api/v1/images", &token, img.clone()))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        std::fs::read(dir.join(format!("{hash}.webp"))).unwrap(),
+        img,
+        "a pre-existing duplicate file must survive a failed refcount write"
+    );
+    cleanup(&dir);
+}
