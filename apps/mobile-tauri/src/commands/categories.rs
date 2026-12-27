@@ -20,7 +20,7 @@
 //! recorded forward rather than back-edited (2026-09-25).** The shell's
 //! `require_category_permission` was deleted when the three write doors moved to
 //! `authz::require_permission_for_session` under R10's gate-ORDER sweep; the
-//! bridge keeps its own copy (`kasirmu-bridge/src/categories.rs:117`), where it is
+//! bridge keeps its own copy (`kasirmu-bridge/src/categories.rs:111`), where it is
 //! still the writes' gate. The parity numerator therefore reads **0 / 6** today,
 //! and that is a fact about the helper count, not about the doors: no door became
 //! more or less divergent. The date above stays as the reading it was.
