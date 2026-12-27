@@ -11173,3 +11173,29 @@ Commits: 17c62bb4c (1 case, 76 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
 
+
+## Round 212 — the swipe door, a hold with nothing to park, and a refused settlement (2026-12-27, UI)
+
+Three surfaces of `ui/src/features/retail/RetailPosScreen.tsx` that no case had touched. Both
+suites green (**56 tests**).
+
+- **:1592 / :1594** — the tablet **swipe-left on the cart panel** (`useSwipe`, wired at
+  `:2347`). With no active shift the gesture must not open a tender surface; with a shift and a
+  priced cart it must. The marker is the cart panel itself, because the payment screen REPLACES
+  the sale view (`:2084`), so `.retail-cart` disappearing is the observable event. First attempt
+  asserted on `/^Payment/` and matched a `<legend>` already in the sale view — a reminder to mark
+  the *replacement*, not a word.
+- **:1635** — a **hold with no figure to park**: one line exists (so F4 takes the hold branch) but
+  the state quotes no subtotal, and the handler refuses before `holdCartScoped`. A parked total
+  built from a missing subtotal would make the shelf badge lie.
+- **:1886** — a **refused credit settlement**: the row's failure toast ("Failed to settle credit")
+  appears and the row survives for a retry. The success arm and the per-row double-tap guard were
+  already pinned; the failure arm would have let a refused settlement vanish silently.
+- **:1593** (`if (!total) return`) is left alone deliberately: with a null total the payment branch
+  (`:2084`) renders nothing either way, so the guard has no observable effect — defensive, not a
+  test gap.
+
+Commits: 41aab5a11 (3 cases, 106 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
+
