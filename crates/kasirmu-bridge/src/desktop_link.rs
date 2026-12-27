@@ -239,6 +239,21 @@ impl LoopbackListener {
         handoff: BrowserHandoff,
         expected_state: &str,
     ) -> Result<Self, BridgeError> {
+        Self::bind_at_with(addr, handoff, expected_state, TcpListener::local_addr)
+    }
+
+    /// [`Self::bind_at`] with the bound-address read injected, so
+    /// its fault arm is reachable through the bind itself: a
+    /// healthy listener does not fail `local_addr` on demand, and
+    /// a failed read must refuse the bind rather than hand out a
+    /// listener whose redirect URI names a guessed port. A plain
+    /// fn pointer, because the read is a stateless OS call.
+    fn bind_at_with(
+        addr: std::net::SocketAddr,
+        handoff: BrowserHandoff,
+        expected_state: &str,
+        local_addr: fn(&TcpListener) -> std::io::Result<SocketAddr>,
+    ) -> Result<Self, BridgeError> {
         if expected_state.is_empty() {
             return Err(BridgeError::Invalid(
                 "the device-link state must not be empty".to_string(),
@@ -252,7 +267,7 @@ impl LoopbackListener {
         let listener = TcpListener::bind(addr).map_err(|e| {
             BridgeError::Internal(format!("could not bind the loopback listener: {e}"))
         })?;
-        let port = bound_port(listener.local_addr())?;
+        let port = bound_port(local_addr(&listener))?;
         Ok(Self {
             listener,
             port,
@@ -280,9 +295,30 @@ impl LoopbackListener {
     /// asks for `/favicon.ico` immediately after the redirect and consuming the one-shot
     /// accept on that request would hang the user's sign-in.
     pub fn wait_for_callback(self, timeout: Duration) -> Result<LinkCallback, BridgeError> {
+        self.wait_for_callback_with(
+            timeout,
+            |listener| listener.set_nonblocking(true),
+            TcpListener::accept,
+        )
+    }
+
+    /// [`Self::wait_for_callback`] with the listener setup and the
+    /// accept step injected, so their fault arms are reachable
+    /// through the wait itself: a healthy listener neither refuses
+    /// non-blocking setup nor produces a fatal accept error on
+    /// demand, and each fault must refuse the wait as itself —
+    /// never block past the deadline, and never report a timeout
+    /// that did not happen. Plain fn pointers, because both steps
+    /// are stateless OS calls.
+    fn wait_for_callback_with(
+        self,
+        timeout: Duration,
+        setup: fn(&TcpListener) -> std::io::Result<()>,
+        accept: fn(&TcpListener) -> std::io::Result<(TcpStream, SocketAddr)>,
+    ) -> Result<LinkCallback, BridgeError> {
         let deadline = callback_deadline(timeout);
         // Non-blocking so the deadline is honoured without a second thread.
-        listener_setup(self.listener.set_nonblocking(true))?;
+        listener_setup(setup(&self.listener))?;
         // Each accepted connection is served on its own thread: serving
         // serially let one local connection that sent half a request line
         // and went silent (slowloris) hold the whole wait past its deadline
@@ -304,7 +340,7 @@ impl LoopbackListener {
                     "timed out waiting for the browser to return".to_string(),
                 ));
             }
-            match accept_step(self.listener.accept()) {
+            match accept_step(accept(&self.listener)) {
                 AcceptStep::Serve(stream) => {
                     if active.load(Ordering::SeqCst) >= MAX_CONCURRENT_CALLBACK_CONNECTIONS {
                         // At capacity: close unserved rather than queue
@@ -425,7 +461,7 @@ fn serve(
         remaining,
         expected_state,
         |s| s.set_nonblocking(false),
-        |s| s.try_clone(),
+        TcpStream::try_clone,
     )
 }
 
@@ -434,19 +470,16 @@ fn serve(
 /// `set_nonblocking(false)` nor `try_clone` fails on a healthy
 /// accepted socket, and both must answer `None` — a junk
 /// connection that cannot even be prepared never ends the wait
-/// and never receives a page claiming an outcome.
-fn serve_with<F, G>(
+/// and never receives a page claiming an outcome. Plain fn
+/// pointers, because both steps are stateless OS calls.
+fn serve_with(
     mut stream: TcpStream,
     handoff: BrowserHandoff,
     remaining: Duration,
     expected_state: &str,
-    set_blocking: F,
-    clone_stream: G,
-) -> Option<LinkCallback>
-where
-    F: FnOnce(&TcpStream) -> std::io::Result<()>,
-    G: FnOnce(&TcpStream) -> std::io::Result<TcpStream>,
-{
+    set_blocking: fn(&TcpStream) -> std::io::Result<()>,
+    clone_stream: fn(&TcpStream) -> std::io::Result<TcpStream>,
+) -> Option<LinkCallback> {
     // The listener is non-blocking so the deadline is honoured; whether an accepted socket
     // inherits that is platform-defined, so say it explicitly — otherwise `read_line` can
     // return early on a request that has not arrived yet and the callback is lost.
@@ -631,6 +664,96 @@ async fn await_callback(
         .map_err(|e| BridgeError::Internal(format!("loopback task failed: {e}")))?
 }
 
+/// Parks the blocking callback wait on the blocking pool with the
+/// caller's timeout, so the caller's runtime stays free while the
+/// browser round-trips.
+fn spawn_callback_wait(
+    listener: LoopbackListener,
+    timeout: Duration,
+) -> tokio::task::JoinHandle<Result<LinkCallback, BridgeError>> {
+    tokio::task::spawn_blocking(move || listener.wait_for_callback(timeout))
+}
+
+/// The reason as it may be shown to the wizard. The vocabulary is
+/// the server's own tokens; the value on the wire is whatever
+/// arrived. Echo only a token-shaped reason — anything else
+/// (newlines, markup, a forged log line) is reported as unknown,
+/// keeping the module invariant that the query is never reflected.
+fn shown_reason(reason: &str) -> &str {
+    if !reason.is_empty()
+        && reason.len() <= 64
+        && reason
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        reason
+    } else {
+        "unknown"
+    }
+}
+
+/// The code a completed callback carried, or the refusal the
+/// wizard explains. A failure the server reported through the
+/// redirect is `Invalid`, never a code to spend.
+fn callback_code(outcome: LinkCallback) -> Result<String, BridgeError> {
+    match outcome {
+        LinkCallback::Code(code) => Ok(code),
+        LinkCallback::Error(reason) => Err(BridgeError::Invalid(format!(
+            "the sign-in was not completed ({})",
+            shown_reason(&reason)
+        ))),
+    }
+}
+
+/// Exchanges the callback's code for the linked account, retrying
+/// transport failures: on mobile the OS network policy may take a
+/// moment to restore outbound socket permissions after the browser
+/// round-trip, so a first failure is not yet a verdict. A
+/// validation refusal is terminal — the spent code is not
+/// presented again.
+async fn consume_after_callback(
+    base_url: &str,
+    api_key: &str,
+    machine_id: &str,
+    code: &str,
+) -> Result<kasirmu_core::desktop_link::LinkedAccount, BridgeError> {
+    use kasirmu_core::desktop_link::consume_desktop_link;
+
+    // Give the operating system a moment to transition the app window back to the
+    // foreground and unfreeze network egress before calling consume.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // Retry consume_desktop_link up to 4 times on transport/network errors, because on
+    // mobile the OS network policy may take a moment to restore outbound socket permissions.
+    let mut last_err = None;
+    for attempt in 0..4 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(600 * attempt as u64)).await;
+        }
+        match consume_desktop_link(base_url, api_key, machine_id, code).await {
+            Ok(account) => return Ok(account),
+            Err(e) => {
+                if matches!(e, kasirmu_core::error::CoreError::Validation { .. }) {
+                    return Err(BridgeError::from(e));
+                }
+                tracing::warn!(
+                    "consume_desktop_link attempt {} failed: {:?}",
+                    attempt + 1,
+                    e
+                );
+                last_err = Some(e);
+            }
+        }
+    }
+    // INVARIANT: the loop above iterates 0..4, so its body runs at least once and always
+    // either returns Ok or returns early on Validation — every remaining path assigns to
+    // last_err. The Option is therefore Some here; the expect documents that, and cannot
+    // fire. (ADR #33 requires the invariant be stated, not merely true.)
+    Err(BridgeError::from(last_err.expect(
+        "the 0..4 loop always assigns last_err before falling through",
+    )))
+}
+
 /// Runs one device link from bind to linked account.
 ///
 /// `open` receives the consent URL and is responsible for launching the browser; injecting
@@ -690,7 +813,7 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<(), BridgeError>>,
 {
-    use kasirmu_core::desktop_link::{consume_desktop_link, generate_pkce, start_desktop_link};
+    use kasirmu_core::desktop_link::{generate_pkce, start_desktop_link};
 
     let listener = listener?;
     let redirect_uri = listener.redirect_uri();
@@ -711,67 +834,9 @@ where
     open(authorize_url).await?;
 
     // The wait blocks; parking it keeps the caller's runtime free.
-    let outcome = await_callback(tokio::task::spawn_blocking(move || {
-        listener.wait_for_callback(timeout)
-    }))
-    .await?;
-
-    let code = match outcome {
-        LinkCallback::Code(code) => code,
-        LinkCallback::Error(reason) => {
-            // The reason vocabulary is the server's own tokens; the
-            // value on the wire is whatever arrived. Echo only a
-            // token-shaped reason — anything else (newlines, markup,
-            // a forged log line) is reported as unknown, keeping the
-            // module invariant that the query is never reflected.
-            let shown = if !reason.is_empty()
-                && reason.len() <= 64
-                && reason
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            {
-                reason.as_str()
-            } else {
-                "unknown"
-            };
-            return Err(BridgeError::Invalid(format!(
-                "the sign-in was not completed ({shown})"
-            )));
-        }
-    };
-    // Give the operating system a moment to transition the app window back to the
-    // foreground and unfreeze network egress before calling consume.
-    tokio::time::sleep(Duration::from_millis(600)).await;
-
-    // Retry consume_desktop_link up to 4 times on transport/network errors, because on
-    // mobile the OS network policy may take a moment to restore outbound socket permissions.
-    let mut last_err = None;
-    for attempt in 0..4 {
-        if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(600 * attempt as u64)).await;
-        }
-        match consume_desktop_link(base_url, api_key, machine_id, &code).await {
-            Ok(account) => return Ok(account),
-            Err(e) => {
-                if matches!(e, kasirmu_core::error::CoreError::Validation { .. }) {
-                    return Err(BridgeError::from(e));
-                }
-                tracing::warn!(
-                    "consume_desktop_link attempt {} failed: {:?}",
-                    attempt + 1,
-                    e
-                );
-                last_err = Some(e);
-            }
-        }
-    }
-    // INVARIANT: the loop above iterates 0..4, so its body runs at least once and always
-    // either returns Ok or returns early on Validation — every remaining path assigns to
-    // last_err. The Option is therefore Some here; the expect documents that, and cannot
-    // fire. (ADR #33 requires the invariant be stated, not merely true.)
-    Err(BridgeError::from(last_err.expect(
-        "the 0..4 loop always assigns last_err before falling through",
-    )))
+    let outcome = await_callback(spawn_callback_wait(listener, timeout)).await?;
+    let code = callback_code(outcome)?;
+    consume_after_callback(base_url, api_key, machine_id, &code).await
 }
 #[cfg(test)]
 #[path = "desktop_link_tests.rs"]

@@ -2205,3 +2205,231 @@ fn s30a_consume_retry_is_logged_with_its_attempt() {
         "the failed attempt is logged by number: {logged}"
     );
 }
+
+// ── Slice 31a: desktop-link fault propagation ──────────────────────
+//
+// Slice 30a pinned the fault classification behind seams over the
+// io::Result; the propagation through the bind and the wait
+// themselves was still unexercised — a healthy listener neither
+// fails its bound-address read, refuses non-blocking setup, nor
+// produces a fatal accept error on demand. Those steps now sit
+// behind fn-pointer seams on the bind and the wait, so each fault
+// is driven through the door that owes the refusal. The reason
+// sanitisation, the callback verdict and the blocking-wait spawn
+// are likewise pinned directly, not only through a stubbed flow.
+
+#[test]
+fn s31a_bind_address_fault_refuses_the_bind_itself() {
+    // Through the seam with the real read, the bind hands out the
+    // port actually bound and the URI names it.
+    let listener = LoopbackListener::bind_at_with(
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        BrowserHandoff::CloseWindow,
+        EXPECTED_STATE,
+        TcpListener::local_addr,
+    )
+    .expect("bind through the seam");
+    assert!(listener.port() > 0, "an ephemeral port must be reported");
+    assert_eq!(
+        listener.redirect_uri(),
+        format!("http://127.0.0.1:{}", listener.port())
+    );
+    drop(listener);
+
+    // A failed bound-address read refuses the bind as Internal
+    // naming the read — never a listener whose redirect URI names
+    // a guessed port the browser would be sent to instead.
+    let err = LoopbackListener::bind_at_with(
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        BrowserHandoff::CloseWindow,
+        EXPECTED_STATE,
+        |_| Err(std::io::Error::other("address gone")),
+    )
+    .expect_err("a failed address read must refuse the bind");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.contains("loopback address") && m.contains("address gone")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s31a_wait_setup_fault_refuses_even_with_a_callback_queued() {
+    // A genuine callback is already queued when the wait starts.
+    // A failed non-blocking setup still refuses the wait as
+    // itself: proceeding would block past the deadline on a
+    // listener that cannot be polled, and answering the queued
+    // callback would claim a wait that never ran.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let mut peer = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    peer.write_all(
+        format!("GET /?link_code=abc&state={EXPECTED_STATE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .as_bytes(),
+    )
+    .expect("write");
+    peer.set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    // The browser retries the redirect a moment later. The refusal
+    // is final either way: a wait that wrongly proceeded past the
+    // failed setup would serve one of these callbacks and report a
+    // code, and a refused wait leaves the retry nowhere to land.
+    let retry = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = stream.write_all(
+                format!(
+                    "GET /?link_code=abc&state={EXPECTED_STATE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            response
+        } else {
+            String::new()
+        }
+    });
+
+    let started = Instant::now();
+    let err = listener
+        .wait_for_callback_with(
+            Duration::from_secs(30),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "cannot poll",
+                ))
+            },
+            TcpListener::accept,
+        )
+        .expect_err("a failed setup must refuse the wait");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.contains("loopback listener setup") && m.contains("cannot poll")),
+        "got {err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the setup fault refuses promptly, not at the deadline"
+    );
+    // Neither the queued callback nor the retry was served a page.
+    let mut response = String::new();
+    let _ = peer.read_to_string(&mut response);
+    assert!(
+        !response.contains("200 OK"),
+        "no page may be written by a refused wait, got {response:?}"
+    );
+    let retry_response = retry.join().expect("retry thread");
+    assert!(
+        !retry_response.contains("200 OK"),
+        "the retry must not be served either, got {retry_response:?}"
+    );
+}
+
+#[test]
+fn s31a_wait_fatal_accept_refuses_instead_of_timing_out() {
+    // A fatal accept error ends the wait as Internal naming the
+    // accept failure — promptly, not by spinning to the deadline
+    // and reporting a timeout that did not happen. The browser
+    // never returning and the listener dying are different
+    // failures and the wizard is told which one occurred.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let started = Instant::now();
+    let err = listener
+        .wait_for_callback_with(
+            Duration::from_secs(30),
+            |listener| listener.set_nonblocking(true),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "listener dead",
+                ))
+            },
+        )
+        .expect_err("a fatal accept must refuse the wait");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.contains("loopback accept failed") && m.contains("listener dead")),
+        "got {err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the fatal accept refuses promptly, not at the deadline"
+    );
+}
+
+#[test]
+fn s31a_shown_reason_and_callback_code_never_reflect_a_crafted_reason() {
+    // Token-shaped reasons are shown exactly; the boundary is the
+    // server vocabulary's shape, not its current contents.
+    assert_eq!(shown_reason("access_denied"), "access_denied");
+    assert_eq!(shown_reason("busy-2_retry"), "busy-2_retry");
+    let at_cap = "a".repeat(64);
+    assert_eq!(shown_reason(&at_cap), at_cap.as_str());
+    // Anything else is unknown: empty, past the cap, or carrying a
+    // character no server token carries — the query is never
+    // reflected into the wizard or a log line.
+    let past_cap = "a".repeat(65);
+    for crafted in [
+        "",
+        past_cap.as_str(),
+        "busy.retry",
+        "busy retry",
+        "busy\nretry",
+        "<script>",
+        "caf\u{e9}",
+    ] {
+        assert_eq!(shown_reason(crafted), "unknown", "for {crafted:?}");
+    }
+
+    // The callback verdict: a code passes through to be spent, a
+    // reason refuses as Invalid naming only the shown token.
+    assert_eq!(
+        callback_code(LinkCallback::Code("abc".into())).expect("a code passes"),
+        "abc"
+    );
+    let err = callback_code(LinkCallback::Error("busy".into())).expect_err("a reason refuses");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m == "the sign-in was not completed (busy)"),
+        "got {err:?}"
+    );
+    let err = callback_code(LinkCallback::Error("<script>".into()))
+        .expect_err("a crafted reason refuses");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("(unknown)") && !m.contains("script")),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s31a_spawn_callback_wait_delivers_the_outcome_and_the_timeout() {
+    // The spawned wait carries the caller's listener and timeout:
+    // a genuine callback lands through it, and a silent browser
+    // times out on the caller's budget, not a substituted one.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let client =
+        std::thread::spawn(move || send(port, "/?link_code=abc&state=expected-state-value"));
+    let outcome = await_callback(spawn_callback_wait(listener, Duration::from_secs(5)))
+        .await
+        .expect("the spawned wait delivers the callback");
+    assert_eq!(outcome, LinkCallback::Code("abc".into()));
+    let _ = client.join();
+
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let started = Instant::now();
+    let err = await_callback(spawn_callback_wait(listener, Duration::from_millis(50)))
+        .await
+        .expect_err("a silent browser times out");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("timed out")),
+        "got {err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the caller's timeout governs the spawned wait"
+    );
+}
