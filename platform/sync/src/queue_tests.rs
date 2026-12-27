@@ -2437,9 +2437,9 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 ///
 /// None of the six is ever a queue producer on the paths that matter, so refusing
 /// them at the ingest door drops no working traffic: sync_server_url's five writers
-/// are crates/kasirmu-bridge/src/sync.rs:169, apps/mobile-tauri/src/commands/sync.rs:119
+/// are crates/kasirmu-bridge/src/sync.rs:198, apps/mobile-tauri/src/commands/sync.rs:106
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
-/// crates/kasirmu-core/src/sync_auth.rs:653 and platform/sync/src/daemon_tick.rs:385,
+/// crates/kasirmu-core/src/sync_auth.rs:725 and platform/sync/src/daemon_tick.rs:392,
 /// none of which calls Store::enqueue_settings_update_superseding
 /// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). That is what makes this set safe to
 /// refuse while the wider allow-list is not.
