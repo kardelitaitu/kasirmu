@@ -12417,3 +12417,52 @@ Lessons:
 3. **A data source that arrives from its own effect needs `findByRole`, not `getByRole` after the modal's first paint.** The first render of the payment panel legitimately carries the ladder; the assertion has to wait for the rails read, or it tests the frame before the answer.
 
 Open objectives: keep improving test coverage.
+
+## Round 234 — the arms nobody had configured (2026-12-28, UI)
+
+`RestaurantReceiptsScreen.tsx` looked finished by the statement measure: **690 of 691** lines executed. It was not. The same pair showed **53 branch arms dark in both runs** — the file was entered everywhere and CONFIGURED nowhere. Every case below was dark because no test ever put the screen in that state, not because the code was unreachable:
+
+| arm | what it guards | why it was dark |
+|---|---|---|
+| :258 | `custom.detail?.granted ?? false` | the bridge always sent `{ granted }` |
+| :582 | `primary?.id ?? null` | `getPrimaryLocationScoped` always answered a row |
+| :890 | the non-Bluetooth missing-port wording | only the Bluetooth printer was ever tested |
+| :961 | `tablesEnabled && showTableNumber` in the test-print payload | no case had both true at print time |
+| :1176 | `tablesEnabled ? showTableNumber : false` in the legacy save | tables were never off during a save |
+| :1190 | skip the scoped layout write when no workspace resolved | the workspace id was always present |
+| :1193 | `paperWidth === 'narrow' ? 58 : 80` in the layout write | a 58 mm roll was never SAVED |
+| :1641 | the kitchen chit's `TABLE 1` banner | the kitchen tab was only opened flat |
+| :1709 / :1729 | the store-less title fallback in both logo branches | the title is seeded non-empty |
+| :1711 / :1716 | header lines beside a logo | no case typed a line WITH a logo set |
+| :212 | the `-detail` message variant | every mocked failure matched a specific code |
+| :2501 / :2502 | the paid-plan watermark | the suite only ever ran as free |
+| :2885 | the paired-picker placeholder guard | no case selected the empty option |
+| :2911 / :2919 | the port label/placeholder | only `network` was chosen |
+| :689 | the 58 mm roll seeded from the hardware profile | the profile always said 80 |
+
+Eight cases, all in a new describe `RestaurantReceiptsScreen — port, table and plan arms (round 210)`: (1) USB → port label + `ERR_MISSING_PORT` with the non-Bluetooth wording and no print; (2) a permission CustomEvent with **no detail** reads as a refusal; (3) no primary location → legacy save still runs, `showTableNumber` forced false, the scoped layout write skipped; (4) tables on + table toggle → `payload.tableNumber === 'Table 1'`; (5) the kitchen chit shows `TABLE 1`, and a typed header line renders in the logo-top branch; (6) an unrecognised print failure surfaces the backend detail; (7) a logo plus a CLEARED title exercises the store-less fallback in the logo-row branch; (8) the paired picker ignores its empty option; plus a 58 mm save into the scoped layout and a 58 mm roll seeded from the hardware profile.
+
+Evidence — targeted v8 (`/Volumes/External/kasirmu-tmp/rrscov210`), arms dark-in-both before → after: :258 `[3,0]`→`[3,1]`; :582 `[85,0]`→`[85,1]`; :890 `[1,0]`→`[1,1]`; :961 `[14,0]`→`[14,1]`; :1176 `[7,0]`→`[0,8]`; :1190 `[7,0]`→`[7,1]`; :1193 `[0,7]`→`[1,7]`; :1641 `[1,0]`→`[1,1]`; :1709 `[2,0]`→`[2,1]`; :1711 `[2,0]`→`[2,1]`; :1716 `[2,0]`→`[2,1]`; :1729 `[156,0]`→`[156,2]`; :212 `[0,31]`→`[2,32]`; :2501/:2502 `[946,0]`→`[946,3]`; :2885 `[1,0]`→`[2,1]`; :2911/:2919 `[10,0]`→`[10,2]`; :689 `[0,4]`→`[1,4]`. Suite 93 passed.
+
+| Metric | Run A | Run B |
+|---|---|---|
+| files / tests | 1,016 / 16,709 passed, 3 skipped, 1 todo | same |
+| lines | 36,698 / 37,054 = 99.03 | same |
+| statements | 41,479 / 42,324 = 98.00 | same |
+| functions | 11,056 / 11,245 = 98.31 | same |
+| branches | 26,774 / 29,424 = 90.99 | 26,775 / 29,424 = 90.99 |
+
+Twenty branch arms at workspace scale, no statement change — the shape of a round that configures existing lines rather than entering new ones.
+
+Ratchet — one raise both runs proposed: **features/restaurant branches 87.9 → 88.8** (measured 90.88 on both). Rejected as single-run jitter: features/tables branches 81.9 → 82.2 (run B only; A measures 83.99, which is exactly its floor plus rounding) and utils branches 91.7 → 91.9 (run A only; B measures 93.73).
+
+Structural notes, so a later round does not re-hunt them: :396 (`hw.profile?.paperSize === '58'` in the LOAD effect) is starved by ordering — the settings load gate runs the initializer before the hardware profile arrives, and the late sync covers the same choice at :689; :287 (`settings.receipt.paperWidth === 'narrow'`) needs a narrow value on the settings row, which no seed produces; :447, :691, :694, :698, :701 are `?? ''` fallbacks the bridge always fills; :657 needs a format row with `content: null`; :1162/:1215/:1226 are the empty-token guards the Save gate makes unreachable by design; :1810's `<span />` fallback requires an empty second metadata row, which the date/staff rules never produce.
+
+Lessons:
+
+1. **A statement-complete file can still be half-unconfigured.** 690/691 statements with 53 dark arms means every line ran once in the default state; statements measure entry, arms measure the configurations. Rank by arms once statements saturate.
+2. **An arm behind a control the operator must set needs the CONTROL driven, not the seam mocked.** Choosing USB, clicking 58 mm, flipping the table toggle, using a paid caps fixture and selecting the empty picker option are each one `fireEvent` — five arms each cost less than a new suite.
+3. **The only route to a `-detail` message is an error the classifier cannot name.** Every code-specific failure renders the plain variant; `new Error('transport hung up mid-spool')` is what executes the detail arm.
+4. **A `data:` logo is the switch that unlocks the second render tree.** The header-title fallback and both header-line guards exist twice — once beside a logo, once without — so a case without a logo proves only half of them.
+
+Open objectives: keep improving test coverage.

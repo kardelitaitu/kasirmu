@@ -2265,3 +2265,276 @@ describe('RestaurantReceiptsScreen — interactive controls and the back guard',
     await waitFor(() => expect(setHw).toHaveBeenCalledTimes(1));
   });
 });
+
+describe('RestaurantReceiptsScreen — port, table and plan arms (round 210)', () => {
+  // Why these cases exist: the round-209 pair (uicov209) still measured this screen at
+  // 690/691 statements with 53 branch arms dark in BOTH runs. None of them was dead —
+  // they were the arms no case ever CONFIGURED: a USB port instead of a network host,
+  // a permission event with no payload, a store with no primary location, a table
+  // number that reaches the test-print payload, the kitchen chit's table banner, and
+  // a paid plan. Each assertion names the state change, not just the render.
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(useWorkspace).mockImplementation(
+      () =>
+        ({
+          sessionToken: 'mock-session-token',
+          terminalId: '',
+          resolvedStoreId: 'default',
+        }) as unknown as ReturnType<typeof useWorkspace>,
+    );
+  });
+
+  const connSelect = () => document.querySelector('#resto-hw-printer-conn') as HTMLSelectElement;
+  const pathLabel = () =>
+    (document.querySelector('label[for="resto-hw-printer-path"]') as HTMLLabelElement | null)
+      ?.textContent ?? '';
+
+  it('labels a USB printer as a device port and refuses a test print with the port wording', async () => {
+    await renderScreen();
+
+    // The default connection ('auto') renders no path field at all, so the pair of
+    // wordings is reached by choosing each of the two families in turn.
+    fireEvent.change(connSelect(), { target: { value: 'network' } });
+    expect(pathLabel()).toMatch(/Printer IP \/ Host/i);
+
+    fireEvent.change(connSelect(), { target: { value: 'usb' } });
+    expect(pathLabel()).toMatch(/Device Port \/ Path/i);
+    expect(pathLabel()).not.toMatch(/Printer IP/i);
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+
+    // A USB printer with no port is the MISSING_PORT arm, and its wording is NOT the
+    // Bluetooth one — an empty path on a serial device is not a missing MAC.
+    const status = await screen.findByTestId('restaurant-receipts-test-print-status', {}, { timeout: 4000 });
+    expect(within(status).getByText(TEST_PRINT_CODES.ERR_MISSING_PORT)).toBeInTheDocument();
+    expect(screen.queryByText(/Bluetooth MAC address is required/)).toBeNull();
+    expect(printSalesReceipt).not.toHaveBeenCalled();
+  });
+
+  it('treats a permission event with no detail payload as a refusal', async () => {
+    (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative = {
+      hasBluetoothPermissions: () => true,
+      getPairedBluetoothDevices: () => '[]',
+    };
+
+    await renderScreen();
+    fireEvent.change(connSelect(), { target: { value: 'bluetooth' } });
+    expect(screen.queryByText(/Grant Bluetooth Permission/)).toBeNull();
+
+    // The bridge is allowed to answer with no payload at all. The listener must read
+    // that as "not granted" rather than leaving the previous grant standing.
+    window.dispatchEvent(new CustomEvent('kasirmu:bluetoothPermissionResult'));
+
+    await waitFor(() => expect(screen.getByText(/Grant Bluetooth Permission/)).toBeInTheDocument());
+    delete (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative;
+  });
+
+  it('saves the legacy format only when no workspace scope resolved', async () => {
+    const locationsApi = await import('@/api/locations');
+    const formatApi = await import('@/api/receipt-format');
+    const settingsApi = await import('@/api/settings');
+
+    // getPrimaryLocationScoped answers with NO row: the screen keeps receiptWorkspaceId
+    // null and must still save through the legacy path, skipping the scoped layout write.
+    vi.mocked(locationsApi.getPrimaryLocationScoped).mockResolvedValueOnce(
+      null as unknown as Awaited<ReturnType<typeof locationsApi.getPrimaryLocationScoped>>,
+    );
+    const layoutBefore = vi.mocked(formatApi.setReceiptLayoutScoped).mock.calls.length;
+    const legacy = vi.mocked(settingsApi.setReceiptSettingsScoped);
+
+    await renderScreen();
+    fireEvent.click(screen.getByRole('switch', { name: 'Show Receipt Code' }));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-save-btn'));
+
+    await waitFor(() => expect(legacy).toHaveBeenCalled());
+    const payload = legacy.mock.calls.at(-1)?.[1] as { showTableNumber: boolean };
+    // tablesEnabled is false here, so the legacy payload normalises the table flag.
+    expect(payload.showTableNumber).toBe(false);
+    expect(vi.mocked(formatApi.setReceiptLayoutScoped).mock.calls.length).toBe(layoutBefore);
+  });
+
+  it('carries the table number into the test-print payload when tables are on', async () => {
+    await renderScreen({ tablesEnabled: true });
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Show Table Number' }));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+
+    await waitFor(() => expect(printSalesReceipt).toHaveBeenCalled(), { timeout: 4000 });
+    const [, payload] = vi.mocked(printSalesReceipt).mock.calls.at(-1)!;
+    // Both halves of the guard must be true: tables enabled AND the toggle on.
+    expect(payload.tableNumber).toBe('Table 1');
+  });
+
+  it('marks the kitchen chit with the table and renders a typed header line', async () => {
+    await renderScreen({ tablesEnabled: true });
+    fireEvent.click(screen.getByRole('switch', { name: 'Show Table Number' }));
+
+    fireEvent.click(screen.getByTestId('restaurant-preview-tab-kitchen'));
+    expect(document.querySelector('.resto-receipt-table-large')?.textContent).toBe('TABLE 1');
+
+    fireEvent.click(screen.getByTestId('restaurant-preview-tab-customer'));
+    fireEvent.change(document.querySelector('#resto-header-line1') as HTMLInputElement, {
+      target: { value: 'Jl. Melati 12, Port Louis' },
+    });
+    // The header line renders only when it is non-empty — the guard the suite never
+    // satisfied because every case left both header lines blank.
+    expect(document.querySelector('.resto-receipt-header-line')?.textContent).toBe(
+      'Jl. Melati 12, Port Louis',
+    );
+  });
+
+  it('states the paid-plan watermark when the subscription is not free', async () => {
+    vi.mocked(useSubscription).mockReturnValue({
+      caps: {
+        tier: 'pro',
+        status: 'active',
+        state: 'active',
+        isTrial: false,
+        trialEndsAt: null,
+        features: {},
+        maxLocations: 3,
+        maxPosInstances: 3,
+        maxWarehouses: 1,
+        maxKdsScreens: null,
+        maxStaffUsers: 10,
+        salesHistoryDays: 365,
+        supportsQris: true,
+        supportsAnalytics: true,
+        supportsLoyalty: true,
+        supportsDailyDashboard: true,
+        supportsCloudSync: true,
+        offlineGraceDays: 7,
+        expiresAt: null,
+        graceUntil: null,
+        isExpired: false,
+        locationCount: 1,
+        staffCount: 1,
+        terminalCount: 1,
+        addons: [],
+      },
+      state: 'active',
+      loading: false,
+      refresh: vi.fn(),
+    } as unknown as ReturnType<typeof useSubscription>);
+
+    await renderScreen();
+    expect(screen.getByText(/Paid Plan: Watermark removed/)).toBeInTheDocument();
+    expect(screen.queryByText(/always printed after footer/)).toBeNull();
+  });
+
+  it('surfaces the backend detail on a general print failure', async () => {
+    // Any error the classifier does not recognise becomes ERR_GENERAL WITH the raw
+    // message attached; the message key is the -detail variant, the arm no earlier
+    // case reached because every failure they mocked matched a specific code.
+    vi.mocked(printSalesReceipt).mockRejectedValueOnce(new Error('transport hung up mid-spool'));
+    await renderScreen();
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+    const status = await screen.findByTestId('restaurant-receipts-test-print-status', {}, { timeout: 4000 });
+    expect(within(status).getByText(TEST_PRINT_CODES.ERR_GENERAL)).toBeInTheDocument();
+    expect(status.textContent).toContain('transport hung up mid-spool');
+  });
+
+  it('renders the header lines beside a logo and falls back to the store-less title', async () => {
+    await renderScreen();
+
+    fireEvent.change(screen.getByLabelText(/Or paste Image URL \/ SVG code/i) as HTMLInputElement, {
+      target: { value: 'data:image/png;base64,abc' },
+    });
+    // Clearing the title is what makes the nested store-name fallback run: the title
+    // is seeded non-empty from the defaults, so the operator is the only route to it.
+    fireEvent.change(document.querySelector('#resto-header-title') as HTMLInputElement, {
+      target: { value: '' },
+    });
+    fireEvent.change(document.querySelector('#resto-header-line1') as HTMLInputElement, {
+      target: { value: 'Jl. Melati 12' },
+    });
+    fireEvent.change(document.querySelector('#resto-header-line2') as HTMLInputElement, {
+      target: { value: 'Tel: 555-0100' },
+    });
+
+    // The logo row branch renders the title fallback and the header line.
+    expect(document.querySelector('.resto-receipt-store-title')?.textContent).toBe('KASIR.MU RESTAURANT');
+    expect(document.querySelector('.resto-receipt-header-line')?.textContent).toBe('Jl. Melati 12');
+
+    // Top moves the same fields into the CENTRED branch, which is a different render
+    // tree with its own copies of both guards.
+    const group = screen.getByRole('group', { name: 'Logo Position' });
+    fireEvent.click(within(group).getByRole('button', { name: 'Top' }));
+    expect(document.querySelector('.resto-receipt-logo-wrap')).toBeInTheDocument();
+    expect(document.querySelector('.resto-receipt-header-line')?.textContent).toBe('Jl. Melati 12');
+  });
+
+  it('ignores the placeholder option in the paired-device picker', async () => {
+    (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative = {
+      hasBluetoothPermissions: () => true,
+      getPairedBluetoothDevices: () =>
+        JSON.stringify([{ name: 'Printer-07', address: 'AA:00:00:00:00:07' }]),
+    };
+
+    await renderScreen();
+    fireEvent.change(connSelect(), { target: { value: 'bluetooth' } });
+
+    const picker = await waitFor(() => {
+      const found = Array.from(document.querySelectorAll('select')).find((sel) =>
+        Array.from(sel.options).some((o) => /Printer-07 \(/.test(o.textContent ?? '')),
+      );
+      expect(found).toBeTruthy();
+      return found!;
+    });
+
+    fireEvent.change(picker, { target: { value: 'AA:00:00:00:00:07' } });
+    const mac = document.querySelector('#resto-hw-printer-path') as HTMLInputElement;
+    expect(mac.value).toBe('AA:00:00:00:00:07');
+
+    // Selecting the empty placeholder must NOT wipe a MAC that is already set.
+    fireEvent.change(picker, { target: { value: '' } });
+    expect(mac.value).toBe('AA:00:00:00:00:07');
+    delete (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative;
+  });
+
+  it('writes a 58 mm roll into the scoped layout on save', async () => {
+    // The scoped-layout write mirrors the paper choice as millimetres; every earlier
+    // save case kept the standard roll, so only the 80 arm was ever evaluated.
+    const formatApi = await import('@/api/receipt-format');
+    const layout = vi.mocked(formatApi.setReceiptLayoutScoped);
+
+    await renderScreen();
+    fireEvent.click(screen.getByRole('button', { name: '58 mm (Compact)' }));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-save-btn'));
+
+    await waitFor(() => expect(layout).toHaveBeenCalled());
+    const [, , payload] = layout.mock.calls.at(-1)! as [string, string, { paperWidthMm?: number }];
+    expect(payload.paperWidthMm).toBe(58);
+  });
+
+  it('seeds a 58 mm roll from the terminal hardware profile', async () => {
+    const settingsApi = await import('@/api/settings');
+    vi.mocked(settingsApi.getHardwareSettingsScoped).mockResolvedValue({
+      printerConnection: 'usb',
+      printerDevicePath: '/dev/ttyUSB0',
+      printerPaperSize: '58',
+      scannerDeviceId: '',
+      scannerInputMode: 'auto',
+      scaleConnection: 'none',
+      scaleDevicePath: '',
+      scaleBaudRate: 9600,
+      scaleZeroOnBoot: false,
+      kitchenPrinterConnection: 'disabled',
+      kitchenPrinterDevicePath: '',
+      schemaVersion: 1,
+      soundVolume: 100,
+      darkMode: false,
+      scaleAutoZero: false,
+    });
+
+    await renderScreen({ terminalId: 'term-1' });
+
+    // Both the loader (initialPrinterPaper) and the late profile sync compute the
+    // same ternary; the profile here answers 58 so the arm that keeps a roll is taken.
+    await waitFor(() =>
+      expect((document.querySelector('#resto-hw-printer-paper') as HTMLSelectElement).value).toBe('58'),
+    );
+  });
+});
