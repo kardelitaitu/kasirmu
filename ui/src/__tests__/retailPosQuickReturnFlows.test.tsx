@@ -40,10 +40,13 @@ import { mockedBarcode } from '@/__tests__/test-utils/mocks/barcodeScanner';
 import { createAuthContextMock } from '@/__tests__/test-utils/mocks/contexts';
 import * as customersApi from '@/api/customers';
 
-const { mockLookup, mockSettings, mockShift, cartTotals } = vi.hoisted(() => ({
+const { mockLookup, mockSettings, mockShift, mockSetDiscount, cartTotals } = vi.hoisted(() => ({
   mockLookup: vi.fn(),
   mockSettings: vi.fn(),
   mockShift: vi.fn(),
+  // The cart's discount writer, owned here so a case can prove a REFUSED input
+  // never reaches it. Without the slot the apply handlers are unobservable.
+  mockSetDiscount: vi.fn(),
   // The cart's money, owned by the test that needs it. The shared factory
   // reports subtotal null, and `handleHold` refuses to park a cart whose
   // subtotal is falsy (:1635), so a hold case that does not set this one first
@@ -94,6 +97,7 @@ vi.mock('@/features/sales/usePosState', async () => {
         // resetCart backs the confirmed clear; inert it would leave the cart
         // looking untouched after the dialog closes.
         resetCart: (() => { setLines([]); }) as never,
+        setDiscount: mockSetDiscount as never,
         subtotal: cartTotals.subtotal as never,
       });
     },
@@ -210,6 +214,7 @@ beforeEach(() => {
   mockSettings.mockResolvedValue(STORE_SETTINGS);
   mockShift.mockReset();
   mockShift.mockRejectedValue(new Error('no shift'));
+  mockSetDiscount.mockReset();
 });
 
 describe('RetailPosScreen quick return (F11)', () => {
@@ -1472,6 +1477,56 @@ describe('RetailPosScreen hotkeys and document Escape (round 157)', () => {
     );
     expect(shiftsApi.closeShiftScoped).toHaveBeenCalledTimes(1);
     expect(qs('#retail-closing'), 'the rejected form must stay up for a recount').not.toBeNull();
+  });
+
+  // Same shape on the OPEN side: the confirm button is disabled only while the write
+  // is in flight (RetailModals.tsx:288), so a blank balance is a clickable path.
+  it('will not open a shift on an empty opening balance', async () => {
+    await mount();
+    press('F9');
+    await waitFor(() => expect(qs('#retail-opening')).not.toBeNull());
+    const shiftsApi = await import('@/api/shifts');
+
+    fireEvent.click(qs<HTMLElement>('.retail-shift-confirm-btn')!);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    expect(shiftsApi.openShiftScoped, 'a blank balance reached the shift write').not.toHaveBeenCalled();
+    expect(qs('#retail-opening'), 'the form stays up so the drawer can be counted in').not.toBeNull();
+  });
+
+  // The Look Up button is disabled while the field is blank, and the case above says
+  // so — but Enter is NOT gated by that attribute (RetailModals.tsx:894), and a
+  // hardware keyboard on the till reaches the handler through it. The handler's own
+  // refusal is the only thing standing between Enter and a lookup for "".
+  it('ignores Enter on an empty receipt barcode', async () => {
+    await mount();
+    press('F11');
+    await waitFor(() => expect(quickReturnInput()).not.toBeNull());
+
+    fireEvent.keyDown(quickReturnInput()!, { key: 'Enter' });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    expect(mockLookup, 'an empty barcode reached the receipt lookup').not.toHaveBeenCalled();
+    expect(quickReturnInput(), 'the panel stays up for the barcode').not.toBeNull();
+  });
+
+  // The Rp discount is applied as a PERCENTAGE by usePosState, and the Apply button
+  // is not disabled for a blank or zero amount — so the parse guard at :1371 is the
+  // only thing stopping a 0% "discount" from being written as one.
+  it('will not write a zero-rupiah discount', async () => {
+    await mount();
+    await addIndomie();
+
+    fireEvent.click(fnButton('F3'));
+    await waitFor(() => expect(qs('.retail-discount-overlay')).not.toBeNull());
+    fireEvent.click(within(qs<HTMLElement>('.retail-discount-modal')!).getByRole('button', { name: 'Rp' }));
+    await waitFor(() => expect(qs('#discount-rp')).not.toBeNull());
+
+    fireEvent.click(within(qs<HTMLElement>('.retail-discount-modal')!).getByRole('button', { name: 'Apply' }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    expect(mockSetDiscount, 'a blank Rp amount reached the cart as a discount').not.toHaveBeenCalled();
+    expect(qs('.retail-discount-overlay'), 'the dialog stays up so an amount can be typed').not.toBeNull();
   });
 
   it("toggles the shortcut sheet with '?' and closes it with Escape", async () => {

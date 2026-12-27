@@ -1259,6 +1259,57 @@ describe('RetailPosScreen — interactions', () => {
     vi.mocked(salesApi.holdCartScoped).mockResolvedValue({ id: 'held-1' } as never);
   });
 
+  // ── A hold that answers null: listed by another terminal, deleted before the tap ──
+
+  it('leaves the till untouched when the tapped hold has no data', async () => {
+    const salesApi = await import('@/api/sales');
+    const posState = await import('@/features/sales/usePosState');
+    vi.mocked(posState.usePosState).mockReturnValue(
+      createUsePosStateMock({
+        lines: [
+          { id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: 'cat-food', qty: 1, unit_price: { minor_units: 3500, currency: 'IDR' } } as never,
+        ],
+        subtotal: { minor_units: 3500, currency: 'IDR' },
+        total: { minor_units: 3500, currency: 'IDR' },
+      }),
+    );
+    // TWO rows: handleResume auto-resumes a lone hold without ever listing it (:1343).
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValue([
+      { id: 'held-gone', label: 'Hold #900', item_count: 1, total_minor: 3500, currency: 'IDR', created_at: '2026-01-01T00:00:00Z', bill_type: 'hold', customer_name: null },
+      { id: 'held-live', label: 'Hold #901', item_count: 1, total_minor: 7000, currency: 'IDR', created_at: '2026-01-01T00:00:00Z', bill_type: 'hold', customer_name: null },
+    ] as never);
+    vi.mocked(salesApi.holdCartScoped).mockResolvedValue({ id: 'held-gone' } as never);
+    // The row is on the shelf; its DATA is not. This is the deleted-elsewhere shape.
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(null);
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getAllByText('Indomie Goreng').length).toBeGreaterThanOrEqual(1));
+
+    // The function-bar twin of F4 opens the browse list directly (two holds on the
+    // shelf), so the resume below is the operator's tap, not an auto-resume.
+    const holdButton = () => document.querySelector<HTMLElement>('[aria-keyshortcuts="F4"]');
+    await userEvent.click(holdButton()!);
+    await waitFor(() => expect(screen.getByRole('heading', { name: /held carts/i })).toBeInTheDocument());
+
+    await userEvent.click(screen.getAllByRole('button', { name: /resume cart/i })[0]!);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    // Nothing was resumed: no tab was consumed, and the till did not claim one.
+    expect(salesApi.deleteHeldCartScoped, 'a tab with no data was deleted').not.toHaveBeenCalled();
+    // No alert AT ALL is the pass: getByRole('alert') would throw on an empty stack, and
+    // an empty stack is exactly what "nothing was claimed" looks like here.
+    expect(screen.queryAllByRole('alert')).toHaveLength(0);
+    // Recorded, not asserted as correct: :1664 returns silently and leaves the row ON
+    // OFFER, so the control is dead on this arm even though the sibling corrupt-data arm
+    // now cleans up and toasts (RETAIL-HOLD-NULL-DEAD-CONTROL). What this case pins is the
+    // SAFETY half: the tab is not consumed, so the goods cannot be sold twice.
+    expect(screen.getByRole('heading', { name: /held carts/i })).toBeInTheDocument();
+
+    // Restore the module-level implementations this case overrode.
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValue([]);
+    vi.mocked(salesApi.holdCartScoped).mockResolvedValue({ id: 'held-1' } as never);
+  });
+
   // ── P1-4: scroll position preservation ───────────────────────
 
   it('restores product grid scroll position after returning from a sub-view', async () => {
