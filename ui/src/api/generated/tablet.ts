@@ -1593,9 +1593,9 @@ export const commands = {
 	 *  * `Store::list_sales_with_history_cap(&self, days: Option<i64>)
 	 *    -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:494`)
 	 *    builds its clause from a `FROM …` fragment and forwards to the private
-	 *    `list_sales_sql` (`:469`), which appends no LIMIT. Its callers are
-	 *    `crates/kasirmu-bridge/src/history.rs:87` (the DESKTOP path), this file
-	 *    at `:68` and `:302`, and `crates/kasirmu-core/src/db/sales_tests.rs:149,158`.
+	 *    `list_sales_sql` (`:538`), which appends no LIMIT. Its callers are
+	 *    `crates/kasirmu-bridge/src/history.rs:66` (the DESKTOP path, now the bounded form), this file
+	 *    at `:140`, and `crates/kasirmu-core/src/db/sales_tests.rs:178,187`.
 	 *    Five call sites, so adding `Option<u64>` bounds is feasible here — but it
 	 *    is still a signature change on a shared bridge path, so the safe form is
 	 *    the same sibling method (`…_paged`) rather than a param change.

@@ -34,7 +34,9 @@ import { resolve } from 'node:path';
 const REPO = resolve(__dirname, '../../..');
 const TS = readFileSync(resolve(REPO, 'ui/src/api/sales.ts'), 'utf-8');
 const GENERATED = readFileSync(resolve(REPO, 'ui/src/api/generated/tablet.ts'), 'utf-8');
-const HISTORY = readFileSync(resolve(REPO, 'crates/kasirmu-bridge/src/history.rs'), 'utf-8');
+// SaleDetail and its mapper moved out of the bridge in 0fd4aab74 (history DTOs to
+// kasirmu-reporting), so the struct is read where it now lives.
+const REPORTING_HISTORY = readFileSync(resolve(REPO, 'crates/kasirmu-reporting/src/history.rs'), 'utf-8');
 const CHECKOUT = readFileSync(resolve(REPO, 'crates/kasirmu-bridge/src/pos/checkout.rs'), 'utf-8');
 
 /** The body of a Rust struct, from its header to the matching close brace. */
@@ -97,7 +99,7 @@ const CONTRACTS: Array<{
     ts: 'SaleDetail',
     // sales.ts: `export type SaleDetail = SaleDetail_Serialize`.
     rust: 'SaleDetail',
-    src: HISTORY,
+    src: REPORTING_HISTORY,
     direction: 'serialize',
     // Bare i64 with #[serde(default)]: always present, so required in TS.
     fields: [

@@ -1,6 +1,6 @@
 // ── The sale-detail DTO's non-optional numbers ──────────────────────────
 //
-// `crates/kasirmu-bridge/src/history.rs` declares three fields as NON-optional with
+// `crates/kasirmu-reporting/src/history.rs` declares three fields as NON-optional with
 // `#[serde(default)]`:
 //
 //     pub discount_percent: i64        // "0 means no discount"
@@ -32,7 +32,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const REPO = resolve(__dirname, '../../..');
-const RUST = readFileSync(resolve(REPO, 'crates/kasirmu-bridge/src/history.rs'), 'utf-8');
+const RUST = readFileSync(resolve(REPO, 'crates/kasirmu-reporting/src/history.rs'), 'utf-8');
 const TS = readFileSync(resolve(REPO, 'ui/src/api/sales.ts'), 'utf-8');
 const GENERATED = readFileSync(resolve(REPO, 'ui/src/api/generated/tablet.ts'), 'utf-8');
 
