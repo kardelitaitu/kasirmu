@@ -87,10 +87,17 @@ def check_text(name: str, text: str, commands: list[str]) -> list[str]:
 
 def check_registry(name: str, text: str) -> list[str]:
     """PILOT_COMMANDS == collect_commands! == generated; events likewise."""
-    src = (ROOT / SHELLS[name]).read_text()
-    pilot = set(re.findall(r'"([a-z0-9_]+)"', src.split("PILOT_COMMANDS")[1].split("];")[0]))
+    # The registry may split across ipc_specta*.rs siblings (desktop
+    # builder in ipc_specta_builder.rs since the 1000-line split);
+    # PILOT_COMMANDS stays in ipc_specta.rs, which sorts first.
+    shell = ROOT / SHELLS[name]
+    src = "\n".join(f.read_text() for f in sorted(shell.parent.glob("ipc_specta*.rs")))
+    # Anchored on the definition/macro bracket so doc mentions of
+    # PILOT_COMMANDS / collect_commands! cannot shadow the registry.
+    pilot = set(re.findall(r'"([a-z0-9_]+)"',
+                           re.search(r"PILOT_COMMANDS[^=]*=\s*&\[(.*?)\];", src, re.S).group(1)))
     collect = set(re.findall(r"commands::\w+::([a-z0-9_]+)",
-                             src.split("collect_commands!")[1].split("])")[0]))
+                             re.search(r"collect_commands!\[(.*?)\]\)", src, re.S).group(1)))
     generated = set(re.findall(r'__TAURI_INVOKE(?:<[^>]*>)?\("([a-z0-9_]+)"', text))
     errs = []
     if pilot != collect:

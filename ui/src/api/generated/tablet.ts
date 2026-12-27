@@ -1594,8 +1594,8 @@ export const commands = {
 	 *    -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:494`)
 	 *    builds its clause from a `FROM …` fragment and forwards to the private
 	 *    `list_sales_sql` (`:538`), which appends no LIMIT. Its callers are
-	 *    `crates/kasirmu-bridge/src/history.rs:66` (the DESKTOP path, now the bounded form), this file
-	 *    at `:140`, and `crates/kasirmu-core/src/db/sales_tests.rs:178,187`.
+	 *    `crates/kasirmu-bridge/src/history.rs:66` (the DESKTOP path, now the
+	 *    bounded form), this file at `:140`, and `crates/kasirmu-core/src/db/sales_tests.rs:178,187`.
 	 *    Five call sites, so adding `Option<u64>` bounds is feasible here — but it
 	 *    is still a signature change on a shared bridge path, so the safe form is
 	 *    the same sibling method (`…_paged`) rather than a param change.
@@ -2461,7 +2461,7 @@ export const events = {
  *  Initialized once from SQLite on cold boot; zero runtime database reads
  *  during the sale lifecycle. Carried in Tauri application state and re-loaded
  *  only when the shift-immunity lock permits (see
- *  [`verify_regional_mutation_allowed`]).
+ *  `verify_regional_mutation_allowed` in kasirmu-core).
  * 
  *  `enabled_payment_rails` is the `rail_code` whitelist from
  *  `local_payment_methods` (scope `legal_entity` then `location`, the same
@@ -3445,10 +3445,22 @@ export type CategoryTopProduct = {
 	percentile: number | null,
 };
 
-/**  One (period, category) point of the popularity trend series. */
+/**
+ *  One (period, category) point of the popularity trend series.
+ * 
+ *  Pure row shape shared by the SQLite store layer
+ *  (`kasirmu_core::db::popularity`, which re-exports it) and the Postgres
+ *  mirror, so the two trend implementations emit identical points.
+ */
 export type CategoryTrendPoint = CategoryTrendPoint_Serialize | CategoryTrendPoint_Deserialize;
 
-/**  One (period, category) point of the popularity trend series. */
+/**
+ *  One (period, category) point of the popularity trend series.
+ * 
+ *  Pure row shape shared by the SQLite store layer
+ *  (`kasirmu_core::db::popularity`, which re-exports it) and the Postgres
+ *  mirror, so the two trend implementations emit identical points.
+ */
 export type CategoryTrendPoint_Deserialize = {
 	/**  Period bucket start: `YYYY-MM-DD` (daily/weekly) or `YYYY-MM` (monthly). */
 	period_start: string,
@@ -3472,7 +3484,13 @@ export type CategoryTrendPoint_Deserialize = {
 	edits: number,
 };
 
-/**  One (period, category) point of the popularity trend series. */
+/**
+ *  One (period, category) point of the popularity trend series.
+ * 
+ *  Pure row shape shared by the SQLite store layer
+ *  (`kasirmu_core::db::popularity`, which re-exports it) and the Postgres
+ *  mirror, so the two trend implementations emit identical points.
+ */
 export type CategoryTrendPoint_Serialize = {
 	/**  Period bucket start: `YYYY-MM-DD` (daily/weekly) or `YYYY-MM` (monthly). */
 	period_start: string,
@@ -7796,10 +7814,10 @@ export type ListSecurityEventsScopedArgs_Serialize = {
 	beforeId: string | null,
 };
 
-/**  Filters accepted by [`list_sync_conflicts_scoped`]. */
+/**  Filters accepted by the sync-conflict list door. */
 export type ListSyncConflictsArgs = ListSyncConflictsArgs_Serialize | ListSyncConflictsArgs_Deserialize;
 
-/**  Filters accepted by [`list_sync_conflicts_scoped`]. */
+/**  Filters accepted by the sync-conflict list door. */
 export type ListSyncConflictsArgs_Deserialize = {
 	/**  `open` | `resolved` | `dismissed`; omitted means every status. */
 	status?: string | null,
@@ -7807,7 +7825,7 @@ export type ListSyncConflictsArgs_Deserialize = {
 	severity?: string | null,
 };
 
-/**  Filters accepted by [`list_sync_conflicts_scoped`]. */
+/**  Filters accepted by the sync-conflict list door. */
 export type ListSyncConflictsArgs_Serialize = {
 	/**  `open` | `resolved` | `dismissed`; omitted means every status. */
 	status: string | null,
@@ -11184,7 +11202,7 @@ export type RefundLineArg = {
  *  The effective regional configuration for one location.
  * 
  *  Built by [`RegionalConfig::resolve`](crate::regional::RegionalConfig::resolve) (pure) or
- *  [`crate::Store::regional_config_for_location`] (against the database).
+ *  `Store::regional_config_for_location` in kasirmu-core (against the database).
  */
 export type RegionalConfig = RegionalConfig_Serialize | RegionalConfig_Deserialize;
 
@@ -11192,7 +11210,7 @@ export type RegionalConfig = RegionalConfig_Serialize | RegionalConfig_Deseriali
  *  The effective regional configuration for one location.
  * 
  *  Built by [`RegionalConfig::resolve`](crate::regional::RegionalConfig::resolve) (pure) or
- *  [`crate::Store::regional_config_for_location`] (against the database).
+ *  `Store::regional_config_for_location` in kasirmu-core (against the database).
  */
 export type RegionalConfig_Deserialize = {
 	/**  The location this was resolved for. */
@@ -11214,7 +11232,7 @@ export type RegionalConfig_Deserialize = {
 	 * 
 	 *  The value is whatever the winning scope stored. The reporting contract
 	 *  (db/reports.rs, REP-03) takes a fixed UTC offset — +HH:MM / -HH:MM / UTC —
-	 *  and resolves an IANA name through `crate::timezone::offset_for_zone`
+	 *  and resolves an IANA name through `timezone::offset_for_zone` in kasirmu-core
 	 *  (C6, 23-09-26), which is the same mapping the tax path uses. The resolver
 	 *  reports the stored string rather than normalising it, so a caller that
 	 *  needs an offset resolves it with that same function.
@@ -11228,7 +11246,7 @@ export type RegionalConfig_Deserialize = {
  *  The effective regional configuration for one location.
  * 
  *  Built by [`RegionalConfig::resolve`](crate::regional::RegionalConfig::resolve) (pure) or
- *  [`crate::Store::regional_config_for_location`] (against the database).
+ *  `Store::regional_config_for_location` in kasirmu-core (against the database).
  */
 export type RegionalConfig_Serialize = {
 	/**  The location this was resolved for. */
@@ -11250,7 +11268,7 @@ export type RegionalConfig_Serialize = {
 	 * 
 	 *  The value is whatever the winning scope stored. The reporting contract
 	 *  (db/reports.rs, REP-03) takes a fixed UTC offset — +HH:MM / -HH:MM / UTC —
-	 *  and resolves an IANA name through `crate::timezone::offset_for_zone`
+	 *  and resolves an IANA name through `timezone::offset_for_zone` in kasirmu-core
 	 *  (C6, 23-09-26), which is the same mapping the tax path uses. The resolver
 	 *  reports the stored string rather than normalising it, so a caller that
 	 *  needs an offset resolves it with that same function.
@@ -11346,7 +11364,7 @@ export type RequeueRemoteFailureArgs = {
 	itemId: string,
 };
 
-/**  Arguments for [`resolve_sync_conflict_scoped`]. */
+/**  Arguments for the sync-conflict resolve door. */
 export type ResolveSyncConflictArgs = {
 	/**  Row to resolve. */
 	id: string,

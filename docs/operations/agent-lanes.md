@@ -104,7 +104,8 @@ Touch these together, or expect four CI cycles to tell you one at a time:
 ```
 apps/<shell>-tauri/src/commands/<module>.rs   the command + its gate( call
 apps/<shell>-tauri/src/app_builder.rs         generate_handler! entry
-apps/<shell>-tauri/src/ipc_specta.rs          migrated domains: PILOT_COMMANDS + collect_commands!
+apps/<shell>-tauri/src/ipc_specta.rs          migrated domains: PILOT_COMMANDS (+ collect_commands! on tablet;
+                                               desktop builder registry in ipc_specta_builder.rs)
 ui/src/api/generated/{desktop,tablet}.ts     migrated domains: regenerated bindings, never hand-edited
 apps/<shell>/capabilities/<shell>.json        the permission the UI needs
 ui/src/api/<domain>.ts                         the wrapper the UI calls

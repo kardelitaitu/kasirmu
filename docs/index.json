@@ -3939,7 +3939,7 @@
    "path": "docs/operations/agent-lanes.md",
    "class": "claims",
    "title": "Agent Lanes — parallel work without collisions",
-   "lines": 136,
+   "lines": 137,
    "headings": [
     "Agent Lanes — parallel work without collisions",
     "1. What actually collides",
