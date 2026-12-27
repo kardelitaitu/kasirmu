@@ -69,6 +69,7 @@ live work.
 //! - [`contracts`] — [`Module`], [`Service`], [`EventHandler`] traits
 //! - [`errors`] — shared error types
 //! - [`data_paths`] — data-management path policy (output-path protection, export arms/window)
+//! - [`desktop_link`] — device-link callback shapes, browser pages and redirect parsing
 //! - [`pre_pull_backup`] — pre-pull backup naming, retention and disposal
 //! - [`topology`] — semantic validation for the topology graph
 //! - [`topology_envelope`] — topology envelope, settings-key and template-name logic
@@ -88,6 +89,7 @@ pub mod customer;
 pub mod customers_dto;
 pub mod data_dto;
 pub mod data_paths;
+pub mod desktop_link;
 pub mod dto;
 pub mod enums;
 pub mod errors;
