@@ -11016,3 +11016,43 @@ statements** (91.94% -> 92.19%), **97 -> 94 dark**.
 Commit: 139f1c9c1 (3 cases, 71 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 207 — the build identity's git half, and the stale emit that hid it (2026-12-27, UI)
+
+The fresh full-run ranking (2026-12-27 pair, /tmp/uicov181b) put two files at **zero statements
+covered**: `ui/src/build-id.node.ts` (0 of 15) and `ui/src/utils/action-log.ts` (0 of 13).
+
+**action-log.ts stays dead by design.** `withActionLog` still has no importer anywhere in the
+repo — `git grep withActionLog` returns its definition and nothing else. That was recorded in the
+campaign on 2026-12-26 and has not changed; a test for it would grade a module nobody calls.
+
+**build-id.node.ts is now 15 of 15.** The module is imported only by `vite.config.ts` and
+`vite.mobile.config.ts`, and vite loads those out of process, so no component test could ever
+reach it — yet its own doc comment records three defects that shipped from it (the repo-root
+arithmetic twice, and the `+dirty` suffix that was always lit before `--untracked-files=no`).
+`ui/src/__tests__/buildIdNodeCompute.test.ts` drives it directly with `node:child_process`
+mocked: clean tree -> short sha, dirty tracked tree -> `sha+dirty`, empty `rev-parse` -> unknown,
+a throwing git -> unknown, a throwing *dirty probe* -> unknown (a failed status must not fabricate a
+clean sha), and `buildIdDefine()` -> the JSON literal vite substitutes. The clean-tree case also
+asserts the second git invocation is `['status','--porcelain','--untracked-files=no']`, which is
+the flag the suffix's whole meaning rests on.
+
+### The trap this uncovered
+
+The first run of the new suite passed all four cases and still reported **0 of 15** statements.
+Cause: `ui/tsconfig.node.json` is `composite: true` with **no `outDir`**, so `tsc -b` emits
+`src/build-id.node.js` and `.d.ts` *next to the source* (both gitignored at
+`.gitignore:237-238`, alongside the same pair for the vite configs). While that artifact exists,
+the specifier `@/build-id.node` resolves to the compiled JS: the suite exercises **stale code**
+and the `.ts` it is supposed to grade stays at zero. Deleting the emit made the same suite read
+15/15 = 100.00%.
+
+So a local `npm run build` can silently turn this suite into a stale-code test. CI never sees it
+(a fresh checkout has no emit), which is exactly why it was invisible. The trap is documented in
+the test file's header and the deletion is a local cleanup, not a repo change.
+
+Commit: f76f338a5 (new file, 85 insertions). ESLint clean; `tsc --noEmit` reports no error for
+the new file (the checkout-wide count is down to 1, well inside the 26-error baseline).
+Nothing pushed.
+
+Open objectives: keep improving test coverage.
