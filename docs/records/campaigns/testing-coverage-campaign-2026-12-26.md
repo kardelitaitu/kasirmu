@@ -13783,7 +13783,7 @@ so a later reader does not mistake the number for work outstanding.
 | `contexts/SettingsContext.tsx` | 14 | 20 | mixed: six `if (stale()) return` race guards need two overlapping loads; the `version` scope is dead (rounds 201, 225) |
 | `utils/action-log.ts` | 13 | 6 | dead: the module has no importer (round 199) |
 | `features/restaurant/RestaurantMenu.tsx` | 12 | 22 | screened this round: the sort/size fallbacks are ALREADY covered by other suites (a targeted run seeding restaurant-user-1-sort=zzz, -cardsize=abc and -fontsize=9 flipped NOTHING); the stepper guards next===cardSize / next===fontSize are dead behind disabled={cardSize <= 0} / disabled={cardSize >= 4}; the rest are unmount races and the error-boundary resets |
-| `features/locations/NodeTopologyEditor.tsx` | 11 | 44 | screened in round 229 (section below): two statements genuinely owed (:615 getCanvas body, :1253 auto-layout on an empty diagram), three dead by construction, two race-only, two harness gaps, and the preview-cursor arm pair unreachable through the two-click wire path |
+| `features/locations/NodeTopologyEditor.tsx` | 11 | 44 | screened in round 229, CLOSED in rounds 230-232: `:1253` was paid (auto-layout on an empty diagram), `:615` is DEAD (rowRelationshipOptions returns at most one option, so the picker never mounts in the editor), three dead by construction, two race-only, two harness gaps, and the preview-cursor arm pair unreachable through the two-click wire path |
 | `features/terminals/TerminalManagementScreen.tsx` | 11 | 29 | dead: four `if (!editingId)` guards on dialogs that only open with an id, validators behind `saveDisabled`, and two ref re-entry guards that React's own `disabled` reaches first (round 225) |
 | `features/sales/SalesHistoryScreen.tsx` | 9 | 50 | dead: the stamp re-check the input makes impossible, the `voidTarget` guard, the closed-union default and five `if (!detail)` drawer guards (round 242) |
 | `features/restaurant/screens/RestaurantPaymentsScreen.tsx` | 9 | 35 | dead: rail-list `idx < 0` arms (every rail is in drafts), the `defaultEdcTerminalId || null` fallback behind its own truthy render guard, and draft-absent fallbacks (round 246) |
@@ -13874,7 +13874,7 @@ when the top-up validation moved into `validate_card_for_top_up`. The comment wa
 3. **A core refactor that shrinks a file breaks every citation into it.** After money or ledger code
    moves, the comment-path guard catches past-EOF numbers -- and only the full run sees it.
 
-### Round 231 — where `:615` actually stands (a diagnosis, not coverage)
+### Round 231 — where `:615` actually stands (a diagnosis, later superseded by round 232)
 
 `:615` is the editor's `getCanvas` callback body, `() => canvasRef.current`, handed to the
 relationship picker at `:2302`. It runs only when the picker's own position effect calls it, so the
@@ -13896,3 +13896,26 @@ option list has two entries), not another assertion -- recorded here so the next
 the helper rather than from another failing case.
 
 Every other dark statement in the file was classified in round 229; `:1253` was paid in round 230.
+
+### Round 232 — `:615` is DEAD, and here is the proof (supersedes the round-231 diagnosis)
+
+Round 231 recorded `:615` as "reachable in production but unstageable with the current harness". That
+was wrong, and the proof is three lines long:
+
+1. `rowRelationshipOptions()` (`topologyCard.ts:440`) ends in `return [{ ... }]` -- it returns a
+   ONE-ELEMENT array, or nothing. No semantic pair in the pairing table can produce two options.
+2. `handlePortClick` opens the picker only under `if (options.length > 1)`
+   (`nodeTopologyEditorWireCommit.ts:266`), and that is the ONLY `openPicker(` call in the module
+   (`:268`; `openPicker` itself is defined in `nodeTopologyEditorConnectionState.ts:102`).
+3. So the picker never mounts inside the editor, and the editor's `getCanvas` body `:615` -- handed
+   to that picker at `NodeTopologyEditor.tsx:2302` -- is never invoked. It is dead code, not a
+   missing test.
+
+The comment above the branch says the same thing in the author's words: "the picker is only needed
+for the rare case where a single semantic pair maps to multiple relationships (currently none in
+the pairing table)". The picker survives for the legacy migration flow, which builds its option list
+through `legacyWireResolutionOptions()` and renders its own dialog -- not this popover.
+
+Two exploratory cases were written and reverted this round (the two-click path and a hand-rolled
+drag); both were attempts to reach a state the reducer cannot produce. The lesson is the campaign's
+own: READ THE ARITY OF THE PREDICATE before staging the state it guards.
