@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -10,6 +10,7 @@ import {
   loadTemplate,
   listTemplates,
   deleteTemplate,
+  migrateLocalTemplates,
 } from '../features/locations/topologyExport';
 
 const nodes = [
@@ -366,5 +367,130 @@ describe('template migration wiring (canary)', () => {
         invokesMigration +
         ' — templates still sitting in localStorage disappear from the only UI that can reach them. Either call the migration before the first listing, or do not swap the listing.',
     ).toBe(true);
+  });
+});
+
+// ── Round 137: the refusals a hand-edited document and a hostile storage hit ──
+//
+// The strict envelope rejects whole payloads, but the SHAPE checks each guard a
+// different dereference: a node/wire entry that is not an object would throw on
+// `.id` before the validator answers, and metadata that is an array is not the
+// record the readNumber helpers expect. Storage failures are the mirror case:
+// every localStorage call is wrapped, and each catch is a distinct arm.
+describe('strict envelope refusals and storage failures', () => {
+  const envelope = (over: Record<string, unknown>) =>
+    JSON.stringify({
+      format: TOPOLOGY_EXPORT_FORMAT,
+      version: TOPOLOGY_EXPORT_VERSION,
+      nodes,
+      wires,
+      ...over,
+    });
+
+  it('refuses metadata that is not a plain object', () => {
+    const asString = envelope({ nodes: [{ ...nodes[0]!, metadata: 'oops' }] });
+    expect(deserializeTopology(asString)).toBeNull();
+    const asArray = envelope({ nodes: [{ ...nodes[0]!, metadata: [1, 2] }] });
+    expect(deserializeTopology(asArray)).toBeNull();
+  });
+
+  it('refuses a null node entry and a null wire entry instead of throwing', () => {
+    expect(deserializeTopology(envelope({ nodes: [null], wires: [] }))).toBeNull();
+    expect(deserializeTopology(envelope({ nodes, wires: [null] }))).toBeNull();
+  });
+
+  it('reports failure when storage refuses the template write', () => {
+    localStorage.clear();
+    const real = localStorage.setItem.bind(localStorage);
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    try {
+      expect(saveTemplate('Main Floor', nodes, wires)).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(localStorage.getItem('oz-topology-template:Main Floor')).toBeNull();
+    real('oz-topology-template:After', serializeTopology(nodes, wires));
+    expect(listTemplates()).toEqual(['After']);
+  });
+
+  it('answers null when storage refuses the template read', () => {
+    localStorage.clear();
+    saveTemplate('Main Floor', nodes, wires);
+    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+    try {
+      expect(loadTemplate('Main Floor')).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(loadTemplate('Main Floor')).not.toBeNull();
+  });
+
+  it('answers an empty list when the storage enumeration itself throws', () => {
+    localStorage.clear();
+    saveTemplate('Main Floor', nodes, wires);
+    const desc = Object.getOwnPropertyDescriptor(localStorage, 'length')
+      ?? Object.getOwnPropertyDescriptor(Object.getPrototypeOf(localStorage) as object, 'length');
+    Object.defineProperty(localStorage, 'length', {
+      configurable: true,
+      get() { throw new Error('denied'); },
+    });
+    try {
+      expect(listTemplates()).toEqual([]);
+    } finally {
+      if (desc) Object.defineProperty(localStorage, 'length', desc);
+      else delete (localStorage as unknown as Record<string, unknown>)['length'];
+    }
+    expect(listTemplates()).toEqual(['Main Floor']);
+  });
+
+  it('skips a null slot while enumerating (storage answers key(i) with nothing)', () => {
+    localStorage.clear();
+    saveTemplate('Alpha', nodes, wires);
+    saveTemplate('Beta', nodes, wires);
+    const realKey = localStorage.key.bind(localStorage);
+    let first = true;
+    const spy = vi.spyOn(localStorage, 'key').mockImplementation((i: number) => {
+      if (first) { first = false; return null; }
+      return realKey(i);
+    });
+    try {
+      expect(listTemplates()).toEqual(['Beta']);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(listTemplates()).toEqual(['Alpha', 'Beta']);
+  });
+
+  it('fails a listed template whose read answers null (removed between list and read)', async () => {
+    localStorage.clear();
+    saveTemplate('Main Floor', nodes, wires);
+    const realGet = localStorage.getItem.bind(localStorage);
+    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) =>
+      k === 'oz-topology-template:Main Floor' ? null : realGet(k));
+    let calls = 0;
+    try {
+      const result = await migrateLocalTemplates(async () => { calls += 1; });
+      expect(calls).toBe(0);
+      expect(result).toEqual({ migrated: [], failed: ['Main Floor'] });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('fails a template whose LOCAL read throws, without calling the backend', async () => {
+    localStorage.clear();
+    saveTemplate('Main Floor', nodes, wires);
+    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+    let calls = 0;
+    try {
+      const result = await migrateLocalTemplates(async () => { calls += 1; });
+      expect(calls).toBe(0);
+      expect(result).toEqual({ migrated: [], failed: ['Main Floor'] });
+    } finally {
+      spy.mockRestore();
+    }
+    // The unreadable copy is left in place: it is already broken, and deleting it
+    // is not this function's call to make.
+    expect(localStorage.getItem('oz-topology-template:Main Floor')).not.toBeNull();
   });
 });

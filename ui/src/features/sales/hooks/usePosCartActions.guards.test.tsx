@@ -384,3 +384,142 @@ describe('usePosCartActions — undo puts a line back where it was', () => {
     expect(lines.map((l) => l.id)).toEqual(['a', 'b', 'c']);
   });
 });
+
+// ── Round 137: the cart handle's remaining silent arms ─────────────────────
+//
+// What the ladder suite above cannot reach: the cart is opened ONCE and every
+// later call must return that handle; a lookup that answers without a name must
+// degrade to the id rather than print nothing; an already-overridden location
+// must be remembered so the badge does not invite a second override; and the
+// undo pill's empty-pop and dismiss paths are the two states the screen's JSX
+// never mounts.
+describe('usePosCartActions — the cart handle and the undo pill', () => {
+  it('returns the cart it already opened instead of starting a second sale', async () => {
+    const p = params();
+    const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+    let first: unknown;
+    await act(async () => { first = await result.current.ensureCart('IDR'); });
+    let second: unknown;
+    await act(async () => { second = await result.current.ensureCart('IDR'); });
+
+    expect(first).toBe('cart-1');
+    expect(second).toBe('cart-1');
+    // A second start_sale would open a SECOND server cart and split the sale.
+    expect(api.startSaleScoped).toHaveBeenCalledTimes(1);
+    expect(result.current.deductionLocationName).toBe('Scoped');
+  });
+
+  it('remembers a cart whose deduction location was already overridden', async () => {
+    api.scopedLookup.mockResolvedValue({ locationName: 'Back Room', overriddenAt: '2026-01-02T00:00:00Z' });
+    const p = params();
+    const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+    await act(async () => { await result.current.ensureCart('IDR'); });
+
+    // Without this the badge invites an override the server already holds.
+    expect(result.current.deductionOverridden).toBe(true);
+    expect(result.current.deductionLocationName).toBe('Back Room');
+  });
+
+  it('falls back to the location id when the lookup answered without a name', async () => {
+    api.scopedLookup.mockResolvedValue({ locationName: null, overriddenAt: null });
+    const p = params();
+    const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+    await act(async () => { await result.current.ensureCart('IDR'); });
+
+    expect(result.current.deductionLocationName).toBe('loc-1');
+    expect(result.current.deductionOverridden).toBe(false);
+  });
+
+  it('reports a cart it could not open, returns null, and retries on the next add', async () => {
+    api.startSaleScoped.mockRejectedValueOnce(new Error('offline'));
+    const p = params();
+    const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+    let failed: unknown;
+    await act(async () => { failed = await result.current.ensureCart('IDR'); });
+    expect(failed).toBeNull();
+    expect(warnToasts(p)[0]).toMatchObject({ message: 'pos-toast-cart-create-failed', type: 'error' });
+
+    let recovered: unknown;
+    await act(async () => { recovered = await result.current.ensureCart('IDR'); });
+    expect(recovered).toBe('cart-1');
+    expect(api.startSaleScoped).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens the FastPIN overlay from the deduction badge', async () => {
+    const p = params();
+    const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+    act(() => result.current.handleDeductionBadgeClick());
+
+    expect(result.current.showFastPINOverlay).toBe(true);
+  });
+
+  it('does nothing on an override confirm with no line selected', async () => {
+    const p = params();
+    const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+    await act(async () => { await result.current.handleOverrideConfirm(500, 'user-1'); });
+
+    expect(api.overrideLinePriceScoped).not.toHaveBeenCalled();
+    expect(p.addToast).not.toHaveBeenCalled();
+  });
+
+  it('undoes nothing when the pill is empty', async () => {
+    const p = params();
+    const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+    act(() => result.current.handleUndoRemove());
+
+    expect(p.setLines).not.toHaveBeenCalled();
+  });
+
+  it('clears a populated pill through the exit fade and releases it by line id', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = params();
+      const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+      act(() => result.current.handleRemoveLine(line('line-1')));
+      expect(result.current.animatedUndoStack.stack).toHaveLength(1);
+      // setLines is called with an updater; running it against the committed list
+      // is what proves the removal reached the cart, not just the pill.
+      const updater = (p.setLines as unknown as { mock: { calls: [((prev: CartLine[]) => CartLine[])][] } })
+        .mock.calls[0]![0];
+      expect(updater([line('line-1'), line('line-2')]).map((l) => l.id)).toEqual(['line-2']);
+
+      act(() => result.current.handleDismissUndo());
+      expect(result.current.animatedUndoStack.isExiting).toBe(true);
+
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(result.current.animatedUndoStack.stack).toHaveLength(0);
+      expect(result.current.animatedUndoStack.isExiting).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('usePosCartActions — the optional-argument coalescer', () => {
+  it('reads the meta object from either position and tolerates a null second argument', async () => {
+    const p = params();
+    const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+    act(() => result.current.handleAddProduct(product(), 2, { note: 'third-position' }));
+    expect(p.addProduct).toHaveBeenLastCalledWith(product(), 2, { note: 'third-position' });
+
+    // The card calls this form with the META in the second slot and no third
+    // argument: quantity falls back to 1 and the meta travels as given.
+    act(() => result.current.handleAddProduct(product(), { note: 'second-position' }));
+    expect(p.addProduct).toHaveBeenLastCalledWith(product(), 1, { note: 'second-position' });
+
+    // A legacy caller can land here with an explicit null; that must read as
+    // 'no meta' and fall through to the third argument rather than reach
+    // addProduct as a null meta.
+    act(() => result.current.handleAddProduct(product(), null as unknown as undefined, { note: 'fallback' }));
+    expect(p.addProduct).toHaveBeenLastCalledWith(product(), 1, { note: 'fallback' });
+  });
+});
