@@ -10547,3 +10547,49 @@ the resize arms that need a `resizeStartPos` that has been cleared mid-drag (:13
 Commit this round: ac5151a7e (6 cases, 146 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 196 — The invoice refusals, driven instead of read (2026-12-27, UI)
+
+`SalesHistoryScreen.tsx` measured over its two behavioural suites:
+**457 -> 463 of 474 statements** (96.4% -> 97.7%), **17 -> 11 dark lines**, 98 tests green.
+
+`salesHistoryInvoiceTokenGuard.test.ts` had asserted the three invoice guards by reading the
+source text — the shape was graded, the behaviour never ran. The three arms are reachable:
+`handleConfirmStamp`, `handleCreatePengganti` and `handleIssueTaxInvoice` are useCallback
+closures that re-read `sessionToken` on every render, so dropping the token after the detail
+drawer is open and then causing ONE re-render arms the refusal. The file's WorkspaceContext
+mock became a hoisted mutable `wsToken`; typing into the NSFP field is the re-render for the
+stamp path, and the client-side status chip is the re-render for the other two (it only filters the rows
+already loaded, so no list read is issued).
+
+All three now assert the operator-facing sentence (`pos-toast-auth-required` = "Please sign in
+again to continue") AND that the write mock was never called: the old defect was a button that
+silently did nothing, so a toast without the no-write half would not pin it.
+
+Two traps in this suite:
+- A NEW top-level describe does not inherit the outer describe's beforeEach, which is where
+  `listStaffScoped` and `getSaleLineMarginsScoped` are stubbed. Mounting without them throws
+  `Cannot read properties of undefined (reading 'length')` inside render.
+- The shared permission mutables (`mockIsManager`, `mockPermissions`) are also module state:
+  earlier cases in the file park them on the STAFF preset, so the e-Faktur buttons do not even
+  render. My describe resets both in beforeEach and afterEach.
+
+Exercised under `-t` but recorded DEAD: the 13-digit validation at :777-778. The input strips
+every non-digit on each change (`setStampNsfp(e.target.value.replace(/\D/g, ''))`) and
+`maxLength={13}`, while the button is `disabled={stampNsfp.length !== 13}` — so the only
+reachable state at click time is exactly thirteen digits. (A 14-character '1234-5678-9012'
+keeps the button disabled; that was the first attempt.)
+
+Also confirmed, not changed: `WarehouseConsole.tsx`'s own ceiling note about `completeSend`
+holds — `session.setDestinationLocationId` has no caller anywhere under
+`ui/src/features/warehouse/`, so the SEND destination dialog really is a shell and :239-271
+cannot be driven. That is a product gap (dead feature), not a test gap.
+
+Remaining dark in SalesHistoryScreen: the `!detail` guards on five actions whose buttons only
+render WITH a detail (:715, :774, :843, :897, :924), the void-confirm `!voidTarget` guard
+(:516, a dialog that only mounts with a target), the sort switch's `default` arm (:594, the
+key is a closed union), and the two detail generation counters (:619, :663).
+
+Commit this round: 8257f4bdb (3 cases, 86 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
