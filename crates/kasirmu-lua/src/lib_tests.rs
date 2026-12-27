@@ -1818,3 +1818,55 @@ fn validate_order_non_string_entry_fails_closed() {
         Err(LuaError::Script(_))
     ));
 }
+
+#[test]
+fn nested_invocation_guards_share_the_outermost_budget() {
+    // Nested invocations (a load inside a hook, an event callback
+    // firing an event) must share the outermost counter and the
+    // tightest deadline: an inner guard neither resets the budget
+    // nor clears it on drop, and a poisoned VM stays poisoned until
+    // the outermost guard unwinds — otherwise an inner abort could
+    // be caught and the outer script would resume with fresh budget.
+    let lua = runtime();
+
+    // Inner load guard (2s) inside an outer hook guard (250ms) must
+    // not loosen the deadline.
+    let outer = lua.invocation_guard();
+    let outer_deadline = lua.state.lock().unwrap().deadline;
+    {
+        let _inner = lua.load_guard();
+        let state = lua.state.lock().unwrap();
+        assert_eq!(state.depth, 2);
+        assert_eq!(
+            state.deadline, outer_deadline,
+            "inner guard must keep the tightest deadline"
+        );
+    }
+    {
+        let state = lua.state.lock().unwrap();
+        assert_eq!(state.depth, 1, "inner drop must not clear the outer guard");
+        assert_eq!(state.deadline, outer_deadline);
+    }
+
+    // A runaway nested load poisons the VM; the poison survives the
+    // inner guard's drop and clears only with the outermost guard.
+    let result = lua.load_str("while true do end");
+    assert!(result.is_err(), "runaway nested load must abort");
+    assert!(
+        lua.state.lock().unwrap().poisoned,
+        "poison must survive until the outermost guard drops"
+    );
+    drop(outer);
+    {
+        let state = lua.state.lock().unwrap();
+        assert_eq!(state.depth, 0);
+        assert!(!state.poisoned);
+        assert!(state.deadline.is_none());
+        assert_eq!(state.instructions, 0);
+    }
+
+    // The runtime is usable again with a fresh budget.
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
