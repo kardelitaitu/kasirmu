@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { screen, waitFor, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 // renderWithProviders* (not renderWithFluentSync): the reprint button now reports a
@@ -56,8 +56,11 @@ vi.mock('@/contexts/AuthContext', () => ({
   }),
 }));
 
+// Mutable so a case can drop the token after the detail is open and watch the
+// invoice actions' refusal arms run (round 172).
+const wsToken = vi.hoisted(() => ({ current: 'session-1' as string | null }));
 vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'session-1' }),
+  useWorkspace: () => ({ sessionToken: wsToken.current }),
 }));
 
 vi.mock('@/features/sales/RefundModal', () => ({
@@ -2343,5 +2346,86 @@ describe('SalesHistoryScreen — sorting, paging, filters and the detail cache',
     fireEvent.touchEnd(row, { changedTouches: [{ clientX: 200, clientY: 12 }] });
     await waitFor(() => expect(row.getAttribute('data-revealed')).toBeNull());
     mockPermissions.current = undefined;
+  });
+});
+
+
+// ── The invoice actions' refusal arms, driven behaviourally ─────────────
+// salesHistoryInvoiceTokenGuard.test.ts asserts the SHAPE of these guards by
+// reading the source; nothing ran them. With a mutable token the branches are
+// reachable: the screen's handlers are useCallback closures that re-read
+// sessionToken on every render, so a state change after the token is dropped
+// (typing into the NSFP field, or switching the status chip) is enough to arm
+// the refusal.
+describe('SalesHistoryScreen invoice refusals (round 172)', () => {
+  beforeEach(() => {
+    wsToken.current = 'session-1';
+    // Earlier cases in this file drive the STAFF preset and leave the shared
+    // permission mutables there; the e-Faktur actions need the manager grant.
+    mockIsManager.current = true;
+    mockPermissions.current = undefined;
+  });
+  afterEach(() => {
+    wsToken.current = 'session-1';
+    mockIsManager.current = true;
+    mockPermissions.current = undefined;
+  });
+
+  const openDetail = async (user: ReturnType<typeof userEvent.setup>, detail: SaleDetail) => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    mockListStaff.mockResolvedValue(sampleStaff);
+    mockGetSaleLineMargins.mockResolvedValue([]);
+    mockListRefunds.mockResolvedValue([]);
+    mockGetSaleScoped.mockResolvedValue(detail);
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View').length).toBeGreaterThan(0));
+    await user.click(screen.getAllByText('View')[0]!);
+    await screen.findByRole('button', { name: /input e-faktur nsfp|create faktur pengganti/i });
+  };
+
+  it('tells the operator the session is gone instead of swallowing a stamp', async () => {
+    const user = userEvent.setup();
+    await openDetail(user, sampleDetail);
+    await user.click(screen.getByRole('button', { name: /input e-faktur nsfp/i }));
+
+    wsToken.current = null;
+    // Typing re-renders the screen, so the confirm handler is rebuilt against the
+    // null token — the same closure the operator would reach after a session expiry.
+    await user.type(document.querySelector('#stamp-nsfp') as HTMLInputElement, '2600000000123');
+    await user.click(screen.getByRole('button', { name: /stamp e-faktur/i }));
+
+    expect(await screen.findByText('Please sign in again to continue')).toBeInTheDocument();
+    expect(mockStampFakturPajakScoped).not.toHaveBeenCalled();
+  });
+
+  const stampedDetail: SaleDetail = {
+    ...sampleDetail,
+    fakturPajak: { nsfp: '2600000000123', kodeTransaksi: '01', status: '00', formatted: '01002600000000123' },
+  };
+
+  it('tells the operator the session is gone instead of swallowing a pengganti', async () => {
+    const user = userEvent.setup();
+    await openDetail(user, stampedDetail);
+
+    wsToken.current = null;
+    // The status chip is a pure client-side filter, so switching it re-renders without
+    // touching the list read — the cheapest way to rebuild the handler closures.
+    await user.click(screen.getByRole('radio', { name: /voided/i }));
+    await user.click(screen.getByRole('button', { name: /create faktur pengganti/i }));
+
+    expect(await screen.findByText('Please sign in again to continue')).toBeInTheDocument();
+    expect(mockCreateFakturPenggantiScoped).not.toHaveBeenCalled();
+  });
+
+  it('tells the operator the session is gone instead of swallowing a statutory invoice', async () => {
+    const user = userEvent.setup();
+    await openDetail(user, sampleDetail);
+
+    wsToken.current = null;
+    await user.click(screen.getByRole('radio', { name: /voided/i }));
+    await user.click(screen.getByRole('button', { name: /issue tax invoice/i }));
+
+    expect(await screen.findByText('Please sign in again to continue')).toBeInTheDocument();
+    expect(mockIssueTaxInvoiceScoped).not.toHaveBeenCalled();
   });
 });
