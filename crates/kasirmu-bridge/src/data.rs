@@ -336,6 +336,26 @@ fn collect_protected_db_paths(
     Ok(protected)
 }
 
+/// Scan the attached databases and collect every protected file.
+///
+/// Production passes `PRAGMA database_list` (columns: seq, name,
+/// file); the SQL is a parameter only so a fixture can schedule
+/// the prepare/query/row faults the PRAGMA itself cannot raise on
+/// a live connection. Every fault refuses the whole scan: a
+/// shrunken protected set is how an export lands on a sidecar.
+fn scan_attached_database_files(
+    conn: &rusqlite::Connection,
+    sql: &str,
+) -> Result<Vec<PathBuf>, BridgeError> {
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| BridgeError::Internal(format!("reading attached database list: {e}")))?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(2))
+        .map_err(|e| BridgeError::Internal(format!("reading attached database list: {e}")))?;
+    collect_protected_db_paths(rows)
+}
+
 /// The body of `export_data`, without the gate. Private for the same reason as
 /// `create_backup_direct`: only the gated twin can reach the ungated path without emitting the
 /// warning, so the two cannot drift into two different exports.
@@ -356,17 +376,7 @@ async fn export_data_direct(
         // happened to decode — possibly nothing — and the export
         // proceeded unprotected. An unreadable attached-database
         // list refuses the export instead.
-        let protected = {
-            let mut stmt = conn.prepare("PRAGMA database_list").map_err(|e| {
-                BridgeError::Internal(format!("reading attached database list: {e}"))
-            })?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(2))
-                .map_err(|e| {
-                    BridgeError::Internal(format!("reading attached database list: {e}"))
-                })?;
-            collect_protected_db_paths(rows)?
-        };
+        let protected = scan_attached_database_files(&conn, "PRAGMA database_list")?;
         validate_new_output_path(&args.output_path, &protected)?;
     }
     let store = Store::new(&conn);
@@ -593,8 +603,6 @@ fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
 /// Split out so the re-stat refusal is reachable in a test — the swap
 /// it guards against is a race no fixture can schedule.
 fn read_opened_package_file(path: &str, file: std::fs::File) -> Result<Vec<u8>, BridgeError> {
-    use std::io::Read;
-
     let metadata = file
         .metadata()
         .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
@@ -603,11 +611,28 @@ fn read_opened_package_file(path: &str, file: std::fs::File) -> Result<Vec<u8>, 
             "reading file: {path} is not a regular file"
         )));
     }
+    read_package_reader(path, file, metadata.len())
+}
+
+/// The bounded read itself, over any reader: at most one byte past
+/// the cap is materialised, a mid-read fault refuses by name, and
+/// the size check runs on the bytes actually read — a file that
+/// grows between the stat and the read is refused here, not
+/// trusted from its earlier metadata. Split from the opened-file
+/// door so both faults are schedulable in a fixture.
+fn read_package_reader(
+    path: &str,
+    reader: impl std::io::Read,
+    capacity_hint: u64,
+) -> Result<Vec<u8>, BridgeError> {
+    use std::io::Read;
+
     let cap = kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES;
-    let mut data = Vec::with_capacity(metadata.len().min(cap) as usize);
-    file.take(cap + 1)
+    let mut data = Vec::with_capacity(capacity_hint.min(cap) as usize);
+    reader
+        .take(cap + 1)
         .read_to_end(&mut data)
-        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+        .map_err(|e| BridgeError::Internal(format!("reading file '{path}': {e}")))?;
     kasirmu_core::kasirpkg::check_package_size(data.len() as u64)?;
     Ok(data)
 }
@@ -722,6 +747,18 @@ fn check_imported_product_money(
         )));
     }
     Ok(())
+}
+
+/// The currency code an imported product carries, as text.
+///
+/// Package JSON can only decode an ASCII code, so a non-UTF-8
+/// value cannot arrive through the import doors today; the check
+/// stays because the catalog column is text and writing garbage
+/// bytes into it would corrupt every later money read. Naming
+/// the conversion is what makes the refusal directly testable.
+fn imported_currency_str(currency: &kasirmu_core::Currency) -> Result<&str, BridgeError> {
+    std::str::from_utf8(&currency.0)
+        .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))
 }
 
 /// The importing account's role authority, snapshotted before the users
@@ -1058,8 +1095,7 @@ pub async fn import_data(
         {
             let sku_str = product.sku.to_string();
             let exists = existing_skus.contains(&sku_str);
-            let cur_str = std::str::from_utf8(&product.price.currency.0)
-                .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))?;
+            let cur_str = imported_currency_str(&product.price.currency)?;
             // A package exported with only the products arm (or an older or
             // hand-edited package) can reference a category it never carried.
             // The foreign key would abort the WHOLE import; write the product

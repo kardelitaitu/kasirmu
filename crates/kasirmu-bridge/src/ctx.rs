@@ -205,6 +205,59 @@ type AccountRevalidation =
 static ACCOUNT_REVALIDATION: LazyLock<StdMutex<AccountRevalidation>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
+/// Lock a mutex, recovering its value if a previous holder panicked.
+///
+/// The revalidation cache is a revocation backstop: a poisoned lock
+/// must not wedge every later resolve (or turn into a mass logout),
+/// so all three cache sites recover through this one door instead
+/// of each spelling the recovery inline.
+fn lock_poison_recovering<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The session map's write door, with the poison fault named.
+///
+/// A poisoned map is an internal fault, never `InvalidSession`:
+/// the UI must not read it as "log in again". The expired-session
+/// eviction reaches this through [`BridgeCtx::resolve_session`]
+/// only after a successful read, so the poison arm is a race no
+/// fixture can schedule through the public door; naming the door
+/// is what makes it directly testable.
+fn write_sessions(
+    sessions: &RwLock<HashMap<String, SessionContext>>,
+) -> Result<std::sync::RwLockWriteGuard<'_, HashMap<String, SessionContext>>, BridgeError> {
+    sessions
+        .write()
+        .map_err(|e| BridgeError::Internal(format!("session store lock poisoned: {e}")))
+}
+
+/// Remove a session best-effort, for revocation: a poisoned map is
+/// logged and reported as not removed, never panicked on — the
+/// revocation verdict (`InvalidSession`) stands either way, and a
+/// later resolve retries the eviction.
+fn revoke_session(sessions: &RwLock<HashMap<String, SessionContext>>, token: &str) -> bool {
+    match write_sessions(sessions) {
+        Ok(mut store) => store.remove(token).is_some(),
+        Err(e) => {
+            tracing::warn!("session store lock poisoned during revocation: {e}");
+            false
+        }
+    }
+}
+
+/// Log a failed event-bus publish, the only trace it leaves.
+///
+/// Publishing is fire-and-forget for a command, so the result is
+/// consumed here: an `Err` is warned with its error, an `Ok` is
+/// silent. The bus swallows handler faults and never returns
+/// `Err` today, which left this warning with no drive; naming it
+/// keeps the contract pinned if the bus ever does fail.
+fn log_publish_result(result: foundation::contracts::ModuleResult) {
+    if let Err(e) = result {
+        tracing::warn!(error = %e, "event bus publish failed");
+    }
+}
+
 /// The revalidation window in force.
 ///
 /// Production reads [`ACCOUNT_REVALIDATION_WINDOW`]; a test may shrink it to
@@ -282,19 +335,14 @@ impl<'a> BridgeCtx<'a> {
         }
 
         // Slow path: expired session — acquire write lock to remove it.
-        let mut store = self
-            .sessions
-            .write()
-            .map_err(|e| BridgeError::Internal(format!("session store lock poisoned: {e}")))?;
+        let mut store = write_sessions(self.sessions)?;
 
         // Double-check: another thread may have already removed or refreshed it.
         if let Some(ctx) = store.get(token)
             && ctx.is_expired()
         {
             store.remove(token);
-            ACCOUNT_REVALIDATION
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+            lock_poison_recovering(&ACCOUNT_REVALIDATION)
                 .remove(&(self.db_identity(), token.to_owned()));
             // Masked, not raw: this fires on ordinary use of a stale token,
             // and a session token is a bearer credential — anyone who reads
@@ -330,9 +378,7 @@ impl<'a> BridgeCtx<'a> {
         let key = (self.db_identity(), token.to_owned());
 
         {
-            let mut cache = ACCOUNT_REVALIDATION
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut cache = lock_poison_recovering(&ACCOUNT_REVALIDATION);
             match cache.get(&key) {
                 // Already re-read inside the window for this exact user.
                 Some((user_id, checked_at, cached_db))
@@ -384,9 +430,7 @@ impl<'a> BridgeCtx<'a> {
             }
         };
 
-        let mut cache = ACCOUNT_REVALIDATION
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock_poison_recovering(&ACCOUNT_REVALIDATION);
         if account_is_live {
             cache.insert(key, (session.user_id.clone(), now, Arc::downgrade(self.db)));
             // Bound the map: an entry not refreshed within the window belongs to
@@ -403,12 +447,7 @@ impl<'a> BridgeCtx<'a> {
         // Trashed or deactivated: end the session exactly as the TTL path does,
         // so this resolve and every later one fails with the SAME error an
         // unknown or expired token gets.
-        match self.sessions.write() {
-            Ok(mut store) => {
-                store.remove(token);
-            }
-            Err(e) => tracing::warn!("session store lock poisoned during revocation: {e}"),
-        }
+        revoke_session(self.sessions, token);
         tracing::info!(
             token = %mask_token(token),
             user_id = %session.user_id,
@@ -681,8 +720,6 @@ impl<'a> BridgeCtx<'a> {
         E: foundation::contracts::DomainEvent,
     {
         let kernel = self.kernel.lock().await;
-        if let Err(e) = kernel.event_bus().publish(event) {
-            tracing::warn!(error = %e, "event bus publish failed");
-        }
+        log_publish_result(kernel.event_bus().publish(event));
     }
 }
