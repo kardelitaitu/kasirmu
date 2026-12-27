@@ -164,7 +164,10 @@ fn validate_email_and_phone_and_dob_and_pay() {
             "email {bad_email:?} must be rejected"
         );
     }
-    for bad_phone in ["4155550123", "+1", "abc", "+141555501234567"] {
+    // E.164 caps a number at 15 digits (foundation/src/profile.rs:181 relaxed
+    // the old 14-digit ceiling on 2026-12-27), so the reject list carries a
+    // SIXTEEN-digit number and the boundary itself is asserted below.
+    for bad_phone in ["4155550123", "+1", "abc", "+1415555012345678"] {
         let mut p = complete_profile();
         p.phone = Some(bad_phone.into());
         assert!(
@@ -175,6 +178,13 @@ fn validate_email_and_phone_and_dob_and_pay() {
             "phone {bad_phone:?} must be rejected"
         );
     }
+    // 15 digits is the E.164 ceiling, not one past it.
+    let mut p15 = complete_profile();
+    p15.phone = Some("+141555501234567".into());
+    assert!(
+        p15.validate().is_ok(),
+        "a 15-digit E.164 phone must be accepted"
+    );
     // DOB in the future.
     let mut p = complete_profile();
     p.date_of_birth = Some("2999-01-01".into());
