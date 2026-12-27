@@ -13919,3 +13919,52 @@ through `legacyWireResolutionOptions()` and renders its own dialog -- not this p
 Two exploratory cases were written and reverted this round (the two-click path and a hand-rolled
 drag); both were attempts to reach a state the reducer cannot produce. The lesson is the campaign's
 own: READ THE ARITY OF THE PREDICATE before staging the state it guards.
+
+## Round 233 — a `--suggest` for the Rust floors, and a probe that found a missing database (2026-12-28)
+
+The UI instrument grew `--suggest` in round 196; the Rust grader never did, so every crate-floor
+decision still came from reading a 56 MB JSON by eye. `scripts/verify/verify-coverage-floors.py` now
+takes `--suggest`: it prints, per crate, the raise the measurement supports
+(measured - 2.0, floored to one decimal, RAISES only) and exits 0.
+
+```
+$ python3.12 scripts/verify/verify-coverage-floors.py --suggest --json coverage-probe.json
+ratchet candidates (measured - 2.0, floored to 0.1; RAISES only):
+  raise  kasirmu-core                  90.4 -> 92.4   (measured 94.6%)
+```
+
+Three self-test cases were added with it, and they are the point of the mode:
+
+* a crate two points clear of its floor earns a raise to `measured - 2`;
+* a crate BELOW its floor earns nothing -- the suggester never proposes a lowering;
+* a crate whose `measured - 2` lands exactly on its current floor stays silent, because a
+  no-op row is noise.
+
+Run against the 2026-12-27 pair the mode answers `nothing to raise`, which is the correct answer:
+that round ratcheted every eligible crate to measured - 2.
+
+### The Rust confirming pair, and what it found first
+
+A fresh pair (`cargo llvm-cov nextest --workspace --all-features`, twice, from a git-archive
+snapshot with `ui/dist` and `ui/dist-mobile` present, `OZ_TEST_PG_URL` at the local `oz-pg-test-15432`
+container) aborted in BOTH runs at test 1,211 of 17,491:
+
+```
+kasirmu-api pg::categories::tests::pg_list_categories_fails_closed_when_the_table_is_missing
+PG integration: admin pool get failed: ... db error
+PG categories test skipped: throwaway_test_pool returned None (postgres://.../oz_cov_233)
+```
+
+The test is right and the harness was wrong: the database `oz_cov_233` did not exist, and a
+PG-backed test with the resource missing PANICS rather than skipping (which is the intended
+fail-closed behaviour -- a silently skipped integration test is how a PG lane goes dark for weeks).
+`CREATE DATABASE oz_cov_233` was run and the pair relaunched.
+
+### Lessons
+
+1. **A suggester is the cheap half of a ratchet.** The expensive half is the pair; the suggester is
+   what turns a 56 MB JSON into a list of edits someone can act on.
+2. **A probe's first failure is often its own environment.** The suite was never red; the database
+   was missing. `CREATE DATABASE` before the first Rust pair of a campaign is part of the recipe.
+3. **Fail-closed is right for a PG test and wrong for a recipe.** The panic is the harness telling
+   the truth; the operator's job is to read it before believing the code regressed.
