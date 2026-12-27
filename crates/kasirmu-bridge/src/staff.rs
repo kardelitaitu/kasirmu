@@ -1593,6 +1593,25 @@ pub async fn bootstrap_owner(
     ctx: &BridgeCtx<'_>,
     args: &BootstrapOwnerArgs,
 ) -> Result<BootstrapOwnerResult, BridgeError> {
+    bootstrap_owner_at(ctx, args, crate::auth::now_unix_secs()).await
+}
+
+/// [`bootstrap_owner`] with the clock reading supplied, so the
+/// no-clock refusal arm is reachable from a test (the same seam
+/// shape `auth::unix_secs_from` uses for the reading itself).
+async fn bootstrap_owner_at(
+    ctx: &BridgeCtx<'_>,
+    args: &BootstrapOwnerArgs,
+    now: Option<i64>,
+) -> Result<BootstrapOwnerResult, BridgeError> {
+    // The clock is read BEFORE the owner is created: refusing after
+    // the create would strand an owner account with no session, and
+    // the retry would then refuse because staff already exist.
+    let Some(now_ts) = now else {
+        return Err(BridgeError::Internal(
+            "cannot read the system clock; refusing to mint a picker ticket".into(),
+        ));
+    };
     let db = ctx.lock_global().await;
     let mut result = run_bootstrap_owner(&db, args)?;
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -1600,11 +1619,6 @@ pub async fn bootstrap_owner(
     // Mint the short-lived picker ticket bound to the new owner. It is
     // only valid for the pre-session workspace picker; `create_session`
     // hands out the opaque session token afterwards.
-    let Some(now_ts) = crate::auth::now_unix_secs() else {
-        return Err(BridgeError::Internal(
-            "cannot read the system clock; refusing to mint a picker ticket".into(),
-        ));
-    };
     result.picker_ticket = sign_picker_ticket(
         &ctx.picker_ticket_secret,
         &result.session.user_id,

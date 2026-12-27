@@ -5147,3 +5147,491 @@ async fn s29b_partial_terminal_credentials_never_present_half_a_login() {
         requests[1]
     );
 }
+
+// ── Slice 30b: sync fault doors ─────────────────────────────────────
+//
+// The slice-23a sweep broke the whole settings table, which only ever
+// faults the FIRST write/read of each door. The arms behind it — the
+// API-key and PG password/TLS writes, the linked-terminal secret and
+// enabled writes, the refresh-phase credential/persist/retry-config
+// reads — had never faulted. A fault there swallowed or half-applied
+// would leave a configuration nobody chose: a new URL under an old
+// key, a terminal id with no secret, a push reported synced while
+// its queue never moved.
+
+/// Fault every write of one settings key, leaving the others writable.
+fn s30b_fail_setting_key(conn: &Connection, key: &str) {
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER s30b_boom_ins BEFORE INSERT ON settings \
+         WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 's30b boom {key}'); END; \
+         CREATE TRIGGER s30b_boom_upd BEFORE UPDATE ON settings \
+         WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 's30b boom {key}'); END;"
+    ))
+    .unwrap();
+}
+
+fn s30b_unfail_setting_key(conn: &Connection) {
+    conn.execute_batch("DROP TRIGGER s30b_boom_ins; DROP TRIGGER s30b_boom_upd;")
+        .unwrap();
+}
+
+#[test]
+fn s30b_settings_saves_fault_at_each_write_roll_back() {
+    // Every write position of both saves, faulted one at a time: the
+    // save must refuse naming the fault and the stored configuration
+    // must remain exactly the old one — no prefix of the new save may
+    // land. The transaction-begin arm is pinned too: a save attempted
+    // inside an already-open transaction refuses rather than joining
+    // (and being rolled back by) somebody else's unit of work.
+    let conn = crate::testing::temp_conn();
+    let sync_args = |url: &str, key: &str, enabled: bool| UpdateSyncSettingsArgs {
+        server_url: Some(url.into()),
+        api_key: Some(key.into()),
+        enabled,
+    };
+    update_sync_settings_data(
+        &conn,
+        &sync_args("https://old.example.com", "old-key", false),
+    )
+    .unwrap();
+    for key in ["sync_server_url", "sync_api_key", "sync_enabled"] {
+        s30b_fail_setting_key(&conn, key);
+        let err = update_sync_settings_data(
+            &conn,
+            &sync_args("https://new.example.com", "new-key", true),
+        )
+        .expect_err("a faulted write must fail the whole save");
+        assert!(
+            format!("{err:?}").contains(&format!("s30b boom {key}")),
+            "{key}: {err:?}"
+        );
+        s30b_unfail_setting_key(&conn);
+        assert_eq!(
+            Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+            Some("https://old.example.com"),
+            "{key}: the URL write must roll back"
+        );
+        assert_eq!(
+            Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+            Some("old-key"),
+            "{key}: the key write must roll back"
+        );
+        assert!(
+            !Settings::is_sync_enabled(&conn).unwrap(),
+            "{key}: the enabled write must roll back"
+        );
+    }
+    conn.execute_batch("BEGIN").unwrap();
+    let err = update_sync_settings_data(
+        &conn,
+        &sync_args("https://new.example.com", "new-key", true),
+    )
+    .expect_err("a save inside an open transaction must refuse");
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        format!("{err:?}").contains("transaction"),
+        "the refusal names the transaction fault: {err:?}"
+    );
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://old.example.com"),
+        "the refused save wrote nothing"
+    );
+
+    // PG twin: seven write positions, same contract. The password and
+    // require_tls writes sit last, so a fault there is exactly the
+    // half-saved target (new host, old password, TLS stripped) the
+    // single transaction exists to prevent.
+    let pg_args = |tag: &str, enabled: bool, tls: bool| UpdatePgSyncSettingsArgs {
+        enabled,
+        host: Some(format!("{tag}-host")),
+        port: Some("5432".into()),
+        dbname: Some(format!("{tag}-db")),
+        user: Some(format!("{tag}-user")),
+        password: Some(format!("{tag}-pass")),
+        require_tls: Some(tls),
+    };
+    update_pg_sync_settings_data(&conn, &pg_args("old", false, true)).unwrap();
+    for key in [
+        "pg_sync.enabled",
+        "pg_sync.host",
+        "pg_sync.port",
+        "pg_sync.dbname",
+        "pg_sync.user",
+        "pg_sync.password",
+        "pg_sync.require_tls",
+    ] {
+        s30b_fail_setting_key(&conn, key);
+        let err = update_pg_sync_settings_data(&conn, &pg_args("new", true, false))
+            .expect_err("a faulted PG write must fail the whole save");
+        assert!(
+            format!("{err:?}").contains(&format!("s30b boom {key}")),
+            "{key}: {err:?}"
+        );
+        s30b_unfail_setting_key(&conn);
+        let dto = run_get_pg_sync_settings(&conn).unwrap();
+        assert!(!dto.enabled, "{key}: enabled rolled back");
+        assert_eq!(dto.host.as_deref(), Some("old-host"), "{key}");
+        assert_eq!(dto.dbname.as_deref(), Some("old-db"), "{key}");
+        assert_eq!(dto.user.as_deref(), Some("old-user"), "{key}");
+        assert!(dto.require_tls, "{key}: TLS requirement survived");
+        assert_eq!(
+            Settings::get_pg_sync_password(&conn).unwrap().as_deref(),
+            Some("old-pass"),
+            "{key}: password rolled back"
+        );
+    }
+    conn.execute_batch("BEGIN").unwrap();
+    let err = update_pg_sync_settings_data(&conn, &pg_args("new", true, false))
+        .expect_err("a PG save inside an open transaction must refuse");
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        format!("{err:?}").contains("transaction"),
+        "the refusal names the transaction fault: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30b_pg_require_tls_corrupt_value_refuses_not_defaults() {
+    // require_tls is the one boolean whose false direction is unsafe:
+    // a corrupt stored value must refuse the read, never default to
+    // "no TLS" and let the daemon connect in the clear.
+    let conn = crate::testing::temp_conn();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('pg_sync.require_tls', 'yes')",
+        [],
+    )
+    .unwrap();
+    let err = run_get_pg_sync_settings(&conn)
+        .expect_err("a corrupt require_tls value must refuse, not default");
+    assert!(
+        format!("{err:?}").contains("require_tls"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+    // Control: the two spellings the writer produces read back exactly.
+    conn.execute(
+        "UPDATE settings SET value = '1' WHERE key = 'pg_sync.require_tls'",
+        [],
+    )
+    .unwrap();
+    assert!(run_get_pg_sync_settings(&conn).unwrap().require_tls);
+    conn.execute(
+        "UPDATE settings SET value = '0' WHERE key = 'pg_sync.require_tls'",
+        [],
+    )
+    .unwrap();
+    assert!(!run_get_pg_sync_settings(&conn).unwrap().require_tls);
+
+    // The scoped door surfaces the same refusal instead of a DTO.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('pg_sync.require_tls', 'yes') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+    }
+    let err = get_pg_sync_settings_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("the scoped PG read must refuse a corrupt require_tls");
+    assert!(
+        format!("{err:?}").contains("require_tls"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30b_store_linked_terminal_late_fault_stores_nothing() {
+    // The credential store is three writes (id, secret, enabled). A
+    // fault on the second or third must not strand a prefix: a
+    // terminal id with no secret (or a secret with sync still off)
+    // is a half-linked install the daemon can never authenticate,
+    // and the link reply that earned the credential is gone.
+    for key in ["sync_terminal_secret", "sync_enabled"] {
+        let bridge = crate::testing::TestBridge::new();
+        let ctx = bridge.ctx();
+        {
+            let global = ctx.lock_global().await;
+            s30b_fail_setting_key(&global, key);
+        }
+        let cred = kasirmu_core::desktop_link::TerminalCredential {
+            issued: true,
+            terminal_id: Some("term-s30b".into()),
+            device_secret: Some("secret-s30b".into()),
+            reason: None,
+        };
+        let err = store_linked_terminal(&ctx, Some(&cred))
+            .await
+            .expect_err("a faulted credential write must surface");
+        assert!(
+            format!("{err:?}").contains(&format!("s30b boom {key}")),
+            "{key}: {err:?}"
+        );
+        let global = ctx.lock_global().await;
+        s30b_unfail_setting_key(&global);
+        assert_eq!(
+            Settings::get_sync_terminal_id(&global).unwrap(),
+            None,
+            "{key}: no terminal id may strand without its secret"
+        );
+        assert_eq!(
+            Settings::get_sync_terminal_secret(&global).unwrap(),
+            None,
+            "{key}: no secret may strand from a refused store"
+        );
+        assert!(
+            !Settings::is_sync_enabled(&global).unwrap(),
+            "{key}: a refused store must not enable sync"
+        );
+        drop(global);
+        // Control: the same credential stores cleanly once the fault
+        // is gone, so the refusal above was the fault, not the shape.
+        assert!(
+            store_linked_terminal(&ctx, Some(&cred)).await.unwrap(),
+            "{key}: control store succeeds"
+        );
+    }
+}
+
+#[test]
+fn s30b_prune_undeletable_backup_is_kept_and_not_fatal() {
+    // Rotation runs after a pull that already succeeded: a stale
+    // backup that cannot be removed (read-only directory) is a
+    // disk-space nuisance, never a reason to fail the pull — and it
+    // must not be reported as removed while it still sits there.
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, _scratch) = unique_backup_dir();
+    let store_db = store_db_in(&dir, "store-a");
+    let stale = write_backup(&store_db, "20260101000000");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let removed = prune_pre_pull_backups(&store_db, 0, None);
+    assert!(
+        removed.is_empty(),
+        "an undeletable backup is not reported removed: {removed:?}"
+    );
+    assert!(stale.exists(), "the stuck backup is still on disk");
+    // Control: once the directory is writable the same prune removes it.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let removed = prune_pre_pull_backups(&store_db, 0, None);
+    assert_eq!(removed, vec![stale.clone()]);
+    assert!(!stale.exists());
+}
+
+/// Seed a ciphertext-shaped terminal secret that decrypts under no
+/// derivation, beside a readable terminal id.
+fn s30b_seed_corrupt_terminal_secret(bridge: &crate::testing::TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    Settings::set_sync_terminal_id(&db, "term-s30b").unwrap();
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES ('sync_terminal_secret', \
+         'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn s30b_sync_refresh_corrupt_terminal_secret_surfaces() {
+    // After a 401 the refresh reads the terminal credential. A
+    // corrupt stored secret must surface as a fault — never be
+    // presented to the mint, never read as "no credential" (which
+    // would silently downgrade to a label-only mint), and never
+    // report a sync that did not happen. Push and pull twins.
+    let (url, server) = s17_server(vec![(401, r#"{"error":"token_expired"}"#.to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), true);
+    s30b_seed_corrupt_terminal_secret(&bridge);
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("a corrupt terminal secret must fault the push cycle");
+    assert!(
+        format!("{err:?}").contains("sync_terminal_secret"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+    assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+    assert_eq!(
+        server.await.unwrap().len(),
+        1,
+        "no mint is attempted with a corrupt secret"
+    );
+
+    let (url, server) = s17_server(vec![(401, r#"{"error":"token_expired"}"#.to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    s30b_seed_corrupt_terminal_secret(&bridge);
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let err = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .expect_err("a corrupt terminal secret must fault the pull cycle");
+    assert!(
+        format!("{err:?}").contains("sync_terminal_secret"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+    assert_eq!(s17_backup_count(&bridge), 0, "no backup is stranded");
+    assert_eq!(
+        server.await.unwrap().len(),
+        1,
+        "no mint is attempted with a corrupt secret"
+    );
+}
+
+#[tokio::test]
+async fn s30b_sync_refresh_persist_fault_surfaces_and_keeps_old_key() {
+    // The mint succeeded but persisting the fresh key faults: the
+    // cycle must surface the fault and stop — retrying with a key
+    // that was never stored, or reporting the queue drained, would
+    // both be lies. The old key remains the stored one.
+    for pull in [false, true] {
+        let (url, server) = s17_server(vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (200, r#"{"token":{"token":"fresh-s30b-key"}}"#.to_string()),
+        ])
+        .await;
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s17_configure(&bridge, &url, Some("stale-key"), !pull);
+        s24a_seed_terminal_credentials(&bridge);
+        {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            s30b_fail_setting_key(&db, "sync_api_key");
+        }
+        let ctx = bridge.ctx();
+        let err = if pull {
+            let main_db = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap()
+                .with_file_name("main.db");
+            sync_pull_scoped(
+                &ctx,
+                &manage,
+                SyncPullArgs {
+                    confirm_destructive: true,
+                },
+                &main_db,
+            )
+            .await
+            .map(|_| ())
+            .expect_err("a persist fault must fault the pull cycle")
+        } else {
+            sync_run_scoped(&ctx, &manage)
+                .await
+                .map(|_| ())
+                .expect_err("a persist fault must fault the push cycle")
+        };
+        assert!(
+            format!("{err:?}").contains("s30b boom sync_api_key"),
+            "pull={pull}: {err:?}"
+        );
+        assert_eq!(
+            server.await.unwrap().len(),
+            2,
+            "pull={pull}: push/fetch + mint, no retry past the fault"
+        );
+        assert_eq!(
+            s17_stored_key(&bridge).as_deref(),
+            Some("stale-key"),
+            "pull={pull}: the old key remains stored"
+        );
+        if pull {
+            assert_eq!(s17_backup_count(&bridge), 0, "no backup is stranded");
+        } else {
+            assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+        }
+    }
+}
+
+#[tokio::test]
+async fn s30b_sync_refresh_retry_config_fault_surfaces() {
+    // The fresh key persists, but the stored config becomes
+    // unreadable before the retry read (here a trigger corrupts the
+    // key row the persist just wrote). The retry must not proceed
+    // on a config it cannot read, and the fault must surface rather
+    // than be reported as the original 401 or a drained queue.
+    for pull in [false, true] {
+        let (url, server) = s17_server(vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (200, r#"{"token":{"token":"fresh-s30b-key"}}"#.to_string()),
+        ])
+        .await;
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s17_configure(&bridge, &url, Some("stale-key"), !pull);
+        s24a_seed_terminal_credentials(&bridge);
+        {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER s30b_corrupt_key_ins AFTER INSERT ON settings \
+                 WHEN NEW.key = 'sync_api_key' BEGIN \
+                 UPDATE settings SET value = \
+                 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' \
+                 WHERE key = 'sync_api_key'; END; \
+                 CREATE TRIGGER s30b_corrupt_key_upd AFTER UPDATE ON settings \
+                 WHEN NEW.key = 'sync_api_key' BEGIN \
+                 UPDATE settings SET value = \
+                 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' \
+                 WHERE key = 'sync_api_key'; END;",
+            )
+            .unwrap();
+        }
+        let ctx = bridge.ctx();
+        let err = if pull {
+            let main_db = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap()
+                .with_file_name("main.db");
+            sync_pull_scoped(
+                &ctx,
+                &manage,
+                SyncPullArgs {
+                    confirm_destructive: true,
+                },
+                &main_db,
+            )
+            .await
+            .map(|_| ())
+            .expect_err("an unreadable retry config must fault the pull cycle")
+        } else {
+            sync_run_scoped(&ctx, &manage)
+                .await
+                .map(|_| ())
+                .expect_err("an unreadable retry config must fault the push cycle")
+        };
+        assert!(
+            format!("{err:?}").contains("sync_api_key"),
+            "pull={pull}: the refusal names the corrupt setting: {err:?}"
+        );
+        assert_eq!(
+            server.await.unwrap().len(),
+            2,
+            "pull={pull}: push/fetch + mint, no retry on an unreadable config"
+        );
+        if pull {
+            assert_eq!(s17_backup_count(&bridge), 0, "no backup is stranded");
+        } else {
+            assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+        }
+    }
+}
