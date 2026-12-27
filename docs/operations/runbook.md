@@ -1910,9 +1910,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
 kasir --db "$DB" restore --input "/path/to/kasir.db.backup.db"
 ```
 
-It prints the candidate's verdict reason and the pre-restore snapshot path — or that
-none was taken when the destination held no schema (`status_line` at
-`crates/kasirmu-cli/src/commands/backup.rs:515`). It uses the **same** validator and the
+It prints the candidate's verdict reason and the pre-restore snapshot path — or that none was taken when the destination held no schema (`status_line` at `crates/kasirmu-cli/src/commands/backup.rs:515`). It uses the **same** validator and the
 same swap as the boot path — one `validate_candidate`, one `restore_from` — so every verdict in
 §11.4 applies identically. What it does *not* do is use `<db>.restore-request.json`: it performs
 the swap directly, which is why the app must be closed.
