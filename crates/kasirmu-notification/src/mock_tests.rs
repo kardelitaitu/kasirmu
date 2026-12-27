@@ -363,3 +363,18 @@ async fn mock_validation_refuses_before_the_configured_failure() {
     );
     assert_eq!(client.sent_count(), 0);
 }
+
+#[test]
+fn mock_debug_redacts_app_secret() {
+    // The mock carries a real webhook secret in tests; a derived
+    // Debug would print it into any log that formats the client,
+    // exactly the leak the real client's manual Debug prevents.
+    let client = MockNotificationClient::new().with_app_secret("mock-secret-value-123");
+    let rendered = format!("{client:?}");
+    assert!(
+        !rendered.contains("mock-secret-value-123"),
+        "secret leaked in Debug output: {rendered}"
+    );
+    assert!(rendered.contains("<redacted>"), "{rendered}");
+    assert!(rendered.contains("MockNotificationClient"), "{rendered}");
+}
