@@ -898,6 +898,99 @@ fn export_csv_neutralises_a_formula_sale_id_end_to_end() {
     );
 }
 
+/// The windowed reports with rows in the window: only empty windows and
+/// today-only rows were pinned, so the populated `sales-by-hour` cells and
+/// the between-window daily row had no exact-shape pin. A pending sale in
+/// the same window must not enter either report.
+#[test]
+fn export_csv_windowed_reports_render_populated_rows() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES ('sale-fixed', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 '2026-01-01T12:00:00.000Z', '2026-01-01T12:00:00.000Z'),
+                ('sale-pending', 'u1', 'pending', 9999, 'cash', 'USD', 1, 9999, 0,
+                 '2026-01-01T12:30:00.000Z', '2026-01-01T12:30:00.000Z');",
+    )
+    .unwrap();
+
+    let (daily, rows) =
+        super::render_export_csv_between(&conn, "daily-summary", "2026-01-01", "2026-01-01")
+            .unwrap();
+    assert_eq!(rows, 1, "only the completed sale is reported: {daily}");
+    assert_eq!(
+        daily,
+        "sale_id,total_minor,currency,line_count,status,created_at\n\
+         sale-fixed,1150,USD,1,completed,2026-01-01T12:00:00.000Z\n"
+    );
+
+    let (hourly, rows) =
+        super::render_export_csv_between(&conn, "sales-by-hour", "2026-01-01", "2026-01-01")
+            .unwrap();
+    assert_eq!(rows, 1, "one hour bucket is reported: {hourly}");
+    assert_eq!(
+        hourly, "hour,currency,total_minor,sale_count\n12,USD,1150,1\n",
+        "the pending sale must not inflate the hour bucket"
+    );
+}
+
+/// `export-csv --output` refusals: a blank output is the same typed
+/// validation as backup's, an output path that is an existing directory
+/// fails naming the report write (never a silent success with no file),
+/// and a parent that is a file refuses at the directory step.
+#[test]
+fn export_csv_output_refusals_name_the_write_step() {
+    let conn = setup_in_memory_db();
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-export-output-refusals");
+
+    let blank = super::run_export_window(&conn, "daily-summary", None, None, Some("   "))
+        .expect_err("a blank output path must be refused");
+    let cli = blank.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(
+        cli,
+        CliError::Validation {
+            field: "output",
+            ..
+        }
+    ));
+    assert_eq!(cli.exit_code(), 4);
+
+    let as_dir = dir.path().join("report-dir");
+    std::fs::create_dir(&as_dir).unwrap();
+    let err = super::run_export_window(
+        &conn,
+        "daily-summary",
+        None,
+        None,
+        Some(as_dir.to_str().unwrap()),
+    )
+    .expect_err("writing over a directory must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("writing the report to"),
+        "the refusal must name the write step: {rendered}"
+    );
+    assert!(as_dir.is_dir(), "the directory is left in place");
+
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let nested = blocker.join("daily.csv");
+    let err = super::run_export_window(
+        &conn,
+        "daily-summary",
+        Some("2026-01-01"),
+        Some("2026-01-01"),
+        Some(nested.to_str().unwrap()),
+    )
+    .expect_err("a parent that is a file must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("creating output directory"),
+        "the refusal must name the directory step: {rendered}"
+    );
+}
+
 // ── CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01
 #[test]
 fn run_product_create_stores_the_given_category_and_barcode() {

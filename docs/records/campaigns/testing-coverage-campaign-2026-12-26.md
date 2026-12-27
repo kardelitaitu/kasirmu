@@ -8510,3 +8510,163 @@ a restore branch (:538) - all recorded rather than forced.
 
 Verification: 29 tests green across the two suites; UI typecheck at the standing 26 production
 errors; ESLint exit 0.
+
+## Round 128 (routing + a structural ceiling) - KdsRoutingRulesEditor 93/100 -> 98/100
+
+TARGET CORRECTION, recorded so nobody re-targets it: barePlaceholderScan.ts looked like the
+cheapest 17 dark statements left, but its remaining functions (attributeOnlyMessageIds,
+scanAttributeOnlyGetString) form hits only when a REAL defect exists in the tree. Their inputs
+come from import.meta.glob, which is resolved by Vite at transform time - a test cannot inject
+a fixture bundle or a fake .tsx source. The hit-formation lines are a TRIPWIRE, unreachable on
+a clean tree by construction; they are not a coverage debt.
+
+Actual round: ui/src/features/kds/components/KdsRoutingRulesEditor.tsx (100 statements), own
+suite KdsRoutingRulesEditor.test.tsx (17 cases): statements 93/100, functions 34/36, branches
+54/59. AFTER: statements 98/100, functions 36/36, branches 55/59. Three cases appended
+(commit aea9f73e9):
+
+- a mount with NO session reports the localized load failure and issues no read;
+- the ↑ / ↓ BUTTONS reorder (the model helper's unit case could not prove the wiring: one
+  press of ↓ swaps the pair and ↑ on the moved row puts it back, read off the value inputs
+  between presses, then the save payload confirms the final order);
+- submitting a row whose value was cleared marks THAT input aria-invalid with the invalid
+  class and sends nothing to the wire.
+
+Note on the first draft: clicking ↓ then immediately ↑ returns the list to its original order,
+so an assertion written only after both presses passes for the wrong reason. The case now reads
+the order between the two presses.
+
+Remaining dark: :90 and :95 inside the load effect (setPhase('loading')/setRows), which report
+zero while the rows they gate are asserted (V8 attribution caveat).
+
+Verification: 20 tests green; UI typecheck at the standing 26 production errors; ESLint 0.
+
+## Round 148 — StaffLoginScreen: the auth-state machinery (own-suite basis 64.1% to 95.4%)
+
+TASK: standing coverage goal. Target ui/src/features/auth/StaffLoginScreen.tsx (779 lines).
+
+WHY: the file's board figure (94.01%) was a UNION of five suites. Against its OWN four
+suites (StaffLoginScreen.test.tsx, StaffLoginErrorState.test.tsx, StaffLoginKeyboard.test.tsx,
+staffLoginDeviceFlows.test.tsx; 48 tests) it measured 182/284 statements (64.1%), 36/53
+functions, 128/206 branches (62.1%).
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 182/284 = 64.1% | 271/284 = 95.4% |
+| functions | 36/53 = 67.9% | 52/53 = 98.1% |
+| branches | 128/206 = 62.1% | 177/206 = 85.9% |
+
+NEW ui/src/__tests__/staffLoginSessionLockout.test.tsx (7 cases, 247 lines); 69 tests green
+across the five suites; UI typecheck at the standing 26 production errors; ESLint 0.
+
+THE STRUCTURAL CAUSE: every existing suite mocks '@/contexts/AuthContext' with CONSTANT
+values ({ session: null, error: null, loading: false }). The screen's three auth-state effects
+(session bookkeeping :255-283, the error/toast/shake/lockout effect :287-316, the auto-unlock
+timer :320-333) are driven by TRANSITIONS, so with constants they can never run — the same
+frozen-mock defect class recorded for ThresholdConfig (round 56), SyncConflictsPane (round 105)
+and LanPeersSection (round 97).
+
+The suite owns a REACTIVE auth store instead: a vi.hoisted box { s, subs } with a set() that
+replaces the snapshot and notifies subscribers; the '@/contexts/AuthContext' factory is async and
+reads it through useSyncExternalStore, so mocks.set({ error: ... }) exercises exactly the path a
+real provider would.
+
+WHAT THE CASES PIN:
+
+- a session appearing writes oz-last-login, remembers the PIN length (kasirmu-pin-lengths via
+  rememberPinLength, asserted through rememberedPinLength) and prepends the cashier to
+  kasirmu-recent-cashiers;
+- a refused PIN toasts ONCE (the toastShownForError ref), shakes the card for 350 ms, clears the
+  entry AND drops the remembered length — the six-dot pad falls back to the four-dot minimum,
+  which is the fix for the stale-hint trap documented in pin-length.ts;
+- a server 'Try again in 8s' error locks the pad (aria-disabled on the group, every key disabled)
+  and the auto-unlock timer re-enables it exactly when the window elapses;
+- three refused attempts at the pad rate limiter lock the pad LOCALLY for 30 s, released by the
+  same timer;
+- a quick-login chip reaches checkUsername with { username } and opens the PIN step, and the
+  chip REMOVE control persists the surviving list while stopPropagation keeps it from also
+  selecting that cashier;
+- a remembered 4-digit length auto-submits once at four digits (login('sari','1234')) and the
+  pinSubmitted ref refuses a later duplicate;
+- a Space keydown on the card itself refocuses the active step (handleCardKeyDown :651-655).
+
+HARNESS FACTS PAID FOR:
+
+- the screen reads getString() for aria labels, so an attribute-only FTL message
+  (staff-login-keypad-aria = .aria-label = ...) resolves to the RAW KEY; the real bundle holds
+  these as value-only messages. The suite therefore loads the tracked bundles
+  ('@/locales/staff.ftl?raw' + '@/locales/shared.ftl?raw') instead of an inline one.
+- the PIN step has NO submit button: the only submission paths are the auto-submit at the
+  remembered length and the Enter arm of the pin surface's onKeyDown (:818). A local-lockout
+  case must dispatch Enter on the pad (which bubbles to that handler), not look for a Login
+  button.
+- there is no Back button on the PIN step; the control that matches /Back/i is the Backspace
+  key. Chip removal is reached by re-mounting on the username step.
+- userEvent's internal clock does not advance with vi.useFakeTimers; the two timer cases use
+  fireEvent plus a microtask flush (await act(async () => { await Promise.resolve(); })) instead.
+
+CEILINGS (13 statements remain dark): :74 useResizedLogo (needs a brand logo_path and a
+browser Image pipeline), :102 the convertFileSrc catch, :324-326 the inline remaining<=0 arm of
+the auto-unlock effect (the timer owns it), :360/:366/:371 the isLocked/max-length/empty-Backspace
+early returns of the pad handlers (their controls are disabled while locked), :383 attemptLogin's
+PIN_MIN_LENGTH guard (the Enter arm checks the same length), :402 the step/authLoading guard of
+handleKeyDown, and :622/:657-658 the pin-step forwarding inside handleCardKeyDown (the pin
+surface's own handler wins the event in every reachable arrangement).
+
+COMMIT: f5bc37ece (suite, create mode).
+## Round 149 — LicenseActivationScreen: pairing, tablet entry, Google and email (65.4% to 99.2%)
+
+TASK: standing coverage goal. Target ui/src/features/auth/LicenseActivationScreen.tsx (1,080 lines).
+
+WHY: the file's board figure (94.09%) was a UNION. Against its OWN four suites
+(LicenseActivationScreen.test.tsx, ProvisioningFlow.test.tsx, appShellBootGate.test.tsx,
+AppShell.test.tsx; 146 tests) it measured 155/237 statements (65.4%), 31/53 functions,
+97/164 branches (59.1%).
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 155/237 = 65.4% | 235/237 = 99.2% |
+| functions | 31/53 = 58.5% | 53/53 = 100% |
+| branches | 97/164 = 59.1% | 143/164 = 87.2% |
+
+NEW ui/src/__tests__/licenseActivationFlows.test.tsx (20 cases, 375 lines); 43 tests green
+across the two files; UI typecheck at the standing 26 production errors; ESLint 0.
+
+THE STRUCTURAL CAUSE: the existing suite's '@/api/license' factory exports only
+activateLicense / getMachineId / getHardwareFingerprint / the email trio, so
+linkDeviceGoogle, startDevicePairing and pollDevicePairing did not exist on the mock at all.
+Every route that needs them — the Google button, the pairing view, the tablet entry screen —
+could only throw, and the suite never went there. The new file owns the full module, a
+mutable shell box for isTabletShell, and a clipboard stub.
+
+WHAT THE CASES PIN:
+
+- the TABLET entry screen offers pair + Google + email and NOT the license-key route; the pair
+  button mints exactly ONE session (the click-time call must not race the effect into a
+  second one — the comment at :664-672 records the duplicate-code bug that fixed);
+- the DESKTOP pair tab loads from the effect exactly once and names the shell 'Desktop POS';
+- the pairing code is formatted from 8 Crockford characters ('ABCD - 1234') and printed whole
+  when it cannot be split;
+- the 3 s poll: a rejection warns 'Pairing poll error' and keeps waiting, the next tick's
+  claimed status toasts auth-pair-success, refreshes the subscription and finishes;
+- an expired session shows the expired alert and its Refresh Code button mints a fresh
+  session; a session that cannot be minted shows the failure banner and no code;
+- Google success activates; a reserved admin address reports the SPECIFIC sentence through
+  data-reason=auth-setup-google-failed-reserved (linkFailedMessageKey), not 'try again';
+- the email flow's three steps: send (trimmed address), a refused code painting auth-email-failed
+  in place, the retry succeeding, and the password route calling loginWithEmailPassword;
+- the shared re-entry ref: two verify clicks in one tick reach the bridge ONCE, and the same
+  for two password submits;
+- the context-menu paste writes the email, phone and license-key fields (the key upper-cased),
+  reports a clipboard refusal as a localized toast, and a right-click elsewhere closes the menu;
+- the mode tabs and setup-back return to the entry screen; a failed version read keeps 0.0.44
+  and warns.
+
+CEILINGS (2 statements): :198 submitEmailPassword's emailBusyRef re-entry return (the submit
+button is disabled on the same busy flag, so a queued second click never reaches it — the
+verify twin at :172 IS reachable because its click lands before React commits the disabled
+state); :379 handlePaste's !contextMenu guard (the menu that renders the only caller unmounts
+with the state it tests). The 21 residual branch arms are Fluent Localized ternaries and
+optional aliases.
+
+COMMIT: cd4fb5ac5 (suite, create mode).

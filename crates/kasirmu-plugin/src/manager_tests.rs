@@ -1891,3 +1891,111 @@ fn fire_event_skips_hook_whose_owner_is_not_loaded() {
     assert_eq!(discounts[0].plugin_id, "real-hook");
     assert_eq!(discounts[0].percent, 7);
 }
+
+#[test]
+fn raising_legacy_hooks_propagate_instead_of_silently_skipping() {
+    // A legacy hook that raises is a merchant rule that could not be
+    // evaluated. Every door must surface that as an error: validate_order
+    // returning Ok(empty) would let checkout proceed unvalidated,
+    // apply_discount returning Ok(None) would silently drop the discount,
+    // and calc_line_tax returning Ok(None) would silently fall back to the
+    // DB rate. None of the three may swallow the raise and move on.
+    let lua = r#"
+function validate_order(lines, total_minor, currency)
+    error("boom-validate")
+end
+function apply_discount(lines)
+    error("boom-discount")
+end
+function calc_line_tax(sku, qty, unit_price_minor, currency)
+    error("boom-tax")
+end
+"#;
+    let (_dir, root) = create_plugin_dir(
+        "raising-hooks",
+        lua,
+        &["cart:read", "cart:write", "tax:write"],
+    );
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+
+    let validate_err = mgr
+        .validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+        .expect_err("a raising validate_order hook must fail closed, not pass the order");
+    assert!(
+        validate_err.to_string().contains("boom-validate"),
+        "validate error must name the hook failure, got: {validate_err}"
+    );
+
+    let discount_err = mgr
+        .apply_discount(&[line("SKU", 1, 1000, "IDR")])
+        .expect_err("a raising apply_discount hook must surface, not read as no discount");
+    assert!(
+        discount_err.to_string().contains("boom-discount"),
+        "discount error must name the hook failure, got: {discount_err}"
+    );
+
+    let tax_err = mgr
+        .calc_line_tax("SKU", 1, 1000, "IDR")
+        .expect_err("a raising calc_line_tax hook must surface, not read as DB rate");
+    assert!(
+        tax_err.to_string().contains("boom-tax"),
+        "tax error must name the hook failure, got: {tax_err}"
+    );
+}
+
+#[test]
+fn legacy_discount_and_tax_first_result_wins_and_nil_falls_through() {
+    // Plugins are consulted in id-sorted order. A nil return means "no
+    // opinion" and the next plugin is asked; the first real result wins
+    // and later plugins are not consulted at all. Both halves matter: if
+    // nil stopped the search, a later plugin's discount would silently
+    // never apply; if the search continued past a result, a later
+    // plugin could override (or, here, error over) the winner.
+    let dir = kasirmu_test_support::tempdir();
+    for (name, lua) in [
+        (
+            "a-first",
+            "function apply_discount(lines)\n    return nil\nend\n\
+             function calc_line_tax(sku, qty, unit_price_minor, currency)\n    \
+             return { rate_bps = 500, is_inclusive = false }\nend\n",
+        ),
+        (
+            "b-second",
+            "function apply_discount(lines)\n    \
+             return { percent = 9, label = \"second\" }\nend\n\
+             function calc_line_tax(sku, qty, unit_price_minor, currency)\n    \
+             error(\"second tax hook must not be consulted\")\nend\n",
+        ),
+    ] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"script.lua\"]\n\n[permissions]\nrequired_permissions = [\"cart:write\", \"tax:write\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(plugin_dir.join("script.lua"), lua).unwrap();
+    }
+
+    grant_all_declared(dir.path());
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
+
+    let discount = mgr
+        .apply_discount(&[line("SKU", 1, 1000, "IDR")])
+        .unwrap()
+        .expect("nil from the first plugin must fall through to the second");
+    assert_eq!(discount.percent, 9);
+    assert_eq!(discount.label.as_deref(), Some("second"));
+
+    let tax = mgr
+        .calc_line_tax("SKU", 1, 1000, "IDR")
+        .expect("first tax result must win without consulting the raising second plugin")
+        .expect("first plugin's tax override must surface");
+    assert_eq!(tax.rate_bps, 500);
+    assert!(!tax.is_inclusive);
+}

@@ -29,15 +29,38 @@ pub(crate) fn run_backup(conn: &Connection, output: &str, verify: bool) -> Resul
         .backup(output)
         .with_context(|| format!("backup to {output}"))?;
 
-    let mut findings = Vec::new();
-    if verify {
-        let snapshot = Connection::open_with_flags(output, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .with_context(|| format!("reopening the backup at {output}"))?;
-        if let Err(error) = Store::new(&snapshot).check_integrity() {
-            findings.push(error.to_string());
-        }
-    }
+    let findings = if verify {
+        verify_backup_snapshot(output)?
+    } else {
+        Vec::new()
+    };
+    finish_backup(output, verify, findings)
+}
 
+/// Reopen a promoted snapshot read-only and collect its integrity findings.
+///
+/// The core snapshot already verifies itself before promotion, so this is a
+/// second belt: it catches damage between promotion and this reopen (and
+/// stays honest if the core check ever narrows). Split out of [`run_backup`]
+/// because that ordering makes a non-empty findings list unreachable through
+/// the command itself, which left the findings report unpinned.
+pub(crate) fn verify_backup_snapshot(output: &str) -> Result<Vec<String>> {
+    let snapshot = Connection::open_with_flags(output, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("reopening the backup at {output}"))?;
+    Ok(match Store::new(&snapshot).check_integrity() {
+        Ok(()) => Vec::new(),
+        Err(error) => vec![error.to_string()],
+    })
+}
+
+/// Report a finished backup, turning any verify findings into a
+/// [`CliError::Finding`](crate::error::CliError::Finding) (exit 1).
+///
+/// The file is kept either way: a snapshot that failed verification is
+/// evidence an operator may still need, so the error names where it was
+/// kept instead of deleting it. Split out of [`run_backup`] with
+/// [`verify_backup_snapshot`] so the findings arm is directly pinnable.
+pub(crate) fn finish_backup(output: &str, verify: bool, findings: Vec<String>) -> Result<()> {
     if crate::output::is_json() {
         crate::output::json(&serde_json::json!({
             "ok": findings.is_empty(),
