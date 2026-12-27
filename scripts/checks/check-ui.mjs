@@ -23,7 +23,7 @@
  *   8.  Perf smoke    — Playwright runtime budgets, desktop + tablet (SKIPPED if
  *       browsers are not installed)
  */
-
+// skipcq: JS-0833 -- .mjs is an ES module by extension; the JavaScript analyzer parses it as a script despite module_system = "es-modules" (see .deepsource.toml)
 import { execSync } from 'child_process';
 import { mkdirSync, readFileSync } from 'fs';
 import { fileURLToPath } from 'url';

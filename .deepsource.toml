@@ -13,6 +13,23 @@
 #   - Cyclomatic-complexity thresholds are raised from the defaults.
 #   - Python gate/verify scripts run on 3.12 (scripts/tests/*.py and test_*.py are tests).
 #
+# JS-0833 on .mjs tooling: the JavaScript analyzer reports a parse error
+# ("'import'/'export' may appear only with 'sourceType: module'") for .mjs
+# files a diff touches -- seven of them on PR #160, exactly the .mjs files
+# that diff touched -- even though module_system = "es-modules" below (also
+# the analyzer's documented default) and .mjs is an ES module by extension
+# in Node. The files are valid: node --check parses each one. There is no
+# per-path analyzer config to scope a different dialect or module system to
+# scripts/ or website/, and dropping dialect = "typescript" would gamble
+# the TypeScript/React analysis of ui/ on an unverified parser theory.
+# exclude_patterns for the tooling .mjs files was rejected: they are
+# hand-written gates, not generated code, and a global exclude would also
+# drop them from secrets scanning. Instead each reported file carries a
+# per-file skipcq: JS-0833 at its first import, the same idiom already used
+# for JS-0067 false positives in ui/. The suppression is inert if the
+# analyzer's parser is fixed, and a future diff that touches another .mjs
+# file will need the same one-line note on that file.
+#
 # Quality gates cannot be set in this file. They live in the repository's
 # DeepSource dashboard: Settings -> Quality Gates -> Issue Reporting. The
 # intended gate is Security only (Secrets is its own toggle); Anti-pattern,

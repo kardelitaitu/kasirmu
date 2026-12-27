@@ -21,7 +21,7 @@
  *
  * Run:  node --test scripts/__tests__/network-doors.test.mjs
  */
-
+// skipcq: JS-0833 -- .mjs is an ES module by extension; the JavaScript analyzer parses it as a script despite module_system = "es-modules" (see .deepsource.toml)
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
