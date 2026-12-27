@@ -7998,3 +7998,39 @@ fn unknown_remote_action_quarantines_instead_of_silent_success() {
         Err(CoreError::Validation { .. })
     ));
 }
+
+/// Older servers / relay terminals omit `terminal_id` from a
+/// `settings.update` payload. The write must still land, and the delta
+/// ledger + reported change must name the default `sync` origin —
+/// never an empty terminal, which would mint a delta row no terminal
+/// owns and report a change from nobody.
+#[test]
+fn apply_remote_atomic_settings_update_without_terminal_id_defaults_to_sync() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let mut remote = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"store.name","value":"Relayed Acme"}"#,
+    );
+    remote.id = "remote-setting-no-terminal".into();
+
+    let outcome = queue.apply_remote_atomic_full(&store, &remote).unwrap();
+    assert!(outcome.applied);
+    assert_eq!(
+        outcome.settings_change,
+        Some(("store.name".to_string(), "sync".to_string())),
+        "an omitted terminal_id must report the default sync origin"
+    );
+    assert_eq!(
+        kasirmu_core::settings::Settings::get(store.conn(), "store.name")
+            .unwrap()
+            .as_deref(),
+        Some("Relayed Acme")
+    );
+    assert_eq!(
+        kasirmu_core::settings::Settings::get_version(store.conn(), "store.name", "sync").unwrap(),
+        Some(1),
+        "the delta row must be written under the default sync terminal"
+    );
+}
