@@ -6,7 +6,7 @@
 // Split from RetailPosScreen.test.tsx to enable parallel execution. 8 tests.
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import { createUsePosStateMock } from '@/__tests__/test-utils/mocks/usePosState';
@@ -146,6 +146,73 @@ describe('RetailPosScreen — checkout & navigation', () => {
     const payBtn = await screen.findByRole('button', { name: /^pay$/i });
     await userEvent.click(payBtn);
     await waitFor(() => expect(screen.getByText(/Payment/)).toBeInTheDocument());
+  });
+
+  // ── Round 188: the swipe door, and a hold with no figure to park ─────────
+  it('opens payment from a cart swipe only when a shift is on and the cart has a total', async () => {
+    const posState = await import('@/features/sales/usePosState');
+    vi.mocked(posState.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [{ id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: '', qty: 1, unit_price: { minor_units: 3500, currency: 'IDR' } }],
+      total: { minor_units: 3500, currency: 'IDR' },
+      subtotal: { minor_units: 3500, currency: 'IDR' },
+    }));
+    // No shift on this till: the read answers null, which is the gate the swipe shares
+    // with F1 (RetailPosScreen.tsx:1592).
+    const shiftsApi0 = await import('@/api/shifts');
+    vi.mocked(shiftsApi0.getActiveShiftScoped).mockResolvedValue(null);
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getByText('F1')).toBeInTheDocument());
+
+    const swipeLeft = async () => {
+      const cart = document.querySelector('.retail-cart') as HTMLElement;
+      fireEvent.touchStart(cart, { touches: [{ clientX: 320, clientY: 120 }] });
+      fireEvent.touchEnd(cart, { changedTouches: [{ clientX: 120, clientY: 120 }] });
+      await act(async () => { await Promise.resolve(); });
+    };
+
+    // No shift on the till: the tablet swipe must not open a tender surface
+    // (RetailPosScreen.tsx:1592), exactly like the F1 handler refuses without one.
+    await swipeLeft();
+    // The payment screen REPLACES the sale view, so the cart panel is the marker.
+    expect(document.querySelector('.retail-cart')).not.toBeNull();
+    cleanup();
+
+    // A shift, and a cart with a total: the same gesture now opens payment (:1594).
+    const shiftsApi = await import('@/api/shifts');
+    vi.mocked(shiftsApi.getActiveShiftScoped).mockResolvedValue({
+      id: 'shift-1', userId: 'user-1', terminalId: null,
+      openedAt: '2026-07-05T08:00:00Z', closedAt: null,
+      openingBalanceMinor: 100000, closingBalanceMinor: null,
+      expectedCashMinor: null, cashDifferenceMinor: null,
+      totalSalesMinor: 0, totalCashMinor: 0, totalCardMinor: 0,
+      totalOtherMinor: 0, totalVoidsMinor: 0, totalRefundsMinor: 0,
+      totalPayoutsMinor: 0, notes: '', status: 'open',
+      createdAt: '2026-07-05T08:00:00Z', updatedAt: '2026-07-05T08:00:00Z',
+    });
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getByText('F1')).toBeInTheDocument());
+    await swipeLeft();
+    await waitFor(() => expect(document.querySelector('.retail-cart')).toBeNull());
+  });
+
+  it('does not park a hold whose cart has no figure to park', async () => {
+    const posState = await import('@/features/sales/usePosState');
+    // A line exists, so F4 takes the HOLD branch; but the cart quotes no subtotal,
+    // so the parked total would be a lie and the handler refuses (:1635).
+    vi.mocked(posState.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [{ id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: '', qty: 1, unit_price: { minor_units: 0, currency: 'IDR' } }],
+      total: null as never,
+      subtotal: null as never,
+    }));
+    const salesApi = await import('@/api/sales');
+    const hold = salesApi.holdCartScoped as unknown as ReturnType<typeof vi.fn>;
+    hold.mockClear();
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getByText('F1')).toBeInTheDocument());
+
+    fireEvent.keyDown(document.body, { key: 'F4' });
+    await act(async () => { await Promise.resolve(); });
+    expect(hold, 'a hold was parked from a cart with no subtotal').not.toHaveBeenCalled();
   });
 
   // ── Round 181: the tender presets a cashier's own shelf carries ───────────

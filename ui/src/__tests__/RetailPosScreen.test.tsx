@@ -786,6 +786,44 @@ describe('RetailPosScreen — rendering', () => {
     releaseSettle?.(undefined);
     await act(async () => { await held; });
   });
+  it('says so when a credit settlement fails, and keeps the row to retry', async () => {
+    // The success path and the double-tap guard are pinned above; the FAILURE arm
+    // (RetailPosScreen.tsx:1886) was never driven, so a refused settlement could have
+    // vanished silently instead of leaving the row for a second attempt.
+    const sp = await import('@/features/sales/usePosState');
+    vi.mocked(sp.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [{ id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: 'cat-food', qty: 1, unit_price: { minor_units: 3500, currency: 'IDR' } }],
+      total: { minor_units: 3500, currency: 'IDR' },
+      subtotal: { minor_units: 3500, currency: 'IDR' },
+    }));
+    const { createSettingsApiMock } = await import('@/__tests__/test-utils/mocks/api');
+    const settingsMock = createSettingsApiMock({
+      getStoreSettingsScoped: vi.fn(() =>
+        Promise.resolve({ name: 'TOKO TEST', address: '', taxId: '', currency: 'IDR', branch: '', logo: '' })),
+      listCreditSalesScoped: vi.fn(() => Promise.resolve([
+        { saleId: 'sale-c1', total: { minor_units: 35000, currency: 'IDR' },
+          createdAt: '2026-07-01T10:00:00Z', settledAt: null },
+      ])),
+      settleCreditScoped: vi.fn(() => Promise.reject(new Error('ledger locked'))),
+    });
+    const settingsMod = await import('@/api/settings');
+    Object.assign(settingsMod, {
+      listCreditSalesScoped: settingsMock.listCreditSalesScoped,
+      settleCreditScoped: settingsMock.settleCreditScoped,
+    });
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getByText('F1')).toBeInTheDocument());
+    await userEvent.keyboard('{Control>}k{/Control}');
+    await waitFor(() => expect(screen.getByRole('heading', { name: /credit reminders/i })).toBeInTheDocument());
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /settle/i })); });
+
+    await waitFor(() => expect(screen.getByText(/Failed to settle credit/i)).toBeInTheDocument());
+    // The row must survive the refusal: the list is filtered only on success.
+    expect(screen.getByRole('button', { name: /settle/i })).toBeInTheDocument();
+  });
+
   it('F11 key badge is present in the function bar', async () => {
     await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
     await waitFor(() => expect(screen.getByText('F1')).toBeInTheDocument());
