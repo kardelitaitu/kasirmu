@@ -818,3 +818,49 @@ async fn tax_db_failure_is_500_not_404() {
     .into_response();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// A real SQLite UNIQUE failure, captured from an actual duplicate
+/// insert so the message shape is the engine's, not a hand-written
+/// approximation that could drift from it.
+fn sqlite_unique_error(table: &str) -> CoreError {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE {table} (tenant_id TEXT, tier TEXT, UNIQUE(tenant_id, tier));
+         INSERT INTO {table} VALUES ('t1', 'standard');"
+    ))
+    .unwrap();
+    let err = conn
+        .execute(
+            &format!("INSERT INTO {table} VALUES ('t1', 'standard')"),
+            [],
+        )
+        .unwrap_err();
+    CoreError::Db(err)
+}
+
+/// The per-tier default clash is a concurrent-author race, not a
+/// server fault: it must surface as a retryable 409 with a readable
+/// message, never a 500.
+#[tokio::test]
+async fn default_tax_rate_clash_maps_to_retryable_409() {
+    let resp = store_error_response(sqlite_unique_error("tax_rates")).into_response();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        json["error"],
+        "this tier already has a default tax rate; retry, or set the \
+         default on the rate you mean to keep"
+    );
+}
+
+/// Only the tax_rates tenant-keyed unique index means "default
+/// clash". A unique failure anywhere else is not that race and must
+/// stay a 500 — mapping it to 409 would tell the operator to retry
+/// an operation that can never succeed.
+#[test]
+fn other_unique_failures_are_not_default_clashes() {
+    assert!(default_conflict_response(&sqlite_unique_error("products")).is_none());
+    let resp = store_error_response(sqlite_unique_error("products")).into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
