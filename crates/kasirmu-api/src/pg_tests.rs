@@ -1772,6 +1772,19 @@ fn validate_rate_request_boundaries() {
     assert!(validate_exchange_rate_request("USD", "IDR", 1, Some("2026-01-00")).is_err());
     assert!(validate_exchange_rate_request("USD", "IDR", 1, Some("20260101")).is_err());
     assert!(validate_exchange_rate_request("USD", "IDR", 1, Some("")).is_err());
+    // Empty / blank codes name the missing side instead of failing
+    // later as an unparseable currency — and a blank code must never
+    // reach storage, where it would price conversions against "".
+    for (from, to) in [("", "IDR"), ("  ", "IDR"), ("USD", ""), ("USD", " ")] {
+        assert!(
+            validate_exchange_rate_request(from, to, 1, None).is_err(),
+            "blank code in ({from:?}, {to:?}) must be refused"
+        );
+    }
+    // The to-side ISO check is its own arm: a valid from-code must
+    // not carry an invalid to-code through.
+    assert!(validate_exchange_rate_request("USD", "ID", 1, None).is_err());
+    assert!(validate_exchange_rate_request("USD", "RUPIAH", 1, None).is_err());
 }
 
 /// Integration roundtrip against a live Postgres (skips when
