@@ -6,7 +6,7 @@
 // read-after-write response, and typed error display.
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LocalizationProvider } from '@fluent/react';
 import type { ReactNode, ReactElement } from 'react';
 import { RegionalSettingsCard } from '@/features/settings/screens/RegionalSettingsCard';
@@ -26,6 +26,7 @@ const REGIONAL_KEYS: Record<string, string> = {
   'settings-regional-timezone': 'Timezone',
   'settings-regional-timezone-inherit': 'Inherit (scope above)',
   'settings-regional-timezone-utc': 'UTC (legacy sentinel)',
+  'settings-regional-timezone-legacy': 'legacy',
   'settings-regional-country': 'Market anchor (ISO-3166)',
   'settings-regional-country-placeholder': 'e.g. ID — blank leaves the entity unchanged',
   'settings-regional-country-hint': "Resolved through the location's legal entity.",
@@ -69,8 +70,11 @@ const mockGetRegionalConfigScoped = vi.fn();
 const mockSetRegionalConfigScoped = vi.fn();
 const mockListCurrenciesScoped = vi.fn();
 
+// Mutable so a case can lapse the session after the card has loaded.
+const wsState = vi.hoisted(() => ({ sessionToken: 'tok-123' as string | null }));
+
 vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'tok-123' }),
+  useWorkspace: () => ({ sessionToken: wsState.sessionToken }),
 }));
 
 vi.mock('@/api/locations', () => ({
@@ -132,6 +136,7 @@ function renderCard() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  wsState.sessionToken = 'tok-123';
   mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'loc-1', name: 'Main', is_primary: true });
   mockGetRegionalConfigScoped.mockResolvedValue(baseConfig);
   mockListCurrenciesScoped.mockResolvedValue([
@@ -200,5 +205,138 @@ describe('RegionalSettingsCard', () => {
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
     expect(screen.getByText('Could not save the regional defaults.')).toBeTruthy();
+  });
+});
+
+// ── Round 131: the empty/error/guard renders and the draft plumbing ──
+describe('RegionalSettingsCard — resilience and the draft', () => {
+  const editableConfig: RegionalConfig = {
+    ...baseConfig,
+    locale: { value: 'en-US', scope: 'location' },
+    timezone: { value: '', scope: 'location' },
+    currency: { value: 'USD', scope: 'legal_entity' },
+  };
+
+  it('says there is no location and reads no config', async () => {
+    mockGetPrimaryLocationScoped.mockResolvedValue(null);
+    renderCard();
+    await waitFor(() => expect(screen.getByText('No location to configure yet.')).toBeTruthy());
+    expect(mockGetRegionalConfigScoped).not.toHaveBeenCalled();
+  });
+
+  it('shows the load failure copy and never the backend text', async () => {
+    mockGetRegionalConfigScoped.mockRejectedValue(new Error('db is locked'));
+    renderCard();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not load the regional defaults.');
+    expect(alert.textContent).not.toContain('db is locked');
+  });
+
+  it('reads nothing and stays on the loading card without a session', async () => {
+    wsState.sessionToken = null;
+    renderCard();
+    await waitFor(() => expect(screen.getByText('Loading…')).toBeTruthy());
+    expect(mockGetPrimaryLocationScoped).not.toHaveBeenCalled();
+    expect(mockListCurrenciesScoped).not.toHaveBeenCalled();
+  });
+
+  it('labels each provenance tier', async () => {
+    mockGetRegionalConfigScoped.mockResolvedValue({
+      ...baseConfig,
+      locale: { value: 'en-US', scope: 'organization' },
+      timezone: { value: 'UTC', scope: 'built_in' },
+      currency: { value: 'IDR', scope: 'legal_entity' },
+    });
+    renderCard();
+    await waitFor(() => expect(screen.getByTestId('regional-currency-select')).toBeTruthy());
+    expect(screen.getByText('Organization default')).toBeTruthy();
+    expect(screen.getByText('Built-in default')).toBeTruthy();
+    expect(screen.getByText('Inherited from the legal entity')).toBeTruthy();
+  });
+
+  it('clears the market anchor when the write answers without one', async () => {
+    mockGetRegionalConfigScoped.mockResolvedValue({ ...editableConfig, country_code: 'ID' });
+    mockSetRegionalConfigScoped.mockResolvedValue({ ...editableConfig, country_code: null });
+    renderCard();
+    await waitFor(() => expect(screen.getByTestId('regional-currency-select')).toBeTruthy());
+    expect((screen.getByLabelText('Market anchor (ISO-3166)') as HTMLInputElement).value).toBe('ID');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save regional defaults' }));
+    await waitFor(() => expect(screen.getByText('Regional defaults saved.')).toBeTruthy());
+    expect((screen.getByLabelText('Market anchor (ISO-3166)') as HTMLInputElement).value).toBe('');
+  });
+
+  it('keeps a pre-preset timezone visible as a legacy option and saves it unchanged', async () => {
+    const legacyTz = 'Europe/Berlin';
+    mockGetRegionalConfigScoped.mockResolvedValue({
+      ...editableConfig,
+      timezone: { value: legacyTz, scope: 'location' },
+    });
+    mockSetRegionalConfigScoped.mockResolvedValue({
+      ...editableConfig,
+      timezone: { value: legacyTz, scope: 'location' },
+    });
+    renderCard();
+    const select = await screen.findByTestId('regional-timezone-select') as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe(legacyTz));
+    // The row is labelled as legacy so a cursor pass does not silently rewrite it.
+    const option = Array.from(select.options).find((o) => o.value === legacyTz);
+    expect(option?.textContent).toContain(legacyTz + ' — legacy');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save regional defaults' }));
+    await waitFor(() => expect(mockSetRegionalConfigScoped).toHaveBeenCalledTimes(1));
+    expect(mockSetRegionalConfigScoped.mock.calls[0]![2]).toMatchObject({ timezone: legacyTz });
+  });
+
+  it('sends a timezone picked from the presets', async () => {
+    mockGetRegionalConfigScoped.mockResolvedValue(editableConfig);
+    mockSetRegionalConfigScoped.mockResolvedValue({
+      ...editableConfig,
+      timezone: { value: 'Asia/Makassar', scope: 'location' },
+    });
+    renderCard();
+    const select = await screen.findByTestId('regional-timezone-select') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: 'Asia/Makassar' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save regional defaults' }));
+    await waitFor(() => expect(mockSetRegionalConfigScoped).toHaveBeenCalledTimes(1));
+    expect(mockSetRegionalConfigScoped.mock.calls[0]![2]).toMatchObject({ timezone: 'Asia/Makassar' });
+  });
+
+  it('writes once for a double click while the first save is in flight', async () => {
+    mockGetRegionalConfigScoped.mockResolvedValue(editableConfig);
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    mockSetRegionalConfigScoped.mockImplementationOnce(() => held);
+    renderCard();
+    await screen.findByRole('button', { name: 'Save regional defaults' });
+
+    const button = screen.getByRole('button', { name: 'Save regional defaults' });
+    // Both taps inside ONE act(): React commits saving=true after the first
+    // click and disables the button, so the disabled attribute would mask the
+    // latch. The latch is what protects a replay that beats the commit.
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    release({ ...editableConfig });
+    await waitFor(() => expect(screen.getByText('Regional defaults saved.')).toBeTruthy());
+    expect(mockSetRegionalConfigScoped).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to write once the session has lapsed', async () => {
+    mockGetRegionalConfigScoped.mockResolvedValue(editableConfig);
+    const view = renderCard();
+    await screen.findByRole('button', { name: 'Save regional defaults' });
+
+    wsState.sessionToken = null;
+    // Re-render so the click handler sees the lapsed token rather than the one
+    // captured by the render that mounted the card.
+    view.rerender(
+      <Wrapper>
+        <RegionalSettingsCard />
+      </Wrapper>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save regional defaults' }));
+    expect(mockSetRegionalConfigScoped).not.toHaveBeenCalled();
   });
 });
