@@ -216,7 +216,13 @@ async fn run() -> Result<(), String> {
             return Ok(());
         }
     };
+    run_with_args(args).await
+}
 
+/// The migration itself over already-parsed arguments, so the refusal
+/// and verification-failure exits are testable without argv/env
+/// mutation (the same seam shape as `parse_args_from`).
+async fn run_with_args(args: Args) -> Result<(), String> {
     // 1. Open the SQLite source (the old cloud DB).
     if !args.sqlite.exists() {
         return Err(format!("SQLite DB not found: {}", args.sqlite.display()));

@@ -889,3 +889,152 @@ async fn pg_integration_blob_decode_and_batch_refusals() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway_pg_db(&db_name).await;
 }
+
+// ── run_with_args: the operator-facing exits ───────────────────────
+//
+// `copy_and_verify` was tested directly, but the wiring around it was
+// not: a missing source file, the success exit, the idempotent
+// re-run, and — the one that protects the cutover — a verification
+// failure turning into a non-zero exit instead of a cheerful summary.
+// A wiring slip there (failures counted but not propagated) would
+// report a half-migrated database as a completed cutover.
+
+fn run_args(sqlite: PathBuf, pg: String, dry_run: bool) -> Args {
+    Args {
+        sqlite,
+        pg,
+        tables: vec!["tenant_plans".to_string(), "settings".to_string()],
+        batch: 500,
+        dry_run,
+    }
+}
+
+/// A missing SQLite source refuses by name BEFORE Postgres is touched:
+/// the PG URL here is unreachable, so any other error (or a hang)
+/// proves the order flipped and the operator would be sent debugging
+/// the destination when the source path is the typo.
+#[tokio::test]
+async fn run_with_args_missing_sqlite_refuses_before_touching_postgres() {
+    let dir = kasirmu_test_support::tempdir();
+    let missing = dir.path().join("no-such.db");
+    let err = run_with_args(run_args(
+        missing.clone(),
+        "postgres://postgres:postgres@127.0.0.1:1/postgres".into(),
+        false,
+    ))
+    .await
+    .expect_err("a missing source database must refuse");
+    assert!(
+        err.contains("SQLite DB not found") && err.contains(&missing.display().to_string()),
+        "refusal names the missing source path: {err}"
+    );
+}
+
+/// The full operator path on a fresh destination: copy, verify,
+/// exit Ok — then re-run (idempotent, `ON CONFLICT DO NOTHING`) and
+/// dry-run against the migrated state, both still Ok, with the rows
+/// present exactly once.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_run_with_args_copies_verifies_and_reruns() {
+    let (db_url, db_name) = match throwaway_pg_db().await {
+        Some(v) => v,
+        None => {
+            eprintln!("PG run_with_args integration test skipped: cannot create throwaway DB");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let (_dir, path) = sqlite_with_data();
+
+    run_with_args(run_args(path.clone(), db_url.clone(), false))
+        .await
+        .expect("first migration run must copy and verify clean");
+    run_with_args(run_args(path.clone(), db_url.clone(), false))
+        .await
+        .expect("re-run must be idempotent, not a conflict failure");
+    run_with_args(run_args(path, db_url.clone(), true))
+        .await
+        .expect("dry-run against the migrated state must verify clean");
+
+    let pool = connect_postgres(&db_url).await.expect("reconnect");
+    let client = pool.get().await.unwrap();
+    let plans: i64 = client
+        .query_one("SELECT COUNT(*) FROM tenant_plans", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(plans, 2, "both tenant plans migrated exactly once");
+    let store: String = client
+        .query_one("SELECT value FROM settings WHERE key = 'store.name'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(store, "Migrate Store");
+
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway_pg_db(&db_name).await;
+}
+
+/// A destination row that already diverged (synced earlier, edited
+/// since) is never clobbered — and the checksum mismatch must turn
+/// the run into a refusal, not a summary line. This is the exit the
+/// operator's cutover script branches on.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_run_with_args_refuses_when_verification_fails() {
+    let (db_url, db_name) = match throwaway_pg_db().await {
+        Some(v) => v,
+        None => {
+            eprintln!("PG run_with_args refusal test skipped: cannot create throwaway DB");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+
+    // Plant a diverged destination row under the same key the source
+    // carries ('store.name' = 'Migrate Store' in sqlite_with_data).
+    let pool = connect_postgres(&db_url).await.expect("seed connect");
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO settings (key, value, updated_at) \
+                 VALUES ('store.name', 'Already Synced', '2026-01-04T00:00:00Z')",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+
+    let (_dir, path) = sqlite_with_data();
+    let err = run_with_args(run_args(path, db_url.clone(), false))
+        .await
+        .expect_err("a checksum mismatch must refuse, not summarise");
+    assert!(
+        err.contains("failed verification"),
+        "refusal names the verification failure: {err}"
+    );
+
+    // The diverged row survived untouched: ON CONFLICT DO NOTHING
+    // means the migration reports the divergence, never overwrites it.
+    let client = pool.get().await.unwrap();
+    let store: String = client
+        .query_one("SELECT value FROM settings WHERE key = 'store.name'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        store, "Already Synced",
+        "destination row must not be clobbered"
+    );
+
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway_pg_db(&db_name).await;
+}
