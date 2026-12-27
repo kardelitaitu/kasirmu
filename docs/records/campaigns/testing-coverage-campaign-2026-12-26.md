@@ -12381,3 +12381,39 @@ Lessons:
 3. **The assertion that separates "the guard worked" from "the button was disabled" is the handler's call count before release** — two reads, not four — and the branch arm flipping 0 → 1 is the coverage proof that the second dispatch really entered the handler.
 
 Open objectives: keep improving test coverage.
+
+## Round 233 — the tender presets the till never read (2026-12-28, UI)
+
+`PosScreen.tsx` sits at 75 dark statements / 152 dark arms, most of them proven dead in earlier rounds (the Escape cascade at :2173-2177 belongs to `aria-modal` owners, the payment-modal loyalty arms to `pointsTenderBlock`). One arm-ranked cluster was neither dead nor covered:
+
+```
+const fromRail = cashTenderPresets(paymentRails);   // :1884
+if (fromRail) return fromRail;                       // :1885 — DARK
+```
+
+The memo's own comment records why this matters: the Cash rail's `presets` parameter is what the payments Settings screen writes, and *that source used to be skipped — the screen saved the choice and the till never saw it*. The read side (`cashTenderPresets`) is unit-tested in `useLocalPaymentRails.test.ts`, and this suite pinned the **second** source (`localStorage['restaurant-tender-presets']`, the provisioned list). The **first** source — the rail — had never been exercised through the screen, so the precedence arm every quick-tender assertion depended on stayed dark at `[0, 268]`.
+
+One case, added to the existing `describe('PosScreen — provisioned tender presets')`:
+
+- Seeds the rail through **the same write the payments screen uses** — `setLocalPaymentMethodsScoped('mock-session-token', 'loc-1', [{ rail_code: 'cash', is_enabled: true, parameters: JSON.stringify({ presets: ['25', '500'] }) }])` — so the read path under test is the real one, not a mocked hook. The dev-mock's seeded rails carry `qris` and `edc` only, which is exactly why every prior test fell through to the ladder.
+- Renders the till with the shift harness, scans the $7.00 item, charges, and waits for the rail-derived shortcut. **25 and 500 are not in the USD ladder (5, 10, 20, 50, 100)**, so their presence proves the rail won; asserting that **`tender 10.00` is ABSENT** proves the rail replaced the ladder rather than merging into it.
+- Cleans up in `finally` by writing an empty rail list, because the dev-mock rail map is module state shared by the rest of the file (100 tests).
+
+Evidence — targeted v8 over the whole suite (`/Volumes/External/kasirmu-tmp/posrail209`): the statement at :1885 reads **1 hit** (was 0) and its `if` moves **`[0, 123]` → `[1, 123]`**. Workspace pair: statements **41,479 / 42,324** (was 41,478), branches **26,754 (A) / 26,755 (B)** of 29,424 (was 26,752/26,753).
+
+| Metric | Run A | Run B |
+|---|---|---|
+| lines | 36,698 / 37,054 = 99.03 | same |
+| statements | 41,479 / 42,324 = 98.00 | same |
+| functions | 11,056 / 11,245 = 98.31 | same |
+| branches | 26,754 / 29,424 = 90.92 | 26,755 / 29,424 = 90.92 |
+
+Ratchet — one raise both runs proposed: **features/kds branches 91.2 → 91.3** (measured 93.34 on both). Rejected as single-run jitter: utils branches 91.7 → 91.9 (run B only; run A measures 93.73 and proposes nothing). After the write run A is silent and run B shows only that utils arm. Suite 99 passed | 1 skipped, ESLint 0, tsc at the 29-error baseline.
+
+Lessons:
+
+1. **Pin every source of a precedence chain, not the easiest one to seed.** The ladder and the localStorage route were both pinned; the rail — the one the settings UI writes, and the one the file's comment says was once silently ignored — was not, because seeding it needs the real write path rather than a `localStorage.setItem`.
+2. **Query quick-tender buttons by `aria-label`, never by visible text.** The button renders `$ 25,00` under the operator locale (comma decimal) while its `aria-label` is the stable `Tender 25.00`; the visible-text query is a locale bug waiting to happen.
+3. **A data source that arrives from its own effect needs `findByRole`, not `getByRole` after the modal's first paint.** The first render of the payment panel legitimately carries the ladder; the assertion has to wait for the rails read, or it tests the frame before the answer.
+
+Open objectives: keep improving test coverage.

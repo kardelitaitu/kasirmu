@@ -21,6 +21,7 @@ import * as settingsApi from '@/api/settings';
 import * as salesApi from '@/api/sales';
 import * as productsApi from '@/api/products';
 import * as kdsApi from '@/api/kds';
+import * as localPaymentApi from '@/api/local-payment';
 
 import type * as HardwareModule from '@/api/hardware';
 import * as hardwareApi from '@/api/hardware';
@@ -5423,6 +5424,67 @@ describe('PosScreen — provisioned tender presets', () => {
       screen.queryByRole('button', { name: /tender -?0\.00/i }),
       'a zero or negative denomination became a shortcut',
     ).toBeNull();
+  });
+
+  it("prefers the Cash rail's own presets over the currency ladder", async () => {
+    // The rail read is the till's HIGHEST-precedence source (PosScreen.tsx:1883-1895)
+    // and no suite had ever configured a cash rail: every quick-tender assertion in
+    // this file came from the ladder below it. Seeded through the same write the
+    // payments screen uses, so the read path exercised here is the real one.
+    await localPaymentApi.setLocalPaymentMethodsScoped('mock-session-token', 'loc-1', [
+      {
+        rail_code: 'cash',
+        label: 'Cash',
+        is_enabled: true,
+        parameters: JSON.stringify({ presets: ['25', '500'] }),
+      },
+    ]);
+    try {
+      vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation((() => Promise.resolve({
+        sku: 'ITEM-001',
+        name: 'Test Item',
+        category: 'Test',
+        price: { minor_units: 700, currency: 'USD' },
+        barcode: 'BARCODE-001',
+        in_stock: true,
+        stock_qty: 100,
+        tax_rate_ids: [],
+        product_type: 'standard',
+        created_at: '',
+        price_updated_at: '',
+      })) as never);
+      const user = userEvent.setup();
+      await renderPosScreenWithShift();
+      await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+      await waitFor(() => {
+        expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+      });
+
+      await user.click(screen.getByRole('button', { name: /^charge the customer$/i }));
+      await screen.findByTestId('settle-button', {}, { timeout: 5000 });
+
+      // 25 and 500 are NOT in the USD ladder (5, 10, 20, 50, 100), so their
+      // presence proves the rail won; 10 being ABSENT proves it did not merely
+      // merge into the ladder.
+      // The rails arrive from their own effect, so the first render of the payment
+      // panel can still show the ladder: wait for the rail-derived button rather
+      // than sampling it the frame after settle-button mounts.
+      await screen.findByRole(
+        'button',
+        { name: /tender 25\.00/i },
+        { timeout: 5000 },
+      );
+      expect(
+        screen.getByRole('button', { name: /tender 500\.00/i }),
+        'the second cash rail preset was not offered',
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole('button', { name: /tender 10\.00/i }),
+        'the currency ladder leaked through a configured cash rail',
+      ).toBeNull();
+    } finally {
+      await localPaymentApi.setLocalPaymentMethodsScoped('mock-session-token', 'loc-1', []);
+    }
   });
 });
 
