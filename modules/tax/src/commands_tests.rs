@@ -706,3 +706,62 @@ fn category_set_counts_and_delete_round_trip() {
         Err(CoreError::NotFound { .. })
     ));
 }
+
+// ── Create-side refusal matrix ──────────────────────────────────────
+
+/// Garbled create input faults as a typed `Validation` naming the
+/// field, on both arms, and writes nothing: a blank name, a rate
+/// outside the bounded bps range, a blank or padded scope id (a
+/// present-but-blank id is not "unscoped", and a padded id is not
+/// trimmed into the seeded `default` location), and a blank or
+/// padded window date (present routes to the scoped arm, where the
+/// strict business-date parse refuses it rather than reading it as
+/// "no lower bound").
+#[test]
+fn create_refusals_fault_as_validation_and_write_nothing() {
+    let conn = temp_conn();
+    let refuse = |args: &CreateTaxRateArgs, field: &str| {
+        let err = run_create_tax_rate(&conn, args).expect_err("garbled create input must refuse");
+        match err {
+            CoreError::Validation { field: got, .. } => {
+                assert_eq!(got, field, "refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on {field}, got {other:?}"),
+        }
+    };
+
+    refuse(&create_args("   ", 1100), "name");
+    refuse(&create_args("Neg", -1), "rate_bps");
+    // One past the core's MAX_TAX_RATE_BPS bound (1_000_000).
+    refuse(&create_args("Huge", 1_000_001), "rate_bps");
+
+    // The scoped arm validates the same invariants, not just scope.
+    let mut scoped_neg = create_args("ScopedNeg", -1);
+    scoped_neg.location_id = Some("default".into());
+    refuse(&scoped_neg, "rate_bps");
+
+    let mut blank_loc = create_args("BlankLoc", 1100);
+    blank_loc.location_id = Some("  ".into());
+    refuse(&blank_loc, "location_id");
+
+    let mut padded_loc = create_args("PaddedLoc", 1100);
+    padded_loc.location_id = Some(" default ".into());
+    refuse(&padded_loc, "location_id");
+
+    let mut blank_ent = create_args("BlankEnt", 1100);
+    blank_ent.legal_entity_id = Some(String::new());
+    refuse(&blank_ent, "legal_entity_id");
+
+    let mut blank_from = create_args("BlankFrom", 1100);
+    blank_from.effective_from = Some(String::new());
+    refuse(&blank_from, "effective_from");
+
+    let mut padded_from = create_args("PaddedFrom", 1100);
+    padded_from.effective_from = Some(" 2026-01-01".into());
+    refuse(&padded_from, "effective_from");
+
+    assert!(
+        run_list_tax_rates(&conn).unwrap().is_empty(),
+        "no refused create wrote a rate"
+    );
+}
