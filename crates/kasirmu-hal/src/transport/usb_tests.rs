@@ -147,7 +147,7 @@ fn class_vendor_specific_value() {
 
 #[test]
 fn known_scanners_non_empty() {
-    assert!(!KNOWN_SCANNERS.is_empty());
+    assert_ne!(KNOWN_SCANNERS, []);
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn known_scanners_no_duplicates() {
 
 #[test]
 fn known_printers_non_empty() {
-    assert!(!KNOWN_PRINTERS.is_empty());
+    assert_ne!(KNOWN_PRINTERS, []);
 }
 
 #[test]
@@ -189,14 +189,14 @@ fn known_printers_count() {
 fn classify_device_known_scanner() {
     let (cat, label) = classify_device(0x0C2E, 0x0A10);
     assert_eq!(cat, DeviceCategory::Scanner);
-    assert!(!label.is_empty());
+    assert_ne!(label, "");
 }
 
 #[test]
 fn classify_device_known_printer() {
     let (cat, label) = classify_device(0x0416, 0x5011);
     assert_eq!(cat, DeviceCategory::Printer);
-    assert!(!label.is_empty());
+    assert_ne!(label, "");
 }
 
 #[test]
@@ -210,14 +210,14 @@ fn classify_device_known_scale() {
 fn classify_device_unknown_returns_other() {
     let (cat, label) = classify_device(0xDEAD, 0xBEEF);
     assert_eq!(cat, DeviceCategory::Other);
-    assert!(label.is_empty());
+    assert_eq!(label, "");
 }
 
 // ── KNOWN_SCALES ─────────────────────────────────────────────────
 
 #[test]
 fn known_scales_non_empty() {
-    assert!(!KNOWN_SCALES.is_empty());
+    assert_ne!(KNOWN_SCALES, []);
 }
 
 #[test]

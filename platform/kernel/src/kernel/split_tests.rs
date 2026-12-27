@@ -82,7 +82,7 @@ fn has_dependencies_trait_is_reachable() {
 fn collect_dependencies_is_reachable_and_defaults_empty() {
     let module = DummyModule { id: "sales" };
     let deps = collect_dependencies(&module);
-    assert!(deps.is_empty());
+    assert_eq!(deps, [] as [&str; 0]);
 }
 
 /// A module that overrides `Module::dependencies()` has those ids read
@@ -120,7 +120,7 @@ fn dependency_submodule_is_public() {
         }
     }
     let module = SomeModule;
-    assert!(module.dependencies().is_empty());
+    assert_eq!(module.dependencies(), [] as [&str; 0]);
 }
 
 /// Constructing `Kernel` from the crate root re-export and from the

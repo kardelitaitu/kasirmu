@@ -822,7 +822,7 @@ async fn pg_sales_create_sale_is_atomic_and_empty_lines_roundtrip() {
         .await
         .expect("get_sale")
         .expect("empty sale exists");
-    assert!(fetched.lines.is_empty());
+    assert_eq!(fetched.lines, []);
     assert_eq!(fetched.line_count, 0);
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;

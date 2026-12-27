@@ -239,9 +239,19 @@ missing_docs = "warn"
 [workspace.lints.clippy]
 # `const_is_empty` warns on `.is_empty()` called on a constant, where the answer is
 # fixed at compile time -- usually a mistake. (This entry read `assert_is_empty`
-# until 2026-10-05, a name clippy does not have: the allow therefore silenced
-# nothing, and every build emitted `warning[E0602]: unknown lint`. Verified with
+# until 2026-10-05, a name the then-current clippy did not have: the allow
+# therefore silenced nothing, and every build emitted
+# `warning[E0602]: unknown lint`. Verified with
 # `cargo clippy --explain const_is_empty`.)
+#
+# `clippy::assert_is_empty` DOES exist in newer clippy (pedantic; CodeFactor
+# runs a newer clippy than the pinned 1.98.1 and flagged every
+# `assert!(x.is_empty())`). It is deliberately NOT allow-listed here: the
+# pinned toolchain does not know the lint, so an allow entry would re-create
+# the E0602 unknown-lint warning above under `-D warnings`, and the finding
+# is a real improvement anyway (assert_eq!/assert_ne! print the value on
+# failure). The sites were converted in code instead; do not re-add an
+# allow for it when the toolchain pin moves -- enable it as warn then.
 const_is_empty = "allow"
 double_must_use = "allow"
 

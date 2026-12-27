@@ -273,7 +273,7 @@ fn capabilities_fail_closed_when_subscription_row_missing() {
     assert!(!dto.supports_qris);
     assert!(!dto.supports_analytics);
     assert!(!dto.supports_loyalty);
-    assert!(dto.addons.is_empty());
+    assert_eq!(dto.addons, [] as [std::string::String; 0]);
     // Usage counts stay best-effort readable (banner inputs only).
     assert_eq!(dto.location_count, 1, "fresh DB seeds the primary store");
 }

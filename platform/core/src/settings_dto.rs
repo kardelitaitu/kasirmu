@@ -1,7 +1,7 @@
 //! Settings IPC wire types: the request args and response DTOs the settings
 //! commands read and write.
 //!
-//! Split out of `settings.rs` on 2026-09-27 because the declarations alone were
+//! Split out of the bridge `settings.rs` on 2026-09-27, moved to platform-core 2026-12-27 (PR #160 ceiling repair: pure wire types, no logic; the one non-serde dependency, `TerminalProfile`, already lives in this crate) because the declarations alone were
 //! 258 of its lines while carrying no logic - the `run_*` and `*_scoped`
 //! command bodies that consume them import from here.
 //!
@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use platform_core::terminal_profile::TerminalProfile;
+use crate::terminal_profile::TerminalProfile;
 
 /// All receipt display options in one shot - the UI loads these on
 /// mount and sends the whole struct back on save.

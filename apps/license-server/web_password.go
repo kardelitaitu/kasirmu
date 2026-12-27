@@ -287,20 +287,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 		// issued (that would let a stranger invalidate a pending
 		// confirmation) and the tenant row is never mutated.
 		if existing, err := app.FindFirstRecordByData("tenants", "email", email); existing != nil && err == nil {
-			if _, err := hashPassword(req.Password); err != nil {
-				log.Printf("/web/register: hashing failed for %q: %v", email, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "could not register an account, please try again",
-				})
-			}
-			if err := sendExistingAccountEmail(email); err != nil {
-				log.Printf("/web/register: existing-account notice failed for %q: %v", email, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "could not deliver the confirmation code, please try again later",
-				})
-			}
-			log.Printf("/web/register: existing account %q notified (uniform response)", email)
-			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+			return registerExistingAccount(e, email, req.Password)
 		}
 
 		// ── Create the tenant with the password hash ─────────────
@@ -314,18 +301,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 		tenant, err := createTenant(app, email, hash)
 		if err != nil {
 			if errors.Is(err, errReservedAdminEmail) {
-				// Reserved admin identity: the same uniform 200 as
-				// every other address — nothing leaks, no row is
-				// created, and the mailbox owner gets the notice
-				// (which doubles as a squat-attempt alert).
-				log.Printf("/web/register: refusing signup for reserved admin identity %q", email)
-				if err := sendExistingAccountEmail(email); err != nil {
-					log.Printf("/web/register: existing-account notice failed for %q: %v", email, err)
-					return e.JSON(http.StatusInternalServerError, map[string]any{
-						"error": "could not deliver the confirmation code, please try again later",
-					})
-				}
-				return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+				return registerReservedAdmin(e, email)
 			}
 			log.Printf("/web/register: tenant registration failed for %q: %v", email, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
@@ -353,6 +329,42 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 		log.Printf("/web/register: registered tenant %q (id=%s)", email, tenant.Id)
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 	}
+}
+
+// registerExistingAccount is the uniform-response arm for an address that
+// already holds an account: burn a bcrypt hash so timing matches the create
+// arm, notify the inbox owner (no code is issued, so a stranger cannot
+// invalidate a pending confirmation), and answer the identical 200 a fresh
+// signup gets.
+func registerExistingAccount(e *core.RequestEvent, email, password string) error {
+	if _, err := hashPassword(password); err != nil {
+		log.Printf("/web/register: hashing failed for %q: %v", email, err)
+		return e.JSON(http.StatusInternalServerError, map[string]any{
+			"error": "could not register an account, please try again",
+		})
+	}
+	if err := sendExistingAccountEmail(email); err != nil {
+		log.Printf("/web/register: existing-account notice failed for %q: %v", email, err)
+		return e.JSON(http.StatusInternalServerError, map[string]any{
+			"error": "could not deliver the confirmation code, please try again later",
+		})
+	}
+	log.Printf("/web/register: existing account %q notified (uniform response)", email)
+	return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
+}
+
+// registerReservedAdmin is the same uniform 200 for the reserved admin
+// identity: nothing leaks, no row is created, and the mailbox owner gets
+// the notice (which doubles as a squat-attempt alert).
+func registerReservedAdmin(e *core.RequestEvent, email string) error {
+	log.Printf("/web/register: refusing signup for reserved admin identity %q", email)
+	if err := sendExistingAccountEmail(email); err != nil {
+		log.Printf("/web/register: existing-account notice failed for %q: %v", email, err)
+		return e.JSON(http.StatusInternalServerError, map[string]any{
+			"error": "could not deliver the confirmation code, please try again later",
+		})
+	}
+	return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 }
 
 // sendExistingAccountEmail notifies the inbox owner that someone tried

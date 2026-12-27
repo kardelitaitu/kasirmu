@@ -5796,9 +5796,10 @@ export type EodReport_Deserialize = {
 	 */
 	totals_by_currency?: EodCurrencyTotal_Deserialize[],
 	/**
-	 *  True when the business day held completed sales in more than one
-	 *  currency, so a consumer can say so instead of presenting the headline
-	 *  slice as the whole day.
+	 *  True when the business day's money (completed sales, voids or
+	 *  receivable collections) spanned more than one currency, so a
+	 *  consumer can say so instead of presenting the headline slice as
+	 *  the whole day.
 	 */
 	mixed_currency?: boolean,
 };
@@ -5843,9 +5844,10 @@ export type EodReport_Serialize = {
 	 */
 	totals_by_currency: EodCurrencyTotal_Serialize[],
 	/**
-	 *  True when the business day held completed sales in more than one
-	 *  currency, so a consumer can say so instead of presenting the headline
-	 *  slice as the whole day.
+	 *  True when the business day's money (completed sales, voids or
+	 *  receivable collections) spanned more than one currency, so a
+	 *  consumer can say so instead of presenting the headline slice as
+	 *  the whole day.
 	 */
 	mixed_currency: boolean,
 };

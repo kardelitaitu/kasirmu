@@ -576,7 +576,7 @@ fn extract_tables_skips_cte_names() {
     // The current implementation skips CTE names only in FROM clauses, not in JOIN etc.
     // Since CTE is used in FROM, it should be skipped.
     // Let's just verify plugin_test_items is there
-    assert!(!tables.is_empty());
+    assert_ne!(tables, [] as [std::string::String; 0]);
 }
 
 #[test]

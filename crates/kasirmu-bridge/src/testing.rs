@@ -191,13 +191,13 @@ pub fn temp_conn() -> Connection {
 /// fork on them, because that command forks on its own, three ways, and not one
 /// of the three projects the fail-closed pair:
 ///
-/// - `license.rs:810-817` — a STORED pair that will not verify yields
+/// - `license.rs:810-818` — a STORED pair that will not verify yields
 ///   `InvalidSignature` with `tier: None` (and `payload: None`), in BOTH profiles;
 /// - `license.rs:929-938` — no stored pair yields `Missing` with `tier: None` in
 ///   release, while `license.rs:918-928` yields `is_active: true` / `Valid` /
 ///   `tier: Some("free")` in DEBUG — opposite projections of the same absent row,
 ///   neither of them the `Unavailable` + Free pair the consts pin;
-/// - `license.rs:873-882` — a third fork: an EXPIRED payload that verified reads
+/// - `license.rs:873-883` — a third fork: an EXPIRED payload that verified reads
 ///   `Valid` / `is_active: true` in debug and `Expired` in release.
 ///
 /// Check those ranges before reusing this answer there. Asserting `FAIL_CLOSED_TIER`

@@ -100,6 +100,15 @@ impl From<rusqlite::Error> for BridgeError {
     }
 }
 
+impl From<platform_core::desktop_link::LoopbackError> for BridgeError {
+    fn from(e: platform_core::desktop_link::LoopbackError) -> Self {
+        match e {
+            platform_core::desktop_link::LoopbackError::Invalid(m) => Self::Invalid(m),
+            platform_core::desktop_link::LoopbackError::Internal(m) => Self::Internal(m),
+        }
+    }
+}
+
 impl From<platform_core::error::PlatformError> for BridgeError {
     fn from(e: platform_core::error::PlatformError) -> Self {
         Self::Internal(e.to_string())

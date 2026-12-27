@@ -230,7 +230,7 @@ async fn a_sale_booked_by_a_scoped_token_is_stored_under_that_tenant() {
     let ctx = ctx();
     let (status, id) = sale(&ctx.app, TENANT_A, "write-1", "COFFEE", 350).await;
     assert_eq!(status, StatusCode::CREATED);
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
 
     let db = ctx.db.lock().await;
     let header: String = db

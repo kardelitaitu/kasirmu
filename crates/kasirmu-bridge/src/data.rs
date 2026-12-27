@@ -930,6 +930,444 @@ fn load_existing_import_keys(
     Ok(keys)
 }
 
+/// One arm of `import_data`, extracted verbatim so the orchestrator stays
+/// readable: the caller still owns arm order, the single transaction, the
+/// pre-transaction gates, and the post-commit warnings. Each helper runs
+/// inside that transaction and propagates row-write errors with `?`, so a
+/// refused row aborts the whole import exactly as the inline arm did.
+fn import_categories(
+    tx: &rusqlite::Transaction<'_>,
+    categories: Vec<serde_json::Value>,
+    existing_categories: &mut std::collections::HashSet<String>,
+) -> Result<usize, BridgeError> {
+    let mut categories_imported = 0;
+    for (row, val) in categories.into_iter().enumerate() {
+        let cat: kasirmu_core::Category = decode_import_row(val, "categories", row + 1)?;
+        let colour = if cat.colour.is_empty() {
+            "#6366f1"
+        } else {
+            &cat.colour
+        };
+        let exists = existing_categories.contains(&cat.id);
+        if !exists {
+            tx.execute(
+                "INSERT INTO categories (id, name, colour, icon) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![cat.id, cat.name, colour, ""],
+            )?;
+            existing_categories.insert(cat.id);
+        } else {
+            tx.execute(
+                "UPDATE categories SET name = ?1, colour = ?2, icon = '' WHERE id = ?3",
+                rusqlite::params![cat.name, colour, cat.id],
+            )?;
+        }
+        categories_imported += 1;
+    }
+    Ok(categories_imported)
+}
+
+fn import_products(
+    tx: &rusqlite::Transaction<'_>,
+    products: Vec<serde_json::Value>,
+    existing_skus: &mut std::collections::HashSet<String>,
+    existing_categories: &std::collections::HashSet<String>,
+    now: &str,
+) -> Result<usize, BridgeError> {
+    let mut products_imported = 0;
+    for (row, val) in products.into_iter().enumerate() {
+        let product: kasirmu_core::Product = decode_import_row(val, "products", row + 1)?;
+        {
+            let sku_str = product.sku.to_string();
+            let exists = existing_skus.contains(&sku_str);
+            let cur_str = std::str::from_utf8(&product.price.currency.0)
+                .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))?;
+            // A package exported with only the products arm (or an older or
+            // hand-edited package) can reference a category it never carried.
+            // The foreign key would abort the WHOLE import; write the product
+            // uncategorised instead and say so in the log.
+            let category_id = match product.category_id {
+                Some(id) if existing_categories.contains(&id) => Some(id),
+                Some(id) => {
+                    tracing::warn!(
+                        sku = %sku_str,
+                        category = %id,
+                        "importing a product whose category is in neither the package nor the store"
+                    );
+                    None
+                }
+                None => None,
+            };
+            // IMPORT-03: the export serialises the whole Product struct, so the
+            // package carries the catalog columns the old import never wrote —
+            // writing only the eight legacy columns reset product_type to
+            // 'retail', track_serial to 0 and cost_minor to 0, dropped
+            // brand/rack_location/notes/unit, and flipped is_active to 1. A
+            // restaurant package restored this way made every menu item demand
+            // finished-goods stock it never tracks.
+            //
+            // default_supplier_id stays out of both arms: suppliers are not an
+            // export type, so the id names a row that may not exist here and the
+            // foreign key would abort the whole import. is_active is written on
+            // INSERT (a fresh row takes the package value) but never on UPDATE —
+            // whether a retired product stays retired is a local merchandising
+            // decision, the same policy IMPORT-01 pins for users.is_active. The
+            // row version is restored on INSERT only; a re-import is not a CAS
+            // write.
+            //
+            // An older package (or Product::new) carries an empty
+            // price_updated_at; the row is being created now, so stamp it with
+            // the import time instead of the empty sentinel.
+            check_imported_product_money(&sku_str, product.price.minor_units, product.cost_minor)?;
+            let price_updated_at = if product.price_updated_at.is_empty() {
+                now.to_owned()
+            } else {
+                product.price_updated_at.clone()
+            };
+            if exists {
+                tx.execute(
+                "UPDATE products SET
+                     name = ?1, price_minor = ?2, currency = ?3, category_id = ?4, barcode = ?5, updated_at = ?6,
+                     product_type = ?7, track_serial = ?8, cost_minor = ?9, brand = ?10,
+                     rack_location = ?11, notes = ?12, unit = ?13,
+                     price_updated_at = CASE WHEN price_minor <> ?2 OR currency <> ?3 THEN ?14 ELSE price_updated_at END
+                 WHERE sku = ?15",
+                rusqlite::params![
+                    product.name,
+                    product.price.minor_units,
+                    cur_str,
+                    category_id,
+                    product.barcode.as_ref().map(|b| b.as_str()),
+                    now,
+                    product.product_type.as_str(),
+                    product.track_serial,
+                    product.cost_minor,
+                    product.brand,
+                    product.rack_location,
+                    product.notes,
+                    product.unit,
+                    &price_updated_at,
+                    &sku_str
+                ],
+            )?;
+            } else {
+                tx.execute(
+                "INSERT INTO products (
+                     id, sku, name, price_minor, currency, category_id, barcode,
+                     created_at, updated_at, price_updated_at, track_serial, product_type,
+                     cost_minor, brand, rack_location, notes, unit, is_active, version
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                rusqlite::params![
+                    product.id,
+                    &sku_str,
+                    product.name,
+                    product.price.minor_units,
+                    cur_str,
+                    category_id,
+                    product.barcode.as_ref().map(|b| b.as_str()),
+                    now,
+                    now,
+                    &price_updated_at,
+                    product.track_serial,
+                    product.product_type.as_str(),
+                    product.cost_minor,
+                    product.brand,
+                    product.rack_location,
+                    product.notes,
+                    product.unit,
+                    product.is_active,
+                    product.version
+                ],
+            )?;
+                existing_skus.insert(sku_str);
+            }
+            products_imported += 1;
+        }
+    }
+    Ok(products_imported)
+}
+
+/// What the sales arm wrote, skipped, and had to unlink from a missing
+/// customer / tax-rate row (see the arm for why each is counted apart).
+struct SalesImportCounts {
+    imported: usize,
+    skipped: usize,
+    without_customer: usize,
+    lines_without_tax_rate: usize,
+}
+
+fn import_sales(
+    tx: &rusqlite::Transaction<'_>,
+    store: &Store<'_>,
+    sales: Option<Vec<serde_json::Value>>,
+) -> Result<SalesImportCounts, BridgeError> {
+    let mut sales_imported = 0;
+    // A sale that is already here is SKIPPED, never updated, so it must not land
+    // in `sales_imported` -- that counter is what the Settings screen shows the
+    // operator as rows this import wrote. The CLI lane fixed exactly this in
+    // CLI-IMPORT-SKIPPED-SALES-COUNT-01 (f2bc4d924) with a separate skip count;
+    // this is the desktop twin.
+    let mut sales_skipped = 0usize;
+    // BRIDGE-IMPORT-SALE-FK-01 (round 116): mirror the CLI lane's two sale-FK
+    // reconciliations (CLI-IMPORT-SALE-TAX-RATE-FK-01 / -CUSTOMER-FK-01). Tax
+    // rates and customers are real FKs on the child/header rows and neither is a
+    // guaranteed arm of a package (a `--types sales` export, an older or
+    // hand-edited package, or a target store that never carried the row), so
+    // writing them verbatim aborted the WHOLE desktop import on
+    // `FOREIGN KEY constraint failed` -- the same failure the CLI lane stopped
+    // in 2026-12-22 and recorded the desktop half as a follow-up. An unknown
+    // reference is nulled and counted rather than allowed to roll back every
+    // unrelated row.
+    let mut sales_without_customer = 0usize;
+    let mut lines_without_tax_rate = 0usize;
+    let existing_tax_rates =
+        load_existing_import_keys(tx, "SELECT id FROM tax_rates", "tax rates", "tax rate id")?;
+    let existing_customers =
+        load_existing_import_keys(tx, "SELECT id FROM customers", "customers", "customer id")?;
+    if let Some(sales) = sales {
+        let mut existing_sales =
+            load_existing_import_keys(tx, "SELECT id FROM sales", "sales", "sale id")?;
+        for (row, val) in sales.into_iter().enumerate() {
+            let mut sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
+            if let Some(customer) = sale.customer_id.clone()
+                && !existing_customers.contains(&customer)
+            {
+                sale.customer_id = None;
+                sales_without_customer += 1;
+            }
+            for line in &mut sale.lines {
+                if let Some(rate_id) = line.tax_rate_id.take() {
+                    if existing_tax_rates.contains(&rate_id) {
+                        line.tax_rate_id = Some(rate_id);
+                    } else {
+                        lines_without_tax_rate += 1;
+                    }
+                }
+            }
+            let exists = existing_sales.contains(&sale.id);
+            if !exists {
+                // RUST-08: use the tx-aware variant — `store.create_sale`
+                // would open a nested transaction on the same connection
+                // ("cannot start a transaction within a transaction") and
+                // roll the whole import back (same fix as CLI-1).
+                store.create_sale_in_tx(tx, &sale)?;
+                existing_sales.insert(sale.id);
+                sales_imported += 1;
+            } else {
+                sales_skipped += 1;
+            }
+        }
+    }
+    Ok(SalesImportCounts {
+        imported: sales_imported,
+        skipped: sales_skipped,
+        without_customer: sales_without_customer,
+        lines_without_tax_rate,
+    })
+}
+
+fn import_customers(
+    tx: &rusqlite::Transaction<'_>,
+    customers: Option<Vec<serde_json::Value>>,
+    now: &str,
+) -> Result<usize, BridgeError> {
+    let mut customers_imported = 0;
+    if let Some(customers) = customers {
+        let mut existing_customers =
+            load_existing_import_keys(tx, "SELECT id FROM customers", "customers", "customer id")?;
+        for (row, val) in customers.into_iter().enumerate() {
+            let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
+            let exists = existing_customers.contains(&cust.id);
+            let email_str = cust.email.map(|e| e.to_string());
+            let phone_str = cust.phone.map(|p| p.to_string());
+            if exists {
+                tx.execute(
+                "UPDATE customers SET name = ?1, email = ?2, phone = ?3, notes = ?4, updated_at = ?5 WHERE id = ?6",
+                rusqlite::params![cust.name, email_str, phone_str, cust.notes, now, cust.id],
+            )?;
+            } else {
+                // CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01 bridge twin: the
+                // INSERT arm hardcoded `0, 0, 'USD'` while the CLI's own
+                // INSERT arm (fixed in round 33) carries the package's
+                // `loyalty_points` / `total_spent_minor` / `currency`. A
+                // fresh import through this door therefore wiped every
+                // customer's lifetime spend and points and relabelled an IDR
+                // balance USD. Mirror the CLI: INSERT carries the package
+                // values; the UPDATE arm above still leaves a live customer's
+                // balance alone.
+                let currency = if cust.currency.trim().is_empty() {
+                    "USD".to_owned()
+                } else {
+                    cust.currency
+                };
+                tx.execute(
+                "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                rusqlite::params![
+                    cust.id,
+                    cust.name,
+                    email_str,
+                    phone_str,
+                    cust.notes,
+                    cust.loyalty_points,
+                    cust.total_spent_minor,
+                    currency,
+                    now,
+                    now
+                ],
+            )?;
+                existing_customers.insert(cust.id);
+            }
+            customers_imported += 1;
+        }
+    }
+    Ok(customers_imported)
+}
+
+fn import_users(
+    tx: &rusqlite::Transaction<'_>,
+    users: Option<Vec<serde_json::Value>>,
+    importer_user_id: &str,
+    now: &str,
+) -> Result<(usize, Vec<(String, String)>), BridgeError> {
+    let mut users_imported = 0;
+    // IMPORT-05: package roles this install does not have, substituted with
+    // the built-in zero-grant `role-custom` preset; reported after commit.
+    let mut roles_substituted: Vec<(String, String)> = Vec::new();
+    if let Some(users) = users {
+        // IMPORT-ROLE-ESCALATION-01: snapshot the importer's authority
+        // before the first package row lands, then re-check every row
+        // against the transaction state it lands on. The preflight already
+        // refused the plain case; this is the arm that also catches a
+        // package carrying the same id twice, where the second row is an
+        // existing-account role change the preflight saw as a new account.
+        let authority = import_role_authority(&Store::new(tx), importer_user_id)?;
+        let mut existing_users =
+            load_existing_import_keys(tx, "SELECT id FROM users", "users", "user id")?;
+        for (row, val) in users.into_iter().enumerate() {
+            let user: kasirmu_core::User = decode_import_row(val, "users", row + 1)?;
+            // IMPORT-05: roles are not an exported arm, so a package role the
+            // target lacks (an install-authored custom role) would otherwise
+            // make `users.role_id` / `assignments.role_id` fail the foreign
+            // key and abort the WHOLE restore. Resolve against this install's
+            // live roles and fall back to the zero-grant built-in `role-custom`.
+            let role = Store::new(tx).resolve_import_role(&user.role_id)?;
+            check_import_role_change(&Store::new(tx), &authority, &user.id, &role.role_id)?;
+            if let Some(original) = role.fallback.as_deref() {
+                roles_substituted.push((original.to_owned(), role.role_id.clone()));
+            }
+            {
+                let exists = existing_users.contains(&user.id);
+                if exists {
+                    // IMPORT-01: `is_active` is deliberately NOT updated.
+                    // Whether an account may log in is a LOCAL provisioning
+                    // decision — an operator deactivates a departing member —
+                    // while a package carries whatever flag the exporting
+                    // install happened to hold. Writing it here let a routine
+                    // import lock a live account out (package said inactive)
+                    // or revive one the operator had disabled. The CLI twin
+                    // has always left the column alone:
+                    // `kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`
+                    // (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1573`)
+                    // pins the same policy for this repo.
+                    tx.execute(
+                    "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, updated_at = ?4 WHERE id = ?5",
+                    rusqlite::params![user.username, user.display_name, role.role_id, now, user.id],
+                )?;
+                } else {
+                    // The package DOES carry `pin_hash` (the egress arm above
+                    // serializes `Store::list_users()` wholesale), but this path
+                    // deliberately does not use it — the column is written
+                    // empty and the account lands INACTIVE so the member must
+                    // be re-invited. (The previous comment claimed the export
+                    // had no PIN hash; it does.)
+                    //
+                    // Stripping it from the export requires `#[serde(default)]`
+                    // on `User::pin_hash` first — see the CLI twin of this arm
+                    // (`kasirmu-cli/src/commands/kasirpkg.rs`).
+                    tx.execute(
+                    "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
+                    rusqlite::params![user.id, user.username, "", user.display_name, role.role_id, now, now],
+                )?;
+                    existing_users.insert(user.id.clone());
+                }
+                // IMPORT-02: `authorize_with` resolves the role through the
+                // ASSIGNMENT first and falls back to `users.role_id` only for
+                // a legacy account with no row
+                // (`crates/kasirmu-core/src/db/staff.rs:484`). Writing
+                // `role_id` on `users` alone therefore changed the role the
+                // Staff screen SHOWED while leaving the permissions the
+                // account actually HELD, so an import could neither demote
+                // nor promote. `update_user_in_tx` keeps the pair in sync on
+                // every other write (spec 0048: the assignment mirrors the
+                // role); this arm must too. ON CONFLICT writes ONLY the role
+                // and `updated_at`, so an existing branch/workspace scope
+                // survives the import, and the INSERT form seeds the same
+                // global/all/all default the staff editor uses.
+                tx.execute(
+                "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, updated_at)
+                 VALUES (?1, ?2, 'global', 'all', 'all', ?3)
+                 ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at",
+                rusqlite::params![user.id, role.role_id, now],
+            )?;
+                users_imported += 1;
+            }
+        }
+    }
+    Ok((users_imported, roles_substituted))
+}
+
+fn import_settings(
+    tx: &rusqlite::Transaction<'_>,
+    settings: Option<&Vec<serde_json::Value>>,
+) -> Result<(usize, usize), BridgeError> {
+    // Ingress is the mirror of the egress above and goes through the SAME
+    // sealed policy via the funnelled accessor, never through a raw
+    // `Settings::set`: a package written by an older build, hand-edited, or
+    // built by whoever knows the shared password must not be able to plant
+    // `machine_id` or a credential in this install.
+    //
+    // `set_with_policy` answers with THREE distinct outcomes and they are not
+    // collapsed here: `Ok(false)` is a REFUSAL (nothing was written, the
+    // accessor already warned with key + policy and never the value, the batch
+    // continues), `Err` is a real SQL failure and aborts the import, and only
+    // `Ok(true)` counts as imported.
+    let mut settings_imported = 0;
+    let mut settings_refused = 0;
+    if let Some(settings) = settings
+        && distinct_admitted_settings_keys(settings) > kasirmu_core::settings::MAX_SETTINGS_KEYS
+    {
+        // Quadratic-preflight mirror of the CLI lane: past the
+        // distinct-key cap the whole arm is skipped aggregated (one refusal)
+        // instead of feeding set_with_policy rows its per-row capacity
+        // scan would refuse anyway.
+        settings_refused += settings.len();
+        tracing::warn!(
+            rows = settings.len(),
+            cap = kasirmu_core::settings::MAX_SETTINGS_KEYS,
+            policy = IngestPolicy::PortablePackage.label(),
+            "settings arm skipped aggregated: package carries more distinct portable settings keys than the table cap"
+        );
+    } else if let Some(settings) = settings {
+        for val in settings {
+            if let Some(key) = val.get("key").and_then(|v| v.as_str())
+                && let Some(value) = val.get("value").and_then(|v| v.as_str())
+            {
+                match platform_core::settings::Settings::set_with_policy(
+                    tx,
+                    key,
+                    value,
+                    IngestPolicy::PortablePackage,
+                )? {
+                    true => settings_imported += 1,
+                    false => settings_refused += 1,
+                }
+            }
+        }
+    }
+    Ok((settings_imported, settings_refused))
+}
+
 /// Import data.
 pub async fn import_data(
     ctx: &BridgeCtx<'_>,
@@ -990,380 +1428,23 @@ pub async fn import_data(
         "category id",
     )?;
 
-    let mut categories_imported = 0;
-    for (row, val) in payload.categories.into_iter().enumerate() {
-        let cat: kasirmu_core::Category = decode_import_row(val, "categories", row + 1)?;
-        let colour = if cat.colour.is_empty() {
-            "#6366f1"
-        } else {
-            &cat.colour
-        };
-        let exists = existing_categories.contains(&cat.id);
-        if !exists {
-            tx.execute(
-                "INSERT INTO categories (id, name, colour, icon) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![cat.id, cat.name, colour, ""],
-            )?;
-            existing_categories.insert(cat.id);
-        } else {
-            tx.execute(
-                "UPDATE categories SET name = ?1, colour = ?2, icon = '' WHERE id = ?3",
-                rusqlite::params![cat.name, colour, cat.id],
-            )?;
-        }
-        categories_imported += 1;
-    }
-
-    let mut products_imported = 0;
-    for (row, val) in payload.products.into_iter().enumerate() {
-        let product: kasirmu_core::Product = decode_import_row(val, "products", row + 1)?;
-        {
-            let sku_str = product.sku.to_string();
-            let exists = existing_skus.contains(&sku_str);
-            let cur_str = std::str::from_utf8(&product.price.currency.0)
-                .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))?;
-            // A package exported with only the products arm (or an older or
-            // hand-edited package) can reference a category it never carried.
-            // The foreign key would abort the WHOLE import; write the product
-            // uncategorised instead and say so in the log.
-            let category_id = match product.category_id {
-                Some(id) if existing_categories.contains(&id) => Some(id),
-                Some(id) => {
-                    tracing::warn!(
-                        sku = %sku_str,
-                        category = %id,
-                        "importing a product whose category is in neither the package nor the store"
-                    );
-                    None
-                }
-                None => None,
-            };
-            // IMPORT-03: the export serialises the whole Product struct, so the
-            // package carries the catalog columns the old import never wrote —
-            // writing only the eight legacy columns reset product_type to
-            // 'retail', track_serial to 0 and cost_minor to 0, dropped
-            // brand/rack_location/notes/unit, and flipped is_active to 1. A
-            // restaurant package restored this way made every menu item demand
-            // finished-goods stock it never tracks.
-            //
-            // default_supplier_id stays out of both arms: suppliers are not an
-            // export type, so the id names a row that may not exist here and the
-            // foreign key would abort the whole import. is_active is written on
-            // INSERT (a fresh row takes the package value) but never on UPDATE —
-            // whether a retired product stays retired is a local merchandising
-            // decision, the same policy IMPORT-01 pins for users.is_active. The
-            // row version is restored on INSERT only; a re-import is not a CAS
-            // write.
-            //
-            // An older package (or Product::new) carries an empty
-            // price_updated_at; the row is being created now, so stamp it with
-            // the import time instead of the empty sentinel.
-            check_imported_product_money(&sku_str, product.price.minor_units, product.cost_minor)?;
-            let price_updated_at = if product.price_updated_at.is_empty() {
-                now.clone()
-            } else {
-                product.price_updated_at.clone()
-            };
-            if exists {
-                tx.execute(
-                    "UPDATE products SET
-                         name = ?1, price_minor = ?2, currency = ?3, category_id = ?4, barcode = ?5, updated_at = ?6,
-                         product_type = ?7, track_serial = ?8, cost_minor = ?9, brand = ?10,
-                         rack_location = ?11, notes = ?12, unit = ?13,
-                         price_updated_at = CASE WHEN price_minor <> ?2 OR currency <> ?3 THEN ?14 ELSE price_updated_at END
-                     WHERE sku = ?15",
-                    rusqlite::params![
-                        product.name,
-                        product.price.minor_units,
-                        cur_str,
-                        category_id,
-                        product.barcode.as_ref().map(|b| b.as_str()),
-                        &now,
-                        product.product_type.as_str(),
-                        product.track_serial,
-                        product.cost_minor,
-                        product.brand,
-                        product.rack_location,
-                        product.notes,
-                        product.unit,
-                        &price_updated_at,
-                        &sku_str
-                    ],
-                )?;
-            } else {
-                tx.execute(
-                    "INSERT INTO products (
-                         id, sku, name, price_minor, currency, category_id, barcode,
-                         created_at, updated_at, price_updated_at, track_serial, product_type,
-                         cost_minor, brand, rack_location, notes, unit, is_active, version
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
-                    rusqlite::params![
-                        product.id,
-                        &sku_str,
-                        product.name,
-                        product.price.minor_units,
-                        cur_str,
-                        category_id,
-                        product.barcode.as_ref().map(|b| b.as_str()),
-                        &now,
-                        &now,
-                        &price_updated_at,
-                        product.track_serial,
-                        product.product_type.as_str(),
-                        product.cost_minor,
-                        product.brand,
-                        product.rack_location,
-                        product.notes,
-                        product.unit,
-                        product.is_active,
-                        product.version
-                    ],
-                )?;
-                existing_skus.insert(sku_str);
-            }
-            products_imported += 1;
-        }
-    }
-
-    let mut sales_imported = 0;
-    // A sale that is already here is SKIPPED, never updated, so it must not land
-    // in `sales_imported` -- that counter is what the Settings screen shows the
-    // operator as rows this import wrote. The CLI lane fixed exactly this in
-    // CLI-IMPORT-SKIPPED-SALES-COUNT-01 (f2bc4d924) with a separate skip count;
-    // this is the desktop twin.
-    let mut sales_skipped = 0usize;
-    // BRIDGE-IMPORT-SALE-FK-01 (round 116): mirror the CLI lane's two sale-FK
-    // reconciliations (CLI-IMPORT-SALE-TAX-RATE-FK-01 / -CUSTOMER-FK-01). Tax
-    // rates and customers are real FKs on the child/header rows and neither is a
-    // guaranteed arm of a package (a `--types sales` export, an older or
-    // hand-edited package, or a target store that never carried the row), so
-    // writing them verbatim aborted the WHOLE desktop import on
-    // `FOREIGN KEY constraint failed` -- the same failure the CLI lane stopped
-    // in 2026-12-22 and recorded the desktop half as a follow-up. An unknown
-    // reference is nulled and counted rather than allowed to roll back every
-    // unrelated row.
-    let mut sales_without_customer = 0usize;
-    let mut lines_without_tax_rate = 0usize;
-    let existing_tax_rates =
-        load_existing_import_keys(&tx, "SELECT id FROM tax_rates", "tax rates", "tax rate id")?;
-    let existing_customers =
-        load_existing_import_keys(&tx, "SELECT id FROM customers", "customers", "customer id")?;
-    if let Some(sales) = payload.sales {
-        let mut existing_sales =
-            load_existing_import_keys(&tx, "SELECT id FROM sales", "sales", "sale id")?;
-        for (row, val) in sales.into_iter().enumerate() {
-            let mut sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
-            if let Some(customer) = sale.customer_id.clone()
-                && !existing_customers.contains(&customer)
-            {
-                sale.customer_id = None;
-                sales_without_customer += 1;
-            }
-            for line in &mut sale.lines {
-                if let Some(rate_id) = line.tax_rate_id.take() {
-                    if existing_tax_rates.contains(&rate_id) {
-                        line.tax_rate_id = Some(rate_id);
-                    } else {
-                        lines_without_tax_rate += 1;
-                    }
-                }
-            }
-            let exists = existing_sales.contains(&sale.id);
-            if !exists {
-                // RUST-08: use the tx-aware variant — `store.create_sale`
-                // would open a nested transaction on the same connection
-                // ("cannot start a transaction within a transaction") and
-                // roll the whole import back (same fix as CLI-1).
-                store.create_sale_in_tx(&tx, &sale)?;
-                existing_sales.insert(sale.id);
-                sales_imported += 1;
-            } else {
-                sales_skipped += 1;
-            }
-        }
-    }
-
-    let mut customers_imported = 0;
-    if let Some(customers) = payload.customers {
-        let mut existing_customers =
-            load_existing_import_keys(&tx, "SELECT id FROM customers", "customers", "customer id")?;
-        for (row, val) in customers.into_iter().enumerate() {
-            let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
-            let exists = existing_customers.contains(&cust.id);
-            let email_str = cust.email.map(|e| e.to_string());
-            let phone_str = cust.phone.map(|p| p.to_string());
-            if exists {
-                tx.execute(
-                    "UPDATE customers SET name = ?1, email = ?2, phone = ?3, notes = ?4, updated_at = ?5 WHERE id = ?6",
-                    rusqlite::params![cust.name, email_str, phone_str, cust.notes, &now, cust.id],
-                )?;
-            } else {
-                // CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01 bridge twin: the
-                // INSERT arm hardcoded `0, 0, 'USD'` while the CLI's own
-                // INSERT arm (fixed in round 33) carries the package's
-                // `loyalty_points` / `total_spent_minor` / `currency`. A
-                // fresh import through this door therefore wiped every
-                // customer's lifetime spend and points and relabelled an IDR
-                // balance USD. Mirror the CLI: INSERT carries the package
-                // values; the UPDATE arm above still leaves a live customer's
-                // balance alone.
-                let currency = if cust.currency.trim().is_empty() {
-                    "USD".to_owned()
-                } else {
-                    cust.currency
-                };
-                tx.execute(
-                    "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    rusqlite::params![
-                        cust.id,
-                        cust.name,
-                        email_str,
-                        phone_str,
-                        cust.notes,
-                        cust.loyalty_points,
-                        cust.total_spent_minor,
-                        currency,
-                        &now,
-                        &now
-                    ],
-                )?;
-                existing_customers.insert(cust.id);
-            }
-            customers_imported += 1;
-        }
-    }
-
-    let mut users_imported = 0;
-    // IMPORT-05: package roles this install does not have, substituted with
-    // the built-in zero-grant `role-custom` preset; reported after commit.
-    let mut roles_substituted: Vec<(String, String)> = Vec::new();
-    if let Some(users) = payload.users {
-        // IMPORT-ROLE-ESCALATION-01: snapshot the importer's authority
-        // before the first package row lands, then re-check every row
-        // against the transaction state it lands on. The preflight already
-        // refused the plain case; this is the arm that also catches a
-        // package carrying the same id twice, where the second row is an
-        // existing-account role change the preflight saw as a new account.
-        let authority = import_role_authority(&Store::new(&tx), &session.user_id)?;
-        let mut existing_users =
-            load_existing_import_keys(&tx, "SELECT id FROM users", "users", "user id")?;
-        for (row, val) in users.into_iter().enumerate() {
-            let user: kasirmu_core::User = decode_import_row(val, "users", row + 1)?;
-            // IMPORT-05: roles are not an exported arm, so a package role the
-            // target lacks (an install-authored custom role) would otherwise
-            // make `users.role_id` / `assignments.role_id` fail the foreign
-            // key and abort the WHOLE restore. Resolve against this install's
-            // live roles and fall back to the zero-grant built-in `role-custom`.
-            let role = Store::new(&tx).resolve_import_role(&user.role_id)?;
-            check_import_role_change(&Store::new(&tx), &authority, &user.id, &role.role_id)?;
-            if let Some(original) = role.fallback.as_deref() {
-                roles_substituted.push((original.to_owned(), role.role_id.clone()));
-            }
-            {
-                let exists = existing_users.contains(&user.id);
-                if exists {
-                    // IMPORT-01: `is_active` is deliberately NOT updated.
-                    // Whether an account may log in is a LOCAL provisioning
-                    // decision — an operator deactivates a departing member —
-                    // while a package carries whatever flag the exporting
-                    // install happened to hold. Writing it here let a routine
-                    // import lock a live account out (package said inactive)
-                    // or revive one the operator had disabled. The CLI twin
-                    // has always left the column alone:
-                    // `kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`
-                    // (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1573`)
-                    // pins the same policy for this repo.
-                    tx.execute(
-                        "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, updated_at = ?4 WHERE id = ?5",
-                        rusqlite::params![user.username, user.display_name, role.role_id, &now, user.id],
-                    )?;
-                } else {
-                    // The package DOES carry `pin_hash` (the egress arm above
-                    // serializes `Store::list_users()` wholesale), but this path
-                    // deliberately does not use it — the column is written
-                    // empty and the account lands INACTIVE so the member must
-                    // be re-invited. (The previous comment claimed the export
-                    // had no PIN hash; it does.)
-                    //
-                    // Stripping it from the export requires `#[serde(default)]`
-                    // on `User::pin_hash` first — see the CLI twin of this arm
-                    // (`kasirmu-cli/src/commands/kasirpkg.rs`).
-                    tx.execute(
-                        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
-                        rusqlite::params![user.id, user.username, "", user.display_name, role.role_id, &now, &now],
-                    )?;
-                    existing_users.insert(user.id.clone());
-                }
-                // IMPORT-02: `authorize_with` resolves the role through the
-                // ASSIGNMENT first and falls back to `users.role_id` only for
-                // a legacy account with no row
-                // (`crates/kasirmu-core/src/db/staff.rs:484`). Writing
-                // `role_id` on `users` alone therefore changed the role the
-                // Staff screen SHOWED while leaving the permissions the
-                // account actually HELD, so an import could neither demote
-                // nor promote. `update_user_in_tx` keeps the pair in sync on
-                // every other write (spec 0048: the assignment mirrors the
-                // role); this arm must too. ON CONFLICT writes ONLY the role
-                // and `updated_at`, so an existing branch/workspace scope
-                // survives the import, and the INSERT form seeds the same
-                // global/all/all default the staff editor uses.
-                tx.execute(
-                    "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, updated_at)
-                     VALUES (?1, ?2, 'global', 'all', 'all', ?3)
-                     ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at",
-                    rusqlite::params![user.id, role.role_id, &now],
-                )?;
-                users_imported += 1;
-            }
-        }
-    }
-
-    // Ingress is the mirror of the egress above and goes through the SAME
-    // sealed policy via the funnelled accessor, never through a raw
-    // `Settings::set`: a package written by an older build, hand-edited, or
-    // built by whoever knows the shared password must not be able to plant
-    // `machine_id` or a credential in this install.
-    //
-    // `set_with_policy` answers with THREE distinct outcomes and they are not
-    // collapsed here: `Ok(false)` is a REFUSAL (nothing was written, the
-    // accessor already warned with key + policy and never the value, the batch
-    // continues), `Err` is a real SQL failure and aborts the import, and only
-    // `Ok(true)` counts as imported.
-    let mut settings_imported = 0;
-    let mut settings_refused = 0;
-    if let Some(ref settings) = payload.settings
-        && distinct_admitted_settings_keys(settings) > kasirmu_core::settings::MAX_SETTINGS_KEYS
-    {
-        // Quadratic-preflight mirror of the CLI lane: past the
-        // distinct-key cap the whole arm is skipped aggregated (one refusal)
-        // instead of feeding set_with_policy rows its per-row capacity
-        // scan would refuse anyway.
-        settings_refused += settings.len();
-        tracing::warn!(
-            rows = settings.len(),
-            cap = kasirmu_core::settings::MAX_SETTINGS_KEYS,
-            policy = IngestPolicy::PortablePackage.label(),
-            "settings arm skipped aggregated: package carries more distinct portable settings keys than the table cap"
-        );
-    } else if let Some(ref settings) = payload.settings {
-        for val in settings {
-            if let Some(key) = val.get("key").and_then(|v| v.as_str())
-                && let Some(value) = val.get("value").and_then(|v| v.as_str())
-            {
-                match platform_core::settings::Settings::set_with_policy(
-                    &tx,
-                    key,
-                    value,
-                    IngestPolicy::PortablePackage,
-                )? {
-                    true => settings_imported += 1,
-                    false => settings_refused += 1,
-                }
-            }
-        }
-    }
+    let categories_imported = import_categories(&tx, payload.categories, &mut existing_categories)?;
+    let products_imported = import_products(
+        &tx,
+        payload.products,
+        &mut existing_skus,
+        &existing_categories,
+        &now,
+    )?;
+    let sales = import_sales(&tx, &store, payload.sales)?;
+    let sales_imported = sales.imported;
+    let sales_skipped = sales.skipped;
+    let sales_without_customer = sales.without_customer;
+    let lines_without_tax_rate = sales.lines_without_tax_rate;
+    let customers_imported = import_customers(&tx, payload.customers, &now)?;
+    let (users_imported, roles_substituted) =
+        import_users(&tx, payload.users, &session.user_id, &now)?;
+    let (settings_imported, settings_refused) = import_settings(&tx, payload.settings.as_ref())?;
     if settings_refused > 0 {
         // Summary only: counts, never a key and never a value.
         tracing::warn!(

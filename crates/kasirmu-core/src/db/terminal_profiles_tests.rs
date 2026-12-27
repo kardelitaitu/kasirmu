@@ -189,7 +189,7 @@ fn delete_profile_not_found() {
 fn list_profiles_empty_db() {
     let conn = fresh();
     let profiles = store(&conn).list_terminal_profiles().unwrap();
-    assert!(profiles.is_empty());
+    assert_eq!(profiles, []);
 }
 
 #[test]

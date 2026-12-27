@@ -673,7 +673,7 @@ async fn get_license_status_without_a_stored_payload_is_free_in_debug_and_missin
         } else {
             LicenseVerificationStatus::Missing
         },
-        "debug takes Valid(:692), release takes Missing(:702)"
+        "debug takes Valid(:923), release takes Missing(:933)"
     );
     assert_eq!(
         dto.tier.as_deref(),
@@ -711,7 +711,7 @@ async fn get_license_status_past_grace_reports_active_in_debug_only() {
     if cfg!(debug_assertions) {
         assert!(
             dto.is_active,
-            "the :659 debug bypass must report an expired, past-grace license as ACTIVE"
+            "the :873 debug bypass must report an expired, past-grace license as ACTIVE"
         );
         assert_eq!(
             dto.status,
@@ -733,8 +733,8 @@ async fn get_license_status_past_grace_reports_active_in_debug_only() {
             "the debug arm reports no problem at all"
         );
     } else {
-        // NOT the Expired arm: BOOTSTRAP_FREE is rejected at :594, so the date
-        // logic at :638-684 never runs in release. See the trap note above.
+        // NOT the Expired arm: BOOTSTRAP_FREE is rejected at :810, so the date
+        // logic at :834-915 never runs in release. See the trap note above.
         assert!(
             !dto.is_active,
             "release never reports an active license here"
@@ -742,7 +742,7 @@ async fn get_license_status_past_grace_reports_active_in_debug_only() {
         assert_eq!(
             dto.status,
             LicenseVerificationStatus::InvalidSignature,
-            "release stops at the sentinel, NOT at the :670 Expired arm — an Expired assertion here would be unreachable, not wrong"
+            "release stops at the sentinel, NOT at the :901 Expired arm — an Expired assertion here would be unreachable, not wrong"
         );
         assert!(
             dto.tier.is_none(),
@@ -777,7 +777,7 @@ async fn get_license_status_active_payload_is_the_control_that_passes_in_debug()
         assert_eq!(
             dto.status,
             LicenseVerificationStatus::InvalidSignature,
-            "release: the sentinel again — this control cannot reach :638 either"
+            "release: the sentinel again — this control cannot reach :834 either"
         );
         assert!(!dto.is_active);
     }
@@ -1657,7 +1657,7 @@ async fn slice17_child_sequence() {
         );
     } else {
         let message = slice17_internal(activated);
-        assert!(!message.is_empty());
+        assert_ne!(message, "");
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
