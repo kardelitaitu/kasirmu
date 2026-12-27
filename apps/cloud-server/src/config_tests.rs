@@ -1123,3 +1123,83 @@ fn blank_sync_redirect_url_is_absent_and_padded_value_is_trimmed() {
         Some("http://127.0.0.1:3099")
     );
 }
+
+/// Credential env values arrive through the same CRLF `.env` / compose
+/// shapes the boolean, port and redirect parsers already trim for, but
+/// the secret-bearing variables only filtered the empty string. A
+/// whitespace-only `OZ_ADMIN_KEY` therefore counted as "configured":
+/// the ADR-83 mandatory-admin-key gate passed, `/health` reported the
+/// full posture, and the actual key was a guessable run of spaces.
+/// Blank must be absent, exactly like the empty Docker shape.
+#[test]
+fn whitespace_only_admin_key_is_absent_and_refuses_the_boot() {
+    for value in [" ", "   ", "\t\r\n"] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ADMIN_KEY", value)]))
+            .expect_err("a whitespace-only admin key is no admin key");
+        assert!(
+            err.contains("OZ_ADMIN_KEY is required"),
+            "OZ_ADMIN_KEY={value:?} must refuse like an unset key: {err}"
+        );
+    }
+}
+
+/// The same hole in production: a whitespace-only `OZ_API_SECRET`
+/// satisfied `validate_production`, so the JWT signing secret was a
+/// known run of spaces while the boot reported production posture.
+#[test]
+fn whitespace_only_api_secret_does_not_satisfy_production() {
+    let err = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_PRODUCTION", "1"),
+        ("OZ_API_SECRET", "  \r"),
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+    ]))
+    .expect_err("a whitespace-only API secret is no API secret");
+    assert!(
+        err.contains("OZ_PRODUCTION=1 requires OZ_API_SECRET"),
+        "got: {err}"
+    );
+}
+
+/// A padded credential is the credential the operator wrote, trimmed:
+/// an admin key with a CRLF tail can never match the `X-Admin-Key`
+/// header (header values arrive trimmed), and a padded webhook secret
+/// fails every provider signature check. Inner spaces belong to the
+/// value and survive.
+#[test]
+fn padded_credentials_are_trimmed_not_forwarded_verbatim() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", " test-admin-key\r"),
+        ("OZ_API_SECRET", "\ttest secret\n"),
+        ("STRIPE_WEBHOOK_SECRET", " whsec_test\r"),
+        ("SQUARE_WEBHOOK_SIGNATURE_KEY", " square-key "),
+        ("MIDTRANS_SERVER_KEY", " midtrans-key\r\n"),
+    ]))
+    .expect("padded credentials boot");
+    assert_eq!(config.admin_key.as_deref(), Some("test-admin-key"));
+    assert_eq!(config.api_secret.as_deref(), Some("test secret"));
+    assert_eq!(config.stripe_webhook_secret.as_deref(), Some("whsec_test"));
+    assert_eq!(
+        config.square_webhook_signature_key.as_deref(),
+        Some("square-key")
+    );
+    assert_eq!(config.midtrans_server_key.as_deref(), Some("midtrans-key"));
+}
+
+/// Blank webhook/charge credentials are absent, not configured: a
+/// whitespace Stripe/Square secret would be handed to signature
+/// verification as a real (guessable) secret instead of the
+/// fail-closed "not configured" refusal, and a whitespace Midtrans
+/// key would be sent as the charge credential.
+#[test]
+fn whitespace_only_webhook_credentials_are_absent() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("STRIPE_WEBHOOK_SECRET", "   "),
+        ("SQUARE_WEBHOOK_SIGNATURE_KEY", "\r\n"),
+        ("MIDTRANS_SERVER_KEY", " "),
+    ]))
+    .expect("blank webhook credentials boot as absent");
+    assert_eq!(config.stripe_webhook_secret, None);
+    assert_eq!(config.square_webhook_signature_key, None);
+    assert_eq!(config.midtrans_server_key, None);
+}

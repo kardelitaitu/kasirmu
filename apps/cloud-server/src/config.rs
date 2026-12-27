@@ -517,11 +517,12 @@ impl CloudServerConfig {
         let allow_rls_unenforced = env_bool_via(&lookup, "OZ_ALLOW_RLS_UNENFORCED")
             || env_bool_via(&lookup, "OZ_ALLOW_INERT_RLS");
 
-        // An empty string must not enable key gating: `docker compose`
-        // passes `OZ_ADMIN_KEY` through as `""` when the host variable
-        // is absent.
-        let admin_key = lookup("OZ_ADMIN_KEY").filter(|k| !k.is_empty());
-        let api_secret = lookup("OZ_API_SECRET").filter(|s| !s.is_empty());
+        // An empty or whitespace-only string must not enable key
+        // gating: `docker compose` passes `OZ_ADMIN_KEY` through as
+        // `""` when the host variable is absent, and a padded blank
+        // would otherwise count as a configured (guessable) key.
+        let admin_key = parse_credential(lookup("OZ_ADMIN_KEY"));
+        let api_secret = parse_credential(lookup("OZ_API_SECRET"));
 
         let database_url = lookup("DATABASE_URL");
         // Program state lives under var/ so the repo root stays clean and
@@ -592,11 +593,11 @@ impl CloudServerConfig {
             log_format,
             redirect_only,
             sync_redirect_url,
-            stripe_webhook_secret: lookup("STRIPE_WEBHOOK_SECRET"),
+            stripe_webhook_secret: parse_credential(lookup("STRIPE_WEBHOOK_SECRET")),
             stripe_pro_price_ids: parse_price_id_list(lookup("STRIPE_PRO_PRICE_IDS")),
-            square_webhook_signature_key: lookup("SQUARE_WEBHOOK_SIGNATURE_KEY"),
+            square_webhook_signature_key: parse_credential(lookup("SQUARE_WEBHOOK_SIGNATURE_KEY")),
             square_webhook_url: lookup("SQUARE_WEBHOOK_URL"),
-            midtrans_server_key: lookup("MIDTRANS_SERVER_KEY").filter(|k| !k.is_empty()),
+            midtrans_server_key: parse_credential(lookup("MIDTRANS_SERVER_KEY")),
             midtrans_sandbox: env_bool_via(&lookup, "MIDTRANS_SANDBOX"),
             midtrans_qris_acquirer,
             production,
@@ -790,6 +791,27 @@ fn parse_price_id_list(raw: Option<String>) -> Vec<String> {
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// Normalise a credential env value (`OZ_ADMIN_KEY`, `OZ_API_SECRET`,
+/// the Stripe/Square webhook secrets, `MIDTRANS_SERVER_KEY`).
+///
+/// Unset, empty and whitespace-only all map to `None` — absent, the
+/// fail-closed state every consumer already handles (boot refusal for
+/// the admin key and the production API secret, "not configured"
+/// refusal for webhook verification). Surrounding whitespace is
+/// stripped from a configured value, matching every other string
+/// setting in this file: credentials arrive through CRLF `.env` files
+/// and compose `environment:` entries, and a padded value can never
+/// match what it is compared against — HTTP header values arrive
+/// trimmed, so a CRLF-tailed admin key locks the operator out, and a
+/// padded webhook secret fails every provider signature check. A
+/// whitespace-only value is worse than absent: it passed the ADR-83
+/// mandatory-admin-key and production-secret gates with a guessable
+/// run of spaces as the actual credential. Inner spaces belong to
+/// the value and survive; no case folding.
+fn parse_credential(raw: Option<String>) -> Option<String> {
+    raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
 fn parse_qris_acquirer(raw: Option<String>) -> Option<String> {
