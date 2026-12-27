@@ -462,7 +462,7 @@ pub async fn retry_offline_sync_scoped(
 /// (`SYNC_MANAGE`), same order, same SQL. The one delta is the log text — this
 /// shell logs `"offline queue item deleted"` (line 491 here) where the bridge logs
 /// `"offline queue item deleted (scoped)"`
-/// (`crates/kasirmu-bridge/src/offline.rs:429`). §4 pins log text byte-identical, and
+/// (`crates/kasirmu-bridge/src/offline.rs:287`). §4 pins log text byte-identical, and
 /// the `resolve_boot_store` refusal set that precedent.
 ///
 /// This is a **decision rather than work**: reconcile the `(scoped)` suffix on
@@ -501,7 +501,7 @@ pub async fn delete_offline_item_scoped(
 /// bridge's own helper — and the gate matches, so nothing but the log text
 /// differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 /// against `"dead-lettered remote item requeued (scoped)"` in the twin
-/// (`crates/kasirmu-bridge/src/offline.rs:451`). §4 pins log text byte-identical.
+/// (`crates/kasirmu-bridge/src/offline.rs:309`). §4 pins log text byte-identical.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]

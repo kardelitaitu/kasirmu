@@ -640,7 +640,10 @@ fn read_zip(path: &std::path::Path) -> Vec<(String, String)> {
     let mut entries = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).unwrap();
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .expect("entry name is valid UTF-8")
+            .into_owned();
         let mut body = String::default();
         entry.read_to_string(&mut body).unwrap();
         entries.push((name, body));

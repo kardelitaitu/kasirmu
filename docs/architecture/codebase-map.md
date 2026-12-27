@@ -82,7 +82,7 @@ the shape of the workspace rather than its third-party surface.
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
 | `crates/kasirmu-api` | `kasirmu-api` | kasir.mu OpenAPI REST server — axum-based HTTP API with JWT auth. | `foundation`, `kasirmu-core`, `kasirmu-test-support`, `modules-currency` | yes |
-| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-lua`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
+| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-lua`, `kasirmu-media`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
 | `crates/kasirmu-cli` | `kasirmu-cli` | Command-line tools for kasir.mu — migrations, backup, export, maintenance. | `foundation`, `kasirmu-core`, `kasirmu-security` | yes |
 | `crates/kasirmu-core` | `kasirmu-core` | Domain types for kasir.mu: money, currency, cart, sale, inventory. | `foundation`, `kasirmu-crypto`, `kasirmu-export`, `kasirmu-license`, `platform-core` | yes |
 | `crates/kasirmu-crypto` | `kasirmu-crypto` | AES-256-GCM encryption helpers for encrypting sensitive data at rest. | - | yes |

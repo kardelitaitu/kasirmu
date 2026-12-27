@@ -1081,11 +1081,9 @@ async fn slice11_recipe_crud_through_scoped_doors() {
     slice11_seed_store_products(&bridge);
     let ctx = bridge.ctx();
 
-    assert!(
-        get_recipe_scoped(&ctx, &read, "p-burger")
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        get_recipe_scoped(&ctx, &read, "p-burger").await.unwrap(),
+        []
     );
     assert!(
         get_recipe_scoped(&ctx, &read, "p-ghost")
@@ -1130,11 +1128,9 @@ async fn slice11_recipe_crud_through_scoped_doors() {
             .unwrap(),
         1
     );
-    assert!(
-        get_recipe_scoped(&ctx, &read, "p-burger")
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        get_recipe_scoped(&ctx, &read, "p-burger").await.unwrap(),
+        []
     );
     assert_eq!(
         delete_recipe_scoped(&ctx, &update, "p-burger")

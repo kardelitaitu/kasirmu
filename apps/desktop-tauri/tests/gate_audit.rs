@@ -149,8 +149,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 2026-09-29: the multi-terminal CRUD commands landed in
     // crates/kasirmu-bridge/src/edc.rs (8d3222d37) and the e-faktur stamping
     // pair in history (7e2ddcbe5); neither commit moved these pins. Re-measured
-    // from source, not from the red message: 8 gate calls at edc.rs:336,:359,
-    // :380,:401,:405,:432,:476,:520, carrying the 5 keys below. The three
+    // from source, not from the red message: the gate calls in
+    // crates/kasirmu-bridge/src/edc.rs carry the 5 keys below. The three
     // SALES_* keys are the pre-existing tender path; SETTINGS_READ/SETTINGS_EDIT
     // are the terminal CRUD, which is why the read/write pair appears together.
     (
@@ -622,10 +622,13 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("products_images", 0, &[]),
     ("promotions", 0, &[]),
     ("purchasing", 0, &[]),
-    // Tablet mirrors the QRIS auto-rail landing with two gated calls; same
-    // key, reviewed at the round-14 census repair.
-    ("qris_auto", 2, &["SALES_PROCESS"]),
-    ("qris_listener", 3, &["SALES_PROCESS"]),
+    // Tablet QRIS doors delegate to the bridge bodies, which carry the
+    // SALES_PROCESS gate (crates/kasirmu-bridge/src/qris_auto.rs and
+    // qris_listener.rs); the only shell-side gated call left is opening
+    // the Android listener settings. Pin reviewed at the PR #167 census
+    // repair -- the gate moved, it did not disappear.
+    ("qris_auto", 0, &[]),
+    ("qris_listener", 1, &["SALES_PROCESS"]),
     ("receipt_format", 2, &["SETTINGS_EDIT"]),
     ("receivables", 0, &[]),
     ("refunds", 3, &["SALES_PROCESS", "SALES_REFUND"]),

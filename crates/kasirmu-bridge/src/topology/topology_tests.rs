@@ -966,14 +966,13 @@ fn semantic_validate_reports_missing_branch_when_graph_has_no_branch() {
     // a zero-branch graph rejected by the Apply gate surfaced the wrong
     // guidance code to the UI.
     let conn = fresh_conn();
-    let nodes = vec![semantic_node("ws-1", "workspace", None)];
-    // A location wire makes the payload semantic (has_semantic_fields)
-    // even though no branch node exists. Both endpoints resolve to the
-    // workspace node so the unknown-wire-endpoint gate (which outranks
-    // the branch codes) does not fire first.
-    let mut wire = semantic_location_wire("wire-1", "ws-1");
-    wire["from_node_id"] = serde_json::json!("ws-1");
-    let wires = vec![wire];
+    // The workspace's store_profile_id makes the payload semantic
+    // (has_semantic_fields) even though no branch node exists. This used
+    // to be a location wire from a nonexistent "branch" node, but the
+    // unknown-wire-endpoint gate now (correctly) outranks the branch
+    // gate, so a dangling wire would mask the code under test.
+    let nodes = vec![semantic_node("ws-1", "workspace", Some("default"))];
+    let wires = vec![];
     match validate_semantic_ownership(&conn, &nodes, &wires) {
         Err(BridgeError::TopologyValidation { code, .. }) => {
             assert_eq!(code, "missing-branch-location")
@@ -992,11 +991,12 @@ fn semantic_validate_reports_multiple_branches_when_graph_has_two() {
         semantic_node("branch-1", "branch-location", Some("default")),
         semantic_node("branch-2", "branch-location", Some("default")),
     ];
-    // Endpoints resolve to the two branch nodes so the endpoint gate
-    // does not mask the multiple-branch code.
-    let mut wire = semantic_location_wire("wire-1", "branch-2");
-    wire["from_node_id"] = serde_json::json!("branch-1");
-    let wires = vec![wire];
+    // No wire: semantic_location_wire originates at a node literally
+    // named "branch", which does not exist here, and the
+    // unknown-wire-endpoint gate now outranks the branch-count gate.
+    // The branch nodes' store_profile_ids already make the payload
+    // semantic.
+    let wires = vec![];
     match validate_semantic_ownership(&conn, &nodes, &wires) {
         Err(BridgeError::TopologyValidation { code, .. }) => {
             assert_eq!(code, "multiple-branch-locations")

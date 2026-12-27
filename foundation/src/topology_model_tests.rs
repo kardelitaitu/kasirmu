@@ -37,8 +37,14 @@ fn non_finite_coordinates_serialise_as_zero_not_null() {
             "x must not serialise as null: {json}"
         );
         let back: TopologyNodePayload = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.x, 0.0);
-        assert_eq!(back.y, 12.5, "finite coordinates are preserved verbatim");
+        // Exact bits, not approximate equality: the guard writes literal
+        // 0.0 and a finite coordinate must round-trip verbatim.
+        assert_eq!(back.x.to_bits(), 0.0f64.to_bits());
+        assert_eq!(
+            back.y.to_bits(),
+            12.5f64.to_bits(),
+            "finite coordinates are preserved verbatim"
+        );
     }
 }
 
@@ -80,24 +86,24 @@ fn unknown_node_and_port_spellings_land_in_the_catch_all_and_match_nothing() {
     assert_eq!(NodeType::from("warehouse"), NodeType::Warehouse);
     assert_eq!(NodeType::from("hardware"), NodeType::Hardware);
     assert_eq!(NodeType::from("spaceship"), NodeType::Unknown);
-    assert!(NodeType::Store == "store");
-    assert!(NodeType::Store != "workspace");
+    assert_eq!(NodeType::Store, "store");
+    assert_ne!(NodeType::Store, "workspace");
     // The catch-all equals no spelling — not even its own name — so a
     // comparison against a known kind can never pass for a corrupt node.
-    assert!(NodeType::Unknown != "unknown");
-    assert!(NodeType::Unknown != "store");
+    assert_ne!(NodeType::Unknown, "unknown");
+    assert_ne!(NodeType::Unknown, "store");
 
     assert_eq!(PortName::from("top"), PortName::Top);
     assert_eq!(PortName::from("right"), PortName::Right);
     assert_eq!(PortName::from("bottom"), PortName::Bottom);
     assert_eq!(PortName::from("left"), PortName::Left);
     assert_eq!(PortName::from("middle"), PortName::Unknown);
-    assert!(PortName::Left == "left");
-    assert!(PortName::Unknown != "unknown");
+    assert_eq!(PortName::Left, "left");
+    assert_ne!(PortName::Unknown, "unknown");
 
     assert_eq!(WireDirection::from("one-way"), WireDirection::OneWay);
-    assert!(WireDirection::TwoWay == "two-way");
-    assert!(WireDirection::Unknown != "unknown");
+    assert_eq!(WireDirection::TwoWay, "two-way");
+    assert_ne!(WireDirection::Unknown, "unknown");
     // A corrupt stored direction reads Unknown (rejected on save), never
     // a guessed flow: guessing one-way would silently reverse a wire.
     assert_eq!(WireDirection::from("sideways"), WireDirection::Unknown);
@@ -124,13 +130,13 @@ fn every_variant_equals_exactly_its_own_wire_spelling() {
         (NodeType::Hardware, "hardware"),
     ];
     for (variant, spelling) in &nodes {
-        assert!(variant == spelling, "{variant:?} must equal {spelling:?}");
+        assert_eq!(*variant, *spelling, "{variant:?} must equal {spelling:?}");
         for (_, other) in &nodes {
             if other != spelling {
-                assert!(variant != other, "{variant:?} must not equal {other:?}");
+                assert_ne!(*variant, *other, "{variant:?} must not equal {other:?}");
             }
         }
-        assert!(NodeType::Unknown != *spelling);
+        assert_ne!(NodeType::Unknown, *spelling);
         assert_eq!(NodeType::from(*spelling), *variant);
     }
 
@@ -140,13 +146,13 @@ fn every_variant_equals_exactly_its_own_wire_spelling() {
         (WireDirection::Reverse, "reverse"),
     ];
     for (variant, spelling) in &directions {
-        assert!(variant == spelling, "{variant:?} must equal {spelling:?}");
+        assert_eq!(*variant, *spelling, "{variant:?} must equal {spelling:?}");
         for (_, other) in &directions {
             if other != spelling {
-                assert!(variant != other, "{variant:?} must not equal {other:?}");
+                assert_ne!(*variant, *other, "{variant:?} must not equal {other:?}");
             }
         }
-        assert!(WireDirection::Unknown != *spelling);
+        assert_ne!(WireDirection::Unknown, *spelling);
         assert_eq!(WireDirection::from(*spelling), *variant);
     }
 
@@ -157,13 +163,13 @@ fn every_variant_equals_exactly_its_own_wire_spelling() {
         (PortName::Left, "left"),
     ];
     for (variant, spelling) in &ports {
-        assert!(variant == spelling, "{variant:?} must equal {spelling:?}");
+        assert_eq!(*variant, *spelling, "{variant:?} must equal {spelling:?}");
         for (_, other) in &ports {
             if other != spelling {
-                assert!(variant != other, "{variant:?} must not equal {other:?}");
+                assert_ne!(*variant, *other, "{variant:?} must not equal {other:?}");
             }
         }
-        assert!(PortName::Unknown != *spelling);
+        assert_ne!(PortName::Unknown, *spelling);
         assert_eq!(PortName::from(*spelling), *variant);
     }
 }

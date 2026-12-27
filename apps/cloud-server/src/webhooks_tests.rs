@@ -2722,7 +2722,7 @@ async fn enqueue_failure_sqlite_is_500() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let admin_pool = match crate::db::DbPool::connect_postgres(&url, false, 5, false).await {
         Ok(crate::db::DbPool::Postgres(p)) => p,
@@ -2915,9 +2915,9 @@ async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
         "got {message:?}"
     );
 
-    drop(state);
-    drop(schema_pool);
-    drop(admin_pool);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(schema_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(admin_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await

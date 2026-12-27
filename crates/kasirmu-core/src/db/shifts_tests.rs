@@ -179,7 +179,7 @@ fn open_shift_creates_open_shift() {
     assert_eq!(shift.opening_balance_minor, 500);
     assert!(shift.is_open());
     assert!(shift.terminal_id.is_none());
-    assert!(!shift.id.is_empty());
+    assert_ne!(shift.id, "");
     assert!(shift.opened_at.contains('T'));
 }
 
@@ -379,7 +379,7 @@ fn list_shifts_ordered_by_opened_at_desc() {
 fn list_shifts_empty_db() {
     let conn = fresh();
     let shifts = store(&conn).list_shifts().unwrap();
-    assert!(shifts.is_empty());
+    assert_eq!(shifts, []);
 }
 
 #[test]

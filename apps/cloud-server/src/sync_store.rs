@@ -41,6 +41,7 @@ pub(crate) mod conflicts;
 pub(crate) mod materialize;
 mod pg;
 mod plan_cache;
+mod push;
 mod sqlite;
 mod tenant;
 
@@ -51,7 +52,9 @@ pub use plan_cache::PlanCache;
 use std::sync::Arc;
 
 use deadpool_postgres::Pool;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
+#[cfg(test)] // named only by sync_store_tests.rs, through use super::*;
+use rusqlite::params;
 use tokio::sync::Mutex;
 
 use crate::conflict_resolution::{Decision, entity_id_of, extract_vector};
@@ -67,14 +70,10 @@ use kasirmu_core::TenantPlan;
 use kasirmu_core::offline::SyncPriority;
 use kasirmu_core::offline::{OfflineQueueItem, OfflineQueueStatus};
 use materialize::parse_location_item;
-use pg::{
-    PgDispatchError, dispatch_location_pg, pg_pull_items, pg_push_batch_multirow,
-    pg_snapshot_products, pg_snapshot_tax_rates, pg_snapshot_users,
-};
+use pg::{pg_pull_items, pg_snapshot_products, pg_snapshot_tax_rates, pg_snapshot_users};
 use platform_sync::transport::PushOutcome;
 use sqlite::{
-    dispatch_location_sqlite, sqlite_pull_items, sqlite_push_batch_multirow,
-    sqlite_snapshot_products, sqlite_snapshot_tax_rates, sqlite_snapshot_users,
+    sqlite_pull_items, sqlite_snapshot_products, sqlite_snapshot_tax_rates, sqlite_snapshot_users,
 };
 
 /// Maximum rows per multi-row INSERT statement.
@@ -508,229 +507,9 @@ impl SyncStore {
         match self {
             Self::Sqlite(conn) => {
                 let conn = conn.lock().await;
-                // Fast path: multi-row INSERT … ON CONFLICT DO NOTHING
-                // RETURNING id, chunked to stay under the parameter cap.
-                if let Ok(outcomes) = sqlite_push_batch_multirow(&conn, items, status, tenant_id) {
-                    return Ok(outcomes);
-                }
-                // Fallback: CS-3 single-transaction per-item loop — a
-                // multi-row statement aborted (trigger/CHECK/NOT NULL);
-                // UNIQUE failures roll back only their own statement in
-                // SQLite, so per-item outcomes are unchanged.
-                let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-                let mut results = Vec::with_capacity(items.len());
-                for item in items {
-                    let outcome = match tx.execute(
-                        "INSERT INTO offline_queue (id, action, payload, status, retry_count, \
-                         last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id, v)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                        params![
-                            item.id,
-                            item.action,
-                            item.payload,
-                            status,
-                            item.retry_count,
-                            item.last_error,
-                            item.created_at,
-                            item.synced_at,
-                            tenant_id,
-                            item.origin_terminal_id,
-                            item.sale_id,
-                            i64::from(item.v),
-                        ],
-                    ) {
-                        // Accepted: materialize a location item in the
-                        // same transaction. A row-verdict failure removes
-                        // the just-queued row again (the item earned a
-                        // terminal Rejected, so it must not relay); a
-                        // store failure aborts the page as Err.
-                        Ok(_) => match dispatch_location_sqlite(&tx, tenant_id, item) {
-                            Ok(()) => PushOutcome::Accepted,
-                            Err(e) if sqlite_error_is_row_verdict(&e) => {
-                                let _ = tx.execute(
-                                    "DELETE FROM offline_queue WHERE id = ?1 AND tenant_id = ?2",
-                                    params![item.id, tenant_id],
-                                );
-                                PushOutcome::Rejected {
-                                    reason: format!("database error: {e}"),
-                                }
-                            }
-                            Err(e) => {
-                                return Err(format!("location materialize aborted: {e}"));
-                            }
-                        },
-                        Err(e) if e.to_string().contains("UNIQUE") => PushOutcome::Rejected {
-                            reason: format!(
-                                "{} {}",
-                                kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX,
-                                item.id
-                            ),
-                        },
-                        // Remaining row verdict: a row this store examined and
-                        // refused (a future CHECK / NOT NULL / trigger — the
-                        // duplicate case is already handled above).
-                        Err(e) if sqlite_error_is_row_verdict(&e) => PushOutcome::Rejected {
-                            reason: format!("database error: {e}"),
-                        },
-                        // The store itself failed (busy / locked / read-only /
-                        // full / I/O). No row was examined, so no item earned a
-                        // verdict: abort the page so the handler answers 500 and
-                        // the client keeps every row pending for the next retry
-                        // cycle. See `sqlite_error_is_row_verdict`.
-                        Err(e) => return Err(format!("offline_queue insert aborted: {e}")),
-                    };
-                    results.push(outcome);
-                }
-                // The write path must COMMIT (drop would roll back the inserts).
-                tx.commit().map_err(|e| e.to_string())?;
-                Ok(results)
+                push::sqlite_push_batch(&conn, items, status, tenant_id)
             }
-            Self::Postgres(pool) => {
-                // Fast path: multi-row INSERT … ON CONFLICT DO NOTHING
-                // RETURNING id, chunked. One round trip per chunk instead of
-                // N per-item round trips.
-                if let Ok(outcomes) = pg_push_batch_multirow(pool, items, status, tenant_id).await {
-                    return Ok(outcomes);
-                }
-                // Fallback: SAVEPOINT-per-item loop (see doc comment above).
-                let mut client = pool.get().await.map_err(|e| e.to_string())?;
-                let tx = client.transaction().await.map_err(|e| e.to_string())?;
-                tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let mut results = Vec::with_capacity(items.len());
-                for (i, item) in items.iter().enumerate() {
-                    // Each item runs inside a SAVEPOINT so a non-unique
-                    // data error (trigger, CHECK, NOT NULL) rolls back
-                    // only that item, NOT the whole batch. The SAVEPOINT
-                    // is released on success (Accepted / Rejected-dup)
-                    // or rolled back on a true error.
-                    let sp = format!("push_item_{i}");
-                    if let Err(e) = tx.execute(&format!("SAVEPOINT {sp}"), &[]).await {
-                        let _ = tx
-                            .execute(&format!("ROLLBACK TO SAVEPOINT {sp}"), &[])
-                            .await;
-                        return Err(format!("SAVEPOINT error: {e}"));
-                    }
-
-                    // G3.1: `v` is forwarded opaquely (see the sqlite arm).
-                    let envelope_v = i64::from(item.v);
-                    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
-                        &item.id,
-                        &item.action,
-                        &item.payload,
-                        &status,
-                        &item.retry_count,
-                        &item.last_error,
-                        &item.created_at,
-                        &item.synced_at,
-                        &tenant_id,
-                        &item.origin_terminal_id,
-                        &item.sale_id,
-                        &envelope_v,
-                    ];
-                    let outcome = match tx
-                        .query_opt(
-                            "INSERT INTO offline_queue (id, action, payload, status, retry_count, \
-                         last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id, v)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-                         ON CONFLICT (id) DO NOTHING
-                         RETURNING id",
-                            params,
-                        )
-                        .await
-                    {
-                        // A returned row means the INSERT landed (Accepted);
-                        // zero rows means the id already existed (Rejected).
-                        // `DO NOTHING` keeps the transaction alive either way —
-                        // release the SAVEPOINT in both cases.
-                        Ok(Some(_)) => {
-                            // Accepted: materialize a location item
-                            // inside the same SAVEPOINT, so a failure
-                            // rolls back queue row and cloud copy
-                            // together and classifies like any other
-                            // per-item error.
-                            match dispatch_location_pg(&tx, tenant_id, item).await {
-                                Ok(()) => {
-                                    let _ = tx
-                                        .execute(&format!("RELEASE SAVEPOINT {sp}"), &[])
-                                        .await;
-                                    PushOutcome::Accepted
-                                }
-                                Err(PgDispatchError::Malformed(reason)) => {
-                                    let _ = tx
-                                        .execute(
-                                            &format!("ROLLBACK TO SAVEPOINT {sp}"),
-                                            &[],
-                                        )
-                                        .await;
-                                    PushOutcome::Rejected { reason }
-                                }
-                                Err(PgDispatchError::Db(e)) => {
-                                    let _ = tx
-                                        .execute(
-                                            &format!("ROLLBACK TO SAVEPOINT {sp}"),
-                                            &[],
-                                        )
-                                        .await;
-                                    let reason = e
-                                        .as_db_error()
-                                        .map(|d| d.message().to_owned())
-                                        .unwrap_or_else(|| e.to_string());
-                                    if pg_error_is_store_failure(&e) {
-                                        return Err(format!(
-                                            "location materialize aborted: {reason}"
-                                        ));
-                                    }
-                                    PushOutcome::Rejected {
-                                        reason: format!("database error: {reason}"),
-                                    }
-                                }
-                            }
-                        }
-                        Ok(None) => {
-                            let _ = tx.execute(&format!("RELEASE SAVEPOINT {sp}"), &[]).await;
-                            PushOutcome::Rejected {
-                                reason: format!(
-                                    "{} {}",
-                                    kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX,
-                                    item.id
-                                ),
-                            }
-                        }
-                        Err(e) => {
-                            // A non-unique error (trigger, CHECK, NOT NULL)
-                            // aborts the transaction — roll back to the
-                            // SAVEPOINT so the rest of the batch survives.
-                            let _ = tx
-                                .execute(&format!("ROLLBACK TO SAVEPOINT {sp}"), &[])
-                                .await;
-                            // Use the REAL db message, not the generic
-                            // tokio-postgres error kind (whose Display is
-                            // just "db error").
-                            let reason = e
-                                .as_db_error()
-                                .map(|d| d.message().to_owned())
-                                .unwrap_or_else(|| e.to_string());
-                            // A store failure (serialization, statement timeout,
-                            // dropped connection, disk full) is not a verdict on
-                            // THIS row: abort the page so the handler answers 500
-                            // and the client keeps every item pending. See
-                            // `pg_error_is_store_failure`.
-                            if pg_error_is_store_failure(&e) {
-                                return Err(format!("offline_queue insert aborted: {reason}"));
-                            }
-                            PushOutcome::Rejected {
-                                reason: format!("database error: {reason}"),
-                            }
-                        }
-                    };
-                    results.push(outcome);
-                }
-                // The write path must COMMIT (drop would roll back the inserts).
-                tx.commit().await.map_err(|e| e.to_string())?;
-                Ok(results)
-            }
+            Self::Postgres(pool) => push::pg_push_batch(pool, items, status, tenant_id).await,
         }
     }
 

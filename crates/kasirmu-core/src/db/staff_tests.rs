@@ -416,7 +416,7 @@ fn update_user_syncs_assignment_role() {
 fn list_roles_empty_db() {
     let conn = fresh();
     let roles = store(&conn).list_roles().unwrap();
-    assert!(roles.is_empty());
+    assert_eq!(roles, []);
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn get_role_not_found() {
 fn list_users_empty_db() {
     let conn = fresh();
     let users = store(&conn).list_users().unwrap();
-    assert!(users.is_empty());
+    assert_eq!(users, []);
 }
 
 #[test]
@@ -603,7 +603,7 @@ fn create_user_minimal() {
     assert_eq!(u.display_name, "Diana");
     assert_eq!(u.role_id, "role-staff");
     assert!(u.is_active);
-    assert!(!u.id.is_empty());
+    assert_ne!(u.id, "");
 }
 
 #[test]
@@ -1065,7 +1065,7 @@ fn restore_returns_the_member_inactive() {
             .iter()
             .any(|u| u.id == "user-3")
     );
-    assert!(store(&conn).list_trashed_users().unwrap().is_empty());
+    assert_eq!(store(&conn).list_trashed_users().unwrap(), []);
 }
 
 /// A restored member must come back with a badge code.
@@ -1204,7 +1204,7 @@ fn purge_anonymises_only_past_the_window() {
     assert!(store(&conn).get_user("user-3").unwrap().is_some());
     // A tombstone is spent: not restorable, not listed.
     assert!(store(&conn).restore_user("user-3").is_err());
-    assert!(store(&conn).list_trashed_users().unwrap().is_empty());
+    assert_eq!(store(&conn).list_trashed_users().unwrap(), []);
 }
 
 /// The scheduled sweep's whole point: expired staff AND roles are erased
