@@ -11354,3 +11354,31 @@ Verified by statement hits, not by the suite's percentage: 986 → 2, 987 → 2,
 Commit: 8f60213dc (2 cases, 89 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 217 — serials at the gateway, and the manual-QR close hand (2026-12-27, UI)
+
+Two more `ui/src/features/sales/PaymentModal.tsx` seams, four statements, and one test-double
+gap that had been hiding an arm.
+
+- **:1025, :1027, :1028 — the serial mapping exists TWICE.** `serialNumbers` becomes
+  `SerialNumberArg[]` in `complete` (direct path) and again inside `buildGatewaySale`. Only the
+  direct copy had a case — \"sends only the serials that were actually typed\" — so a QRIS sale
+  could have lost every warranty serial while the direct path stayed green. The new case reuses
+  that fixture (`{'line-1': 'SN-1', 'line-2': '   '}`) down the QRIS tender and requires every
+  `complete_sale_scoped` payload carry `[{ sku: 'COFFEE', serial: 'SN-1' }]`.
+- **:2242 — the manual QR display's `onClose`.** The real `QrisQrDisplay` carries an X wired to
+  `exit.requestClose()`; this suite `vi.mock`s the component with a two-button stub (auto-confirm
+  / poll-double-confirm) that had **no way to fire onClose**, so the parent's
+  `onClose={() => setShowQr(false)}` hand was unexecuted. The stub now also renders a
+  `qris-manual-close` trigger (a faithful seam: it calls the prop the real component calls), and
+  the case asserts the display stands down while the modal stays open and nothing is charged.
+
+Hits confirmed in the report: 1025 → 4, 1027 → 2, 1028 → 2, 2242 → 1.
+
+**Lesson:** a test double can cap coverage. When a statement sits inside a component the suite
+replaces, the arm is unreachable *by construction*, and the fix is to widen the stub's contract to
+the one prop the real component owns — not to chase the number through another file.
+
+Commit: 4e41fc3ed (2 cases + the stub seam, 89 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
