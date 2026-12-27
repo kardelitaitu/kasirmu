@@ -137,6 +137,25 @@ impl Store<'_> {
             });
         }
 
+        // The denomination is fixed here and every later money door
+        // string-compares against the stored code, so a garbled code
+        // must be refused at issue rather than minted: "" / "ID" / "I1R" previously
+        // stored verbatim (the issue note silently formatting as USD),
+        // and "idr" minted a card no IDR redeem or top-up could match.
+        // Same parser-and-canonicalise ruling as the location profile.
+        let currency = input
+            .currency
+            .trim()
+            .parse::<Currency>()
+            .map(|c| c.to_string())
+            .map_err(|_| CoreError::Validation {
+                field: "currency",
+                message: format!(
+                    "currency must be a 3-letter ISO-4217 code, got {:?}",
+                    input.currency.trim()
+                ),
+            })?;
+
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let issued_to = input.issued_to.unwrap_or_default();
@@ -154,7 +173,7 @@ impl Store<'_> {
                 input.card_number.trim(),
                 amount,
                 amount,
-                input.currency,
+                currency,
                 issued_to,
                 now,
                 input.expiry_date,
@@ -177,7 +196,7 @@ impl Store<'_> {
                 format!(
                     "Issued gift card {} with {}",
                     input.card_number.trim(),
-                    format_minor(amount, parse_currency(&input.currency)),
+                    format_minor(amount, parse_currency(&currency)),
                 ),
                 now,
             ],

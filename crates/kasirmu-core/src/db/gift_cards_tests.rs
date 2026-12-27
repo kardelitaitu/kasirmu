@@ -2634,3 +2634,63 @@ fn money_ceiling_gift_card_top_up_above_ceiling_refused() {
     );
     assert_eq!(balance_of(&conn, "GC-TOPHUGE"), 50000);
 }
+
+/// The denomination is assigned at issue and every later money door
+/// string-compares against it (`refuse_currency_mismatch`), so issue is
+/// the one place a garbled code can be stopped. Before this pin the raw
+/// input was stored verbatim: "" / "ID" / "I1R" minted a card whose note
+/// silently formatted as USD, and "idr" minted a card no IDR redeem or
+/// top-up could ever match.
+#[test]
+fn issue_refuses_a_garbled_currency_and_normalises_a_valid_one() {
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    for (card_number, currency) in [
+        ("GC-CUR-EMPTY", ""),
+        ("GC-CUR-BLANK", "   "),
+        ("GC-CUR-SHORT", "ID"),
+        ("GC-CUR-LONG", "IDRX"),
+        ("GC-CUR-DIGIT", "I1R"),
+    ] {
+        let err = store(&conn)
+            .issue_gift_card(IssueGiftCardInput {
+                card_number: card_number.into(),
+                initial_amount_minor: 50000,
+                currency: currency.into(),
+                issued_to: None,
+                created_by: "staff-1".into(),
+                expiry_date: None,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "currency"),
+            "currency {currency:?} must be a field-named Validation, got {err:?}"
+        );
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM gift_cards WHERE card_number = ?1",
+                params![card_number],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0, "a refused issue must leave no card behind");
+    }
+
+    // A valid code in non-canonical dress is stored canonical, so the
+    // string-comparing money doors can match it afterwards.
+    let issued = store(&conn)
+        .issue_gift_card(IssueGiftCardInput {
+            card_number: "GC-CUR-LOWER".into(),
+            initial_amount_minor: 50000,
+            currency: " idr ".into(),
+            issued_to: None,
+            created_by: "staff-1".into(),
+            expiry_date: None,
+        })
+        .unwrap();
+    assert_eq!(issued.card.currency, "IDR");
+    store(&conn)
+        .top_up_gift_card("GC-CUR-LOWER", 1000, Some("IDR"))
+        .expect("a top-up in the canonical currency must match the issued card");
+    assert_eq!(balance_of(&conn, "GC-CUR-LOWER"), 51000);
+}
