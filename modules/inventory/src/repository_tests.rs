@@ -395,3 +395,39 @@ fn get_product_reads_a_whitespace_barcode_as_absent() {
     assert!(p.barcode.is_none());
     assert_eq!(p.sku.as_str(), "WS-BC-1");
 }
+
+/// A blank, padded, or control-bearing id is an incoherent identity,
+/// not an unknown one: product ids are minted unpadded with no
+/// controls, so `" p-1 "` can never exact-match the stored `p-1` row.
+/// Before this guard such a lookup returned `Ok(None)` — the same
+/// answer as a genuinely unknown id — so a caller holding a garbled
+/// spelling of an existing product was told it does not exist, with
+/// no signal that the identity itself was malformed. Refuse with a
+/// typed Validation naming the id field (never trim into the row it
+/// almost names), while a well-formed unknown id keeps returning
+/// `Ok(None)` and the exact id still resolves. Interior plain space
+/// is deliberately NOT refused, mirroring the sale-line SKU guard: a
+/// stored legacy id carrying one can still exact-match.
+#[test]
+fn get_product_refuses_a_blank_padded_or_control_bearing_id() {
+    let conn = fresh();
+    seed_product(&conn, "p-1", "SKU-001", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    for bad_id in [
+        "", "   ", " p-1", "p-1 ", " p-1 ", "\tp-1", "p-\t1", "p-\u{7}1",
+    ] {
+        let err = repo
+            .get_product(bad_id)
+            .expect_err("a blank/padded/control product id must refuse, not read as absent");
+        assert!(
+            matches!(err, InventoryError::Validation { field: "id", .. }),
+            "the refusal must be a typed Validation naming the id field for {bad_id:?}, got: {err:?}"
+        );
+    }
+
+    // The preserved contract: exact id resolves, well-formed unknown
+    // id is still Ok(None), not an error.
+    assert_eq!(repo.get_product("p-1").unwrap().unwrap().id, "p-1");
+    assert!(repo.get_product("no-such-id").unwrap().is_none());
+}

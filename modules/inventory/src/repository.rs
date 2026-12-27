@@ -44,7 +44,23 @@ impl<'a> InventoryRepository<'a> {
     }
 
     /// Retrieve a product by ID.
+    ///
+    /// A well-formed id naming no row returns `Ok(None)`. A blank,
+    /// whitespace-padded, or control-bearing id is refused instead:
+    /// product ids are minted unpadded with no controls, so such a
+    /// spelling can never exact-match a stored row, and answering
+    /// `Ok(None)` would tell a caller holding a garbled spelling of
+    /// an existing product that it does not exist. Same refusal
+    /// shape as the sale-line SKU guards in `handlers.rs`; interior
+    /// plain space stays allowed so a stored legacy id carrying one
+    /// can still exact-match.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {
+        if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
+            return Err(InventoryError::validation(
+                "id",
+                "product id must not be empty, whitespace-padded, or contain control characters",
+            ));
+        }
         let rows = self.ns.own().query_try(
             "SELECT id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at, price_updated_at, track_serial, product_type, version, cost_minor, brand, rack_location, notes, unit, is_active, default_supplier_id, popularity_score, image_hash
              FROM products WHERE id = ?1",
