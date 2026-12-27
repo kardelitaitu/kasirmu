@@ -2033,3 +2033,117 @@ fn load_str_in_env_refuses_when_env_protection_cannot_install() {
         mlua::Value::Nil
     ));
 }
+
+#[test]
+fn poisoned_invocation_state_mutex_does_not_brick_the_runtime() {
+    // The budget state sits behind a Mutex shared with the VM hook.
+    // If some holder panics while holding it, the mutex is poisoned;
+    // every lock site recovers via `into_inner` instead of unwrapping,
+    // so a poisoned state must not turn every later invocation (guard
+    // begin, hook tick, guard drop) into a panic that bricks the
+    // runtime for the life of the process.
+    let lua = runtime();
+    let state = Arc::clone(&lua.state);
+    let poisoner = std::thread::spawn(move || {
+        let _held = state.lock().unwrap();
+        panic!("poison the invocation-state mutex");
+    });
+    assert!(poisoner.join().is_err(), "poisoner thread must panic");
+    assert!(
+        lua.state.lock().is_err(),
+        "state mutex must actually be poisoned for this pin to mean anything"
+    );
+
+    // A script long enough to tick the budget hook several times
+    // still runs to completion and computes the right answer.
+    lua.load_str("local s = 0 for i = 1, 5000 do s = s + i end poison_probe = s")
+        .unwrap();
+    assert_eq!(
+        lua.lua.globals().get::<i64>("poison_probe").unwrap(),
+        12_502_500
+    );
+
+    // And a later hook invocation still works after the poisoned
+    // guard unwound.
+    lua.load_str("function validate_order(_, _, _) return { 'still alive' } end")
+        .unwrap();
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec!["still alive".to_string()]
+    );
+}
+
+#[test]
+fn oversized_line_data_refuses_instead_of_silently_dropping_the_discount() {
+    // Handing the cart lines to the VM allocates inside the 10 MiB
+    // cap. A line whose sku alone exceeds the cap cannot be built;
+    // that allocation failure must surface as a Script error, never
+    // as `Ok(None)` ("no discount"), which would silently reprice
+    // the sale at full price behind an infrastructure failure. The
+    // hook itself must not run on a half-built lines table.
+    let lua = runtime();
+    lua.load_str(
+        "discount_calls = 0 \
+         function apply_discount(_) discount_calls = discount_calls + 1 \
+           return { percent = 10 } end",
+    )
+    .unwrap();
+    let lines = vec![CartLineData {
+        sku: "x".repeat(11 * 1024 * 1024),
+        qty: 1,
+        unit_price_minor: 100,
+        currency: "USD".into(),
+    }];
+    let err = lua
+        .apply_discount(&lines)
+        .expect_err("oversized line data must refuse, not drop to no-discount");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "allocation failure must be a Script error, got: {err}"
+    );
+    assert_eq!(
+        lua.lua.globals().get::<i64>("discount_calls").unwrap(),
+        0,
+        "hook must not run when its lines table could not be built"
+    );
+}
+
+#[test]
+fn load_str_in_env_without_an_index_chain_refuses_and_defines_nothing() {
+    // The documented env contract is a table chaining __index to
+    // the sandboxed globals. A bare env (no metatable at all) cannot
+    // even resolve the sandbox wrapper's pcall, so the load must
+    // refuse fail-closed: Err, no hook left in the env, and nothing
+    // leaked into the shared globals behind the error.
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    assert!(env.metatable().is_none(), "env must start metatable-free");
+
+    let err = lua
+        .load_str_in_env(
+            "function validate_order(_, _, _) return { 'env only' } end",
+            &env,
+        )
+        .expect_err("a bare env without an __index chain must refuse the load");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "bare-env refusal must be a Script error, got: {err}"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>("validate_order").unwrap(),
+            mlua::Value::Nil
+        ),
+        "no hook may stay live in the env behind the refusal"
+    );
+    assert!(
+        matches!(
+            lua.lua
+                .globals()
+                .raw_get::<mlua::Value>("validate_order")
+                .unwrap(),
+            mlua::Value::Nil
+        ),
+        "env definitions must not leak into the shared globals"
+    );
+}
