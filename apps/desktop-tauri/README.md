@@ -45,7 +45,7 @@ apps/desktop-tauri/
 ├── icons/                  # Full platform icon set (generated via cargo tauri icon)
 └── src/
     ├── main.rs             # Binary entry; calls lib::run()
-    ├── lib.rs              # Thin entry; handler now in src/app_builder.rs:55 (`tauri::generate_handler![`, 512 `commands::` entries re-measured 2026-12-26). Dated notes above citing src/lib.rs:845-1340 / :1360 and 500 commands are superseded readings, kept verbatim.
+    ├── lib.rs              # Thin entry; handler now in src/app_builder.rs:55 (`tauri::generate_handler![`, 503 `commands::` entries re-measured 2026-12-27). Dated notes above citing src/lib.rs:845-1340 / :1360 and 500 commands are superseded readings, kept verbatim.
     ├── error.rs            # AppError (typed, non_exhaustive)
     ├── email_scheduler.rs  # background report-email scheduler
     ├── image_push.rs       # image_push_queue drainer → cloud batch endpoint
