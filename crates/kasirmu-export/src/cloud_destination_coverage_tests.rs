@@ -1070,6 +1070,166 @@ fn bigquery_insert_sends_bearer_and_classifies_the_response() {
     );
 }
 
+// ── GCP token exchange over a scripted transport ─────────────────────────
+
+/// Scripted [`GcpTokenHttp`]: replays queued bodies and records every
+/// form POST, so the exchange is pinned without Google or a runtime.
+struct ScriptedTokenHttp {
+    responses: std::sync::Mutex<std::collections::VecDeque<Result<serde_json::Value, String>>>,
+    requests: std::sync::Mutex<Vec<(String, Vec<(String, String)>)>>,
+}
+
+impl ScriptedTokenHttp {
+    fn new(responses: Vec<Result<serde_json::Value, String>>) -> Self {
+        Self {
+            responses: std::sync::Mutex::new(responses.into()),
+            requests: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn requests(&self) -> Vec<(String, Vec<(String, String)>)> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl GcpTokenHttp for ScriptedTokenHttp {
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        fields: &'a [(&'a str, &'a str)],
+    ) -> GcpTokenPostFuture<'a> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push((
+                url.to_string(),
+                fields
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect(),
+            ));
+            self.responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("scripted token transport ran out of responses")
+        })
+    }
+}
+
+fn service_account_key_json() -> String {
+    serde_json::json!({
+        "client_email": "svc@proj.iam.gserviceaccount.com",
+        "private_key": TEST_RSA_PEM,
+        "private_key_id": "kid-1",
+    })
+    .to_string()
+}
+
+#[test]
+fn gcp_token_exchange_sends_the_assertion_only_to_the_token_endpoint() {
+    let http = ScriptedTokenHttp::new(vec![Ok(serde_json::json!({
+        "access_token": "ya29.fake-token",
+        "expires_in": 3600,
+        "token_type": "Bearer",
+    }))]);
+    let token = block_on(get_gcp_access_token_with(
+        &http,
+        &service_account_key_json(),
+    ))
+    .unwrap();
+    assert_eq!(token, "ya29.fake-token");
+
+    let requests = http.requests();
+    assert_eq!(requests.len(), 1, "exactly one exchange POST");
+    let (url, fields) = &requests[0];
+    // The signed assertion is a credential: it goes only to the token
+    // endpoint its aud claim names, never anywhere else.
+    assert_eq!(url, "https://oauth2.googleapis.com/token");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].0, "grant_type");
+    assert_eq!(fields[0].1, "urn:ietf:params:oauth:grant-type:jwt-bearer");
+    assert_eq!(fields[1].0, "assertion");
+    let assertion = &fields[1].1;
+    assert!(
+        !assertion.contains("PRIVATE KEY"),
+        "the private key itself must never be sent"
+    );
+    let parts: Vec<&str> = assertion.split('.').collect();
+    assert_eq!(parts.len(), 3, "header.claims.signature");
+    use base64::Engine;
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let claims: serde_json::Value =
+        serde_json::from_slice(&engine.decode(parts[1]).unwrap()).unwrap();
+    assert_eq!(claims["iss"], "svc@proj.iam.gserviceaccount.com");
+    assert_eq!(claims["aud"], url.as_str(), "aud names the POST target");
+    assert_eq!(
+        claims["scope"],
+        "https://www.googleapis.com/auth/bigquery.insertdata"
+    );
+    assert_eq!(
+        claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
+        3600
+    );
+}
+
+#[test]
+fn gcp_token_exchange_refusals_stay_local_or_name_the_failure() {
+    // A key that cannot sign refuses before any request is made.
+    for key_json in [
+        "not json".to_string(),
+        "{}".to_string(),
+        serde_json::json!({ "client_email": "a@b" }).to_string(),
+        serde_json::json!({
+            "client_email": "a@b",
+            "private_key": "not a pem",
+        })
+        .to_string(),
+    ] {
+        let http = ScriptedTokenHttp::new(vec![]);
+        let err = block_on(get_gcp_access_token_with(&http, &key_json)).unwrap_err();
+        assert!(
+            http.requests().is_empty(),
+            "key {key_json} reached the token endpoint: {err}"
+        );
+    }
+
+    // A transport failure propagates; it is never read as a token.
+    let http = ScriptedTokenHttp::new(vec![Err("token request: connection refused".to_string())]);
+    let err = block_on(get_gcp_access_token_with(
+        &http,
+        &service_account_key_json(),
+    ))
+    .unwrap_err();
+    assert!(err.contains("connection refused"), "got: {err}");
+    assert_eq!(http.requests().len(), 1);
+
+    // An OAuth error body refuses, naming the code without echoing
+    // the body or the assertion that was sent.
+    let http = ScriptedTokenHttp::new(vec![Ok(serde_json::json!({
+        "error": "invalid_grant",
+        "error_description": "MARKER-SECRET-VALUE",
+    }))]);
+    let err = block_on(get_gcp_access_token_with(
+        &http,
+        &service_account_key_json(),
+    ))
+    .unwrap_err();
+    assert!(err.contains("invalid_grant"), "got: {err}");
+    assert!(!err.contains("MARKER-SECRET-VALUE"), "got: {err}");
+    let assertion = http.requests()[0].1[1].1.clone();
+    assert!(!err.contains(&assertion), "assertion leaked into error");
+
+    // A blank token in a 200 body is still not a token.
+    let http = ScriptedTokenHttp::new(vec![Ok(serde_json::json!({
+        "access_token": "",
+    }))]);
+    let err = block_on(get_gcp_access_token_with(
+        &http,
+        &service_account_key_json(),
+    ))
+    .unwrap_err();
+    assert!(err.contains("no access_token"), "got: {err}");
+}
+
 #[test]
 fn bigquery_debug_output_redacts_the_service_account_key() {
     // Same rule as the Snowflake password below: configs get logged and
