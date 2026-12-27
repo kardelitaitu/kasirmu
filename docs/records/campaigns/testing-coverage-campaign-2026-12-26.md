@@ -9203,3 +9203,45 @@ Two new files: `ui/src/__tests__/settingsFooterClock.test.tsx` (2 cases, fake ti
 - 447 tests across the 11 touched suites plus the four guard suites (`errorPolicyCompliance`, `featureCommentPaths`, `screenExtraction`, `mockFactorySurface`), all green.
 - UI typecheck at the standing baseline of exactly 26 production errors; ESLint exit 0.
 - Commit `3008fbd97` — 11 files, 361 insertions, 2 new test files.
+
+## Round 168 — every registered route chunk resolved, and three data-management arrows
+
+**Date:** 2026-12-27. **Scope:** the route-splitting layer (`ui/src/features/*/register.tsx`) and three handler arrows in `DataManagementScreen.tsx`. No production change.
+
+### Part A — the register layer, from 74.5% to 100%
+
+Each feature module registers its screens through `lazy(() => import('./Screen'))`. Those arrows are the ONLY code that turns a registered route into a module, and nothing had ever executed one: a screen suite imports its screen DIRECTLY, so a wrong path, a renamed file or a broken default export inside a `register.tsx` could only be discovered by a user opening that route.
+
+New suite `ui/src/__tests__/featureRegistrationsResolve.test.ts` (3 cases):
+
+1. `import.meta.glob('../features/*/register.tsx')` loads all 27 register modules; each module's `register*` functions are called and every page they add is checked for a non-empty route, label and component.
+2. Every registered page's lazy chunk is RESOLVED. React's lazy payload exposes the constructor, so `payload._init(payload._payload)` starts the real dynamic import (it rethrows the pending thenable, hence the try/catch), and the resolved module must carry a renderable `default`. A page registered as a plain component is allowed through the `typeof` check instead.
+3. No route is registered by two features with different components. `registerPage` is last-write-wins by design, so a collision silently removes the loser from the nav; the assertion prints the colliding routes rather than a count.
+
+| | Before (round-141 board) | After |
+|---|---|---|
+| `ui/src/features/*/register.tsx` (27 files) | 143 / 192 statements (74.5%) | **192 / 192 = 100%** |
+
+49 statements closed; the 45 `lazy(() => import(...))` arrows are among them.
+
+### Part B — DataManagementScreen, 21/26 to 26/26
+
+Three JSX arrows had never been invoked, all of them controls an operator uses on a real data migration:
+
+- the import confirmation dialog's `onCancel` (`DataManagementScreen.tsx:124`),
+- the export wizard's password reveal toggle (`:171`),
+- the import wizard's password reveal toggle (`:183`).
+
+Cases went into the existing suites: `DataManagementExport.test.tsx` gained the reveal/hide pair (asserting the input's `type` flips `password` -> `text` -> `password` on `#export-password`), `DataManagementImport.test.tsx` gained the same on `#import-password` plus a cancel-the-confirmation case that reaches the preview step, clicks Start import, cancels, and proves `importData` was not called. Result: **26/26 statements = 100%** across the five data-management suites (89 tests).
+
+### Harness facts worth keeping
+
+1. **The lazy payload is reachable without rendering.** `lazy()` returns `{ $$typeof, _payload: { _status, _result }, _init }`; after `_init`, `_payload._result` is the import promise. Rendering the page would need every screen's contexts and IPC surface; awaiting the module does not.
+2. **`import.meta.glob` paths are relative to the TEST FILE**, so a suite in `ui/src/__tests__` needs `../features/...`; with `./features/...` the glob quietly returns `{}` and the suite fails on a count, not on a path.
+3. **A suite that mocks `@/components/Button` loses every `data-testid` the real button carries.** `DataManagementImport.test.tsx` does exactly that, so `confirm-dialog-cancel` does not exist there; the dialog's footer is addressed with `within(document.querySelector('.modal-overlay'))` and the label text instead. The panel's own Cancel sits at the same step, so an unscoped `getByText('Cancel')` matches two elements.
+
+### Verification
+
+- 462 tests across the 7 touched suites plus the guard group (`errorPolicyCompliance`, `featureCommentPaths`, `screenExtraction`, `mockFactorySurface`, `AppShell`), all green.
+- UI typecheck at the standing baseline of exactly 26 production errors; ESLint exit 0.
+- Commit `99495b03c` - 3 files, 178 insertions, 1 new test file.
