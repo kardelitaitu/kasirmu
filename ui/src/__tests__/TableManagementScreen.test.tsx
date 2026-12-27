@@ -3233,6 +3233,85 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     await waitFor(() => expect(document.querySelector('#tables-merge-dest-select')).toBeNull());
   });
 
+  // ── Round 185: the gestures and merges the guards above the writes refuse ──
+  it('ignores a resize move with no drag in flight and a drag on a floor plan with no box (round 185)', async () => {
+    const floorplan = await enterArrange(makeTable({ width: 8, height: 8 }));
+    const beforeLeft = tableButton().style.left;
+    const writes = mockUpdateTable.mock.calls.length;
+
+    // No pointerDown yet, so resizingTableId is null and the resize move must bail
+    // before it touches the geometry (TableManagementScreen.tsx:1368).
+    fireEvent.pointerMove(screen.getByTestId('tables-resize-handle-Table 1'), {
+      clientX: 300,
+      clientY: 300,
+      pointerId: 1,
+    });
+    expect(mockUpdateTable.mock.calls.length).toBe(writes);
+
+    // A resize START with a real box, then a move after the box collapsed.
+    const handle = screen.getByTestId('tables-resize-handle-Table 1');
+    const beforeWidth = tableButton().style.width;
+    fireEvent.pointerDown(handle, { clientX: 100, clientY: 100, pointerId: 1 });
+
+    // jsdom reports a zero box; a real browser can report one too between a rotation
+    // and the first layout, and BOTH move handlers bail before writing (:1288, :1371).
+    floorplan.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }) as DOMRect;
+    fireEvent.pointerMove(handle, { clientX: 300, clientY: 300, pointerId: 1 });
+    expect(tableButton().style.width).toBe(beforeWidth);
+    const table = tableButton();
+    fireEvent.pointerDown(table, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(table, { clientX: 300, clientY: 300, pointerId: 1 });
+    fireEvent.pointerUp(table, { clientX: 300, clientY: 300, pointerId: 1 });
+
+    expect(tableButton().style.left).toBe(beforeLeft);
+  });
+
+  it('refuses a merge whose held cart has vanished and says so (round 185)', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' }),
+      makeTable({ id: 't-2', name: 'Table 2', status: 'occupied' }),
+    ]);
+    mockListOpenBills.mockResolvedValue([
+      { id: 'bill-1', label: 'Table 1', table_name: 'Table 1', item_count: 1, total_minor: 1000, currency: 'IDR', held_at: '2026-10-12T00:00:00Z' },
+      { id: 'bill-2', label: 'Table 2', table_name: 'Table 2', item_count: 2, total_minor: 2000, currency: 'IDR', held_at: '2026-10-12T00:00:00Z' },
+    ]);
+    // The tab is listed but its payload is gone (another terminal deleted it between
+    // the list read and the confirm). Promise.all resolves [null, null] and the
+    // handler throws at :934 instead of building a merge out of nothing.
+    mockGetHeldCart.mockResolvedValue(null);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    await waitFor(() => expect(document.querySelector('#tables-merge-dest-select')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-merge-confirm-btn'));
+
+    await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
+    expect(document.querySelector('#tables-merge-dest-select')).toBeNull();
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+  });
+
+  it('reports a print-bill whose held cart has vanished instead of printing nothing (round 185)', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' })]);
+    mockListOpenBills.mockResolvedValue([
+      { id: 'bill-1', label: 'Table 1', table_name: 'Table 1', item_count: 1, total_minor: 1000, currency: 'IDR', held_at: '2026-10-12T00:00:00Z' },
+    ]);
+    mockGetHeldCart.mockResolvedValue(null);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-print-bill-btn'));
+
+    // The throw at :715 becomes the localized failure toast; a silent return would
+    // leave the cashier believing a bill went to the printer.
+    await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
+    expect(mockPrintSalesReceipt).not.toHaveBeenCalled();
+  });
+
   // ── Round 171: the section store's rename and delete edges ─────────────
   const openManageSections = async () => {
     await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
