@@ -66,6 +66,20 @@ fn parse_base62_index_refuses_invalid_and_out_of_range() {
 }
 
 #[test]
+fn parse_base62_index_refuses_each_overflow_boundary() {
+    // Each string is a distinct refusal boundary, not a generic too-big
+    // value: a wrapping accumulator or a narrowing cast would turn one
+    // of them into a plausible small index id instead of refusing.
+    for raw in [
+        "aZl8N0y58M8", // 2^63: fits u64, one past i64::MAX
+        "lYGhA16ahyf", // u64::MAX: fits u64, far past i64::MAX
+        "lYGhA16ahyg", // 2^64: the final checked_add overflows u64
+    ] {
+        assert_eq!(parse_base62_index(raw), None, "{raw}");
+    }
+}
+
+#[test]
 fn assemble_receipt_code_pads_sequence_and_marks_kiosk_staff() {
     assert_eq!(
         assemble_receipt_code(1, 2, "261227", 3, 1),
@@ -112,8 +126,10 @@ fn resolve_receipt_date_utc_spellings_and_unresolvable_fallback() {
         "UT+7",
         "UTC7", // signless: guessing +07 would misdate the receipt
         "GMT7",
-        "UTC+7:0a", // non-digit minute field
-        "UTC+a7",   // non-digit hour field
+        "UTC+7:0a",                    // non-digit minute field
+        "UTC+a7",                      // non-digit hour field
+        "UTC+4294967296",              // hour one past u32::MAX: parse overflow, not a wrap to +00
+        "UTC+99999999999999999999999", // hour far past any integer parse
     ] {
         let (yymmdd, year) = resolve_receipt_date("2026-12-31T17:30:00Z", tz).unwrap();
         assert_eq!(
