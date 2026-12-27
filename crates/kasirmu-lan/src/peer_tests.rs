@@ -1194,3 +1194,59 @@ async fn peer_phase0_v2_stall_after_selector_drops_at_deadline() {
         .expect("peer task must end after the handshake deadline")
         .unwrap();
 }
+
+/// Phase 3 heartbeat: an idle peer in either loop (with or without
+/// an uplink handler) receives the `{"type":"ping"}` heartbeat once
+/// the interval elapses — not immediately on connect — and the
+/// stream stays live afterwards, so a quiet KDS terminal can tell a
+/// live forwarder from a dead socket. Real time: this crate does not
+/// enable tokio's test-util feature.
+#[tokio::test]
+async fn peer_phase3_heartbeat_pings_idle_peer_in_both_loops() {
+    let (handler, _seen) = recorder();
+    // Spawn both loops up front so their 5s intervals run in
+    // parallel rather than back to back.
+    let mut peers = Vec::new();
+    for handler in [None, Some(handler)] {
+        peers.push(spawn_plain_phase_peer(handler, Vec::new()).await);
+    }
+    let started = std::time::Instant::now();
+    for (server, mut client, _buffer, tx) in peers {
+        let mut reader = tokio::io::BufReader::new(&mut client);
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .expect("idle peer must receive a heartbeat ping")
+        .unwrap();
+        assert_eq!(
+            line.trim(),
+            "{\"type\":\"ping\"}",
+            "first line to an idle peer must be the heartbeat"
+        );
+        assert!(
+            started.elapsed() >= std::time::Duration::from_secs(4),
+            "heartbeat must wait for the interval, not fire on connect (took {:?})",
+            started.elapsed()
+        );
+        // The loop is still live after the ping: a broadcast queued
+        // now is delivered next, in order.
+        let _ = tx.send("{\"event\":\"after-ping\"}".into());
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .expect("broadcast after heartbeat must still be delivered")
+        .unwrap();
+        assert_eq!(line.trim(), "{\"event\":\"after-ping\"}");
+        drop(tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("peer task must end on broadcast close")
+            .unwrap();
+    }
+}
