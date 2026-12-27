@@ -665,6 +665,84 @@ async fn slice8_template_crud_branch_isolation_and_refusals() {
 }
 
 #[tokio::test]
+async fn topology_reads_refuse_a_branch_outside_the_callers_assignment() {
+    // Gate-debt batch 2: R1 keeps topology reads session-only (no read
+    // permission exists in the family), but the branch id is
+    // caller-named and nothing checked it against the caller's
+    // assignment — a branch-scoped member could read every other
+    // branch's diagram and templates. The write doors already scope
+    // TOPOLOGY_WRITE to the named branch; reads now refuse a named
+    // branch outside the assignment's branch dimension. Global and
+    // legacy (no assignment row) callers are unchanged.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::db::Store::new(&conn)
+            .set_assignment(
+                "user-pin-audit:view",
+                "role-pin-audit:view",
+                &kasirmu_core::db::assignments::AssignmentSpec {
+                    scope_mode: kasirmu_core::db::assignments::ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["branch-a".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: kasirmu_core::db::assignments::ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    }
+    save_topology_template(
+        &ctx,
+        writer.clone(),
+        "Weekend".into(),
+        serde_json::json!({"nodes": []}),
+        Some("branch-b".into()),
+    )
+    .await
+    .unwrap();
+
+    // In-scope branch reads still work session-only.
+    assert!(
+        list_topology_templates(&ctx, auditor.clone(), Some("branch-a".into()))
+            .await
+            .is_ok()
+    );
+    // Out-of-scope branch refuses on all three read doors.
+    for denied in [
+        list_topology_templates(&ctx, auditor.clone(), Some("branch-b".into()))
+            .await
+            .map(|_| ()),
+        load_topology_template(
+            &ctx,
+            auditor.clone(),
+            "Weekend".into(),
+            Some("branch-b".into()),
+        )
+        .await
+        .map(|_| ()),
+        load_topology(&ctx, auditor.clone(), Some("branch-b".into()))
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "{denied:?}"
+        );
+    }
+    // The unscoped writer (legacy shape, no assignment row) is unchanged.
+    assert!(
+        load_topology(&ctx, writer, Some("branch-b".into()))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
 async fn slice8_load_topology_refusals_corrupt_and_legacy() {
     let bridge = crate::testing::TestBridge::new();
     let writer = slice8_writer(&bridge).await;

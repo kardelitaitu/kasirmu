@@ -103,6 +103,41 @@ pub async fn authorize_topology_write(
     topology_setting_key(branch_id)
 }
 
+/// Refuse a topology read naming a branch outside the caller's
+/// assignment branch dimension (gate-debt batch 2).
+///
+/// R1 keeps these reads session-only — the topology family declares no
+/// read permission — but the branch id is caller-named, and the write
+/// doors already scope `TOPOLOGY_WRITE` to that branch. Without this
+/// check a branch-scoped member could read every other branch's diagram
+/// and templates. Global assignments and legacy users without an
+/// assignment row are not scope-restricted, matching every other scoped
+/// gate; an unnamed branch (the legacy unscoped graph) is unchanged.
+async fn authorize_topology_read(
+    ctx: &BridgeCtx<'_>,
+    session: &kasirmu_core::session::SessionContext,
+    branch_id: Option<&str>,
+) -> Result<(), BridgeError> {
+    let Some(branch_id) = branch_id else {
+        return Ok(());
+    };
+    let assignment = {
+        let global_db = ctx.db.lock().await;
+        ctx.store(&global_db)
+            .assignment_for_user(&session.user_id)?
+    };
+    if let Some(assignment) = assignment
+        && assignment.scope_mode == kasirmu_core::db::assignments::ScopeMode::Scoped
+        && !assignment.branches_all
+        && !assignment.branches.iter().any(|b| b == branch_id)
+    {
+        return Err(BridgeError::PermissionDenied(
+            "branch is outside the caller assignment".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Save a diagram template under a branch, replacing any template of that name.
 pub async fn save_topology_template(
     ctx: &BridgeCtx<'_>,
@@ -125,10 +160,11 @@ pub async fn load_topology_template(
 ) -> Result<Option<Value>, BridgeError> {
     let topo_key = topology_setting_key(branch_id.as_deref())?;
     let session = ctx.resolve_session(&session_token)?;
-    let conn = ctx.db.lock().await;
     // Reading a template reveals a branch's configuration, so it needs a
-    // session — but not the write capability.
-    let _ = &session.user_id;
+    // session — but not the write capability. The named branch must sit
+    // inside the caller's assignment (authorize_topology_read).
+    authorize_topology_read(ctx, &session, branch_id.as_deref()).await?;
+    let conn = ctx.db.lock().await;
     template_load(&conn, &topo_key, &name)
 }
 
@@ -139,7 +175,8 @@ pub async fn list_topology_templates(
     branch_id: Option<String>,
 ) -> Result<Vec<String>, BridgeError> {
     let topo_key = topology_setting_key(branch_id.as_deref())?;
-    ctx.resolve_session(&session_token)?;
+    let session = ctx.resolve_session(&session_token)?;
+    authorize_topology_read(ctx, &session, branch_id.as_deref()).await?;
     let conn = ctx.db.lock().await;
     template_list(&conn, &topo_key)
 }
@@ -183,7 +220,8 @@ pub async fn load_topology(
     let setting_key = topology_setting_key(branch_id.as_deref())?;
     // Resolve BEFORE the settings lookup: an unauthorized caller learns
     // nothing about whether a diagram exists, in this branch or any other.
-    ctx.resolve_session(&session_token)?;
+    let session = ctx.resolve_session(&session_token)?;
+    authorize_topology_read(ctx, &session, branch_id.as_deref()).await?;
     let conn = ctx.db.lock().await;
     let raw = match kasirmu_core::Settings::get(&conn, &setting_key)? {
         Some(json) => Some(json),
