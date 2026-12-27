@@ -3181,6 +3181,116 @@ async fn harness_snapshot_import_failure_retains_stale_anchor() {
     );
 }
 
+/// Snapshot-FETCH failure through the harness (the import-failure pin
+/// above covers a fetched-but-unimportable snapshot; this covers the
+/// fetch itself failing): the pull answers AnchorExpired and
+/// `fetch_snapshot` errors. The durable anchor must stay at the stale
+/// value, nothing may be imported, and the cycle error must name the
+/// failed fetch — then the next tick, fetching successfully, must
+/// complete recovery from that same stale anchor. Advancing or
+/// clearing the anchor on a failed fetch would silently skip the
+/// retention gap the snapshot exists to repair.
+#[tokio::test]
+async fn harness_snapshot_fetch_failure_retains_anchor_then_retry_recovers() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2025-12-01T00:00:00.000Z")).await;
+
+    let expired = || {
+        Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })
+    };
+    let (transport, script) = PgTransport::scripted("tenant-a", vec![], vec![expired(), expired()]);
+    script.set_snapshot(Err(crate::SyncError::Transport(
+        "snapshot endpoint unreachable".into(),
+    )));
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 0);
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("snapshot recovery fetch failed")),
+            "the cycle error must report the failed fetch, got {:?}",
+            s.last_error
+        );
+        assert_eq!(s.idle_reason, None, "a failed recovery is not idle");
+    }
+    {
+        let conn = db.lock().await;
+        let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+        assert_eq!(
+            anchor.since.as_deref(),
+            Some("2025-12-01T00:00:00.000Z"),
+            "a failed fetch must not move the anchor to the retained boundary"
+        );
+        assert_eq!(anchor.cursor, None);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = 'PG-SNAPSHOT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "a failed fetch imports nothing");
+    }
+
+    // Retry tick: the fetch now succeeds and recovery completes from
+    // the retained stale anchor.
+    script.set_snapshot(Ok(crate::transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![crate::transport::SnapshotProduct {
+            id: "pg-snapshot-product".into(),
+            sku: "PG-SNAPSHOT".into(),
+            name: "PG Snapshot Product".into(),
+            price_minor: 250,
+            currency: "USD".into(),
+            ..Default::default()
+        }],
+        tax_rates: vec![],
+        users: vec![],
+    }));
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(script.snapshot_calls(), 2, "the retry fetches again");
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2025-12-01T00:00:00.000Z".to_string()), None),
+            (Some("2025-12-01T00:00:00.000Z".to_string()), None),
+        ],
+        "both ticks pull from the retained stale anchor"
+    );
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "the recovery tick is a clean cycle, got {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves only once the snapshot actually imports"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'PG-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "the retry imports the snapshot product");
+}
+
 /// An UNREADABLE `pg_sync.enabled` is not a deliberate OFF. The read
 /// used to collapse to `false`, so a settings-table failure reported
 /// the explicit PgSyncDisabled idle state — clean, error-free, and
