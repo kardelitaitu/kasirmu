@@ -29,6 +29,7 @@ The Staff module owns the staff management vertical. It handles user CRUD, role 
 
 ## Currently Owns
 
+- **Policy** — Staff policy and DTO mapping (`modules/staff/src/policy.rs`): the role-authoring grant ceiling, role-assignment policy, staff-change reach, permission gate and staff/assignment/role DTO mappers, moved from `crates/kasirmu-bridge/src/staff.rs` (2026-12-28); the bridge keeps the session-scoped doors and delegates through thin wrappers
 - **Types** — User and Role domain types (defined in `platform_core::staff` / `platform_core::rbac`, re-exported by `crates/kasirmu-core/src/user.rs` — ADR-61 moved them there on 2026-09-28; that file is a re-export stub, not the definition)
 - **Backend** — User/Role CRUD (`crates/kasirmu-core/src/db/staff.rs`)
 - **Commands** — Staff Tauri commands (`apps/desktop-tauri/src/commands/staff.rs`, `apps/desktop-tauri/src/commands/auth.rs`)
@@ -36,7 +37,7 @@ The Staff module owns the staff management vertical. It handles user CRUD, role 
 - **API** — TypeScript API client (`ui/src/api/staff.ts`)
 - **Locale** — Fluent translation strings (`shared-ui/locales/staff.ftl`)
 
-These files remain in their original locations while the module boundary is transitional. The production security boundary is already session-scoped: legacy staff CRUD IPC commands are disabled and unregistered. Physical migration into `modules/staff/` remains a separate architectural phase.
+Apart from the policy bodies above, these files remain in their original locations while the module boundary is transitional. The production security boundary is already session-scoped: legacy staff CRUD IPC commands are disabled and unregistered. Physical migration of the remaining pieces into `modules/staff/` remains a separate architectural phase.
 
 ## Lifecycle
 

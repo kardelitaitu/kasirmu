@@ -85,3 +85,31 @@ fn shell_only_variants_keep_their_exact_fields() {
         })
     );
 }
+
+/// The staff policy error mapping is arm-for-arm: the wire variant a
+/// refusal reached before the bodies moved to `modules_staff::policy`
+/// is the variant it reaches now, including the asymmetry that a core
+/// `PermissionDenied` carried in the `Core` arm stays `Core` (only
+/// the permission gate promotes a denial).
+#[test]
+fn staff_policy_error_maps_arm_for_arm() {
+    use super::BridgeError;
+    use modules_staff::policy::StaffPolicyError;
+
+    assert!(matches!(
+        BridgeError::from(StaffPolicyError::PermissionDenied("no".into())),
+        BridgeError::PermissionDenied(msg) if msg == "no"
+    ));
+    assert!(matches!(
+        BridgeError::from(StaffPolicyError::Invalid("bad".into())),
+        BridgeError::Invalid(msg) if msg == "bad"
+    ));
+    assert!(matches!(
+        BridgeError::from(StaffPolicyError::Core(
+            kasirmu_core::CoreError::PermissionDenied("no".into()),
+        )),
+        BridgeError::Core { sub_kind, message }
+            if matches!(sub_kind, kasirmu_core::CoreErrorKind::PermissionDenied)
+                && message == "permission denied: no"
+    ));
+}

@@ -138,6 +138,22 @@ impl From<kasirmu_core::CoreError> for BridgeError {
     }
 }
 
+impl From<modules_staff::policy::StaffPolicyError> for BridgeError {
+    fn from(e: modules_staff::policy::StaffPolicyError) -> Self {
+        // Arm-for-arm: authorization refusals stay PermissionDenied,
+        // caller-named refusals stay Invalid, and a store fault keeps
+        // its Core discriminator and message — the wire shape the
+        // staff policy bodies produced before they moved to
+        // modules-staff.
+        use modules_staff::policy::StaffPolicyError as E;
+        match e {
+            E::PermissionDenied(message) => Self::PermissionDenied(message),
+            E::Invalid(message) => Self::Invalid(message),
+            E::Core(core) => Self::from(core),
+        }
+    }
+}
+
 impl From<modules_currency::CurrencyError> for BridgeError {
     fn from(e: modules_currency::CurrencyError) -> Self {
         let core: kasirmu_core::CoreError = e.into();
