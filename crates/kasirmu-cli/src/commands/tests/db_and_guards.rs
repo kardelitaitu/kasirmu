@@ -929,3 +929,244 @@ fn user_create_on_an_unseeded_store_names_the_init_db_remedy() {
 }
 
 // ── Sale status helper logic ──────────────────────────────────────
+
+// ── Category/inventory dispatchers and refusal mapping ────────────
+//
+// The handlers above are exercised directly, but the clap-action
+// dispatchers (`run_category`/`run_inventory`) and several refusal
+// mappings in catalog.rs had no in-process coverage: a swapped arm or a
+// flattened error kind would only surface in the black-box binary.
+// These pins assert on store state and on the typed `CliError` (the
+// exit-code contract), never on printed text.
+
+#[test]
+fn category_dispatcher_routes_create_get_list_and_delete_to_the_store() {
+    let conn = setup_in_memory_db();
+    run_category(
+        &conn,
+        CategoryArgs {
+            action: CategoryAction::Create {
+                id: "cat-drinks".to_string(),
+                name: "Beverages".to_string(),
+                colour: "#06b6d4".to_string(),
+            },
+        },
+    )
+    .unwrap();
+    run_category(
+        &conn,
+        CategoryArgs {
+            action: CategoryAction::Create {
+                id: "cat-food".to_string(),
+                name: "Food".to_string(),
+                colour: "#f59e0b".to_string(),
+            },
+        },
+    )
+    .unwrap();
+
+    let store = make_store(&conn);
+    let created = store.get_category("cat-drinks").unwrap().unwrap();
+    assert_eq!(created.name, "Beverages", "create arm must not swap fields");
+    assert_eq!(created.colour, "#06b6d4");
+
+    // Get arm succeeds for a live row; list arm with a page smaller than
+    // the row count takes the truncated path and changes nothing.
+    run_category(
+        &conn,
+        CategoryArgs {
+            action: CategoryAction::Get {
+                id: "cat-drinks".to_string(),
+            },
+        },
+    )
+    .unwrap();
+    run_category(
+        &conn,
+        CategoryArgs {
+            action: CategoryAction::List {
+                limit: Some(1),
+                offset: Some(0),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(store.list_categories().unwrap().len(), 2);
+
+    // Delete arm removes exactly the named row; a later get is not-found.
+    run_category(
+        &conn,
+        CategoryArgs {
+            action: CategoryAction::Delete {
+                id: "cat-drinks".to_string(),
+            },
+        },
+    )
+    .unwrap();
+    assert!(store.get_category("cat-drinks").unwrap().is_none());
+    assert!(store.get_category("cat-food").unwrap().is_some());
+    assert_not_found(run_category_get(&store, "cat-drinks"), "category");
+}
+
+#[test]
+fn category_list_refuses_out_of_range_page_bounds_as_validation() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    for (limit, offset, field) in [
+        (Some(0), None, "limit"),
+        (Some(1001), None, "limit"),
+        (Some(-5), None, "limit"),
+        (None, Some(-1), "offset"),
+    ] {
+        let err = run_category_list(&store, limit, offset)
+            .expect_err("out-of-range page bounds must be refused, not clamped");
+        let cli = err
+            .downcast::<CliError>()
+            .expect("the refusal must stay a typed CliError");
+        assert!(
+            matches!(&cli, CliError::Validation { field: f, .. } if *f == field),
+            "limit={limit:?} offset={offset:?} must name field {field}: {cli:?}"
+        );
+        assert_eq!(cli.exit_code(), 4);
+    }
+    // The boundary values themselves are accepted.
+    run_category_list(&store, Some(1), Some(0)).unwrap();
+    run_category_list(&store, Some(1000), Some(0)).unwrap();
+}
+
+#[test]
+fn category_create_duplicate_is_a_conflict_and_keeps_the_original() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_category_create(&store, "cat-x", "Original", "#111111").unwrap();
+
+    let err = run_category_create(&store, "cat-x", "Replacement", "#222222")
+        .expect_err("a duplicate category id must be refused");
+    let cli = err
+        .downcast::<CliError>()
+        .expect("the refusal must stay a typed CliError");
+    assert!(
+        matches!(&cli, CliError::Conflict { .. }),
+        "duplicate id is a conflict (exit 5), not a runtime fault: {cli:?}"
+    );
+    assert_eq!(cli.exit_code(), 5);
+
+    let kept = store.get_category("cat-x").unwrap().unwrap();
+    assert_eq!(kept.name, "Original", "the first row must win");
+    assert_eq!(kept.colour, "#111111");
+    assert_eq!(store.list_categories().unwrap().len(), 1);
+}
+
+#[test]
+fn category_delete_missing_is_not_found_and_keeps_other_rows() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_category_create(&store, "cat-keep", "Keep", "#000000").unwrap();
+
+    assert_not_found(run_category_delete(&store, "cat-missing"), "category");
+    assert!(store.get_category("cat-keep").unwrap().is_some());
+}
+
+#[test]
+fn category_delete_in_use_is_validation_and_keeps_both_rows() {
+    // The delete handler special-cases NotFound; every other core error
+    // must keep its kind through `from_core` — an in-use category is a
+    // validation refusal (exit 4), not a runtime FK fault (exit 1).
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_category_create(&store, "cat-used", "Used", "#000000").unwrap();
+    let money = Money {
+        minor_units: 500,
+        currency: Currency::from_str("USD").unwrap(),
+    };
+    store
+        .create_product(
+            "SKU-USED",
+            "Uses cat",
+            money,
+            Some("cat-used"),
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+
+    let err = run_category_delete(&store, "cat-used")
+        .expect_err("deleting a referenced category must be refused");
+    let cli = err
+        .downcast::<CliError>()
+        .expect("the refusal must stay a typed CliError");
+    assert!(
+        matches!(&cli, CliError::Validation { .. }),
+        "in-use delete must stay validation: {cli:?}"
+    );
+    assert_eq!(cli.exit_code(), 4);
+    assert!(store.get_category("cat-used").unwrap().is_some());
+    let product = store.get_product("SKU-USED").unwrap().unwrap();
+    assert_eq!(product.product.category_id.as_deref(), Some("cat-used"));
+}
+
+#[test]
+fn inventory_dispatcher_routes_get_and_adjust_to_the_store() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let money = Money {
+        minor_units: 500,
+        currency: Currency::from_str("USD").unwrap(),
+    };
+    store
+        .create_product("INV-DISP", "Dispatchable", money, None, None, 10, None)
+        .unwrap();
+
+    run_inventory(
+        &conn,
+        InventoryArgs {
+            action: InventoryAction::Adjust {
+                sku: "INV-DISP".to_string(),
+                delta: 5,
+            },
+        },
+    )
+    .unwrap();
+    let product = store.get_product("INV-DISP").unwrap().unwrap();
+    assert_eq!(product.stock_qty, Some(15), "adjust arm must move stock");
+
+    // The hand adjustment is attributed in the ledger, not anonymous.
+    let reason: Option<String> = conn
+        .query_row(
+            "SELECT reason FROM stock_movements ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some(CLI_ADJUST_REASON));
+
+    run_inventory(
+        &conn,
+        InventoryArgs {
+            action: InventoryAction::Get {
+                sku: "INV-DISP".to_string(),
+            },
+        },
+    )
+    .unwrap();
+    let product = store.get_product("INV-DISP").unwrap().unwrap();
+    assert_eq!(product.stock_qty, Some(15), "get arm must not move stock");
+}
+
+#[test]
+fn inventory_adjust_missing_product_is_not_found_and_writes_no_movement() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let movements_before: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+
+    assert_not_found(run_inventory_adjust(&store, "NO-SKU", 5), "product");
+
+    let movements_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(movements_after, movements_before);
+    assert!(store.get_product("NO-SKU").unwrap().is_none());
+}
