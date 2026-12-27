@@ -871,3 +871,48 @@ async fn pg_product_image_position_outside_i32_refuses_the_read() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// `ref_image` is the setter that STORES a hash later interpolated into
+/// `{hash}.webp` paths, and the `bytes` it records is the tenant's quota
+/// accounting. Both refusals must land BEFORE the pool is touched, so a
+/// pool that can never connect is the fixture: a refusal that regressed
+/// into a database call would answer `Db`, not `Validation`. A negative
+/// `bytes` accepted here would SUBTRACT from `image_bytes_used`, i.e.
+/// mint quota headroom out of a bookkeeping row.
+#[tokio::test]
+async fn ref_image_refuses_invalid_hash_and_negative_bytes_before_touching_the_pool() {
+    use std::str::FromStr;
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .unwrap();
+    let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(
+        config,
+        tokio_postgres::NoTls,
+    ))
+    .max_size(1)
+    .build()
+    .unwrap();
+    for hash in [
+        "",
+        "0123456789abcde",
+        "0123456789abcdef0",
+        "0123456789ABCDEF",
+        "0123456789abcdeg",
+        "../0123456789ab",
+    ] {
+        let err = ref_image(&pool, "tenant-a", hash, 100)
+            .await
+            .expect_err("a hash outside the hash16 grammar must be refused");
+        assert!(
+            matches!(err, PgError::Validation(_)),
+            "hash={hash:?}: expected Validation, got {err:?}"
+        );
+    }
+    let err = ref_image(&pool, "tenant-a", "0123456789abcdef", -1)
+        .await
+        .expect_err("negative bytes must be refused, not subtracted from quota");
+    assert!(
+        matches!(err, PgError::Validation(_)),
+        "negative bytes: expected Validation, got {err:?}"
+    );
+}
