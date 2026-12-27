@@ -2051,3 +2051,48 @@ fn register_hook_cap_refuses_beyond_per_plugin_limit() {
     assert_eq!(count_for("a-flood"), 128, "refused hook must not be stored");
     assert_eq!(count_for("b-other"), 1, "cap is per plugin, not global");
 }
+
+#[test]
+fn fire_event_oversized_args_refuse_before_any_hook_runs() {
+    // Per-plugin arg copies are capped (depth/nodes) because the copy
+    // is Rust-driven allocation the VM limit does not bound. Args past
+    // the cap must refuse the dispatch loudly, naming the hook, and
+    // the hook body must not run with a partial or shared table: a
+    // silently skipped hook would drop a merchant rule, and running
+    // it on the original table would let it contaminate other
+    // plugins. A normal dispatch afterwards still works.
+    let lua = "function h(sale)\n    oz.apply_discount(\"cart\", 7)\nend\n\
+               oz.register_hook(\"sale.before_complete\", \"h\")\n";
+    let (_dir, root) = create_plugin_dir("oversized-args", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+
+    let deep = mgr
+        .runtime
+        .inner()
+        .load("local t = { leaf = 1 } for _ = 1, 12 do t = { child = t } end return t")
+        .eval::<mlua::Value>()
+        .unwrap();
+    let err = mgr
+        .fire_event("sale.before_complete", deep)
+        .expect_err("oversized args must refuse dispatch, not skip or share")
+        .to_string();
+    assert!(
+        err.contains("hook sale.before_complete/oversized-args/h"),
+        "refusal must name event, plugin and hook, got: {err}"
+    );
+    assert!(
+        err.contains("too large"),
+        "refusal must name the copy cap, got: {err}"
+    );
+    assert!(
+        mgr.drain_pending_discounts().is_empty(),
+        "hook body must not run on refused args"
+    );
+
+    mgr.fire_event("sale.before_complete", mlua::Value::Nil)
+        .expect("normal dispatch after a refusal must still work");
+    let discounts = mgr.drain_pending_discounts();
+    assert_eq!(discounts.len(), 1);
+    assert_eq!(discounts[0].percent, 7);
+}
