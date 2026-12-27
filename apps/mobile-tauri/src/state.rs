@@ -196,125 +196,9 @@ impl AppState {
     /// create the empty driver registry.
     pub fn new(app: &AppHandle) -> Result<Self, AppError> {
         let db_path = resolve_db_path(app)?;
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AppError::Internal(format!("creating db dir {parent:?}: {e}")))?;
-        }
-
-        let mut conn = Connection::open(&db_path)
-            .map_err(|e| AppError::Internal(format!("opening {db_path:?}: {e}")))?;
-        conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(|e| AppError::Internal(format!("enabling foreign_keys: {e}")))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| AppError::Internal(format!("enabling WAL: {e}")))?;
-        // 4GB Android memory budget: bound page cache to 16MB (-16384 KiB) and auto-checkpoint WAL every 1,000 pages (~4MB)
-        conn.pragma_update(None, "cache_size", "-16384")
-            .map_err(|e| AppError::Internal(format!("setting cache_size: {e}")))?;
-        conn.pragma_update(None, "wal_autocheckpoint", "1000")
-            .map_err(|e| AppError::Internal(format!("setting wal_autocheckpoint: {e}")))?;
-
-        // ── Lock tolerance, then a writability gate ──────────────────
-        // A tablet shares this file with the bridge, the sync daemon and any second
-        // process a dev machine left running, so waiting is the correct default —
-        // SQLite's own default is to fail the write instead. The desktop shell has
-        // carried the same 5s since the 2026-09-28 concurrent-launch repair.
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| AppError::Internal(format!("setting busy_timeout: {e}")))?;
-
-        // Then prove the store is writable NOW, so a held lock or a denied permission is
-        // reported as itself instead of surfacing much later as "attempt to write a
-        // readonly database" from whichever statement happens to write first.
-        // `BEGIN IMMEDIATE` takes the write lock; `ROLLBACK` releases it without
-        // touching a row.
-        conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
-            .map_err(|e| {
-                AppError::Internal(format!(
-                    "the store database at {db_path:?} is not writable by this process ({e}). \
-                     Either another kasir.mu process is already running (or a stale one still \
-                     holds the file), or this process lacks write permission on the file and \
-                     its directory."
-                ))
-            })?;
-
-        migrations::run(&mut conn)
-            .map_err(|e| AppError::Internal(format!("running migrations: {e}")))?;
-
-        // ── Bootstrap-subscription reconcile (ADR #56 §2.6 option C) ──
-        // §2.6 removed the schema's BOOTSTRAP_FREE seed and assigned that row to
-        // `provision_device`'s transaction, which never wrote it. A `local`
-        // terminal therefore reaches the capabilities read with no entitlement
-        // row, that read fails closed, and the home screen renders every tool
-        // locked behind "Subscription inactive". Restore the row once, here, for
-        // installs provisioned before that write existed.
-        //
-        // Non-fatal on purpose: a failed repair leaves the terminal exactly as it
-        // was — a locked terminal, not a broken one — and refusing to boot over a
-        // repair step is the worse failure.
-        match migrations::ensure_bootstrap_subscription(&conn) {
-            Ok(true) => tracing::info!(
-                "restored the missing bootstrap Free subscription row for this local terminal"
-            ),
-            Ok(false) => {}
-            Err(e) => tracing::warn!(
-                error = %e,
-                "bootstrap-subscription reconcile failed; a local terminal with no \
-                 subscription row stays locked"
-            ),
-        }
-
-        // If a terminal has a tenant_subscription row under a server-assigned ID but
-        // is missing the 'default' key expected by client quota readers, copy it.
-        let has_default: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM tenant_subscription WHERE tenant_id = 'default')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(false);
-        if !has_default
-            && let Ok(written) = conn.execute(
-                "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key)
-                 SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key
-                 FROM tenant_subscription
-                 ORDER BY updated_at DESC
-                 LIMIT 1",
-                [],
-            )
-                && written > 0 {
-                    tracing::info!("reconciled 'default' tenant_subscription from existing tenant row");
-                }
-
-        // ── Tenant-integrity gate (fail loud) ────────────────────────
-        // Tablet store DBs are scoped by construction to the `default`
-        // tenant. A foreign-tenant row here means a sync/restore mishap
-        // planted another store's data into this file; refuse to boot so
-        // the operator reconciles it instead of silently mixing tenants.
-        // Two indexed COUNTs (`idx_products_tenant` / `idx_users_tenant`)
-        // — cheap enough to run at every startup.
-        kasirmu_core::db::Store::new(&conn)
-            .check_tenant_integrity()
-            .map_err(|e| AppError::Internal(format!("tenant integrity check: {e}")))?;
-
-        // ── Popularity full pass (ADR #37) ────────────────────────────
-        // Materialize popularity scores right after migrations so product
-        // lookups rank recently-managed items from the first launch (sales
-        // come from sale_lines, edit events were seeded by migration 134,
-        // search events accumulate from launch). Local-only analytics — a
-        // failure must not block startup.
-        if let Err(e) = kasirmu_core::db::Store::new(&conn).recompute_all_popularity() {
-            tracing::warn!(
-                error = %e,
-                "popularity full pass failed; product popularity sort falls back"
-            );
-        }
-
-        // ── Session TTL ──────────────────────────────────────────────
-        // Read from settings; default 24h. 0 or missing = no expiry.
-        let session_ttl_seconds: i64 = kasirmu_core::Settings::get(&conn, "session.ttl_seconds")
-            .ok()
-            .flatten()
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(86400);
+        let conn = open_store_db(&db_path)?;
+        // Read settings-backed fields before `conn` moves into the mutex.
+        let session_ttl_seconds = read_session_ttl_seconds(&conn);
 
         let data_dir = db_path
             .parent()
@@ -344,7 +228,7 @@ impl AppState {
             plugins,
             topology_apply_lock: Mutex::new(()),
             db_manager,
-            picker_ticket_secret: uuid::Uuid::new_v4().as_bytes().to_vec(),
+            picker_ticket_secret: new_picker_ticket_secret(),
             sync_wakeup: Arc::new(tokio::sync::Notify::new()),
             memory_pressure_level: Arc::new(std::sync::atomic::AtomicU8::new(0)),
         })
@@ -492,6 +376,149 @@ impl AppState {
     }
 }
 
+/// Open (creating if needed) the store database at `db_path`, run
+/// migrations and the boot reconciles, and return the live connection.
+///
+/// Split out of `AppState::new` so the whole boot sequence is testable
+/// without an `AppHandle`: `new` only resolves the path, calls this, and
+/// assembles the struct. Fail-closed where the original was: an
+/// unwritable file, a failed migration, or foreign-tenant rows refuse
+/// boot; the bootstrap-subscription and popularity repairs stay
+/// non-fatal (a locked or unsorted terminal, not a broken one).
+fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::Internal(format!("creating db dir {parent:?}: {e}")))?;
+    }
+
+    let mut conn = Connection::open(db_path)
+        .map_err(|e| AppError::Internal(format!("opening {db_path:?}: {e}")))?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|e| AppError::Internal(format!("enabling foreign_keys: {e}")))?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(|e| AppError::Internal(format!("enabling WAL: {e}")))?;
+    // 4GB Android memory budget: bound page cache to 16MB (-16384 KiB) and auto-checkpoint WAL every 1,000 pages (~4MB)
+    conn.pragma_update(None, "cache_size", "-16384")
+        .map_err(|e| AppError::Internal(format!("setting cache_size: {e}")))?;
+    conn.pragma_update(None, "wal_autocheckpoint", "1000")
+        .map_err(|e| AppError::Internal(format!("setting wal_autocheckpoint: {e}")))?;
+
+    // ── Lock tolerance, then a writability gate ──────────────────
+    // A tablet shares this file with the bridge, the sync daemon and any second
+    // process a dev machine left running, so waiting is the correct default —
+    // SQLite's own default is to fail the write instead. The desktop shell has
+    // carried the same 5s since the 2026-09-28 concurrent-launch repair.
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| AppError::Internal(format!("setting busy_timeout: {e}")))?;
+
+    // Then prove the store is writable NOW, so a held lock or a denied permission is
+    // reported as itself instead of surfacing much later as "attempt to write a
+    // readonly database" from whichever statement happens to write first.
+    // `BEGIN IMMEDIATE` takes the write lock; `ROLLBACK` releases it without
+    // touching a row.
+    conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+        .map_err(|e| {
+            AppError::Internal(format!(
+                "the store database at {db_path:?} is not writable by this process ({e}). \
+                 Either another kasir.mu process is already running (or a stale one still \
+                 holds the file), or this process lacks write permission on the file and \
+                 its directory."
+            ))
+        })?;
+
+    migrations::run(&mut conn)
+        .map_err(|e| AppError::Internal(format!("running migrations: {e}")))?;
+
+    // ── Bootstrap-subscription reconcile (ADR #56 §2.6 option C) ──
+    // §2.6 removed the schema's BOOTSTRAP_FREE seed and assigned that row to
+    // `provision_device`'s transaction, which never wrote it. A `local`
+    // terminal therefore reaches the capabilities read with no entitlement
+    // row, that read fails closed, and the home screen renders every tool
+    // locked behind "Subscription inactive". Restore the row once, here, for
+    // installs provisioned before that write existed.
+    //
+    // Non-fatal on purpose: a failed repair leaves the terminal exactly as it
+    // was — a locked terminal, not a broken one — and refusing to boot over a
+    // repair step is the worse failure.
+    match migrations::ensure_bootstrap_subscription(&conn) {
+        Ok(true) => tracing::info!(
+            "restored the missing bootstrap Free subscription row for this local terminal"
+        ),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            "bootstrap-subscription reconcile failed; a local terminal with no \
+             subscription row stays locked"
+        ),
+    }
+
+    // If a terminal has a tenant_subscription row under a server-assigned ID but
+    // is missing the 'default' key expected by client quota readers, copy it.
+    let has_default: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM tenant_subscription WHERE tenant_id = 'default')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if !has_default
+        && let Ok(written) = conn.execute(
+            "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key)
+             SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key
+             FROM tenant_subscription
+             ORDER BY updated_at DESC
+             LIMIT 1",
+            [],
+        )
+            && written > 0 {
+                tracing::info!("reconciled 'default' tenant_subscription from existing tenant row");
+            }
+
+    // ── Tenant-integrity gate (fail loud) ────────────────────────
+    // Tablet store DBs are scoped by construction to the `default`
+    // tenant. A foreign-tenant row here means a sync/restore mishap
+    // planted another store's data into this file; refuse to boot so
+    // the operator reconciles it instead of silently mixing tenants.
+    // Two indexed COUNTs (`idx_products_tenant` / `idx_users_tenant`)
+    // — cheap enough to run at every startup.
+    kasirmu_core::db::Store::new(&conn)
+        .check_tenant_integrity()
+        .map_err(|e| AppError::Internal(format!("tenant integrity check: {e}")))?;
+
+    // ── Popularity full pass (ADR #37) ────────────────────────────
+    // Materialize popularity scores right after migrations so product
+    // lookups rank recently-managed items from the first launch (sales
+    // come from sale_lines, edit events were seeded by migration 134,
+    // search events accumulate from launch). Local-only analytics — a
+    // failure must not block startup.
+    if let Err(e) = kasirmu_core::db::Store::new(&conn).recompute_all_popularity() {
+        tracing::warn!(
+            error = %e,
+            "popularity full pass failed; product popularity sort falls back"
+        );
+    }
+    Ok(conn)
+}
+
+/// Session TTL from the `session.ttl_seconds` setting; default 24h when
+/// missing or unparseable. `0` is the documented development-mode value
+/// that disables session expiry (the mint sites treat `<= 0` as no
+/// expiry, so the value is passed through as read).
+fn read_session_ttl_seconds(conn: &Connection) -> i64 {
+    kasirmu_core::Settings::get(conn, "session.ttl_seconds")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(86400)
+}
+
+/// Per-process picker-ticket HMAC secret: 16 bytes (122 bits) from a
+/// v4 UUID, minted fresh each boot and never persisted, so a restart
+/// invalidates outstanding tickets.
+fn new_picker_ticket_secret() -> Vec<u8> {
+    uuid::Uuid::new_v4().as_bytes().to_vec()
+}
+
 /// Resolve the live database path, running the one-time data-dir migration.
 ///
 /// `pub(crate)` because the setup closure calls this BEFORE `AppState::new` to
@@ -503,7 +530,12 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
         .path()
         .app_data_dir()
         .map_err(|e| AppError::Internal(format!("resolving app data dir: {e}")))?;
+    resolve_db_path_in(&dir)
+}
 
+/// The path-resolution body, split from the `AppHandle` lookup so the
+/// legacy migration and dir hardening are testable against scratch dirs.
+fn resolve_db_path_in(dir: &std::path::Path) -> Result<PathBuf, AppError> {
     // ── Data-dir migration ─────────────────────────────────────────────
     // Before the bundle identifier change (com.ozpos.tablet → mu.kasir.mobile),
     // the DB lived at <base>/com.ozpos.tablet/oz-pos.db. After the change,
@@ -520,7 +552,7 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
     }
     // Owner-only data dir, repaired every boot.
     if dir.exists()
-        && let Err(e) = platform_core::file_hardening::harden_dir(&dir)
+        && let Err(e) = platform_core::file_hardening::harden_dir(dir)
     {
         tracing::warn!(path = %dir.display(), error = %e, "could not harden app data dir");
     }
@@ -542,19 +574,19 @@ impl AppState {
     /// one `PathBuf` clone + one secret clone. Locks nothing (never
     /// `blocking_lock` — it is called from inside async shims).
     ///
-    /// Nine legs are real tablet services (`db`, `db_manager`, `sessions`
+    /// Ten legs are real tablet services (`db`, `db_manager`, `sessions`
     /// ← `session_store`, `session_ttl_seconds`, `kernel`, `terminal_id`,
-    /// `registry`, `scanner_cancel`, `picker_ticket_secret`) and two are
-    /// derived from `app` (`media_cache_dir`, `emitter`). Three are
-    /// tablet-private **placeholders with documented meaning** — a later
-    /// slice must read them as "this shell does not have it", never as
-    /// "wired, therefore working":
+    /// `registry`, `scanner_cancel`, `picker_ticket_secret`, `plugins`)
+    /// and two are derived from `app` (`media_cache_dir`, `emitter`). Two
+    /// are tablet-private **placeholders with documented meaning** — a
+    /// later slice must read them as "this shell does not have it", never
+    /// as "wired, therefore working":
     ///
     /// - `cache`: the tablet runs **uncached** (`NoopCache`; see
     ///   `AppState::cache`),
-    /// - `plugins`: `None` means **no plugin host on this shell**, which is
-    ///   a different claim from desktop's "failed to load" (see
-    ///   `AppState::plugins`),
+    /// - `plugins`: loaded at startup like desktop (a broken set is a
+    ///   degraded manager, never `None`); `None` appears only in test
+    ///   constructors (see `AppState::plugins`),
     /// - `topology_apply_lock`: never contended, because this shell has no
     ///   topology surface; see `AppState::topology_apply_lock` for the
     ///   condition that turns it into a real guarantee.
@@ -645,37 +677,13 @@ impl AppState {
     /// Construct an `AppState` suitable for unit tests.
     /// Creates a lightweight Tauri app handle via `tauri::test::mock_builder`.
     pub fn for_test() -> Self {
-        Self {
-            db: Arc::new(Mutex::new(Connection::open_in_memory().unwrap())),
-            registry: Arc::new(DriverRegistry::default()),
-            app: None,
-            db_path: ":memory:".into(),
-            scanner_cancel: Mutex::new(None),
-            kernel: Mutex::new(Kernel::new()),
-            session_store: Arc::new(RwLock::new(HashMap::new())),
-            session_ttl_seconds: 86400,
-            terminal_id: Arc::new(Mutex::new(None)),
-            cache: create_cache("", 300),
-            plugins: Mutex::new(None),
-            topology_apply_lock: Mutex::new(()),
-            // Per-instance store directory: store DBs PERSIST in temp_dir, and
-            // tests that write users into a store db (session-user replication)
-            // must not collide with rows from earlier runs under different ids.
-            db_manager: StoreDatabaseManager::new(
-                test_scratch_store_dir(),
-                kasirmu_core::migrations::ALL,
-            ),
-            picker_ticket_secret: b"test-picker-ticket-secret".to_vec(),
-            sync_wakeup: Arc::new(tokio::sync::Notify::new()),
-            memory_pressure_level: Arc::new(std::sync::atomic::AtomicU8::new(0)),
-        }
+        Self::for_test_with_conn(Connection::open_in_memory().unwrap())
     }
 
     /// Construct an `AppState` with a pre-configured connection (migrations
     /// already run). Used by integration tests that need a seeded database.
     ///
-    /// The store directory is PER-INSTANCE for the same reason as
-    /// [`Self::for_test`]: store DBs are real files under `temp_dir` and
+    /// The store directory is PER-INSTANCE: store DBs are real files and
     /// therefore survive between runs, and a test that writes users into a
     /// store db (session-user replication) must not inherit identities from
     /// an earlier run.
