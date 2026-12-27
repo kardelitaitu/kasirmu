@@ -11542,3 +11542,69 @@ alone; an area two points clear of its own floor is proposed even though the tot
 moves; a below-floor measurement earns nothing) and two new ladder rungs — 11 in total — that
 drive `--suggest` through `main()` against fixture trees (eight earned raises, then silence at
 exactly measured − 2).
+
+## Round 221 — two wires that were tested but not WORKING: KDS reset colours, and a menu that survives a dead store (2026-12-27, UI)
+
+Round 220 refreshed the instrument and ratcheted the sales area; this round spent the fresh pair's
+dark list on the two arms it names that are not defensive guards.
+
+- **KDS "reset card colours" — `KdsCardColorsContext.tsx:82-84`, both theme branches.** The
+  hamburger panel's reset button was already covered twice over (KdsHamburgerPanel.test.tsx:413
+  asserts it CALLS `resetColors`), but every one of those suites mocks the hook, so the real
+  implementation — pick the palette for the current theme, set it, PERSIST it — never ran. That
+  is the wiring-test blind spot: a wrong default or a reset that only touched React state would
+  pass every existing case and then resurrect the old colours on reload. New suite
+  `KdsCardColorsResetColors.test.tsx` renders the REAL provider with a probe and grades both
+  arms: paint a custom colour, reset, assert the palette value AND the persisted JSON; then the
+  same under a light theme, where the dark slot must stay untouched. The theme is mocked at
+  `useOptionalTheme` — the provider's own seam — so the real ThemeProvider is not needed to test
+  a palette choice. Coverage confirms lines 82/83/84 at 2 hits (one per case).
+- **RestaurantMenu under a store that refuses to be read — `RestaurantMenu.tsx:442-444`.** Every
+  stored menu preference (sort, card size, font size, pinned, colours, popularity) is read on
+  mount. A WebView with storage disabled throws on READ, and the catch in the preference block is
+  what keeps that from escaping the mount effect and taking the whole menu to an error boundary.
+  The case spies `localStorage.getItem` to throw for every key and asserts the grid still renders
+  from defaults, plus that more than two reads were refused (so the case cannot pass on a store
+  that was never consulted).
+
+  **Deliberately not a line-coverage proof.** The v8 report for this file misattributes statements
+  around this block: with the throw installed the try's own lines (:436-438) read 0 while the two
+  reads it wraps (:439-440) read 1, which is impossible sequentially — the same artifact class the
+  campaign recorded at rounds 211 and 219. The observable is the rendered grid, not "line 442 ran".
+
+**Dead arms recorded, not chased:**
+- `RefundModal.tsx:78-80` (`changeQty` deleting a line at `next <= 0`) is unreachable: the minus
+  button is `disabled={selectedQty <= 1}` (:395), and that is the only caller of `changeQty`.
+- `hooks/useTerminalProfile.ts:58-60` (`if (!activeTerminal)`) cannot run: `terminals.find(t =>
+  t.isActive) ?? terminals[0]` over a list already known non-empty (:49-53) always yields an
+  element.
+- `PaymentModal.tsx:1260-1263` (loyalty redemption after a sale) stays dark because no suite
+  completes a sale with a loyalty account + redeemed points; that is a real gap for a future
+  round, not a dead arm — it is the only money surface left in this file's dark list.
+
+**Pair and ratchet.** With the two cases landed, the full run is 1,010 files / 16,608 tests
+(three new tests) and the pair is identical on every denominator: A and B both 36,665/37,055 lines
+(98.94), 41,435/42,325 statements (97.89), 11,044/11,246 functions (98.20), 26,653 vs 26,654 of
+29,424 branches (90.58). One branch flips, in `utils/logged-invoke.ts` — the same interleaving
+noise the round-220 pair showed in KdsScreenFooter.
+
+Seven raises were confirmed by BOTH runs and applied (min of the two, floored to 0.1):
+
+| scope | metric | floor was | floor now |
+|---|---|---|---|
+| aggregate | functions | 96.1 | 96.2 |
+| features/kds | lines | 97.1 | 97.3 |
+| features/kds | statements | 96.4 | 96.5 |
+| features/kds | functions | 96.3 | 96.5 |
+| features/kds | branches | 91.1 | 91.2 |
+| features/restaurant | lines | 96.8 | 97.0 |
+| features/restaurant | statements | 95.9 | 96.0 |
+
+**Instrument lesson from the ratchet itself.** `--suggest` run on run B ALONE proposes an eighth
+raise — `utils` branches 91.7 → 91.9 — that the min of the pair rejects, because that one file's
+branch count flipped between runs. The mode is right; the DISCIPLINE is to run it on both reports
+and take the lower proposal. A single-report `--suggest` is a candidate list, never a verdict.
+
+Commits: the two test files, this record, and the ratchet. Nothing pushed.
+
+Open objectives: keep improving test coverage.

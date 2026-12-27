@@ -1444,4 +1444,31 @@ describe('RestaurantMenu — menu-state edges (round 163)', () => {
     expect(onAddProduct).toHaveBeenCalledTimes(2);
   });
 
+  // A WebView with storage disabled throws on READ, not on write -- every stored menu
+  // preference (sort, cardsize, fontsize, pinned, colours, popularity) is read through
+  // localStorage.getItem on mount, and each read site has to survive a refusal. The
+  // screen's own preference block is one try/catch (RestaurantMenu.tsx:436-445): the
+  // catch restores the default layout instead of letting the throw escape the mount
+  // effect, which would take the whole menu to an error boundary. This case makes the
+  // store refuse EVERY read and asserts the menu still renders from defaults.
+  //
+  // Deliberately NOT a line-coverage proof: the v8 report for this file misattributes
+  // statements around this block (the campaign doc records the same artifact at rounds
+  // 211 and 219), so the observable is "the grid rendered", not "line 442 ran".
+  it('renders from the default layout when storage refuses every read', async () => {
+    const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+      throw new Error('storage denied');
+    });
+    try {
+      renderMenu();
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /Nasi Goreng.*Add/i })).toBeInTheDocument(),
+      );
+      // The refusal was real and hit more than one read site.
+      expect(getItem.mock.calls.length).toBeGreaterThan(2);
+    } finally {
+      getItem.mockRestore();
+    }
+  });
+
 });
