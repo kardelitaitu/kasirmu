@@ -697,11 +697,19 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
             "TABLES_EDIT",
         ],
     ),
-    // 2026-09-29: re-measured. The tablet tax module carries 8 gate calls
+    // 2026-09-29: re-measured. The tablet tax module carried 8 gate calls
     // (:96,:346,:372,:446 SETTINGS_READ and :141,:230,:314,:412 SETTINGS_EDIT);
     // the count was pinned at 1, which matched neither the reads nor the writes.
     // 8 -> 9: one more settings gate call in the tablet module.
-    ("tax", 9, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    //
+    // 2026-12-28 (49db8c44f): the tablet bodies now DELEGATE to
+    // `kasirmu_bridge::tax` (ADR #49), so this module no longer contains a gate
+    // CALL -- it hands the session to `BridgeCtx::require_session_permission` /
+    // `require_permission_for_session_resource` inside the bridge. The gates are
+    // still counted: the bridge root is censused with BRIDGE_GATES, which is
+    // where the tax rows now appear. The tablet row is `0, &[]` as bookkeeping,
+    // not as a lost review signal.
+    ("tax", 0, &[]),
     // No `testing` row: testing.rs was renamed to testing_tests.rs
     // (cfg(test)-only vocabulary for the tablet fixtures), and the census
     // skips every `*_tests` stem — a pin row for it would name a module
