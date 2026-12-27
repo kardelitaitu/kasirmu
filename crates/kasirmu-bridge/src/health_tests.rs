@@ -182,7 +182,8 @@ fn s34a_local_ip_degrades_to_loopback_on_bind_or_connect_failure() {
         );
     }
 
-    let ip = local_ip_from(std::net::UdpSocket::bind("0.0.0.0:0"), "8.8.8.8:80");
+    // Same ephemeral connect-only route probe as production get_local_ip.
+    let ip = local_ip_from(std::net::UdpSocket::bind("0.0.0.0:0"), "8.8.8.8:80"); // skipcq: RS-S1006 -- ephemeral connect-only UDP route probe, never receives
     let parsed: std::net::IpAddr = ip.parse().expect("local ip must parse");
     assert!(!parsed.is_unspecified());
 }
