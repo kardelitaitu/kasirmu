@@ -41,6 +41,29 @@ fn reporting_module_id() {
 }
 
 #[test]
+fn reporting_module_default_matches_new() {
+    // `Default` is the only construction path startup-style generic code
+    // can use without naming `new`; it must yield the same shell, not a
+    // differently-identified module the kernel would register under
+    // another id or resolve against other dependencies.
+    let mut module = ReportingModule::default();
+    assert_eq!(module.id(), ReportingModule::new().id());
+    assert_eq!(module.dependencies(), ReportingModule::new().dependencies());
+    assert!(module.on_load().is_ok());
+    assert!(module.on_start().is_ok());
+    assert!(module.on_stop().is_ok());
+}
+
+#[test]
+fn reporting_module_has_no_domain_surface() {
+    // The retired-surface decision (Phase 3 P3.1) is anchored in this
+    // constant so it is testable rather than prose-only: flipping it back
+    // must be a deliberate act that also restores a domain surface, not a
+    // silent edit. Aggregates live in `kasirmu_core::db::reports`.
+    assert!(!HAS_DOMAIN_SURFACE);
+}
+
+#[test]
 fn reporting_module_declares_its_dependencies() {
     assert_eq!(
         ReportingModule::new().dependencies(),
@@ -59,6 +82,12 @@ fn reporting_module_manifest_matches_declaration() {
         .map(|v| v.as_str().expect("dependency must be a string"))
         .collect();
     assert_eq!(declared, ReportingModule::new().dependencies().to_vec());
+    // The manifest id is what tooling and the capability registry key on;
+    // it must name the same module the kernel registers.
+    assert_eq!(
+        parsed["id"].as_str().expect("id must be a string"),
+        ReportingModule::new().id()
+    );
 }
 
 #[test]
