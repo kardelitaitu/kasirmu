@@ -2663,3 +2663,72 @@ fn backup_verify_over_a_damaged_store_keeps_no_output() {
         output.display()
     );
 }
+
+/// A committed (non-dry-run) import in JSON mode prints one document that
+/// carries the write outcome — `records_written` and `sales_skipped` — on
+/// top of the package summary, and the imported product is really in the
+/// target store afterwards. Only the dry-run JSON shape was pinned before.
+#[test]
+fn committed_import_reports_json_write_outcome_and_lands_the_product() {
+    let source = Store::new();
+    assert_eq!(
+        code(&source.run(&["init-db"])),
+        0,
+        "stderr: {}",
+        stderr(&source.run(&["init-db"]))
+    );
+    assert_eq!(
+        code(&source.run(&["product", "create", "SKU-IMP", "Imported", "1250"])),
+        0
+    );
+    let package = source.root().join("import.kasirpkg");
+    let package_arg = package.to_str().expect("scratch path is UTF-8");
+    let exported = source.run(&[
+        "export",
+        "--output",
+        package_arg,
+        "--types",
+        "products",
+        "--password",
+        "correct-horse-battery",
+    ]);
+    assert_eq!(code(&exported), 0, "stderr: {}", stderr(&exported));
+
+    let target = Store::new();
+    assert_eq!(code(&target.run(&["init-db"])), 0);
+    let imported = target.run(&[
+        "--format",
+        "json",
+        "import",
+        "--input",
+        package_arg,
+        "--password",
+        "correct-horse-battery",
+    ]);
+    assert_eq!(code(&imported), 0, "stderr: {}", stderr(&imported));
+    let document: serde_json::Value =
+        serde_json::from_slice(&imported.stdout).expect("import prints one JSON document");
+    assert_eq!(document["ok"], true, "{document}");
+    assert_eq!(document["dry_run"], false, "{document}");
+    assert_eq!(document["products"], 1, "{document}");
+    assert!(
+        document["records_written"]
+            .as_u64()
+            .is_some_and(|written| written >= 1),
+        "a committed import reports what it wrote: {document}"
+    );
+    assert_eq!(document["sales_skipped"], 0, "{document}");
+    assert!(
+        !stdout(&imported).contains("Store:      "),
+        "metadata prose must not share stdout with the JSON document: {}",
+        stdout(&imported)
+    );
+
+    let listed = target.run(&["product", "list"]);
+    assert_eq!(code(&listed), 0, "stderr: {}", stderr(&listed));
+    assert!(
+        stdout(&listed).contains("SKU-IMP"),
+        "the imported product is in the target store: {}",
+        stdout(&listed)
+    );
+}
