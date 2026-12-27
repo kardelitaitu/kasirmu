@@ -10021,3 +10021,46 @@ pretend otherwise, so that case was dropped rather than faked. (3) Both shift pa
 Commit this round: cc4103e7f (7 cases, 1 file, 113 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 182 — modal exits and the reminder popup (2026-12-27, UI)
+
+Round 157 drove the keyboard, so this round drove the controls no key reaches: the
+discount panel's Cancel (the one modal exit whose closure `RetailModals.tsx:594` still
+calls), the function bar's own buttons, and the reminder popup's three rows
+(`RetailPosScreen.tsx:2396`-`:2398`). Five more cases in
+`retailPosQuickReturnFlows.test.tsx` plus two reminder cases:
+
+- Discount Cancel -> `.retail-discount-overlay` closes (`:2431`, 3 statements).
+- Function bar `F7`/`F9`/`F11` buttons -> the panels open; `F9`'s shutter is the one that
+  was dark (`:2383`).
+- A held-cart row whose `bill_type` is `hold` puts the popup's held-cart row on screen;
+  clicking it opens `.retail-held-carts-overlay` (`:2398`, 2 statements).
+- An unsettled credit sale puts the credit row on screen; clicking opens
+  `.retail-credit-overlay` (`:2397`, 2 statements).
+- The low-stock row was already reachable through the existing fixture and only its
+  toggle needed pressing; that line was already covered, so the case is a guard, not a gain.
+
+Union over the six mounting suites: 1074 -> 1082 of 1203 statements (89.28% -> 89.94%),
+129 -> 123 dark statements, 190 tests green, zero lines regressed.
+
+**NOTED, not acted — eight dead modal-exit props.** `RetailPosScreen` builds closures for
+`customer.onClose` (`:2442`), `qtyPicker.onCancel` (`:2450`), `heldCarts.onClose` (`:2457`),
+`deleteHeldCartConfirm.onClose` (`:2463`), `credit.onClose` (`:2470`), `quickReturn.onClose`
+(`:2478`), `clearConfirm.onClose` (`:2484`) and `shortcuts.onClose` (`:2488`), and
+`RetailModals.tsx` never reads any of them: every one of those panels calls
+`<group>.exit.requestClose()` directly (`:287`, `:362`, `:474`, `:501`, `:529`, `:658`,
+`:741`, `:794`, `:828`). Only `discount.onCancel` (`:594`), `override.onClose` (`:840`) and
+`editProduct.onClose` (`:848`) are live. The eight can never be covered because nothing calls
+them; deleting them touches the props interface and its single production caller, so it is a
+separate refactor rather than a test slice.
+
+**Lessons.** (1) `heldCartsList` is filtered on `bill_type === 'hold'` (`:1807`), so a fake
+held row without it seeds nothing and the reminder row never renders. (2) `creditSales` is
+the settings API's `listCreditSalesScoped`, filtered again on `settledAt` (`:1850`), so the
+row must be unsettled to count. (3) Helpers declared inside one `describe` do not reach the
+next one in the same file; the second block needs its own, and a blanket rename across a
+file will rewrite the first block's calls too.
+
+Commits this round: 1bf5009ba (7 cases, 1 file, 85 insertions) and this record. Nothing pushed.
+
+Open objectives: keep improving test coverage.
