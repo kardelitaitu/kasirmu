@@ -1723,3 +1723,57 @@ async fn pg_image_gc_negative_grace_and_ref_bytes_restamp() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// `list_missing_hashes` preserves the caller's list shape: a missing
+/// hash asked twice is reported twice (the desktop pushes per
+/// reference, so deduplicating here would under-report), a present hash
+/// asked twice is absent from the answer entirely, and a present hash
+/// past the 10k chunk boundary is still found -- the second chunk's
+/// placeholders start after the tenant parameter, the exact offset
+/// whose absence once made every non-empty call fail.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_missing_hashes_preserves_duplicates_and_crosses_chunk_boundary() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_missing_dup").await else {
+        return;
+    };
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO image_refs (tenant_id, hash, refcount) \
+                 VALUES ('tenant-a', 'hash-present', 1)",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    let candidates: Vec<String> = ["hash-absent", "hash-present", "hash-absent", "hash-present"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        list_missing_hashes(&pool, "tenant-a", &candidates)
+            .await
+            .expect("list_missing_hashes duplicates"),
+        vec!["hash-absent", "hash-absent"],
+        "missing duplicates are reported per reference; present ones never appear"
+    );
+
+    // 10_000 absent hashes fill the first chunk; the present hash and
+    // one more absent hash live in the second.
+    let mut long_candidates: Vec<String> = (0..10_000).map(|i| format!("absent-{i:05}")).collect();
+    long_candidates.push("hash-present".to_string());
+    long_candidates.push("absent-tail".to_string());
+    let missing = list_missing_hashes(&pool, "tenant-a", &long_candidates)
+        .await
+        .expect("list_missing_hashes past the chunk boundary");
+    assert_eq!(missing.len(), 10_001);
+    assert!(
+        !missing.iter().any(|h| h == "hash-present"),
+        "the present hash in the second chunk is found, not reported missing"
+    );
+    assert_eq!(missing.last().map(String::as_str), Some("absent-tail"));
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
