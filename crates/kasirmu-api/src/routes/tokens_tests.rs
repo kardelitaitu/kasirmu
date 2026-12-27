@@ -560,3 +560,181 @@ async fn terminal_verify_db_failure_is_500_not_401() {
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json["error"], "token generation failed");
 }
+
+// ── Mint/revoke refusal and failure arms ─────────────────────────────
+
+/// The embedder opt-out is a refusal, not a fallback: even VALID terminal
+/// credentials mint nothing on a surface that disabled the path, and the
+/// answer names the reason instead of looking like a wrong secret (401).
+#[tokio::test]
+async fn terminal_credentials_disabled_refuses_even_valid_credentials() {
+    let mut state = state_with_admin_key(None);
+    state.allow_terminal_credentials = false;
+    {
+        let conn = state.db.lock().await;
+        register_terminal(&conn, "term-1", "device-secret-abc");
+    }
+    let resp = create_token_handler(
+        State(state),
+        HeaderMap::new(),
+        None,
+        Json(body_with_credentials(
+            "pos-terminal",
+            "term-1",
+            "device-secret-abc",
+        )),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["error"], "terminal_credentials_disabled");
+    assert!(json.get("token").is_none(), "no token may be minted");
+}
+
+/// An explicit permission list is the fine-grained control: it wins over
+/// the named preset entirely, so an unknown preset name alongside a valid
+/// list neither widens nor blocks the mint — the claims carry exactly the
+/// list the operator wrote.
+#[tokio::test]
+async fn admin_mint_explicit_permissions_override_the_preset() {
+    let body = CreateTokenRequest {
+        label: "fine-grained".into(),
+        expiry_hours: Some(1),
+        tenant_id: None,
+        client_id: None,
+        client_secret: None,
+        read_preset: Some("superuser".into()),
+        read_permissions: Some(vec!["products:read".into()]),
+    };
+    let resp = create_token_handler(
+        State(state_with_admin_key(None)),
+        HeaderMap::new(),
+        None,
+        Json(body),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let claims = crate::auth::validate_token(json["token"]["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        claims.permissions.expect("explicit list must be carried"),
+        vec!["products:read".to_string()],
+        "the explicit list, not any preset, decides the scope"
+    );
+}
+
+/// A blank or oversized jti names no token this server minted: refuse it
+/// as a client error rather than recording a denial that can never match
+/// (and reporting success for a revocation that revoked nothing).
+#[tokio::test]
+async fn revoke_token_rejects_blank_and_oversized_jti() {
+    let mut state = state_with_admin_key(Some("op-key"));
+    state.api_secret = "revoke-bad-jti-secret-0723".into();
+    for jti in ["".to_string(), "   ".to_string(), "x".repeat(129)] {
+        let resp = revoke_token_handler(
+            State(state.clone()),
+            request_with_header(Some("op-key")),
+            Json(RevokeTokenRequest { jti, exp: None }),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], "invalid_jti");
+    }
+}
+
+/// The operator pasting a jti with surrounding whitespace still revokes
+/// that token: the handler trims before recording, and the answer names
+/// the trimmed id that was actually denied.
+#[tokio::test]
+async fn revoke_token_trims_a_padded_jti() {
+    let mut state = state_with_admin_key(Some("op-key"));
+    state.api_secret = "revoke-padded-jti-secret-0723".into();
+    let resp = revoke_token_handler(
+        State(state),
+        request_with_header(Some("op-key")),
+        Json(RevokeTokenRequest {
+            jti: "  padded-jti-0723  ".into(),
+            exp: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["revoked"], "token");
+    assert_eq!(json["jti"], "padded-jti-0723");
+}
+
+/// Revoke-all is the signing-secret-compromised door: without the admin
+/// key it must refuse exactly like minting, never stamp a cutoff for an
+/// unauthenticated caller.
+#[tokio::test]
+async fn revoke_all_requires_the_admin_key() {
+    let mut state = state_with_admin_key(Some("op-key"));
+    state.api_secret = "revoke-all-gate-secret-0723".into();
+    for headers in [HeaderMap::new(), request_with_header(Some("wrong-key"))] {
+        let resp = revoke_all_tokens_handler(State(state.clone()), headers)
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], "invalid_admin_key");
+    }
+}
+
+/// A revocation that cannot persist is not a revocation: when the record
+/// store is broken the endpoint answers 500, never a 200 that would leave
+/// a live credential behind while the operator believes it dead.
+#[tokio::test]
+async fn revoke_token_store_failure_is_500_not_success() {
+    let mut state = state_with_admin_key(Some("op-key"));
+    state.api_secret = "revoke-store-fail-secret-0723".into();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE settings").unwrap();
+    }
+    let resp = revoke_token_handler(
+        State(state),
+        request_with_header(Some("op-key")),
+        Json(RevokeTokenRequest {
+            jti: "leaked-jti-0723".into(),
+            exp: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["error"], "revocation_failed");
+}
+
+/// Same contract on the revoke-all door: a broken store is a loud 500,
+/// not a cutoff that exists only in this process's memory.
+#[tokio::test]
+async fn revoke_all_store_failure_is_500_not_success() {
+    let mut state = state_with_admin_key(Some("op-key"));
+    state.api_secret = "revoke-all-store-fail-secret-0723".into();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE settings").unwrap();
+    }
+    let resp = revoke_all_tokens_handler(State(state), request_with_header(Some("op-key")))
+        .await
+        .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["error"], "revocation_failed");
+}
