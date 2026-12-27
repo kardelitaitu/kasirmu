@@ -10064,3 +10064,42 @@ file will rewrite the first block's calls too.
 Commits this round: 1bf5009ba (7 cases, 1 file, 85 insertions) and this record. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 183 — the course-sync wrappers and the receipt-settings failure (2026-12-27, UI)
+
+`PosScreen.tsx` was the largest dark file on the UI board: 759 statements, 87 of them
+dark across the four suites that mount it (`PosScreen`, `PosScreenCoreFlow`,
+`PosScreen.integration`, `PosScreenDeductionLocation`). Two clusters were reachable and
+both are write-through paths that no reducer test can see.
+
+- **The two course-sync wrappers (`:2402`-`:2410`).** `assignCourseAndSync` and
+  `fireCourseAndSync` move the local cart first and then mirror the change with
+  `syncLineCourse`. The reducer's own tests (`usePosState`) stop at the state change, so
+  neither wrapper had ever run. The case clicks the line's course chip, picks Dessert
+  (`assignCourseAndSync`), asserts the hold badge, then clicks `fire-course-dessert`
+  (`fireCourseAndSync`) and asserts the fired badge replaced it. Eight statements.
+- **The receipt-settings read failure (`:1688`-`:1691`).** The read is best-effort: an
+  `invalidSession` failure is silent (the session banner already speaks) and anything else
+  toasts. Queueing `getReceiptSettingsScoped.mockRejectedValueOnce` BEFORE the mount helper
+  (which queues its own resolved value after) puts the rejection on the first read; the
+  case asserts the toast copy and that the till still has its controls. Three statements.
+
+Union: 672 -> 682 of 759 statements (88.54% -> 89.86%), 87 -> 77 dark statements,
+211 tests green in the four suites, zero lines regressed. `PosScreen.tsx` stays the
+largest remaining dark file: the rest is the crash-only `LocalizedErrorBoundary` resets
+(`:2224`-`:2322`, `:2637`-`:2803`), the auth-required toasts that need a session-less
+mount, and the restaurant Escape cascade arms the modal focus traps consume first.
+
+**Lessons.** (1) The barcode scanner is DISABLED on `restaurant-pos` (`:567`), so a
+restaurant cart line must come from a menu tile (`listProductsScoped`, then click the
+product name) — and that is also the only add path that gives the line an inferred course
+and a `hold` status. (2) A case filtered with `-t` cannot rely on a scanner registration
+another case in the same file left behind; the existing suite has one case that only works
+in a full-file run for exactly that reason, so this round's cases are self-sufficient.
+(3) A seeded `pos-active-draft:` does NOT restore in this harness: the restore gate needs
+`currencyReady` (`:344`), which the providers never resolve.
+
+Commits this round: d716c795f (2 cases, 1 file, 82 insertions) and this record. Nothing
+pushed.
+
+Open objectives: keep improving test coverage.

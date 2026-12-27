@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 10067,
+   "lines": 10106,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16639,7 +16639,8 @@
     "Round 179 — the UI floor ratchet, paid on a fresh identical pair (2026-12-27)",
     "Round 180 — the owed confirming pair, and two red HEADs that stood in front of it",
     "Round 181 — the till's keyboard (2026-12-27, UI)",
-    "Round 182 — modal exits and the reminder popup (2026-12-27, UI)"
+    "Round 182 — modal exits and the reminder popup (2026-12-27, UI)",
+    "Round 183 — the course-sync wrappers and the receipt-settings failure (2026-12-27, UI)"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota lanjutkan lokasi opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk target tmp toko typecheck v1 v8 void"
   },
