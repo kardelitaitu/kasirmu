@@ -157,8 +157,11 @@ const INIT_DB_OCCUPIED_TABLES: &[&str] = &[
 /// CLI-INITDB-RESEEDS-DATA-STORE-01. A table absent from this build's schema
 /// is skipped rather than failing the count (older stores may predate some).
 pub(crate) fn init_db_occupied_tables(conn: &Connection) -> Result<Vec<(&'static str, i64)>> {
+    // COUNT(*), not SELECT 1: query_row on a bare SELECT errors with
+    // QueryReturnedNoRows for an absent table, which made the skip arm
+    // below dead code and errored the whole probe on partial schemas.
     let mut stmt =
-        conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
+        conn.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
     let mut occupied = Vec::new();
     for table in INIT_DB_OCCUPIED_TABLES {
         let present: i64 = stmt.query_row([table], |row| row.get(0))?;

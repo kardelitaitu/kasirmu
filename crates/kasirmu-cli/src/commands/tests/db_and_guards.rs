@@ -344,6 +344,27 @@ fn init_db_provisions_a_fresh_store() {
     assert!(roles >= 3, "the preset roles must be seeded, got {roles}");
 }
 
+/// `init_db_occupied_tables` documents that a table absent from this
+/// build's schema is skipped (older stores may predate some). The probe
+/// used `query_row` on `SELECT 1 ... WHERE name = ?1`, which errors with
+/// QueryReturnedNoRows when the table is absent instead of returning the
+/// zero the `present == 0` arm expects -- so the skip arm was dead and a
+/// partial-schema store errored instead of reporting its occupied tables.
+#[test]
+fn init_db_occupied_tables_skips_absent_tables() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE products (id TEXT);
+         INSERT INTO products VALUES ('p1'), ('p2');
+         CREATE TABLE customers (id TEXT);",
+    )
+    .unwrap();
+
+    let occupied = init_db_occupied_tables(&conn)
+        .expect("absent occupied-check tables must be skipped, not error");
+    assert_eq!(occupied, vec![("products", 2)]);
+}
+
 #[test]
 fn run_product_get_not_found() {
     let conn = setup_in_memory_db();
