@@ -8034,3 +8034,50 @@ fn apply_remote_atomic_settings_update_without_terminal_id_defaults_to_sync() {
         "the delta row must be written under the default sync terminal"
     );
 }
+
+/// A payload that is not even the shape its action promises is
+/// permanent drift, not a satisfied no-op: the absent-tolerant arms
+/// (`product.deleted`, `customer.erased`) and the envelope
+/// `stock.movement` delta must refuse as `Validation`, quarantine on
+/// the first failure, and leave no applied receipt — otherwise the
+/// delivery receipts as success while the delete/erasure/movement
+/// never landed here.
+#[test]
+fn malformed_pull_payloads_quarantine_instead_of_receipting() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let cases = [
+        ("product.deleted", "{not json", "malformed-delete"),
+        ("customer.erased", "{", "malformed-erasure"),
+        (
+            "stock.movement",
+            r#"{"merge_type":"crdt_delta","local":{"id":"sm-x"}}"#,
+            "malformed-movement",
+        ),
+    ];
+    for (action, payload, id) in cases {
+        let mut remote = OfflineQueueItem::new(action, payload);
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(result, Err(CoreError::Validation { .. })),
+            "{action} with a malformed payload must refuse permanently, got {result:?}"
+        );
+        assert!(
+            store.is_remote_failure_dead_lettered(id).unwrap(),
+            "{action} malformed payload must quarantine on the first failure"
+        );
+        assert!(
+            !store.is_remote_item_applied(id).unwrap(),
+            "{action} malformed payload must not receipt as applied"
+        );
+    }
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "no malformed payload may mutate local stock"
+    );
+}
