@@ -656,3 +656,201 @@ async fn flush_waits_for_the_row_the_writer_is_still_inserting() {
     assert_eq!(inserted.load(Ordering::Relaxed), 1, "the row landed");
     assert_eq!(sink.failure_count(), 0, "nothing was lost");
 }
+
+/// A sink on a channel of exactly `capacity`, receiver held by the caller:
+/// the flush-timeout pins need a queue whose fullness they control.
+fn sink_on_channel(capacity: usize, tag: &str) -> (StoreAuditSink, mpsc::Receiver<AuditMsg>) {
+    let (tx, rx) = mpsc::channel::<AuditMsg>(capacity);
+    let sink = StoreAuditSink {
+        tx,
+        store_id: tag.to_string(),
+        failures: Arc::new(AtomicU64::new(0)),
+        reports: Arc::new(AtomicU64::new(0)),
+        writers_spawned: Arc::new(AtomicU64::new(0)),
+        pending: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+        shutdown: None,
+    };
+    (sink, rx)
+}
+
+/// Flush against a queue that stays FULL for the whole window: the barrier
+/// itself cannot be enqueued, and flush must say so at its deadline rather
+/// than wait forever behind a wedged writer. Paused time makes the 30 s
+/// window instant and exact.
+#[tokio::test(start_paused = true)]
+async fn flush_reports_a_queue_that_stayed_full() {
+    let (sink, _rx_held) = sink_on_channel(1, "store-flush-full");
+    sink.tx
+        .try_send(AuditMsg::Row(AuditRow(entry_tagged("FLUSH-FULL"))))
+        .expect("fill the one-slot queue");
+    let result = sink.flush_inner().await;
+    assert_eq!(
+        result,
+        Err("audit queue stayed full for the whole flush window".to_string()),
+        "a barrier that never got in must be reported, not waited on forever"
+    );
+}
+
+/// Flush whose barrier IS enqueued but never answered (writer wedged
+/// mid-drain): the reply wait is bounded by the same deadline, and the
+/// barrier really was handed over — row first, then the flush marker.
+#[tokio::test(start_paused = true)]
+async fn flush_reports_a_writer_that_did_not_drain() {
+    let (sink, mut rx) = sink_on_channel(2, "store-flush-nodrain");
+    sink.tx
+        .try_send(AuditMsg::Row(AuditRow(entry_tagged("FLUSH-NODRAIN"))))
+        .expect("queue one row");
+    let result = sink.flush_inner().await;
+    assert_eq!(
+        result,
+        Err("audit writer did not drain in time".to_string()),
+        "an unanswered barrier must be reported at the deadline"
+    );
+    let row = rx.try_recv().expect("the queued row is still there");
+    assert_eq!(tag_of(&row), Some("FLUSH-NODRAIN"));
+    let barrier = rx.try_recv().expect("the barrier was enqueued");
+    assert!(
+        matches!(barrier, AuditMsg::Flush(_)),
+        "the second message is the flush barrier"
+    );
+}
+
+/// Flush on a genuinely idle sink still enqueues its barrier (no idle
+/// shortcut): the writer answers it, and only then is flush Ok.
+#[tokio::test]
+async fn flush_on_an_idle_sink_still_waits_for_the_barrier_reply() {
+    let (sink, mut rx) = sink_on_channel(2, "store-flush-idle");
+    let answerer = tokio::spawn(async move {
+        match rx.recv().await {
+            Some(AuditMsg::Flush(reply)) => {
+                let _ = reply.send(());
+                true
+            }
+            _ => false,
+        }
+    });
+    let result = sink.flush_inner().await;
+    assert!(result.is_ok(), "answered barrier means durable: {result:?}");
+    assert!(
+        answerer.await.expect("answerer task"),
+        "flush must hand the writer a barrier even when the queue is empty"
+    );
+}
+
+/// A recording target for the writer-lifetime pins: every inserted row's
+/// target_id, in insert order.
+#[derive(Clone, Default)]
+struct RecordingTarget(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl AuditTarget for RecordingTarget {
+    fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(entry.target_id.clone().unwrap_or_default());
+        Ok(())
+    }
+}
+
+/// Drive `run_audit_writer` directly, balancing the live-writer counter the
+/// way `start_writer` does before spawning.
+fn spawn_writer(
+    rx: mpsc::Receiver<AuditMsg>,
+    weak: mpsc::WeakSender<AuditMsg>,
+    target: RecordingTarget,
+) -> (
+    tokio::task::JoinHandle<()>,
+    Arc<AtomicU64>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    let failures = Arc::new(AtomicU64::new(0));
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    LIVE_AUDIT_WRITERS.fetch_add(1, Ordering::AcqRel);
+    let handle = tokio::spawn(run_audit_writer(
+        rx,
+        target,
+        Arc::clone(&failures),
+        Arc::new(AtomicU64::new(0)),
+        Arc::clone(&shutdown),
+        weak,
+    ));
+    (handle, failures, shutdown)
+}
+
+/// THE PIN: rows already queued when the last sender goes away are still
+/// written, in order, and only then does the writer exit — disconnect is
+/// drain-then-stop, never drop-what-is-queued. The shutdown flag is set so
+/// a later flush can tell this from a writer that vanished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writer_drains_queued_rows_after_the_sender_is_gone() {
+    let (tx, rx) = mpsc::channel::<AuditMsg>(4);
+    for tag in ["DRAIN-1", "DRAIN-2"] {
+        tx.try_send(AuditMsg::Row(AuditRow(entry_tagged(tag))))
+            .expect("queue a row");
+    }
+    let weak = tx.downgrade();
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let target = RecordingTarget::default();
+    let (writer, failures, shutdown) = spawn_writer(rx, weak, target.clone());
+    tokio::time::timeout(std::time::Duration::from_secs(10), writer)
+        .await
+        .expect("the writer must exit once the queue is drained and disconnected")
+        .expect("the writer must not panic");
+    assert_eq!(
+        *target.0.lock().unwrap(),
+        vec!["DRAIN-1".to_string(), "DRAIN-2".to_string()],
+        "queued rows land in order even though no sender remains"
+    );
+    assert_eq!(failures.load(Ordering::Relaxed), 0, "nothing was lost");
+    assert!(
+        shutdown.load(Ordering::Acquire),
+        "a drained exit sets the shutdown flag"
+    );
+}
+
+/// THE PIN: an EMPTY channel with no senders left ends the writer at once.
+/// Nothing can ever fill the queue again, so a writer that kept receiving
+/// would park forever and `await_audit_writers` would never return.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writer_exits_on_an_empty_disconnected_channel() {
+    let (tx, rx) = mpsc::channel::<AuditMsg>(4);
+    let weak = tx.downgrade();
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let target = RecordingTarget::default();
+    let (writer, failures, shutdown) = spawn_writer(rx, weak, target.clone());
+    tokio::time::timeout(std::time::Duration::from_secs(10), writer)
+        .await
+        .expect("an empty disconnected channel must end the writer")
+        .expect("the writer must not panic");
+    assert!(target.0.lock().unwrap().is_empty(), "nothing to write");
+    assert_eq!(failures.load(Ordering::Relaxed), 0, "nothing was lost");
+    assert!(
+        shutdown.load(Ordering::Acquire),
+        "the exit is a drained exit, flagged as such"
+    );
+}
+
+/// THE PIN: a writer parked waiting on an empty queue wakes and exits when
+/// the last sender is dropped — the sink-drop shutdown path every
+/// `await_audit_writers` caller relies on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writer_waiting_on_an_empty_queue_exits_when_the_sender_drops() {
+    let (tx, rx) = mpsc::channel::<AuditMsg>(4);
+    let weak = tx.downgrade();
+    let target = RecordingTarget::default();
+    let (writer, failures, shutdown) = spawn_writer(rx, weak, target.clone());
+    // Let the writer reach its wait on the empty queue.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    tokio::time::timeout(std::time::Duration::from_secs(10), writer)
+        .await
+        .expect("dropping the last sender must wake and end the writer")
+        .expect("the writer must not panic");
+    assert_eq!(failures.load(Ordering::Relaxed), 0, "nothing was lost");
+    assert!(
+        shutdown.load(Ordering::Acquire),
+        "the exit is a drained exit, flagged as such"
+    );
+}
