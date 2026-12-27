@@ -742,4 +742,157 @@ describe('SyncSection', () => {
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
     });
   });
+// ── Round 147: the two clocks, the three toast arms and the pull failures ─
+//
+// A statement map over this suite left both localisable clocks short (the
+// token expiry's unparsable fallback and its minutes arm; the queue clock's
+// just-now and days-ago arms plus its NaN guard) and every non-success toast
+// arm of Run Pull and Test Connection dark. Each is copy an operator reads
+// when something is wrong, which is exactly the copy a refactor may drop
+// without a test noticing.
+describe('SyncSection — clocks and failure toasts (round 147)', () => {
+  it('prints the raw stamp when the token expiry cannot be parsed', async () => {
+    renderSection({ sync: SYNCED, tokenExpiresAt: 'whenever-the-server-says' });
+    // tone becomes warn, and the fallback copy is the stamp itself: better than a
+    // silently missing badge on a screen whose job is to say how long the token lasts.
+    await waitFor(() => expect(screen.getByText('whenever-the-server-says')).toBeInTheDocument());
+  });
+
+  it('counts a sub-hour token in whole minutes', async () => {
+    // 45 minutes, so the floor cannot cross a boundary between the test's clock read
+    // and the component's: 44m and 45m are both correct answers.
+    renderSection({ sync: SYNCED, tokenExpiresAt: new Date(Date.now() + 45 * 60_000).toISOString() });
+    await waitFor(() => expect(screen.getByText(/4[45]m remaining/)).toBeInTheDocument());
+  });
+
+  it('labels a fresh sync as just now and an old pending row in days', async () => {
+    renderSection({
+      sync: SYNCED,
+      queueSummary: {
+        pendingCount: 1, syncedCount: 3, failedCount: 0, conflictCount: 0,
+        lastSyncedAt: new Date().toISOString(),
+        oldestPendingAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+      },
+    });
+    await waitFor(() => expect(screen.getByText(/Last synced just now/)).toBeInTheDocument());
+    expect(screen.getByText(/Oldest pending 2d ago/)).toBeInTheDocument();
+  });
+
+  it('reads an unparsable queue stamp as never synced, not as NaN', async () => {
+    renderSection({
+      sync: SYNCED,
+      queueSummary: {
+        pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0,
+        lastSyncedAt: 'yesterday-ish',
+        oldestPendingAt: null,
+      },
+    });
+    await waitFor(() => expect(screen.getByText(/Never synced/)).toBeInTheDocument());
+    expect(screen.getByText(/Queue empty/)).toBeInTheDocument();
+    expect(screen.queryByText(/NaN/)).toBeNull();
+  });
+
+  it('surfaces the error a pull returns without throwing', async () => {
+    // syncPull can ANSWER with an error field (a partial pull) and resolving is not
+    // success: the operator must be told, and the result block keeps the counts.
+    const syncPull = vi.fn().mockResolvedValue({
+      products_pulled: 2, tax_rates_pulled: 0, users_pulled: 1, error: 'one table failed',
+    });
+    const addToast = vi.fn();
+    const setPullResult = vi.fn();
+    renderSection({ sync: SYNCED, syncPull, addToast, setPullResult });
+    fireEvent.click(screen.getByText('Pull from Server'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pull from Server' }));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith({ message: 'one table failed', type: 'error' }),
+    );
+    // The counts still reach the result block; the error rides with them.
+    expect(setPullResult).toHaveBeenCalledWith(
+      expect.objectContaining({ products_pulled: 2, users_pulled: 1, error: 'one table failed' }),
+    );
+  });
+
+  it('reports a pull that throws as a failed pull with no counts', async () => {
+    const syncPull = vi.fn().mockRejectedValue(new Error('bridge down'));
+    const addToast = vi.fn();
+    const setPullResult = vi.fn();
+    renderSection({ sync: SYNCED, syncPull, addToast, setPullResult });
+    fireEvent.click(screen.getByText('Pull from Server'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pull from Server' }));
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith({ message: 'Sync failed', type: 'error' }));
+    // Zeroed counts, so the block cannot invite a second look at a failed pull.
+    expect(setPullResult).toHaveBeenCalledWith({
+      products_pulled: 0, tax_rates_pulled: 0, users_pulled: 0, error: 'Sync failed',
+    });
+  });
+
+  it('toasts the server status as an error when the probe answers not-ok', async () => {
+    // The probe RESOLVES with ok:false; that is a reachable answer, not an exception,
+    // and the status text is the only detail the operator gets.
+    const testSyncConnection = vi.fn().mockResolvedValue({ ok: false, status: 'Server down', latencyMs: null });
+    const addToast = vi.fn();
+    renderSection({ sync: SYNCED, testSyncConnection, addToast });
+    fireEvent.click(screen.getByText('Test Connection'));
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith({ message: 'Server down', type: 'error' }));
+  });
+});
+  it('counts a token that expires in hours', async () => {
+    // +5h with a small buffer so the floor cannot land on 4h between the test's
+    // clock read and the component's.
+    renderSection({ sync: SYNCED, tokenExpiresAt: new Date(Date.now() + 5 * 3_600_000 + 60_000).toISOString() });
+    await waitFor(() => expect(screen.getByText(/5h remaining/)).toBeInTheDocument());
+  });
+
+  it('writes a typed API key through the setter and marks the section dirty', async () => {
+    const setSyncApiKey = vi.fn();
+    const markDirty = vi.fn();
+    renderSection({ sync: SYNCED, setSyncApiKey, markDirty });
+    fireEvent.change(document.getElementById('settings-field-api-key') as HTMLInputElement, {
+      target: { value: 'sk-live-123' },
+    });
+    expect(setSyncApiKey).toHaveBeenCalledWith('sk-live-123');
+    expect(markDirty).toHaveBeenCalled();
+  });
+
+  it('turns the API key visibility toggle into a state flip, not a local secret', async () => {
+    const setSyncApiKeyVisible = vi.fn();
+    renderSection({ sync: SYNCED, syncApiKey: 'sk-live-123', syncApiKeyVisible: false, setSyncApiKeyVisible });
+    const eye = screen.getByRole('button', { name: 'Show API key' });
+    fireEvent.click(eye);
+    // The flip is an updater, so two presses in one tick toggle twice rather than twice
+    // to the same value — the ref-free form the parent owns.
+    expect(setSyncApiKeyVisible).toHaveBeenCalledTimes(1);
+    const updater = setSyncApiKeyVisible.mock.calls[0]![0] as (v: boolean) => boolean;
+    expect(updater(false)).toBe(true);
+    expect(updater(true)).toBe(false);
+  });
+
+  it('names the pulled counts in the success toast', async () => {
+    const syncPull = vi.fn().mockResolvedValue({ products_pulled: 5, tax_rates_pulled: 2, users_pulled: 1, error: undefined });
+    const addToast = vi.fn();
+    renderSection({ sync: SYNCED, syncPull, addToast });
+    fireEvent.click(screen.getByText('Pull from Server'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pull from Server' }));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith({
+        message: 'Pulled 5 products, 2 tax rates, 1 users from server',
+        type: 'success',
+      }),
+    );
+  });
+  it('surfaces the error a sync run returns without throwing', async () => {
+    // syncRun can ANSWER with an error field; resolving is not success. ADR sync-plan-
+    // gating puts plan_required first, so the plain error arm needs its own answer.
+    const syncRun = vi.fn().mockResolvedValue({ synced: 0, failed: 3, error: 'three rows rejected' });
+    const addToast = vi.fn();
+    renderSection({ sync: SYNCED, syncRun, addToast });
+    fireEvent.click(screen.getByText('Sync Now'));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith({ message: 'three rows rejected', type: 'error' }),
+    );
+    expect(addToast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
+  });
 });

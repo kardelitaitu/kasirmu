@@ -11,7 +11,7 @@
 // real.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
@@ -300,4 +300,110 @@ describe('TerminalManagementScreen stamps', () => {
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
     expect(screen.getByText('not-a-date')).toBeInTheDocument();
   });
+
+// ── Rejected reads, the limit banner and the two form writers (round 142) ──
+
+const { capsRef } = vi.hoisted(() => ({
+  capsRef: { caps: null as null | Record<string, unknown> },
+}));
+
+vi.mock('@/contexts/SubscriptionContext', () => ({
+  useSubscription: () => ({ caps: capsRef.caps, state: 'active', loading: false, refresh: vi.fn() }),
+}));
+
+describe('TerminalManagementScreen rejected reads and the register limit', () => {
+  const openEdit = async () => {
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /edit/i }));
+    await openModalAndWait();
+  };
+
+  it('says so in the override section when the override list cannot be read', async () => {
+    api.overrides.mockRejectedValue(new Error('nope'));
+    await openEdit();
+    // The failure must not look like 'this terminal overrides nothing': that
+    // reading is what lets an operator believe the defaults are in force.
+    await waitFor(() => expect(screen.getByText('Failed to load feature overrides')).toBeInTheDocument());
+  });
+
+  it('says so in the binding section when the binding cannot be read', async () => {
+    api.getBinding.mockRejectedValue(new Error('nope'));
+    await openEdit();
+    // Same shape as the override failure: an unknown binding is not an unbound
+    // terminal, and the selectors must not invite a rebind over an unknown claim.
+    await waitFor(() => expect(screen.getByText('Failed to load the terminal binding.')).toBeInTheDocument());
+  });
+
+  it('reports a refused clear and keeps the Clear control on screen', async () => {
+    api.getBinding.mockResolvedValue(BOUND);
+    api.clearBinding.mockRejectedValue(new Error('nope'));
+    await openEdit();
+    const clear = await screen.findByRole('button', { name: /clear binding/i });
+    await userEvent.click(clear);
+    await waitFor(() => expect(screen.getByText('Failed to clear the terminal binding.')).toBeInTheDocument());
+    // The claim is still there, so the affordance must stay; hiding it would
+    // tell the operator the terminal was unbound when it was not.
+    expect(screen.getByRole('button', { name: /clear binding/i })).toBeInTheDocument();
+  });
+
+  it('carries the metadata text and the Active switch into the update', async () => {
+    await openEdit();
+    const metadata = document.querySelector('#terminal-field-metadata') as HTMLTextAreaElement;
+    const active = document.querySelector('#terminal-field-active') as HTMLInputElement;
+    expect(active.checked).toBe(true);
+    fireEvent.change(metadata, { target: { value: '{"drawer":"cash-a"}' } });
+    fireEvent.click(active);
+    await userEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() =>
+      expect(api.update).toHaveBeenCalledWith(
+        'tok-1',
+        expect.objectContaining({
+          id: 't-1',
+          metadata: '{"drawer":"cash-a"}',
+          isActive: false,
+        }),
+      ),
+    );
+  });
+
+  it('writes one override flip when the switch is dispatched twice in one tick', async () => {
+    api.overrides.mockResolvedValue([
+      { feature: 'simple-retail', enabled: true, terminalId: 't-1' },
+    ]);
+    await openEdit();
+    const toggle = await screen.findByLabelText(/simple retail/i);
+    await act(async () => {
+      fireEvent.click(toggle);
+      fireEvent.click(toggle);
+    });
+    await waitFor(() => expect(api.setOverride).toHaveBeenCalledTimes(1));
+    // The second dispatch must not send the flipped-back value: the payload is
+    // the state the operator saw, not whatever the DOM held one tick later.
+    expect(api.setOverride).toHaveBeenCalledTimes(1);
+    expect(api.setOverride).toHaveBeenCalledWith('tok-1', 't-1', 'simple-retail', false);
+  });
+
+  it('sells Pro from the register-limit banner', async () => {
+    capsRef.caps = { maxPosInstances: 1, terminalCount: 1 };
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      renderScreen();
+      await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+      const banner = screen.getByRole('note');
+      // The count is interpolated inside bidi isolation marks, so the sentence
+    // around it is what can be asserted.
+    expect(banner).toHaveTextContent(/register limit for your plan/i);
+      await userEvent.click(within(banner).getByRole('button', { name: /upgrade to pro/i }));
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/pricing/#pro'),
+        '_blank',
+        expect.any(String),
+      );
+    } finally {
+      openSpy.mockRestore();
+      capsRef.caps = null;
+    }
+  });
+});
 });

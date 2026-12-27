@@ -871,3 +871,249 @@ async fn pg_product_image_position_outside_i32_refuses_the_read() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// `ref_image` is the setter that STORES a hash later interpolated into
+/// `{hash}.webp` paths, and the `bytes` it records is the tenant's quota
+/// accounting. Both refusals must land BEFORE the pool is touched, so a
+/// pool that can never connect is the fixture: a refusal that regressed
+/// into a database call would answer `Db`, not `Validation`. A negative
+/// `bytes` accepted here would SUBTRACT from `image_bytes_used`, i.e.
+/// mint quota headroom out of a bookkeeping row.
+#[tokio::test]
+async fn ref_image_refuses_invalid_hash_and_negative_bytes_before_touching_the_pool() {
+    use std::str::FromStr;
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .unwrap();
+    let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(
+        config,
+        tokio_postgres::NoTls,
+    ))
+    .max_size(1)
+    .build()
+    .unwrap();
+    for hash in [
+        "",
+        "0123456789abcde",
+        "0123456789abcdef0",
+        "0123456789ABCDEF",
+        "0123456789abcdeg",
+        "../0123456789ab",
+    ] {
+        let err = ref_image(&pool, "tenant-a", hash, 100)
+            .await
+            .expect_err("a hash outside the hash16 grammar must be refused");
+        assert!(
+            matches!(err, PgError::Validation(_)),
+            "hash={hash:?}: expected Validation, got {err:?}"
+        );
+    }
+    let err = ref_image(&pool, "tenant-a", "0123456789abcdef", -1)
+        .await
+        .expect_err("negative bytes must be refused, not subtracted from quota");
+    assert!(
+        matches!(err, PgError::Validation(_)),
+        "negative bytes: expected Validation, got {err:?}"
+    );
+}
+
+/// The image spine lifecycle, end to end on Postgres: a repeat `ref_image`
+/// raises the refcount without double-counting quota bytes, existence and
+/// byte totals are tenant-scoped and count ACTIVE refs only, and the GC
+/// sweep removes exactly the caller's expired zero-refcount rows — never
+/// an active row however old, never a fresh zero row, never another
+/// tenant's row. The cross-tenant guard then answers from what remains.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_image_spine_lifecycle_refcount_quota_and_gc_boundaries() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_spine").await else {
+        return;
+    };
+    let hash_a = "aaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbb";
+    let hash_c = "cccccccccccccccc";
+    let hash_d = "dddddddddddddddd";
+    let hash_e = "eeeeeeeeeeeeeeee";
+    let hash_f = "ffffffffffffffff";
+
+    // Repeat upload of the same content: one row, refcount 2, bytes once.
+    ref_image(&pool, "tenant-a", hash_a, 100).await.unwrap();
+    ref_image(&pool, "tenant-a", hash_a, 100).await.unwrap();
+    ref_image(&pool, "tenant-a", hash_b, 50).await.unwrap();
+    ref_image(&pool, "tenant-b", hash_a, 100).await.unwrap();
+    {
+        let client = pool.get().await.unwrap();
+        let refcount: i64 = client
+            .query_one(
+                "SELECT refcount FROM image_refs WHERE tenant_id = 'tenant-a' AND hash = $1",
+                &[&hash_a],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(refcount, 2, "a repeat ref increments, not duplicates");
+        // Zero-refcount rows either side of the grace boundary, an ACTIVE
+        // row far past it, and another tenant's expired zero row. The
+        // zero rows carry huge bytes so a quota sum that forgot the
+        // refcount predicate cannot pass by accident.
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        for (tenant, hash, refcount, bytes, updated_at) in [
+            ("tenant-a", hash_c, 0i64, 999i64, "2020-01-01T00:00:00.000Z"),
+            ("tenant-a", hash_d, 0, 888, now.as_str()),
+            ("tenant-a", hash_e, 1, 7, "2020-01-01T00:00:00.000Z"),
+            ("tenant-b", hash_f, 0, 777, "2020-01-01T00:00:00.000Z"),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at) \
+                     VALUES ($1, $2, $3, $4, $5)",
+                    &[&tenant, &hash, &refcount, &bytes, &updated_at],
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    assert!(image_ref_exists(&pool, "tenant-a", hash_a).await.unwrap());
+    assert!(
+        !image_ref_exists(&pool, "tenant-b", hash_b).await.unwrap(),
+        "another tenant's active ref is not this tenant's"
+    );
+    assert!(
+        !image_ref_exists(&pool, "tenant-a", hash_c).await.unwrap(),
+        "a zero-refcount row is not an active reference"
+    );
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-a").await.unwrap(),
+        157,
+        "100 (once, despite refcount 2) + 50 + 7; zero rows excluded"
+    );
+    assert_eq!(image_bytes_used(&pool, "tenant-b").await.unwrap(), 100);
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-c").await.unwrap(),
+        0,
+        "an unknown tenant uses no bytes, not an error"
+    );
+
+    // One day of grace: only tenant-a's expired zero row is swept.
+    let swept = gc_images(&pool, "tenant-a", 86_400).await.unwrap();
+    assert_eq!(swept, vec![hash_c.to_string()]);
+    assert!(
+        gc_images(&pool, "tenant-a", 86_400)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a second sweep finds nothing new: fresh zero and active rows stay"
+    );
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-a").await.unwrap(),
+        157,
+        "the sweep removed no active bytes"
+    );
+
+    // The sweep list is every tenant still holding rows, distinct, sorted.
+    assert_eq!(
+        image_ref_tenants(&pool).await.unwrap(),
+        vec!["tenant-a".to_string(), "tenant-b".to_string()]
+    );
+    // IMG-01 guard: shared content stays referenced while ANY tenant holds
+    // it; a swept or never-active hash does not.
+    assert!(image_hash_still_referenced(&pool, hash_a).await.unwrap());
+    assert!(image_hash_still_referenced(&pool, hash_e).await.unwrap());
+    assert!(
+        !image_hash_still_referenced(&pool, hash_c).await.unwrap(),
+        "the swept hash is referenced by nobody"
+    );
+    assert!(
+        !image_hash_still_referenced(&pool, hash_f).await.unwrap(),
+        "another tenant's ZERO row is not a live reference"
+    );
+
+    // Tenant-b's expired zero row survives tenant-a's sweep and is taken
+    // only by its own.
+    assert_eq!(
+        gc_images(&pool, "tenant-b", 86_400).await.unwrap(),
+        vec![hash_f.to_string()]
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Page boundaries the walk test does not reach: an empty catalogue is an
+/// empty last page (no cursor, no `has_more`), a zero limit is clamped UP
+/// to one rather than serving an empty page that claims more exists, a
+/// catalogue that is an EXACT multiple of the page size ends on its last
+/// full page, and resuming after the final row is an empty last page.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_products_page_boundaries_empty_zero_and_exact_multiple() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_page_bounds").await else {
+        return;
+    };
+    let empty = list_products_page(&pool, "tenant-a", None, None)
+        .await
+        .expect("empty page");
+    assert!(empty.products.is_empty());
+    assert!(!empty.has_more, "an empty catalogue has no next page");
+    assert_eq!(empty.next_after, None);
+
+    for i in 1..=4 {
+        create_product(
+            &pool,
+            "tenant-a",
+            &format!("PAGE-{i}"),
+            &format!("Product {i}"),
+            usd(100),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("create page product");
+    }
+
+    let zero = list_products_page(&pool, "tenant-a", Some(0), None)
+        .await
+        .expect("zero-limit page");
+    assert_eq!(
+        zero.products.len(),
+        1,
+        "a zero limit clamps to one, never an empty page claiming more"
+    );
+    assert!(zero.has_more);
+    assert_eq!(zero.next_after.as_deref(), Some("PAGE-1"));
+
+    // Exact multiple: 4 products at 2 per page ends on the second FULL
+    // page. Deriving has_more from page length would invent a third page.
+    let first = list_products_page(&pool, "tenant-a", Some(2), None)
+        .await
+        .expect("first page");
+    assert_eq!(first.products.len(), 2);
+    assert!(first.has_more);
+    let second = list_products_page(&pool, "tenant-a", Some(2), first.next_after.as_deref())
+        .await
+        .expect("second page");
+    assert_eq!(second.products.len(), 2);
+    assert!(
+        !second.has_more,
+        "an exact multiple ends on its last full page"
+    );
+    assert_eq!(second.next_after, None);
+
+    // Resuming after the final row: empty, and honestly the last page.
+    let past_end = list_products_page(&pool, "tenant-a", Some(2), Some("PAGE-4"))
+        .await
+        .expect("past-end page");
+    assert!(past_end.products.is_empty());
+    assert!(!past_end.has_more);
+    assert_eq!(past_end.next_after, None);
+
+    // No limit asked: the default page holds the whole small catalogue.
+    let defaulted = list_products_page(&pool, "tenant-a", None, None)
+        .await
+        .expect("default-limit page");
+    assert_eq!(defaulted.products.len(), 4);
+    assert!(!defaulted.has_more);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}

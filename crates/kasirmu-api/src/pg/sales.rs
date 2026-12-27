@@ -112,6 +112,43 @@ fn validate_sale_materialization(sale: &Sale) -> Result<(), PgError> {
     // trust the row. Share the rule rather than restating it — a copy is what
     // drifts.
     kasirmu_core::validate_sale_charges(sale).map_err(|e| PgError::Validation(e.to_string()))?;
+
+    // Unlike money must never be relabelled. The header row stores ONE
+    // currency code (`sale.currency`) beside minor units taken from
+    // `total`/`subtotal`/`tax_total`, and each line row stores the
+    // unit-price code beside `line_total`/`tax_amount` units — so a
+    // `Money` denominated in another currency would be persisted as if
+    // its units were sale-currency units, and every report summing the
+    // row would trust the relabelled amount. The refund materializer
+    // below already refuses the same shape; a sale no local door could
+    // produce (the REST cart is single-currency by construction) must
+    // refuse here too, before any row is written.
+    let header_money = [
+        ("total", &sale.total),
+        ("subtotal", &sale.subtotal),
+        ("tax_total", &sale.tax_total),
+    ];
+    for (field, money) in header_money {
+        if money.currency != sale.currency {
+            return Err(PgError::Validation(format!(
+                "sale {field} currency must match the sale currency"
+            )));
+        }
+    }
+    for line in &sale.lines {
+        let line_money = [
+            ("unit_price", &line.unit_price),
+            ("line_total", &line.line_total),
+            ("tax_amount", &line.tax_amount),
+        ];
+        for (field, money) in line_money {
+            if money.currency != sale.currency {
+                return Err(PgError::Validation(format!(
+                    "sale line {field} currency must match the sale currency"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 

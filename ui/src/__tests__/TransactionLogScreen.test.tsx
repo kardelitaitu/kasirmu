@@ -5,7 +5,7 @@
 // row expand/collapse, no-session guard.
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { ToastProvider } from '@/components/Toast';
 import userEvent from '@testing-library/user-event';
@@ -26,11 +26,35 @@ vi.mock('@/api/inventory', () => ({
   getInventoryTransaction: mockGetTransaction,
 }));
 
-vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({
-    sessionToken: 'mock-token',
-  }),
-}));
+// REACTIVE session token (round 115): the frozen literal this replaced made both
+// sessionToken guards (load's :56, handleRowClick's :79) unreachable by construction.
+// The store lives in vi.hoisted so a case can lapse the token MID-LIFE.
+const wsToken = vi.hoisted(() => {
+  let token: string | null = 'mock-token';
+  const listeners = new Set<() => void>();
+  return {
+    get: () => token,
+    set: (next: string | null) => {
+      token = next;
+      listeners.forEach((l) => l());
+    },
+    subscribe: (l: () => void) => {
+      listeners.add(l);
+      return () => {
+        listeners.delete(l);
+      };
+    },
+    reset: () => {
+      token = 'mock-token';
+    },
+  };
+});
+vi.mock('@/contexts/WorkspaceContext', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useWorkspace: () => ({ sessionToken: useSyncExternalStore(wsToken.subscribe, wsToken.get) }),
+  };
+});
 
 vi.mock('@fluent/react', () => ({
   useLocalization: () => ({
@@ -511,5 +535,141 @@ describe('TransactionLogScreen stamps follow the store calendar', () => {
     );
     expect(row?.textContent).not.toContain('7/8/2026');
     expect(row?.textContent).toContain('7/7/2026');
+  });
+});
+
+// ── Session lapse, detail failure and the two remaining filters ──────
+//
+// Rounds 114-115. The suite's workspace mock was a FROZEN object, so both
+// sessionToken guards (load's :56, handleRowClick's :79) were unreachable by
+// construction, and every case clicked the Details BUTTON or the row TEXT, which
+// left the row's own onClick (:260) dark. The staff and type <select>s were only
+// ever READ (options.length), never driven.
+describe('TransactionLogScreen session, detail and filter edges (round 115)', () => {
+  beforeEach(() => {
+    wsToken.reset();
+    vi.clearAllMocks();
+  });
+
+  it('does not read the log before a session exists, then reads exactly once when it lands', async () => {
+    wsToken.set(null);
+    mockListTransactions.mockResolvedValue([tx({ id: 'tx-late' })]);
+    mockListLocations.mockResolvedValue([loc()]);
+    mockGetTransaction.mockResolvedValue([{}, [line()]]);
+
+    await renderPage();
+
+    // The guard returns before setLoading(true), so the spinner is what a token-less
+    // mount shows -- it must not claim an empty log either.
+    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(mockListTransactions).not.toHaveBeenCalled();
+    expect(mockListLocations).not.toHaveBeenCalled();
+
+    await act(async () => {
+      wsToken.set('tok-late');
+    });
+
+    await waitFor(() => {
+      expect(mockListTransactions).toHaveBeenCalledWith('tok-late');
+    });
+    expect(mockListTransactions).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(document.querySelectorAll('.log-row-expandable')).toHaveLength(1);
+    });
+  });
+
+  it('refuses a row click once the session has lapsed', async () => {
+    mockDefaultSuccess();
+    await renderPage();
+    await waitFor(() => {
+      expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+    });
+
+    await act(async () => {
+      wsToken.set(null);
+    });
+
+    const first = document.querySelector<HTMLTableRowElement>('.log-row-expandable')!;
+    fireEvent.click(first);
+
+    expect(mockGetTransaction).not.toHaveBeenCalled();
+    expect(first).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('reports a refused detail read without collapsing the row', async () => {
+    mockDefaultSuccess();
+    mockGetTransaction.mockRejectedValue(new Error('db is locked'));
+    await renderPage();
+    await waitFor(() => {
+      expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+    });
+
+    const row = document.querySelector<HTMLTableRowElement>('.log-row-expandable')!;
+    fireEvent.click(row);
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('inv-log-error-lines');
+    });
+    // ERR-05: the backend text never reaches the operator.
+    expect(document.body.textContent).not.toContain('db is locked');
+    // The row stays open so the operator can retry it with one more click.
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('filters by staff and by type through their selects', async () => {
+    mockListTransactions.mockResolvedValue([
+      tx({ id: 'tx-a', staff_id: 'user-1', type: 'sale', created_at: '2026-07-19T10:00:00.000Z' }),
+      tx({ id: 'tx-b', staff_id: 'user-2', type: 'transfer', location_id: 'loc-wh', created_at: '2026-07-19T11:00:00.000Z' }),
+    ]);
+    mockListLocations.mockResolvedValue([loc(), loc({ id: 'loc-wh', name: 'Warehouse A' })]);
+    mockGetTransaction.mockResolvedValue([{}, [line()]]);
+    await renderPage();
+    await waitFor(() => {
+      expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+    });
+    const rowsText = () =>
+      Array.from(document.querySelectorAll('.log-row-expandable'))
+        .map((r) => r.textContent ?? '')
+        .join(' | ');
+    expect(rowsText()).toContain('user-1');
+    expect(rowsText()).toContain('user-2');
+
+    fireEvent.change(screen.getByLabelText('Staff'), { target: { value: 'user-2' } });
+    await waitFor(() => {
+      expect(document.querySelectorAll('.log-row-expandable')).toHaveLength(1);
+    });
+    expect(rowsText()).toContain('user-2');
+    expect(rowsText()).not.toContain('user-1');
+
+    // The staff filter still applies, so a type the remaining row does not have
+    // empties the table -- both predicates are ANDed.
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'sale' } });
+    await waitFor(() => {
+      expect(document.querySelectorAll('.log-row-expandable')).toHaveLength(0);
+    });
+
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'transfer' } });
+    await waitFor(() => {
+      expect(document.querySelectorAll('.log-row-expandable')).toHaveLength(1);
+    });
+  });
+
+  it('expands from a click on the row itself, not only on its button', async () => {
+    mockDefaultSuccess();
+    await renderPage();
+    await waitFor(() => {
+      expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+    });
+    mockGetTransaction.mockClear();
+
+    const first = document.querySelector<HTMLTableRowElement>('.log-row-expandable')!;
+    fireEvent.click(first);
+
+    await waitFor(() => {
+      expect(mockGetTransaction).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(first).toHaveAttribute('aria-expanded', 'true');
+    });
   });
 });

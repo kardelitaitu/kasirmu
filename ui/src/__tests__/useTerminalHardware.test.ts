@@ -368,3 +368,77 @@ describe('useTerminalHardware', () => {
 
   });
 });
+
+// ── The updaters before load, the kitchen printer, and the no-session save ──
+//
+// Round 116. The suite always waited for the load to settle before touching an
+// updater, so every `if (!prev) return prev;` arm was unreachable, and
+// updateKitchenPrinter had never been called at all. The no-session SAVE arm
+// (terminal-hardware-error-save-profile) was dark too: case 69 only asserts the
+// read side of a missing session.
+describe('useTerminalHardware updater and refusal arms (round 116)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetHardwareSettings.mockResolvedValue(defaultDto);
+    mockGetHardwareSettingsScoped.mockResolvedValue(defaultDto);
+    mockSetHardwareSettingsScoped.mockResolvedValue(undefined);
+  });
+
+  it('leaves a null profile alone when an update lands before the load', async () => {
+    const { result } = renderHook(() => useTerminalHardware('term-early'));
+
+    // The load is still in flight: a card that renders on first paint and an
+    // operator who taps immediately hit exactly this window.
+    act(() => {
+      result.current.updatePrinter({ connection: 'network' } as never);
+      result.current.updateKitchenPrinter({ connection: 'network' } as never);
+      result.current.updateScale({ enabled: true } as never);
+      result.current.updateScanner({ inputMode: 'keyboard' } as never);
+      result.current.updateLocalPrefs({ currency: 'USD' } as never);
+    });
+    expect(result.current.profile).toBeNull();
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.profile?.terminalId).toBe('term-early');
+  });
+
+  it('merges a kitchen-printer patch without disturbing its neighbours', async () => {
+    const { result } = renderHook(() => useTerminalHardware('term-kitchen'));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    const before = result.current.profile!.hardware;
+    act(() => {
+      result.current.updateKitchenPrinter({ connection: 'network', devicePath: '10.0.0.9' } as never);
+    });
+
+    const after = result.current.profile!.hardware;
+    expect(after.kitchenPrinter.connection).toBe('network');
+    expect(after.kitchenPrinter.devicePath).toBe('10.0.0.9');
+    // The main printer is a separate slot and must not have been touched by this patch.
+    expect(after.printer).toEqual(before.printer);
+    expect(mockSetHardwareSettingsScoped).not.toHaveBeenCalled();
+  });
+
+  it('refuses to save without a session, reports the code, and releases the latch', async () => {
+    const harnessWorkspace = useWorkspace();
+    vi.mocked(useWorkspace).mockReturnValue({ ...harnessWorkspace, sessionToken: null });
+    try {
+      const { result } = renderHook(() => useTerminalHardware('term-nosession'));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(result.current.profile, 'defaults still go in so the card renders').not.toBeNull();
+
+      await act(async () => { await result.current.save(); });
+      expect(mockSetHardwareSettingsScoped).not.toHaveBeenCalled();
+      expect(result.current.error).toBe('terminal-hardware-error-save-profile');
+      expect(result.current.isLoading).toBe(false);
+
+      // The latch must be released by the refusal itself: a second save reaches the
+      // same arm and reports again instead of being silently swallowed.
+      await act(async () => { await result.current.save(); });
+      expect(result.current.error).toBe('terminal-hardware-error-save-profile');
+      expect(mockSetHardwareSettingsScoped).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(useWorkspace).mockReturnValue(harnessWorkspace);
+    }
+  });
+});

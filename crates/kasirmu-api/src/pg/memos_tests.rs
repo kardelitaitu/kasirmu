@@ -1,0 +1,121 @@
+//! `pg::memos` tests.
+//!
+//! The connection-dependent tests use the disposable-Postgres
+//! throwaway-database harness from `pg_tests.rs`
+//! (`throwaway_test_pool`), ignored unless the `pg-tests` feature is
+//! on, exactly like the `pg_tests.rs` suite.
+
+use super::*;
+
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
+fn memo_row(id: &str, title: &str, terminal: &str) -> MemoSyncRow {
+    MemoSyncRow {
+        id: id.into(),
+        author_user_id: "user-manager".into(),
+        author_role: "role-manager".into(),
+        title: title.into(),
+        body: "Close early tonight".into(),
+        status: "published".into(),
+        duration: "24h".into(),
+        revision: 1,
+        published_at: Some("2026-09-07T07:00:00.000Z".into()),
+        expires_at: Some("2026-09-08T07:00:00.000Z".into()),
+        stopped_at: None,
+        stopped_by: None,
+        archived_at: None,
+        created_at: "2026-09-07T06:00:00.000Z".into(),
+        updated_at: "2026-09-07T07:00:00.000Z".into(),
+        location_ids: vec![],
+        recipients: vec![MemoRecipientSyncRow {
+            id: format!("recipient-{id}"),
+            terminal_id: terminal.into(),
+            delivery_status: "pending".into(),
+            delivered_at: None,
+            acknowledged_at: None,
+            acknowledged_by: None,
+        }],
+    }
+}
+
+/// A memo id is only unique inside its tenant's desktop, but the PG
+/// primary key is global — so a second tenant pushing a snapshot that
+/// happens to carry the SAME memo id must not overwrite the first
+/// tenant's memo, replace its targeting, or reconcile away its
+/// recipients. The upsert used to conflict on `id` alone and update
+/// every content column unconditionally (the row kept the victim's
+/// `tenant_id`, so the victim's terminals then served the attacker's
+/// title), and the child deletes keyed on `memo_id` alone wiped the
+/// victim's recipient rows. The push must refuse as a conflict and
+/// leave the victim's memo exactly as pushed.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_memos_sync_refuses_another_tenants_memo_id() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) =
+        crate::pg::tests::throwaway_test_pool(&url, "oz_pgmemos_xtenant").await
+    else {
+        eprintln!("PG memos cross-tenant test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-memo-{}", uuid::Uuid::now_v7());
+    let other_tenant = format!("t-memo-other-{}", uuid::Uuid::now_v7());
+    let terminal = format!("term-{}", uuid::Uuid::now_v7());
+    let memo_id = format!("memo-{}", uuid::Uuid::now_v7());
+
+    {
+        let client = pool.get().await.expect("client");
+        client
+            .execute(
+                "INSERT INTO terminals (id, name, device_id, tenant_id) VALUES ($1, $2, $3, $4)",
+                &[
+                    &terminal,
+                    &"Receiving Terminal",
+                    &format!("dev-{terminal}"),
+                    &tenant,
+                ],
+            )
+            .await
+            .expect("seed terminal");
+    }
+
+    let memo = memo_row(&memo_id, "Heads up", &terminal);
+    sync_memos(&pool, &tenant, std::slice::from_ref(&memo))
+        .await
+        .expect("owner push");
+
+    // The other tenant's snapshot carries the same memo id with
+    // different content and NO recipients.
+    let mut hijack = memo_row(&memo_id, "Hijacked title", &terminal);
+    hijack.recipients.clear();
+    let refused = sync_memos(&pool, &other_tenant, &[hijack]).await;
+    assert!(
+        matches!(refused, Err(PgError::Conflict)),
+        "another tenant's memo id must refuse as conflict, got: {refused:?}"
+    );
+
+    // The victim's memo is untouched: same title, recipient intact.
+    let active =
+        list_active_memos_for_terminal(&pool, &tenant, &terminal, "2026-09-07T08:00:00.000Z")
+            .await
+            .expect("victim read");
+    assert_eq!(
+        active.len(),
+        1,
+        "victim recipient must survive the hijack push"
+    );
+    assert_eq!(active[0].title, "Heads up");
+
+    // And the pushing tenant gained nothing readable under that id.
+    let cross =
+        list_active_memos_for_terminal(&pool, &other_tenant, &terminal, "2026-09-07T08:00:00.000Z")
+            .await
+            .expect("other tenant read");
+    assert!(cross.is_empty());
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}

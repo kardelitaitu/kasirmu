@@ -12,7 +12,7 @@
 // Modal, ConfirmDialog, SettingsSelect and the form state all run real.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ToastProvider } from '@/components/Toast';
 import settingsFtl from '@/locales/settings.ftl?raw';
@@ -303,5 +303,163 @@ describe('EdcTerminalsCard delete', () => {
     await userEvent.click(within(dialog).getByTestId('confirm-dialog-confirm'));
     await waitFor(() => expect(document.querySelector('.toast')).not.toBeNull());
     expect(screen.getByText('Counter One')).toBeInTheDocument();
+  });
+// ── Round 143: the form's own writers and both replay latches ───────────
+//
+// A statement map over these two suites left the connection-type switch's
+// transport re-pick, the lapsed-session submit guard, both double-submit
+// latches, the edit form's transport/model/active writers and both dismiss
+// controls dark. Each case below names the arm it pays.
+describe('EdcTerminalsCard — form writers and replay latches (round 143)', () => {
+  beforeEach(() => {
+    apiMocks.list.mockResolvedValue([
+      T1,
+      T2,
+    ]);
+  });
+
+  it('re-picks the transport when the connection type changes, both directions', async () => {
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /add edc terminal/i }));
+    // The id sits on SettingsSelect's hidden native <select> (the trigger is a
+    // separate button), so a change on it is the same call the popover makes.
+    const conn = document.querySelector('#edc-conn-type') as HTMLSelectElement;
+    const transportValue = () => (document.querySelector('#edc-transport') as HTMLSelectElement).value;
+    // Wired starts on serial; switching to wireless must move it to tcp so the
+    // form never carries a transport the new connection cannot use.
+    expect(transportValue()).toBe('serial');
+    fireEvent.change(conn, { target: { value: 'wireless' } });
+    expect(transportValue()).toBe('tcp');
+    fireEvent.change(document.querySelector('#edc-conn-type') as HTMLSelectElement, { target: { value: 'wired' } });
+    expect(transportValue()).toBe('serial');
+  });
+
+  it('refuses a submit whose session lapsed while the form was open', async () => {
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /add edc terminal/i }));
+    ws.token = null;
+    // Typing re-renders, so the handler closes over the lapsed token.
+    await userEvent.type(nameInput(), 'Lane 9');
+    await userEvent.type(addrInput(), 'COM10');
+    fireEvent.submit(form());
+    await waitFor(() => expect(formError()).not.toBeNull());
+    // settingsFtl/sharedFtl do not carry pos-toast-auth-required (it lives in
+    // sales.ftl), so the missing-key fallback IS the id; asserted so a bundle
+    // change that starts resolving it shows up here.
+    expect(formError()!.textContent).toBe('pos-toast-auth-required');
+    expect(apiMocks.create).not.toHaveBeenCalled();
+  });
+
+  it('writes once when two submits land in the same tick', async () => {
+    const gate: { resolve: ((v: unknown) => void) | null } = { resolve: null };
+    apiMocks.create.mockReturnValue(new Promise((resolve) => { gate.resolve = resolve; }));
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /add edc terminal/i }));
+    await userEvent.type(nameInput(), 'Lane 9');
+    await userEvent.type(addrInput(), 'COM10');
+    await act(async () => {
+      fireEvent.submit(form());
+      fireEvent.submit(form());
+    });
+    expect(apiMocks.create).toHaveBeenCalledTimes(1);
+    await act(async () => { gate.resolve?.({}); });
+  });
+
+  it('carries the transport, the model and the active switch into an edit', async () => {
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
+    await userEvent.click(within(row('Counter One')).getByRole('button', { name: /edit edc terminal counter one/i }));
+    fireEvent.change(document.querySelector('#edc-transport') as HTMLSelectElement, { target: { value: 'usb' } });
+    const model = document.querySelector('#edc-model') as HTMLInputElement;
+    await userEvent.clear(model);
+    await userEvent.type(model, 'iPP350');
+    await userEvent.click(document.querySelector('#edc-active') as HTMLElement);
+    await userEvent.click(screen.getByRole('button', { name: /save terminal/i }));
+    await waitFor(() =>
+      expect(apiMocks.update).toHaveBeenCalledWith(
+        'tok-1',
+        expect.objectContaining({ id: 't1', transport: 'usb', model: 'iPP350', isActive: false }),
+      ),
+    );
+  });
+
+  it('dismisses an edit form from the header X and from the footer Cancel without writing', async () => {
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
+    await userEvent.click(within(row('Counter One')).getByRole('button', { name: /edit edc terminal counter one/i }));
+    await userEvent.click(document.querySelector('.modal-close-btn') as HTMLElement);
+    await waitFor(() => expect(form()).toBeNull());
+    await userEvent.click(within(row('Counter One')).getByRole('button', { name: /edit edc terminal counter one/i }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(form()).toBeNull());
+    expect(apiMocks.update).not.toHaveBeenCalled();
+  });
+
+  it('deletes once when two confirms land in the same tick', async () => {
+    const gate: { resolve: ((v: unknown) => void) | null } = { resolve: null };
+    apiMocks.remove.mockReturnValue(new Promise((resolve) => { gate.resolve = resolve; }));
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
+    await userEvent.click(within(row('Counter One')).getByRole('button', { name: /delete counter one/i }));
+    const dialog = await screen.findByRole('dialog');
+    const confirm = within(dialog).getByTestId('confirm-dialog-confirm');
+    await act(async () => {
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+    });
+    expect(apiMocks.remove).toHaveBeenCalledTimes(1);
+    await act(async () => { gate.resolve?.({}); });
+    await waitFor(() => expect(apiMocks.list).toHaveBeenCalledTimes(2));
+  });
+});
+  it('warns instead of going silent when Test lands on a lapsed session', async () => {
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
+    ws.token = null;
+    // Opening the add form re-renders, so the row's handler closes over the lapsed token.
+    await userEvent.click(screen.getByRole('button', { name: /add edc terminal/i }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(within(row('Counter One')).getByRole('button', { name: /test connection counter one/i }));
+    await waitFor(() => expect(document.querySelector('.toast')).not.toBeNull());
+    expect(apiMocks.status).not.toHaveBeenCalled();
+    expect(within(row('Counter One')).queryByText(/offline|ready/i)).toBeNull();
+  });
+
+  it('refuses a delete whose session lapsed while the dialog was open', async () => {
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
+    await userEvent.click(within(row('Counter One')).getByRole('button', { name: /delete counter one/i }));
+    const dialog = await screen.findByRole('dialog');
+    ws.token = null;
+    // Opening the add form re-renders the card while the confirmation stays
+    // mounted, so the confirm button's handler closes over the null token.
+    await userEvent.click(screen.getByRole('button', { name: /add edc terminal/i }));
+    await userEvent.click(within(dialog).getByTestId('confirm-dialog-confirm'));
+    expect(apiMocks.remove).not.toHaveBeenCalled();
+  });
+  it('saves an edit whose vendor and model were never set', async () => {
+    // Counter Two came back with null vendor/model, so opening it and saving
+    // exercises the ?? '' seeds on the way in and the || null folds on the way out.
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter Two')).toBeInTheDocument());
+    await userEvent.click(within(row('Counter Two')).getByRole('button', { name: /edit edc terminal counter two/i }));
+    await userEvent.click(screen.getByRole('button', { name: /save terminal/i }));
+    await waitFor(() =>
+      expect(apiMocks.update).toHaveBeenCalledWith(
+        'tok-1',
+        expect.objectContaining({ id: 't2', vendor: null, model: null }),
+      ),
+    );
+  });
+
+  it('prints a busy probe result as Busy, not as ready', async () => {
+    apiMocks.status.mockResolvedValue({ status: 'busy' });
+    await renderCard();
+    await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
+    await userEvent.click(within(row('Counter One')).getByRole('button', { name: /test connection counter one/i }));
+    await waitFor(() => expect(within(row('Counter One')).getByText(/^busy$/i)).toBeInTheDocument());
   });
 });

@@ -25,14 +25,19 @@ vi.mock('@/api/staff', () => ({
 vi.mock('@/api/workspaces', () => ({
   listAllWorkspacesScoped: () => Promise.resolve([]),
 }));
+const { mockListLocations, mockListEntities } = vi.hoisted(() => ({
+  mockListLocations: vi.fn(() => Promise.resolve([] as unknown[])),
+  mockListEntities: vi.fn(() => Promise.resolve([] as unknown[])),
+}));
 vi.mock('@/api/locations', () => ({
-  listLocationsScoped: () => Promise.resolve([]),
+  listLocationsScoped: () => mockListLocations(),
 }));
 vi.mock('@/api/legalEntities', () => ({
-  listLegalEntitiesScoped: () => Promise.resolve([]),
+  listLegalEntitiesScoped: () => mockListEntities(),
 }));
+const { wsRef } = vi.hoisted(() => ({ wsRef: { token: 'tok-1' as string | null } }));
 vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'tok-1', activeWorkspace: null, logout: vi.fn() }),
+  useWorkspace: () => ({ sessionToken: wsRef.token, activeWorkspace: null, logout: vi.fn() }),
 }));
 vi.mock('@/components/Toast', () => ({
   useToast: () => ({ addToast: mockAddToast, removeToast: vi.fn(), clearToasts: vi.fn() }),
@@ -439,4 +444,275 @@ describe('StaffDetailDrawer — remaining save arms (round 64b)', () => {
       expect(screen.getByText('inventory:adjust')).toBeTruthy();
     });
   });
+
+// ── Footer actions, profile writes, badges and the quota CTA (round 140) ──
+
+const { mockUpgrade } = vi.hoisted(() => ({ mockUpgrade: vi.fn() }));
+
+vi.mock('@/utils/upgrade', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  return {
+    ...actual,
+    openUpgradePricing: (locale: string, tier: string) => mockUpgrade(locale, tier),
+  };
+});
+
+type FooterHandlers = {
+  onClose: () => void;
+  onToggleActive?: (member: unknown) => void;
+  onDelete?: (member: unknown) => void;
+  onImpersonate?: (member: unknown) => void;
+};
+
+/**
+ * The drawer mounted closed and opened by a control, exactly as
+ * StaffManagementScreen.tsx:727 does it: the render-phase seed only fires on a
+ * prop CHANGE, and the footer handlers must be present BEFORE that open.
+ */
+function HandledHarness({ member, handlers }: { member: unknown; handlers: FooterHandlers }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button data-testid="open-handled" onClick={() => setOpen(true)}>open</button>
+      <StaffDetailDrawer
+        open={open}
+        member={member as never}
+        roles={ROLES}
+        onClose={() => {
+          setOpen(false);
+          handlers.onClose();
+        }}
+        onSaved={vi.fn()}
+        onToggleActive={handlers.onToggleActive}
+        onDelete={handlers.onDelete}
+        onImpersonate={handlers.onImpersonate}
+      />
+    </>
+  );
+}
+
+describe('StaffDetailDrawer — footer actions, profile writes and role badges (round 140)', () => {
+  beforeEach(() => {
+    mockCreateStaff.mockReset();
+    mockUpdateStaff.mockReset();
+    mockGetProfile.mockReset();
+    mockAddToast.mockReset();
+    mockUpgrade.mockReset();
+    mockListLocations.mockReset();
+    mockListEntities.mockReset();
+    quotaRef.limit = false;
+    wsRef.token = 'tok-1';
+    mockGetProfile.mockResolvedValue(FULL_PROFILE);
+    mockUpdateStaff.mockResolvedValue(undefined);
+    mockListLocations.mockResolvedValue([]);
+    mockListEntities.mockResolvedValue([]);
+  });
+
+  function renderHandled(member: unknown, handlers: FooterHandlers) {
+    renderWithFluentSync(<HandledHarness member={member} handlers={handlers} />, staffFtl, sharedFtl);
+    fireEvent.click(screen.getByTestId('open-handled'));
+  }
+
+  it('closes the drawer first, then hands the member to onToggleActive', async () => {
+    const onClose = vi.fn<() => void>();
+    const onToggleActive = vi.fn<(member: unknown) => void>();
+    renderHandled(MEMBER, { onClose, onToggleActive });
+    await waitFor(() => expect(mockGetProfile).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('staff-toggle-active-staff-2'));
+    expect(onToggleActive).toHaveBeenCalledTimes(1);
+    const passed = onToggleActive.mock.calls[0]![0] as { id: string };
+    expect(passed.id).toBe('staff-2');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // The drawer must be gone BEFORE the host starts its own confirm flow,
+    // otherwise the confirm dialog would paint underneath the still-open panel.
+    expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(
+      onToggleActive.mock.invocationCallOrder[0]!,
+    );
+    // A currently active member cannot be deleted from here at all.
+    expect(screen.queryByTestId('staff-delete-staff-2')).toBeNull();
+  });
+
+  it('offers Delete only for a deactivated member and hands it to onDelete', async () => {
+    const onClose = vi.fn<() => void>();
+    const onDelete = vi.fn<(member: unknown) => void>();
+    const inactive = { ...(MEMBER as unknown as Record<string, unknown>), is_active: false };
+    renderHandled(inactive, { onClose, onDelete });
+    await waitFor(() => expect(mockGetProfile).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('staff-delete-staff-2'));
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    const passed = onDelete.mock.calls[0]![0] as { id: string; is_active: boolean };
+    expect(passed.id).toBe('staff-2');
+    expect(passed.is_active).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(onDelete.mock.invocationCallOrder[0]!);
+  });
+
+  it('hands the member to onImpersonate and closes behind it', async () => {
+    const onClose = vi.fn<() => void>();
+    const onImpersonate = vi.fn<(member: unknown) => void>();
+    renderHandled(MEMBER, { onClose, onImpersonate });
+    await waitFor(() => expect(mockGetProfile).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('staff-impersonate-staff-2'));
+    expect(onImpersonate).toHaveBeenCalledTimes(1);
+    expect((onImpersonate.mock.calls[0]![0] as { id: string }).id).toBe('staff-2');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // No delete control on an active member, even with onDelete passed.
+    expect(screen.queryByTestId('staff-delete-staff-2')).toBeNull();
+  });
+
+  it('writes the tax id, job title, hire date, address and notes into the update', async () => {
+    renderEdit();
+    await waitFor(() => expect(mockGetProfile).toHaveBeenCalled());
+    await waitFor(() => expect(document.getElementById('staff-field-tax-id')).toBeTruthy());
+    const set = (id: string, value: string) => {
+      const el = document.getElementById(id);
+      if (!el) throw new Error('missing field ' + id);
+      fireEvent.change(el, { target: { value } });
+    };
+    set('staff-field-tax-id', '01.234.567.8-901.000');
+    set('staff-field-job-title', 'Head Barista');
+    set('staff-field-hire-date', '2025-03-01');
+    set('staff-field-address', 'Jl. Merdeka 10');
+    set('staff-field-notes', 'Opens the store');
+
+    fireEvent.click(screen.getByTestId('staff-detail-save'));
+    await waitFor(() => expect(mockUpdateStaff).toHaveBeenCalledTimes(1));
+    const profile = lastUpdate().profile;
+    // The wire names are snake_case and each field the operator typed must
+    // travel, or the edit silently drops everything but the seeded values.
+    expect(profile['tax_id']).toBe('01.234.567.8-901.000');
+    expect(profile['job_title']).toBe('Head Barista');
+    expect(profile['hire_date']).toBe('2025-03-01');
+    expect(profile['address']).toBe('Jl. Merdeka 10');
+    expect(profile['notes']).toBe('Opens the store');
+    // Pay is create-only: an edit must never send a take-home amount.
+    expect('monthly_take_home_minor' in profile).toBe(false);
+  });
+
+  it('picks the badge tone from the role taxonomy, not from the id', async () => {
+    const tones: Array<[string, string]> = [
+      ['role-admin', 'badge--warning'],
+      ['auditor', 'badge--success'],
+      ['role-auditor', 'badge--success'],
+      ['night-shift', 'badge--default'],
+    ];
+    for (const [roleName, cls] of tones) {
+      const member = {
+        ...(MEMBER as unknown as Record<string, unknown>),
+        role_name: roleName,
+      };
+      const view = renderWithFluentSync(
+        <StaffDetailDrawer open member={member as never} roles={ROLES} onClose={vi.fn()} onSaved={vi.fn()} />,
+        staffFtl,
+        sharedFtl,
+      );
+      const badge = document.querySelector('.staff-drawer-hero .badge');
+      expect(badge?.className, roleName).toContain(cls);
+      view.unmount();
+    }
+  });
+
+  it('opens the plan page from the quota banner CTA', async () => {
+    quotaRef.limit = true;
+    mockUpdateStaff.mockRejectedValue(new Error('staff_limit_reached'));
+    renderEdit();
+    await waitFor(() => expect(mockGetProfile).toHaveBeenCalled());
+    await waitFor(() => expect(document.getElementById('staff-field-email')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('staff-detail-save'));
+    await waitFor(() => expect(screen.getByTestId('staff-drawer-upgrade-btn')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('staff-drawer-upgrade-btn'));
+    expect(mockUpgrade).toHaveBeenCalledTimes(1);
+    // The tier is the plan the CTA sells; the locale only picks the page language.
+    expect(mockUpgrade.mock.calls[0]![1]).toBe('plus');
+  });
+
+  it('refuses to create without a session and reports it locally', async () => {
+    wsRef.token = null;
+    renderWithFluentSync(
+      <StaffDetailDrawer open member={null} roles={ROLES} onClose={vi.fn()} onSaved={vi.fn()} />,
+      staffFtl,
+      sharedFtl,
+    );
+    await waitFor(() => expect(document.getElementById('staff-field-username')).toBeTruthy());
+    fillRequiredFields();
+    expect((screen.getByTestId('staff-detail-save') as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByTestId('staff-detail-save'));
+    await waitFor(() => expect(screen.getAllByText('Failed to save staff member').length).toBeGreaterThan(0));
+    expect(mockCreateStaff).not.toHaveBeenCalled();
+  });
+
+  it('does not read a profile or the options when the session is already gone', async () => {
+    wsRef.token = null;
+    renderWithFluentSync(
+      <StaffDetailDrawer open member={MEMBER} roles={ROLES} onClose={vi.fn()} onSaved={vi.fn()} />,
+      staffFtl,
+      sharedFtl,
+    );
+    await waitFor(() => expect(document.getElementById('staff-field-name')).toBeTruthy());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(mockGetProfile).not.toHaveBeenCalled();
+    // Silence: the operator gets no error toast for options they never asked for.
+    expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
+  it('survives refused option reads: the profile still seeds and nothing is toasted', async () => {
+    mockListLocations.mockRejectedValue(new Error('locations down'));
+    mockListEntities.mockRejectedValue(new Error('entities down'));
+    renderEdit();
+    await waitFor(() => expect(mockGetProfile).toHaveBeenCalled());
+    await waitFor(() => {
+      const email = document.getElementById('staff-field-email') as HTMLInputElement | null;
+      expect(email?.value).toBe('john@example.com');
+    });
+    // The two .catch(() => []) arms degrade the pickers alone; the profile read
+    // and the drawer must not be lost with them.
+    expect(mockAddToast).not.toHaveBeenCalled();
+    expect(document.getElementById('staff-field-name')).toBeTruthy();
+  });
+
+  it('offers only active legal entities on the resource axis', async () => {
+    mockListEntities.mockResolvedValue([
+      { id: 'le-1', name: 'Acme One', status: 'active' },
+      { id: 'le-2', name: 'Old Co', status: 'inactive' },
+    ] as never[]);
+    renderEdit();
+    await waitFor(() => expect(mockGetProfile).toHaveBeenCalled());
+    await waitFor(() => expect(document.getElementById('staff-assignment-resource-scope')).toBeTruthy());
+
+    fireEvent.change(document.getElementById('staff-assignment-resource-scope')!, {
+      target: { value: 'legal_entity' },
+    });
+    const select = document.getElementById('staff-assignment-resource-entity') as HTMLSelectElement;
+    const names = Array.from(select.options).map((o) => o.textContent);
+    // A dissolved entity must not be assignable: the filter is the only thing
+    // standing between an archived entity and a NEW assignment to it.
+    expect(names).toContain('Acme One');
+    expect(names).not.toContain('Old Co');
+  });
+  it('seeds the empty create form when the drawer is opened for a new member', async () => {
+    function CreateHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button data-testid="open-create" onClick={() => setOpen(true)}>open</button>
+          <StaffDetailDrawer open={open} member={null} roles={ROLES} onClose={vi.fn()} onSaved={vi.fn()} />
+        </>
+      );
+    }
+    renderWithFluentSync(<CreateHarness />, staffFtl, sharedFtl);
+    fireEvent.click(screen.getByTestId('open-create'));
+    await waitFor(() => expect(document.getElementById('staff-field-username')).toBeTruthy());
+    // baseFormFor(null) is the empty form: nothing from a previous member can
+    // leak into a new account, and Save starts disabled.
+    expect((document.getElementById('staff-field-username') as HTMLInputElement).value).toBe('');
+    expect((screen.getByTestId('staff-detail-save') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+});
+
 });

@@ -94,8 +94,8 @@ use kasirmu_core::export::cloud_destination::CLOUD_EXPORT_SETTINGS_KEY;
 use kasirmu_core::settings::{Settings, keys};
 use kasirmu_security::Keyring;
 use kasirmu_security::install_key::{
-    INSTALL_KEY_PREV_ENTRY, begin_install_key_rotation, resume_install_key_rotation,
-    retire_previous_install_key,
+    INSTALL_KEY_PREV_ENTRY, InstallKeyRotation, begin_install_key_rotation,
+    resume_install_key_rotation, retire_previous_install_key,
 };
 
 use crate::cli::RekeyArgs;
@@ -357,23 +357,31 @@ impl SweepTarget {
     /// The sealed value INSIDE this row's stored form, or `None` when the row
     /// carries nothing sealed.
     ///
-    /// The distinction matters for the SMTP blob: the row exists and its
-    /// `password` field may be absent or empty, in which case there is nothing
-    /// for a rotation to re-encrypt and nothing that can depend on the outgoing
+    /// The distinction matters for every shape: an SMTP `password` field may be
+    /// absent or empty, and a whole-value row may hold the empty string a
+    /// cleared credential is stored as. Either way there is nothing for a
+    /// rotation to re-encrypt and nothing that can depend on the outgoing
     /// key. Both the sweep and the verification go through this one function, so
     /// their notion of "a row with nothing sealed" cannot drift apart — which is
     /// what makes the two counts comparable in [`rotate_at_rest_rows`].
     pub(crate) fn sealed_value<'a>(&self, stored: &'a str) -> Option<Cow<'a, str>> {
         match self {
-            Self::SettingsValue { .. } | Self::ProfileColumn { .. } => Some(Cow::Borrowed(stored)),
+            // An empty whole value is a CLEARED credential, not a sealed one:
+            // every reader treats it as absent (the licence reader filters
+            // `!s.is_empty()`), and the field shapes below skip an empty sealed
+            // field for the same reason. Counting it would report a cleared
+            // row as unreadable under every key — and for `license.api_key`
+            // the all-or-nothing arm would refuse the whole rotation over a
+            // credential that does not exist.
+            Self::SettingsValue { .. }
+            | Self::ProfileColumn { .. }
+            | Self::PaymentGatewayConfig { .. } => {
+                (!stored.is_empty()).then_some(Cow::Borrowed(stored))
+            }
             Self::SmtpPasswordField { .. } => smtp_password_field(stored).map(Cow::Owned),
             Self::CloudExportCredentialField { .. } => {
                 cloud_export_credential_field(stored).map(Cow::Owned)
             }
-            // The whole column is the ciphertext, so there is nothing to extract —
-            // and no "nothing sealed" state either: the column is NOT NULL and the
-            // writer seals whatever it holds.
-            Self::PaymentGatewayConfig { .. } => Some(Cow::Borrowed(stored)),
         }
     }
 }
@@ -466,9 +474,10 @@ impl SweepTally {
     /// Count one in-scope row, hand it to `visit`, and record the outcome.
     ///
     /// A row with nothing sealed is NOT in scope and is not counted: it cannot
-    /// depend on the outgoing key, so retiring that key cannot affect it. Only the
-    /// SMTP shape can be in that state — its `password` member may be absent, null,
-    /// or empty — but the check is written against
+    /// depend on the outgoing key, so retiring that key cannot affect it. Any
+    /// shape can be in that state — an SMTP `password` member absent, null, or
+    /// empty, a cleared whole-value row holding the empty string — and the
+    /// check is written against
     /// [`SweepTarget::sealed_value`] rather than against the shape, so the report
     /// and the sweep cannot disagree about which rows are in scope.
     fn record(
@@ -930,11 +939,37 @@ pub(crate) fn run_rekey_with_keyring(
         begin_install_key_rotation(keyring).context("beginning the rotation")?
     };
 
+    finish_confirmed_rotation(
+        conn,
+        keyring,
+        rotation,
+        kasirmu_core::crypto::set_install_key,
+        kasirmu_core::crypto::set_previous_install_key,
+    )
+}
+
+/// The tail of a confirmed rotation, once the keychain holds both keys:
+/// install both, sweep and verify in one transaction, retire the parked key
+/// LAST, then report.
+///
+/// The two installers are parameters because the production setters write
+/// process-global `OnceLock`s — first-call-wins, impossible to undo — so the
+/// ordering this function exists to guarantee (retire only after a verified
+/// sweep; a refusal anywhere keeps the parked key) could otherwise only be
+/// exercised by a real rotation against a real keychain. Production passes
+/// the real setters; tests pass recording stand-ins and drive the same body.
+fn finish_confirmed_rotation(
+    conn: &Connection,
+    keyring: &dyn Keyring,
+    rotation: InstallKeyRotation,
+    install_current: impl FnOnce([u8; 32]) -> bool,
+    install_previous: impl FnOnce([u8; 32]) -> bool,
+) -> Result<()> {
     // CRITICAL ORDERING: `set_install_key` is first-call-wins for the whole
     // process, so both keys must be installed before ANY other crypto call. The
     // parked key is installed as a READ candidate only; `portable_key` never
     // consults it, so no write can land under the outgoing key.
-    if !kasirmu_core::crypto::set_install_key(rotation.new_secret) {
+    if !install_current(rotation.new_secret) {
         bail!(
             "an install key was already installed in this process before the rotation began, so \
              a sweep would re-encrypt under the wrong key. This is a programming error, not a \
@@ -943,7 +978,7 @@ pub(crate) fn run_rekey_with_keyring(
         );
     }
     if let Some(outgoing) = rotation.outgoing
-        && !kasirmu_core::crypto::set_previous_install_key(outgoing)
+        && !install_previous(outgoing)
     {
         bail!(
             "the outgoing key could not be installed as a read candidate, so rows still under it \

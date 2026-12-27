@@ -256,10 +256,16 @@ fn render_export_csv_counted(conn: &Connection, kind: &str) -> Result<(String, u
             // refusal itself and then returned an Err the shell also prints,
             // so an unknown kind produced the same sentence twice. Put the
             // available kinds in the error so the shell prints one message
-            // that names the typo and the valid choices.
-            return Err(anyhow::anyhow!(
-                "unknown export kind '{other}'; available kinds: daily-summary, sales-by-hour"
-            ));
+            // that names the typo and the valid choices. Typed validation,
+            // exactly like the windowed lane, so the exit code (4) does not
+            // depend on whether --from/--to were given.
+            return Err(crate::error::CliError::Validation {
+                field: "kind",
+                message: format!(
+                    "unknown export kind '{other}'; available kinds: daily-summary, sales-by-hour"
+                ),
+            }
+            .into());
         }
     };
 

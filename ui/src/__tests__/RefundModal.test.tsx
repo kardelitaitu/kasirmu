@@ -579,3 +579,102 @@ describe('refund modal — cumulative ceiling', () => {
     expect(dateRow.textContent).not.toContain('7/7/2026');
   });
 });
+
+// ── The four remaining exits and the note field (round 115) ──────────
+//
+// These are the statements the proration and ceiling cases never reached: the
+// decrement-to-zero arm of the stepper updater, the focus trap's own Escape
+// callback, the overlay's keydown twin, the internal note writer, and the footer
+// Cancel control. The suite's other close case only drove the header button.
+describe('RefundModal — decrement, Escape and the note (round 115)', () => {
+  beforeEach(() => {
+    mockGetPrimaryLocationScoped.mockReset();
+    mockGetPrimaryLocationScoped.mockResolvedValue(null);
+  });
+
+  // CEILING, measured: changeQty's `next <= 0` arm (RefundModal.tsx:78-80) cannot
+  // be reached from the DOM. The decrease control is `disabled={selectedQty <= 1}`
+  // (:390), so no click can step the last unit away, and deselecting goes through
+  // toggleLine's own delete (:45-49) instead. The case pins that ordering: the
+  // stepper STOPS at one and the checkbox is what clears the line.
+  it('stops the stepper at one unit and leaves clearing to the checkbox', async () => {
+    renderWithFluentSync(<RefundModal {...defaultProps} />, salesFtl, refundFtl);
+
+    clickCheckbox(0);
+    const checkbox = () => screen.getAllByRole('checkbox')[0]!;
+    expect(checkbox()).toBeChecked();
+
+    // line-1 sells 2 units: one decrease lands on 1, after which the control is
+    // disabled and a further click cannot fire at all.
+    const decrease = screen.getByRole('button', { name: /decrease refund quantity/i });
+    fireEvent.click(decrease);
+    expect(document.querySelector('.refund-qty-value')?.textContent).toBe('1');
+    expect(decrease).toBeDisabled();
+    fireEvent.click(decrease);
+    expect(document.querySelector('.refund-qty-value')?.textContent).toBe('1');
+    expect(checkbox()).toBeChecked();
+
+    // The checkbox is the control that clears the line, and it restores the cap.
+    fireEvent.click(checkbox());
+    expect(checkbox()).not.toBeChecked();
+    expect(screen.queryByRole('button', { name: /decrease refund quantity/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /process refund/i })).toBeDisabled();
+  });
+
+  it('closes on Escape through the focus trap', async () => {
+    const onClose = vi.fn();
+    renderWithFluentSync(<RefundModal {...defaultProps} onClose={onClose} />, salesFtl, refundFtl);
+
+    await act(async () => {
+      fireEvent.keyDown(document, { key: 'Escape' });
+    });
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it('closes on Escape dispatched at the overlay itself', async () => {
+    const onClose = vi.fn();
+    renderWithFluentSync(<RefundModal {...defaultProps} onClose={onClose} />, salesFtl, refundFtl);
+
+    const overlay = screen.getByRole('dialog');
+    fireEvent.keyDown(overlay, { key: 'Escape' });
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it('carries the internal note into the write, trimmed', async () => {
+    mockProcessRefund.mockResolvedValueOnce({ refundId: 'ref-note', totalMinor: 7000 });
+    renderWithFluentSync(<RefundModal {...defaultProps} />, salesFtl, refundFtl);
+
+    clickCheckbox(0);
+    fillReason('Customer returned');
+    const note = screen.getByRole('textbox', { name: /refund note/i });
+    fireEvent.change(note, { target: { value: '  flag for audit  ' } });
+    clickSubmitRefund();
+
+    await waitFor(() => expect(mockProcessRefund).toHaveBeenCalledTimes(1));
+    const args = mockProcessRefund.mock.calls[0]![1] as { reason: string; note: string | null };
+    expect(args.reason).toBe('Customer returned');
+    expect(args.note).toBe('flag for audit');
+  });
+
+  it('closes from the footer Cancel without writing a refund', async () => {
+    const onClose = vi.fn();
+    renderWithFluentSync(<RefundModal {...defaultProps} onClose={onClose} />, salesFtl, refundFtl);
+
+    clickCheckbox(0);
+    fillReason('Customer returned');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+  });
+});
+
+// CEILINGS on lineShare (RefundModal.tsx:129 and :132), both measured:
+//   :129  `if (selectedQty <= 0) return 0;` -- every caller feeds it a qty already
+//         filtered by `> 0` (:158) or by `selectedLines[l.id] ?? 0) > 0` (:212).
+//   :132  `if (lineQty <= 0) return Math.round(totalMinor);` -- a line with qty 0 is
+//         disabled by refundableQty (:139-143: sold 0 minus returned 0 = 0), so the
+//         whole-line arm cannot be selected. Both are defensive duplicates of their
+//         callers' predicates, kept as guards rather than rewritten in place.

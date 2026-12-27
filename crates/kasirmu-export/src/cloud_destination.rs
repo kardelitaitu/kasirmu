@@ -313,6 +313,50 @@ impl WarehouseHttp for ReqwestWarehouseHttp {
     }
 }
 
+/// The GCP OAuth2 token endpoint. The JWT assertion's `aud` claim and
+/// the exchange POST must name the same URL: the assertion is a signed
+/// credential, and it must only ever be sent to the endpoint it was
+/// minted for.
+const GCP_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
+/// One form POST to the GCP token endpoint, returning the parsed JSON
+/// body. The seam exists so the token-exchange orchestration — refuse
+/// a bad key before any request, send the assertion only to
+/// [`GCP_TOKEN_URL`] with the jwt-bearer grant, refuse a body with no
+/// usable token — is testable with a scripted transport instead of
+/// Google. Production uses [`ReqwestWarehouseHttp`], the only
+/// implementation that opens a socket.
+type GcpTokenPostFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'a>,
+>;
+
+trait GcpTokenHttp {
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        fields: &'a [(&'a str, &'a str)],
+    ) -> GcpTokenPostFuture<'a>;
+}
+
+impl GcpTokenHttp for ReqwestWarehouseHttp {
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        fields: &'a [(&'a str, &'a str)],
+    ) -> GcpTokenPostFuture<'a> {
+        Box::pin(async move {
+            let resp = self
+                .0
+                .post(url)
+                .form(fields)
+                .send()
+                .await
+                .map_err(|e| format!("token request: {e}"))?;
+            resp.json().await.map_err(|e| format!("parse token: {e}"))
+        })
+    }
+}
+
 /// `200 OK`-style label for a status code, as `StatusCode::to_string`
 /// rendered it when the shells held the response directly.
 fn status_label(code: u16) -> String {
@@ -380,18 +424,12 @@ impl CloudExporter {
             .map_err(|e| ExportError::Internal(format!("failed to build HTTP client: {e}")))?;
 
         // Obtain an OAuth2 access token from the service-account key.
-        let access_token = get_gcp_access_token(&key_json)
+        let http = ReqwestWarehouseHttp(client);
+        let access_token = get_gcp_access_token_with(&http, &key_json)
             .await
             .map_err(|e| ExportError::Internal(format!("failed to get GCP token: {e}")))?;
 
-        Self::export_to_bigquery_with(
-            &ReqwestWarehouseHttp(client),
-            &url,
-            &access_token,
-            ndjson,
-            config,
-        )
-        .await
+        Self::export_to_bigquery_with(&http, &url, &access_token, ndjson, config).await
     }
 
     async fn export_to_bigquery_with(
@@ -790,7 +828,14 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Obtain a GCP `OAuth2` access token using a service-account JSON key.
-async fn get_gcp_access_token(key_json: &str) -> Result<String, String> {
+///
+/// Every refusal that can be decided locally — unparseable key,
+/// missing fields, unparseable private key — happens before the
+/// exchange POST, so a bad key never reaches the token endpoint.
+async fn get_gcp_access_token_with(
+    http: &dyn GcpTokenHttp,
+    key_json: &str,
+) -> Result<String, String> {
     let key: serde_json::Value =
         serde_json::from_str(key_json).map_err(|e| format!("parse key: {e}"))?;
 
@@ -811,19 +856,18 @@ async fn get_gcp_access_token(key_json: &str) -> Result<String, String> {
 
     let assertion = build_gcp_jwt_assertion(&key, now)?;
 
-    // Exchange the assertion for an access token.
-    let client = http_client().map_err(|e| format!("failed to build HTTP client: {e}"))?;
-    let resp = client
-        .post("https://oauth2.googleapis.com/token")
-        .form(&[
-            ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
-            ("assertion", &assertion),
-        ])
-        .send()
-        .await
-        .map_err(|e| format!("token request: {e}"))?;
-
-    let body: serde_json::Value = resp.json().await.map_err(|e| format!("parse token: {e}"))?;
+    // Exchange the assertion for an access token. The assertion is a
+    // signed credential: it goes only to GCP_TOKEN_URL, the endpoint
+    // its `aud` claim names, with the jwt-bearer grant type.
+    let body = http
+        .post_form(
+            GCP_TOKEN_URL,
+            &[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+                ("assertion", &assertion),
+            ],
+        )
+        .await?;
     parse_gcp_access_token(&body)
 }
 
@@ -928,9 +972,14 @@ fn snowflake_login_body(config: &SnowflakeConfig) -> serde_json::Value {
 }
 
 /// The session token from a Snowflake login response body.
+///
+/// A blank/whitespace token is no session: it refuses here, like a
+/// missing token (and like the GCP access-token parser), rather than
+/// travelling to the statements endpoint as an empty bearer.
 fn snowflake_session_token(body: &serde_json::Value) -> Result<&str, ExportError> {
     body["data"]["token"]
         .as_str()
+        .filter(|token| !token.trim().is_empty())
         .ok_or_else(|| ExportError::Internal("Snowflake auth failed — no token returned".into()))
 }
 
@@ -1007,21 +1056,29 @@ fn snowflake_insert_failure(status: &str, body: &serde_json::Value) -> CloudExpo
 fn build_gcp_jwt_assertion(key: &serde_json::Value, now: u64) -> Result<String, String> {
     let client_email = key["client_email"]
         .as_str()
+        .filter(|email| !email.trim().is_empty())
         .ok_or("missing client_email in service-account key")?;
     let private_key = key["private_key"]
         .as_str()
         .ok_or("missing private_key in service-account key")?;
 
-    let header = serde_json::json!({
+    // kid is optional; "kid": null is not a kid. Only a usable
+    // private_key_id is carried, anything else is omitted.
+    let mut header = serde_json::json!({
         "alg": "RS256",
         "typ": "JWT",
-        "kid": key["private_key_id"],
     });
+    if let Some(kid) = key["private_key_id"]
+        .as_str()
+        .filter(|kid| !kid.trim().is_empty())
+    {
+        header["kid"] = serde_json::Value::String(kid.to_string());
+    }
 
     let claims = serde_json::json!({
         "iss": client_email,
         "scope": "https://www.googleapis.com/auth/bigquery.insertdata",
-        "aud": "https://oauth2.googleapis.com/token",
+        "aud": GCP_TOKEN_URL,
         "exp": now + 3600,
         "iat": now,
     });
@@ -1049,16 +1106,29 @@ fn build_gcp_jwt_assertion(key: &serde_json::Value, now: u64) -> Result<String, 
 }
 
 /// The access token from a GCP token-endpoint response body.
+///
+/// A blank token refuses here rather than travelling to BigQuery as an
+/// empty bearer. The refusal names the OAuth `error` code when it is
+/// code-shaped (short, no whitespace) for diagnosability, but never
+/// echoes the response body: the error reaches operator logs and the
+/// body's other fields are not ours to republish.
 fn parse_gcp_access_token(body: &serde_json::Value) -> Result<String, String> {
-    body["access_token"]
-        .as_str()
-        .map(std::string::ToString::to_string)
-        .ok_or_else(|| {
-            format!(
-                "no access_token in response: {}",
-                serde_json::to_string(body).unwrap_or_default()
-            )
-        })
+    if let Some(token) = body["access_token"].as_str() {
+        if !token.trim().is_empty() {
+            return Ok(token.to_string());
+        }
+    }
+    let code = body["error"].as_str().filter(|code| {
+        !code.is_empty()
+            && code.len() <= 64
+            && code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    });
+    Err(match code {
+        Some(code) => format!("no access_token in response (error: {code})"),
+        None => "no access_token in response".to_string(),
+    })
 }
 
 #[cfg(test)]

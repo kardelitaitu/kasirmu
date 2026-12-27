@@ -952,6 +952,14 @@ pub async fn ref_image(
     let hash = kasirmu_core::db::Hash16::parse(hash)
         .map_err(|_| PgError::Validation("hash must be 16 lowercase hex characters".into()))?;
     let hash = hash.as_str();
+    // `bytes` is the quota accounting `image_bytes_used` sums: a negative
+    // value would subtract from the tenant's total and mint headroom, and
+    // the column carries no CHECK. Refuse before touching the pool, like
+    // the hash grammar above. Zero stays legitimate (an empty upload's
+    // bookkeeping row costs nothing).
+    if bytes < 0 {
+        return Err(PgError::Validation("bytes must be ≥ 0".into()));
+    }
     let mut client = pool
         .get()
         .await

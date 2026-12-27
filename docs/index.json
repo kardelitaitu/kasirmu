@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 7535,
+   "lines": 8041,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16580,9 +16580,21 @@
     "Round 134 — StaffTrashPanel: no own suite to 100% on all four metrics, and a leaked restore latch fixed",
     "Round 135 — MemosScreen: 89.82% to 98.8% statements, 77.88% to 98.07% branches",
     "Round 136 — useTabLeases: 89.78% to 100% statements, 60.27% to 98.63% branches, plus a fresh board",
-    "Round 137 — EodReportScreen: 91.81% to 97.41% statements, 72.81% to 85.43% branches"
+    "Round 137 — EodReportScreen: 91.81% to 97.41% statements, 72.81% to 85.43% branches",
+    "Round 138 — nodeTopologyEditorViewport: no suite at all to 99.17% statements",
+    "Round 139 — RoleAuthoringPanel: 90.41% to 98.8% statements, 74.57% to 99.15% branches",
+    "Round 140 — the staff drawer's footer actions, profile writes and quota CTA",
+    "Round 141 — the staff screen's write windows and the Premium banner CTA",
+    "Round 142 — the terminal drawer's refused reads and the register-limit banner",
+    "Round 143 — EDC terminal card: the form's writers and both replay latches",
+    "Round 144 — KDS workspace card: the three writers and the retry affordance",
+    "Round 145 — gift-card tender: the zero-total refusal and the refused lookup",
+    "Round 146 — offline queue: the clock, the plan writer and a dropped stale-error phase",
+    "Round 147 — SyncSection: both clocks and the failure toasts",
+    "Round 115 — the transaction log to 100% statements, the refund modal's exits",
+    "Round 116 — the cart-resize input shapes and the hardware updater arms"
    ],
-   "keywords": "amplop bindings cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing quota refund report resume retur return run sinkronisasi specta src stok struk toko v1 v8"
+   "keywords": "amplop bindings cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing report resume retur return run sinkronisasi specta src stok struk toko v1 v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
@@ -19773,7 +19785,7 @@
     "Maintain an Information Security Policy",
     "Quick Reference — kasir.mu PCI-DSS Features"
    ],
-   "keywords": "amplop audit card cashier code core crates envelope exist file gift implemented kasirmu key last level log mask never notes nothing pan path pengguna penjualan pin pos rbac release requirement review role row sale src stored user v1 v2 v4 verified",
+   "keywords": "amplop audit card cashier code core crates envelope exists file gift implemented kasirmu key last level log mask never notes nothing pan path pengguna penjualan pin pos rbac release requirement review role row sale src stored user v1 v2 v4 verified",
    "audited": "2026-10-19"
   },
   {
