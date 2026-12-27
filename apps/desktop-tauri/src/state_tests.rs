@@ -444,3 +444,97 @@ fn state_header_records_that_sqlcipher_is_retired_not_pending() {
         "the marker must no longer advertise SQLCipher as next work"
     );
 }
+
+#[test]
+fn shm_path_appends_to_full_file_name() {
+    assert_eq!(
+        shm_path_for(Path::new("/data/store.db")),
+        Path::new("/data/store.db-shm")
+    );
+    // Non-UTF-8 names (legal on Linux) must keep every byte: collapsing
+    // to a bare "-shm" would delete an unrelated file on retry.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = std::ffi::OsStr::from_bytes(b"bad-\xff.db");
+        let path = Path::new("/data").join(raw);
+        let shm = shm_path_for(&path);
+        assert_eq!(
+            shm.file_name().unwrap().as_bytes(),
+            b"bad-\xff.db-shm".as_slice()
+        );
+    }
+}
+
+#[test]
+fn open_store_connection_creates_wal_db_with_foreign_keys() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("store.db");
+    {
+        let conn = open_store_connection(&path).expect("fresh open");
+        let fk: i64 = conn
+            .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+            .unwrap();
+        assert_eq!(fk, 1, "foreign_keys must be ON");
+        conn.execute_batch("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (7);")
+            .unwrap();
+    }
+    assert!(sqlite_header_uses_wal(&path), "fresh db must be WAL");
+    let conn = open_store_connection(&path).expect("reopen");
+    let x: i64 = conn.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
+    assert_eq!(x, 7);
+}
+
+#[test]
+fn open_store_connection_refuses_non_database_file() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("junk.db");
+    std::fs::write(&path, b"not a database at all, plain text padding....").unwrap();
+    let err = open_store_connection(&path).expect_err("junk must refuse");
+    assert!(matches!(err, AppError::Internal(_)), "got {err:?}");
+}
+
+#[test]
+fn seed_primary_store_seeds_promotes_and_respects_existing_primary() {
+    // Empty table: default seeded as primary.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute("DELETE FROM locations", []).unwrap();
+    seed_primary_store(&mut conn).unwrap();
+    let primary: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(primary, "default");
+
+    // Migration-seeded default (is_primary = 0) is promoted.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute("UPDATE locations SET is_primary = 0", [])
+        .unwrap();
+    seed_primary_store(&mut conn).unwrap();
+    let flag: i64 = conn
+        .query_row(
+            "SELECT is_primary FROM locations WHERE id = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(flag, 1);
+
+    // Another store already primary: default must not steal it
+    // (unique partial index allows exactly one).
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "UPDATE locations SET is_primary = 0;
+         INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 1, 'x', 'x');",
+    )
+    .unwrap();
+    seed_primary_store(&mut conn).unwrap();
+    let primary: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(primary, "store-b");
+}

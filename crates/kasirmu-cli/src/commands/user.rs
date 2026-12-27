@@ -253,16 +253,16 @@ pub(crate) fn run_user_create(
     let u = store
         .create_user(username, pin_hash, display_name, role_id)
         .map_err(|e| match e {
-            CoreError::Validation { message, .. } => {
+            CoreError::Validation { field, message } => {
                 if message == format!("role '{role_id}' does not exist")
                     && let Some(refusal) = explain_empty_roles_store(store, role_id)
                 {
                     return CliError::Runtime(refusal);
                 }
-                CliError::Validation {
-                    field: "role_id",
-                    message,
-                }
+                // CLI-USER-CREATE-VALIDATION-FIELD-01: keep the core field.
+                // Rewriting every refusal to `role_id` told JSON consumers a
+                // blank username/display name was a role problem.
+                CliError::Validation { field, message }
             }
             other => CliError::from_core(&other),
         })?;
@@ -291,6 +291,66 @@ pub(crate) fn run_user_update(
         .get_user(id)
         .context("looking up user")?
         .ok_or_else(|| CliError::not_found("user", id))?;
+
+    // CLI-USER-UPDATE-BLANK-USERNAME-01: the core update path trims the
+    // username but never refuses a blank/overlong one (create refuses
+    // both), so `--username "   "` stored an empty login name no lookup
+    // can name. Hold named fields to the create bounds before any write.
+    if let Some(named) = username {
+        let trimmed = named.trim();
+        if trimmed.is_empty() {
+            return Err(CliError::Validation {
+                field: "username",
+                message: "username must not be empty".into(),
+            }
+            .into());
+        }
+        let chars = trimmed.chars().count();
+        if chars > 100 {
+            return Err(CliError::Validation {
+                field: "username",
+                message: format!("username must not exceed 100 characters, got {chars}"),
+            }
+            .into());
+        }
+    }
+    if let Some(named) = display_name {
+        let chars = named.chars().count();
+        if chars > 255 {
+            return Err(CliError::Validation {
+                field: "display_name",
+                message: format!("display name must not exceed 255 characters, got {chars}"),
+            }
+            .into());
+        }
+    }
+
+    // CLI-USER-UPDATE-DUPLICATE-USERNAME-01: the core update path does not
+    // map the username UNIQUE constraint (create does), so renaming onto
+    // another user surfaced as a raw database runtime error (exit 1)
+    // instead of the conflict (exit 5) the same collision gets on create.
+    // Pre-check the normalised name within the current user's tenant —
+    // trashed rows included, because the UNIQUE index includes them.
+    if let Some(named) = username {
+        let normalised = named.trim().to_lowercase();
+        if normalised != current.username {
+            let taken: bool = store
+                .conn()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM users WHERE username = ?1 AND id <> ?2 \
+                     AND tenant_id = (SELECT tenant_id FROM users WHERE id = ?2))",
+                    rusqlite::params![normalised, id],
+                    |row| row.get(0),
+                )
+                .context("checking username availability")?;
+            if taken {
+                return Err(CliError::Conflict {
+                    message: "user already exists (username)".into(),
+                }
+                .into());
+            }
+        }
+    }
 
     let username = username.unwrap_or(&current.username);
     let display_name = display_name.unwrap_or(&current.display_name);

@@ -21,7 +21,7 @@ Aplikasi kasir (point-of-sale) offline-first untuk toko retail, kafe, dan restor
 
 <p align="center">
 <a href="https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml"><img src="https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml/badge.svg?branch=main" alt="Dev CI"></a>
-<a href="./stats.json"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkardelitaitu%2Fkasirmu%2Fmain%2Fstats.json&style=flat&labelColor=24292F" alt="Lines of code"></a>
+<a href="https://github.com/kardelitaitu/kasirmu/blob/stats-badge/stats.json"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkardelitaitu%2Fkasirmu%2Fstats-badge%2Fstats.json&style=flat&labelColor=24292F" alt="Lines of code"></a>
 <a href="https://github.com/kardelitaitu/kasirmu/releases/latest"><img src="https://img.shields.io/github/v/release/kardelitaitu/kasirmu?style=flat&labelColor=24292F&color=147EFB" alt="Release"></a>
 <a href="./README-technical.md"><img src="https://img.shields.io/badge/dibangun%20dengan-Rust%20%2B%20Tauri%20v2-147EFB?style=flat&labelColor=24292F" alt="Dibangun dengan Rust dan Tauri v2"></a>
 <a href="./LICENSE"><img src="https://img.shields.io/badge/lisensi-proprietary-147EFB?style=flat&labelColor=24292F" alt="Lisensi: proprietary"></a>

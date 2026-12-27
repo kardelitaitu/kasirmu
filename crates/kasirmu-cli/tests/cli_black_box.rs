@@ -1756,6 +1756,59 @@ fn every_list_family_pages() {
     assert_eq!(rows.as_array().unwrap().len(), 1);
 }
 
+/// Customer paging notes truncation like the product/sale lanes: a cut
+/// page says so on stderr (stdout stays a clean JSON document), the
+/// continuation page returns the remainder with no note, and an exact-fit
+/// page is not reported as truncated.
+#[test]
+fn customer_list_pages_and_notes_truncation() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    for name in ["Alpha", "Bravo", "Charlie"] {
+        let out = store.run(&["customer", "create", name]);
+        assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    }
+
+    let page_one = store.run(&["customer", "list", "--limit", "2", "--format", "json"]);
+    assert_eq!(code(&page_one), 0, "stderr: {}", stderr(&page_one));
+    let rows: serde_json::Value = serde_json::from_slice(&page_one.stdout).unwrap();
+    let names: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Alpha", "Bravo"]);
+    assert!(
+        stderr(&page_one).contains("truncated to 2 row(s); pass --offset 2 to continue"),
+        "a cut page must say so: {}",
+        stderr(&page_one)
+    );
+
+    let page_two = store.run(&[
+        "customer", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&page_two), 0, "stderr: {}", stderr(&page_two));
+    let rows: serde_json::Value = serde_json::from_slice(&page_two.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["name"], "Charlie");
+    assert!(
+        !stderr(&page_two).contains("truncated"),
+        "the remainder page is not cut: {}",
+        stderr(&page_two)
+    );
+
+    let exact = store.run(&["customer", "list", "--limit", "3", "--format", "json"]);
+    assert_eq!(code(&exact), 0, "stderr: {}", stderr(&exact));
+    let rows: serde_json::Value = serde_json::from_slice(&exact.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert!(
+        !stderr(&exact).contains("truncated"),
+        "an exact-fit page is not cut: {}",
+        stderr(&exact)
+    );
+}
+
 /// The seeded admin, as the CLI itself reports it.
 fn seeded_admin(store: &Store) -> serde_json::Value {
     let out = store.run(&["user", "list", "--format", "json"]);

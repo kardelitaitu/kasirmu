@@ -606,6 +606,55 @@ fn restore_removes_wal_sidecars_and_replaces_database() {
     // No explicit cleanup: `dir` is a ScratchDir and removes itself on drop.
 }
 
+/// A WAL checkpoint that cannot run must not block the restore: the
+/// checkpoint in `restore_database` is belt and braces (core's snapshot
+/// reads through the WAL itself), so its failure is a note, not an error.
+/// An open transaction on the destination connection makes
+/// `PRAGMA wal_checkpoint(TRUNCATE)` fail with "database table is locked";
+/// the restore must still swap in the candidate, and the uncommitted row
+/// must neither survive the swap nor leak into the pre-restore snapshot.
+#[test]
+fn restore_proceeds_when_the_wal_checkpoint_cannot_run() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-checkpoint");
+    let db_path = dir.path().join("live.db");
+    let backup_path = dir.path().join("backup.db");
+    write_store_snapshot(&db_path, "live");
+    write_store_snapshot(&backup_path, "backup");
+
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch("BEGIN; INSERT INTO marker VALUES ('uncommitted');")
+        .unwrap();
+    // Precondition: the checkpoint really does fail on this connection, so
+    // the success below exercises the note-and-continue arm, not a
+    // checkpoint that quietly worked.
+    assert!(
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .is_err(),
+        "precondition: wal_checkpoint must fail inside an open transaction"
+    );
+
+    super::run_restore(conn, backup_path.to_str().unwrap())
+        .expect("a failed wal_checkpoint must not block the restore");
+
+    let check = Connection::open(&db_path).unwrap();
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        value, "backup",
+        "the candidate must replace the live store despite the checkpoint failure"
+    );
+    let snapshot = kasirmu_core::db::pre_restore_snapshot_path(&db_path);
+    let snap = Connection::open(&snapshot).unwrap();
+    let snap_value: String = snap
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        snap_value, "live",
+        "the pre-restore snapshot must hold the committed live store,          not the rolled-back uncommitted row"
+    );
+}
+
 /// CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01: `validate_candidate` accepts
 /// an older/unmigrated snapshot and says migrations bring it forward; the CLI
 /// restore must honour that promise. Before the fix the file was swapped and
@@ -857,6 +906,117 @@ fn backup_refuses_a_blank_output_and_a_parent_that_is_a_file() {
     );
 }
 
+/// CLI-BACKUP-OUTPUT-BLANK-NAME-01: the blank output guard only
+/// refused a wholly-whitespace string, so an output of backups/ plus three spaces
+/// created a real backup file whose name is spaces — invisible in a
+/// listing, exactly the blank-named file CLI-DB-BLANK-PATH-01 refuses
+/// for the db path. An output naming an existing directory (or ending in a
+/// slash, naming a directory that does not exist yet) likewise fell
+/// through to a raw snapshot/write error. Every lane sharing
+/// ensure_output_parent (backup, export-csv, package export) must
+/// refuse these up front as typed validation and create nothing.
+#[test]
+fn output_paths_that_name_no_findable_file_are_refused() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-output-blank-name");
+    let db_path = dir.path().join("live.db");
+    write_store_snapshot(&db_path, "live");
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+
+    let blank_named = dir.path().join("backups").join("   ");
+    let err = super::run_backup(&conn, blank_named.to_str().unwrap(), false)
+        .expect_err("a blank final component must be refused");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(
+        cli,
+        CliError::Validation {
+            field: "output",
+            ..
+        }
+    ));
+    assert_eq!(cli.exit_code(), 4);
+    assert!(
+        !blank_named.exists(),
+        "no blank-named backup file may be created"
+    );
+    assert!(
+        !dir.path().join("backups").exists(),
+        "the refusal runs before the output directory is created"
+    );
+
+    // The export-csv lane shares the guard.
+    let blank_csv = dir.path().join("reports").join("\t");
+    let err = super::run_export_window(
+        &conn,
+        "daily-summary",
+        None,
+        None,
+        Some(blank_csv.to_str().unwrap()),
+    )
+    .expect_err("a blank export filename must be refused");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(
+        cli,
+        CliError::Validation {
+            field: "output",
+            ..
+        }
+    ));
+    assert!(!blank_csv.exists(), "no blank-named report may be created");
+
+    // An existing directory is not an output file.
+    let existing_dir = dir.path().join("snapshots");
+    std::fs::create_dir(&existing_dir).unwrap();
+    let err = super::run_backup(&conn, existing_dir.to_str().unwrap(), false)
+        .expect_err("a directory output must be refused");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(
+        cli,
+        CliError::Validation {
+            field: "output",
+            ..
+        }
+    ));
+    assert!(
+        std::fs::read_dir(&existing_dir).unwrap().next().is_none(),
+        "nothing may be written into the named directory"
+    );
+
+    // A trailing slash names a directory, existing or not.
+    let slash = format!("{}/", dir.path().join("newdir").display());
+    let err = super::run_backup(&conn, &slash, false)
+        .expect_err("a trailing-slash output must be refused");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(
+        cli,
+        CliError::Validation {
+            field: "output",
+            ..
+        }
+    ));
+    assert!(
+        !dir.path().join("newdir").exists(),
+        "the named directory must not be created"
+    );
+
+    // Dot segments name a directory, not a file inside it.
+    for dot in [dir.path().join("."), dir.path().join("sub").join("..")] {
+        let err = super::run_backup(&conn, dot.to_str().unwrap(), false)
+            .expect_err("a dot-segment output must be refused");
+        let cli = err.downcast::<CliError>().expect("typed CliError");
+        assert!(matches!(
+            cli,
+            CliError::Validation {
+                field: "output",
+                ..
+            }
+        ));
+    }
+    assert!(
+        !dir.path().join("sub").exists(),
+        "the dot-segment refusal creates no directory"
+    );
+}
+
 /// CLI-RESTORE-FRESH-SNAPSHOT-01: restoring into a path that did not exist
 /// opens (and so creates) an empty destination first. The pre-restore snapshot
 /// of that empty file used to be kept and announced — `pre-restore snapshot:
@@ -1105,6 +1265,107 @@ fn read_lanes_refuse_a_missing_database_and_create_nothing() {
                 !dir.path().join(sidecar).exists(),
                 "{}: no {sidecar} may be created beside a refused path",
                 command_label(command)
+            );
+        }
+    }
+}
+
+/// The read-lane ghost guard above pins product/category/inventory/sale/
+/// customer/user/export-csv/backup/export. The remaining lanes routed
+/// through open_for_command -- settings, audit and report (the generic
+/// existing-store arm), db status/check/vacuum (the diagnostics split)
+/// and import (path guard only, so dry-run stays available on an
+/// unmigrated file) -- must refuse a missing database the same way,
+/// naming their own lane, and create neither the file nor sidecars.
+/// A lane accidentally routed to the provisioning open would create the
+/// ghost and then report on a store it had just made.
+#[test]
+fn remaining_lanes_refuse_a_missing_database_and_create_nothing() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-read-ghost-rest");
+    let path = dir.path().join("typo.db");
+    let path_s = path.to_str().unwrap();
+
+    let cases: Vec<(Command, &str)> = vec![
+        (
+            Command::Settings(SettingsArgs {
+                action: SettingsAction::List,
+            }),
+            "settings",
+        ),
+        (
+            Command::Audit(AuditArgs {
+                action: AuditAction::List {
+                    limit: None,
+                    offset: None,
+                    since: None,
+                    until: None,
+                    actor: None,
+                    action: None,
+                    outcome: None,
+                },
+            }),
+            "audit",
+        ),
+        (
+            Command::Report(ReportArgs {
+                action: ReportAction::Margin {
+                    from: "2026-12-01".to_string(),
+                    to: "2026-12-27".to_string(),
+                },
+            }),
+            "report",
+        ),
+        (
+            Command::Db(DbArgs {
+                action: DbAction::Status,
+            }),
+            "db",
+        ),
+        (
+            Command::Db(DbArgs {
+                action: DbAction::Check { quick: false },
+            }),
+            "db",
+        ),
+        (
+            Command::Db(DbArgs {
+                action: DbAction::Vacuum { confirm: false },
+            }),
+            "db",
+        ),
+        (
+            Command::Import {
+                input: "pkg.kasirpkg".to_string(),
+                password: "unused".to_string(),
+                dry_run: true,
+                allow_owner_import: false,
+            },
+            "import",
+        ),
+    ];
+
+    for (command, lane) in &cases {
+        let err = match super::open_for_command(command, path_s) {
+            Ok(_) => panic!("{lane} must refuse a missing database"),
+            Err(e) => e,
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!("kasir {lane}")),
+            "{lane}: refusal must name its own lane: {msg}"
+        );
+        assert!(
+            msg.contains("typo.db"),
+            "{lane}: refusal must name the path: {msg}"
+        );
+        assert!(
+            !path.exists(),
+            "{lane}: refused call must not create the database"
+        );
+        for sidecar in ["typo.db-wal", "typo.db-shm"] {
+            assert!(
+                !dir.path().join(sidecar).exists(),
+                "{lane}: no {sidecar} may be created beside a refused path"
             );
         }
     }

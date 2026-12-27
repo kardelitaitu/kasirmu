@@ -222,6 +222,38 @@ async fn sale_validation_refuses_negative_line_amounts_before_the_pool() {
     ));
 }
 
+/// A negative unit price is not a discount: the line total can stay
+/// positive while `unit_minor` is stored negative (sale_lines carries
+/// no CHECK on it in either engine), so receipts and per-unit reports
+/// would read a price no till could charge. The refund materializer
+/// already refuses the same shape on its lines; the sale writer must
+/// refuse it before the pool. A zero unit price (a free item) stays
+/// legal and must get past validation.
+#[tokio::test]
+async fn sale_validation_refuses_negative_unit_price_before_the_pool() {
+    let pool = unreachable_pool().await;
+
+    let mut sale = valid_sale();
+    sale.lines[0].unit_price = idr_money(-1);
+    match create_sale(&pool, "tenant-test", &sale).await {
+        Err(PgError::Validation(message)) => assert!(
+            message.contains("unit price"),
+            "the refusal must name the unit price, got: {message}"
+        ),
+        other => panic!("negative unit price must be refused as validation, got: {other:?}"),
+    }
+
+    let mut sale = valid_sale();
+    sale.lines[0].unit_price = idr_money(0);
+    assert!(
+        matches!(
+            create_sale(&pool, "tenant-test", &sale).await,
+            Err(PgError::Db(_))
+        ),
+        "a zero unit price is a free item and must pass validation"
+    );
+}
+
 #[tokio::test]
 async fn sale_validation_refuses_negative_totals_before_the_pool() {
     let pool = unreachable_pool().await;
@@ -640,6 +672,20 @@ async fn pg_sales_refund_validation_refusals_write_nothing() {
         unit_currency_mismatch.lines[0].unit_price = usd_money(10_000);
         let mut total_currency_mismatch = refund_for(&sale, 10_000);
         total_currency_mismatch.lines[0].line_total = usd_money(10_000);
+        // MONEY-BOUNDS parity: the SQLite refund door caps the header
+        // total and both line amounts at MAX_MINOR_UNITS
+        // (crates/kasirmu-core/src/db/refunds.rs), because a crafted
+        // i64::MAX refund poisons every aggregate that nets it. The PG
+        // materializer checked only the sign, so the same payload the
+        // local ledger refuses was written to the cloud ledger verbatim
+        // (BIGINT happily stores it). Each figure is refused on its own.
+        let over = foundation::money::MAX_MINOR_UNITS + 1;
+        let mut over_ceiling_total = refund_for(&sale, 10_000);
+        over_ceiling_total.total = idr_money(over);
+        let mut over_ceiling_unit = refund_for(&sale, 10_000);
+        over_ceiling_unit.lines[0].unit_price = idr_money(i64::MAX);
+        let mut over_ceiling_line_total = refund_for(&sale, 10_000);
+        over_ceiling_line_total.lines[0].line_total = idr_money(over);
         vec![
             ("negative total", negative_total),
             ("zero qty", zero_qty),
@@ -647,6 +693,9 @@ async fn pg_sales_refund_validation_refusals_write_nothing() {
             ("negative line total", negative_line_total),
             ("unit currency mismatch", unit_currency_mismatch),
             ("line-total currency mismatch", total_currency_mismatch),
+            ("over-ceiling total", over_ceiling_total),
+            ("over-ceiling unit price", over_ceiling_unit),
+            ("over-ceiling line total", over_ceiling_line_total),
         ]
     };
 
@@ -1023,6 +1072,262 @@ async fn pg_sales_update_status_void_path_and_version_bumps() {
         fetched.version, completed.version,
         "a refused transition must not bump the version"
     );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Storage failure must fail closed on every sale door, never read as
+/// an answer: a dead pool is not "no such sale" (`Ok(None)` /
+/// `NotFound` would tell a client its receipt never existed), not a
+/// held idempotency slot (the caller would write a sale it does not
+/// own the key for), and not a successful release or unguarded record
+/// (a retry would then resolve to a sale that was never written, or
+/// the bookkeeping row would silently never land). Each door must
+/// surface `PgError::Db` so the REST layer answers a retryable 5xx.
+#[tokio::test]
+async fn sale_doors_fail_closed_on_storage_errors() {
+    let pool = unreachable_pool().await;
+
+    assert!(
+        matches!(
+            get_sale(&pool, "tenant-test", "sale-1").await,
+            Err(PgError::Db(_))
+        ),
+        "get_sale on a dead pool must be a storage error, not Ok(None)"
+    );
+    assert!(
+        matches!(
+            update_sale_status(&pool, "tenant-test", "sale-1", SaleStatus::Voided).await,
+            Err(PgError::Db(_))
+        ),
+        "update_sale_status on a dead pool must be a storage error, not NotFound"
+    );
+    assert!(
+        matches!(
+            claim_sale_idempotency(&pool, "tenant-test", "key-1", "sale-1").await,
+            Err(PgError::Db(_))
+        ),
+        "a claim that never reached storage must not read as Held or Replay"
+    );
+    assert!(
+        matches!(
+            release_sale_idempotency(&pool, "tenant-test", "key-1", "sale-1").await,
+            Err(PgError::Db(_))
+        ),
+        "a release that never reached storage must not report success"
+    );
+    assert!(
+        matches!(
+            record_unguarded_sale(&pool, "tenant-test", "sale-1").await,
+            Err(PgError::Db(_))
+        ),
+        "an unguarded record that never reached storage must not report success"
+    );
+}
+
+/// A recipe whose ingredients carry no cost sums to a BOM total of 0,
+/// which is "no cost known", not a measured zero: the frozen line cost
+/// must stay NULL (exactly as the local writer leaves it) rather than
+/// becoming a frozen 0 that COGS reporting would read as a real,
+/// fully-margined cost. The product identity still freezes.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_zero_bom_cost_freezes_null_not_zero() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_bom_zero").await else {
+        eprintln!("PG sales BOM-zero test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-bom-zero-{}", uuid::Uuid::now_v7());
+
+    // The dish (the valid_sale line's sku) and its ingredient both carry
+    // cost_minor = 0: the dish's cost lives in the recipe, and the
+    // ingredient has no cost recorded yet.
+    crate::pg::create_product(
+        &pool,
+        &tenant,
+        "COFFEE",
+        "Coffee",
+        idr_money(10_000),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create dish");
+    crate::pg::create_product(
+        &pool,
+        &tenant,
+        "BEANS",
+        "Beans",
+        idr_money(1_000),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create ingredient");
+    let client = pool.get().await.expect("client");
+    client
+        .execute(
+            "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required) \
+             SELECT $1, d.id, i.id, 3 FROM products d, products i \
+              WHERE d.tenant_id = $2 AND d.sku = 'COFFEE' \
+                AND i.tenant_id = $2 AND i.sku = 'BEANS'",
+            &[&uuid::Uuid::now_v7().to_string(), &tenant],
+        )
+        .await
+        .expect("recipe row");
+
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+
+    let row = client
+        .query_one(
+            "SELECT cost_minor, product_name FROM sale_lines WHERE sale_id = $1",
+            &[&sale.id],
+        )
+        .await
+        .expect("frozen line row");
+    assert_eq!(
+        row.get::<_, Option<i64>>(0),
+        None,
+        "a zero BOM total is no cost known and must freeze NULL, not a frozen zero"
+    );
+    assert_eq!(
+        row.get::<_, Option<String>>(1).as_deref(),
+        Some("Coffee"),
+        "the product identity freezes even when its cost is unknown"
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Deeper than a dead pool: when the schema itself is broken (a partial
+/// migration, a dropped table), every sale door must still fail closed
+/// with `PgError::Db`. A statement error swallowed into `Ok(None)` /
+/// `NotFound` would tell a client its receipt never existed; one
+/// swallowed into a held claim or a successful release would let a
+/// retry resolve to a sale that was never written. Each table is
+/// dropped in turn so the failure lands on a different statement of
+/// each door, past the pool/transaction setup the dead-pool test covers.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_doors_fail_closed_when_tables_are_missing() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_missing_tbl").await else {
+        eprintln!("PG sales missing-table test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-missing-tbl-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale on the intact schema");
+    let client = pool.get().await.expect("client");
+
+    // Idempotency doors: the statement, not the pool, is what fails.
+    client
+        .batch_execute("DROP TABLE sale_idempotency CASCADE")
+        .await
+        .expect("drop sale_idempotency");
+    assert!(matches!(
+        claim_sale_idempotency(&pool, &tenant, "key-1", "sale-1").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        release_sale_idempotency(&pool, &tenant, "key-1", "sale-1").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        record_unguarded_sale(&pool, &tenant, "sale-1").await,
+        Err(PgError::Db(_))
+    ));
+
+    // Refund materializer: header insert against a missing table.
+    client
+        .batch_execute("DROP TABLE refund_lines CASCADE; DROP TABLE refunds CASCADE")
+        .await
+        .expect("drop refund tables");
+    let refund = refund_for(&sale, 10_000);
+    let mut tx_client = pool.get().await.expect("client");
+    let tx = tx_client.transaction().await.expect("tx");
+    assert!(matches!(
+        materialize_refund_tx(&tx, &tenant, &refund).await,
+        Err(PgError::Db(_))
+    ));
+    tx.rollback().await.expect("rollback");
+
+    // Sale lines gone: the read fails on its line query (never Ok(None)
+    // for a sale that exists), and a create fails on its line insert
+    // with the header rolled back.
+    client
+        .batch_execute("DROP TABLE sale_lines CASCADE")
+        .await
+        .expect("drop sale_lines");
+    assert!(matches!(
+        get_sale(&pool, &tenant, &sale.id).await,
+        Err(PgError::Db(_))
+    ));
+    let orphan = valid_sale();
+    assert!(matches!(
+        create_sale(&pool, &tenant, &orphan).await,
+        Err(PgError::Db(_))
+    ));
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM sales WHERE id = $1",
+            &orphan.id
+        )
+        .await,
+        0,
+        "a create that failed on its lines must not leave a header"
+    );
+
+    // Products gone: the batched cost/identity lookup is the failure.
+    client
+        .batch_execute("DROP TABLE products CASCADE")
+        .await
+        .expect("drop products");
+    let no_lookup = valid_sale();
+    assert!(matches!(
+        create_sale(&pool, &tenant, &no_lookup).await,
+        Err(PgError::Db(_))
+    ));
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM sales WHERE id = $1",
+            &no_lookup.id
+        )
+        .await,
+        0
+    );
+
+    // Sales itself gone: read, transition and create all surface Db.
+    client
+        .batch_execute("DROP TABLE sales CASCADE")
+        .await
+        .expect("drop sales");
+    assert!(matches!(
+        get_sale(&pool, &tenant, &sale.id).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        update_sale_status(&pool, &tenant, &sale.id, SaleStatus::Voided).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        create_sale(&pool, &tenant, &valid_sale()).await,
+        Err(PgError::Db(_))
+    ));
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }

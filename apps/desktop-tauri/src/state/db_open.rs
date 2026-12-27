@@ -75,17 +75,7 @@ pub(crate) fn open_store_connection(db_path: &std::path::Path) -> Result<Connect
     const ATTEMPTS: u8 = 8;
     const RETRY_DELAY_MS: u64 = 250;
 
-    let shm_path = {
-        let mut p = db_path.to_path_buf();
-        let name = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string()
-            + "-shm";
-        p.set_file_name(name);
-        p
-    };
+    let shm_path = shm_path_for(db_path);
 
     let mut last: Option<(&'static str, rusqlite::Error)> = None;
     for attempt in 0..ATTEMPTS {
@@ -137,6 +127,20 @@ pub(crate) fn open_store_connection(db_path: &std::path::Path) -> Result<Connect
     Err(AppError::Internal(format!(
         "{step} {db_path:?}: {e} (after {ATTEMPTS} attempts with stale -shm cleanup)"
     )))
+}
+
+/// The `-shm` sidecar path SQLite derives for `db_path`: the full file
+/// name with `-shm` appended, byte-for-byte. Built on `OsString`, not
+/// `to_str()`: a non-UTF-8 database name (legal on Linux) used to
+/// collapse to a bare `-shm` in the same directory, so the stale-sidecar
+/// cleanup deleted an unrelated file and never the real sidecar.
+pub(crate) fn shm_path_for(db_path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = db_path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push("-shm");
+    db_path.with_file_name(name)
 }
 
 /// Whether the SQLite file header at `path` declares WAL.

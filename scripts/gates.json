@@ -3483,6 +3483,20 @@
         ]
       },
       "self_test": "python3 scripts/verify/verify-hook-gates.py --self-test"
+    },
+    {
+      "id": "stats-badge",
+      "label": "Stats badge publish",
+      "status": "required",
+      "_note": "Wired 2026-12-27 (PR #167): stats.yml regenerates the lines-of-code badge on push to main and publishes stats.json to the orphan stats-badge branch. Required because it is a publisher, not a merge gate -- no PR trigger, but a failed publish on main must stay red rather than silently leave a stale badge. The row exists so the stats.py CI invocation is recorded in the roster instead of invisible to gate-iterating checkers.",
+      "ci": {
+        "workflow": "stats.yml",
+        "job": "regenerate",
+        "steps": [
+          "Regenerate and publish to stats-badge branch"
+        ]
+      },
+      "budget_note": "net-new: no existing gate records the stats.py publish invocation; without a row the checker CI runs on every push to main is invisible to gate-iterating checkers (check-gate-runners flagged it on PR #167). Required rather than advisory because the job has no continue-on-error and a failed badge publish must stay red; it has no PR trigger, so it never blocks a merge."
     }
   ],
   "classified_check_sh_steps": {

@@ -88,6 +88,7 @@ const OZ_DB_PATH_ENV: &str = "OZ_DB_PATH";
 const OZ_ADMIN_KEY_ENV: &str = "OZ_ADMIN_KEY";
 const OZ_API_SECRET_ENV: &str = "OZ_API_SECRET";
 const OZ_API_PORT_ENV: &str = "OZ_API_PORT";
+const OZ_API_BIND_ENV: &str = "OZ_API_BIND";
 
 /// Shared application state passed to all axum handlers.
 ///
@@ -272,8 +273,14 @@ pub async fn security_headers_middleware(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let mut response = next.run(request).await;
-    let production = production_from_env();
-    let headers = response.headers_mut();
+    insert_security_headers(response.headers_mut(), production_from_env());
+    response
+}
+
+/// Insert the security headers into a response header map. Split from
+/// [`security_headers_middleware`] so the production arm (HSTS) is
+/// testable without mutating process env, which races parallel tests.
+fn insert_security_headers(headers: &mut axum::http::HeaderMap, production: bool) {
     headers.insert(
         "X-Content-Type-Options",
         HeaderValue::from_static("nosniff"),
@@ -286,7 +293,6 @@ pub async fn security_headers_middleware(
     if let Some(v) = security_header_value(production) {
         headers.insert("Strict-Transport-Security", HeaderValue::from_static(v));
     }
-    response
 }
 
 impl AppState {
@@ -630,7 +636,7 @@ fn validate_bind_secrets(
 /// [`Result`] instead of panicking, so the caller can log and exit with a
 /// structured error rather than a process-fatal panic.
 pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let state = build_serve_state(
+    serve_with_values(
         std::env::var(OZ_DB_PATH_ENV).unwrap_or_else(|_| "kasir.db".into()),
         std::env::var(OZ_ADMIN_KEY_ENV).ok(),
         std::env::var(OZ_API_SECRET_ENV).ok(),
@@ -641,16 +647,45 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             .and_then(|p| p.parse().ok())
             .unwrap_or(3099),
         cors_origins_from_env(),
+        std::env::var(OZ_API_BIND_ENV).ok(),
+    )
+    .await
+}
+
+/// [`serve`] from already-read env values: build the state, resolve the
+/// bind address, enforce the non-loopback secret gate, then bind. Split
+/// from `serve` (same seam as [`build_serve_state`]) so every startup
+/// refusal is testable without mutating process env; the refusal paths
+/// return before any socket is bound.
+#[allow(clippy::too_many_arguments)]
+async fn serve_with_values(
+    db_path: String,
+    admin_key: Option<String>,
+    api_secret_env: Option<String>,
+    production: bool,
+    image_dir: std::path::PathBuf,
+    port: u16,
+    cors_origins: Vec<String>,
+    bind_env: Option<String>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let state = build_serve_state(
+        db_path,
+        admin_key,
+        api_secret_env,
+        production,
+        image_dir,
+        port,
+        cors_origins,
     )?;
-    let addr = resolve_bind_addr(std::env::var("OZ_API_BIND").ok(), state.port)
-        .map_err(|e| format!("startup rejected: {e}"))?;
+    let addr =
+        resolve_bind_addr(bind_env, state.port).map_err(|e| format!("startup rejected: {e}"))?;
     validate_bind_secrets(
         addr,
         Some(state.api_secret.as_str()).filter(|s| !s.trim().is_empty()),
         state.admin_key.as_deref(),
     )
     .map_err(|e| format!("startup rejected: {e}"))?;
-    bind_and_serve(addr, state).await
+    bind_and_serve(addr, state, std::future::pending()).await
 }
 
 /// Build the [`AppState`] `serve` runs with, from already-read env
@@ -711,6 +746,7 @@ fn build_serve_state(
 async fn bind_and_serve(
     addr: std::net::SocketAddr,
     state: AppState,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -720,7 +756,7 @@ async fn bind_and_serve(
         listener,
         router(state),
         door::DoorLimits::new(256),
-        std::future::pending(),
+        shutdown,
     )
     .await
     .map_err(|e| format!("API server exited with error: {e}"))?;

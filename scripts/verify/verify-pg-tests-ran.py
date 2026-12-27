@@ -190,7 +190,16 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # arm; membership is unchanged -- the file sits in crates/kasirmu-api, a
 # tree the census already walks -- so this is population size, not
 # scope, and the floor stays put.
-ARM_BASELINE = 160  # measured 2026-12-27 -- see the census history above
+# +7 measured 2026-12-27 (PR #167): per-file census at the 160 pin
+# (origin/main) vs HEAD attributes the whole delta to committed
+# kasirmu-api PG test code -- pg/memos_tests.rs 1 -> 4, pg/sales_tests.rs
+# 11 -> 13, and one arm each in the new pg/plans_tests.rs and
+# pg/terminals_tests.rs. Every arm is the loud eprintln! skip shape this
+# census counts, the silent channel still measures 0, and all four files
+# sit in crates/kasirmu-api, a tree the census already walks, so
+# membership is unchanged -- population size, not scope -- and the floor
+# stays put.
+ARM_BASELINE = 167  # measured 2026-12-27 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.

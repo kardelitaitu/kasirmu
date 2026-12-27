@@ -103,6 +103,51 @@ const { invokeMock, defaultImpl, failCommands, failOnceCommands } = vi.hoisted((
   // (fallback) token and succeeds once the workspace token replaces it.
   const failOnceCommands = new Map<string, number>();
 
+  // Table-driven dispatch: one factory per command, so each call still
+  // resolves a fresh fixture object. The scoped store-settings currency
+  // 'USD' matches get_default_currency below on purpose - the two readers
+  // hit the SAME column (run_set_store_settings stamps store.currency
+  // through Settings::set_default_currency,
+  // crates/kasirmu-bridge/src/settings.rs:556), so a fixture that shows
+  // them disagreeing hands Save one real diff to send on an untouched
+  // page and the zero-write contract below stops being testable. The
+  // unscoped legacy twins exist because BrandProvider/SettingsContext
+  // hit them when no session token is present (and BrandContext.tsx:54
+  // always uses the unscoped GET on boot); returning undefined there
+  // crashes ThemeProvider.
+  const receiptSettings = () => ({
+    showCurrency: false, decimalSeparator: 'dot', showTax: true, footer: '',
+    paperWidth: 'standard', showTableNumber: false,
+    marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
+  });
+  const syncSettings = () => ({
+    serverUrl: null, hasApiKey: false, enabled: false,
+    resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main',
+  });
+  const userPreferences = () => ({ cardsize: '2', fontsize: '1', 'font-smoothing': 'antialiased' });
+  const brandSettings = () => ({ primary_colour: '#4f46e5', logo_path: null, store_name: '' });
+  const version = () => ({ name: 'kasirmu-app', version: '0.0.4', rustVersion: '1.80', target: 'x86_64' });
+  const responses: Record<string, () => unknown> = {
+    get_store_settings_scoped: () => ({ name: '', address: '', taxId: '', currency: 'USD', branch: '' }),
+    get_receipt_settings_scoped: receiptSettings,
+    list_currencies_scoped: () => SAMPLE_CURRENCIES,
+    // No licence activated: LicenseSettings falls through to its own empty
+    // state, which is what the migrated-section sweep asserts on.
+    get_license_status: () => ({ isActive: false, status: 'missing', tier: null, payload: null, message: null }),
+    get_default_currency: () => 'USD',
+    get_sync_settings_scoped: syncSettings,
+    get_user_preferences_scoped: userPreferences,
+    get_brand_settings_scoped: brandSettings,
+    version_scoped: version,
+    get_store_settings: () => ({ name: '', address: '', taxId: '', currency: 'IDR', branch: '' }),
+    get_receipt_settings: receiptSettings,
+    list_currencies: () => SAMPLE_CURRENCIES,
+    get_sync_settings: syncSettings,
+    get_user_preferences: userPreferences,
+    get_brand_settings: brandSettings,
+    version,
+  };
+
   const impl = (_cmd: string, _args?: unknown): Promise<unknown> => {
     const cmd = _cmd;
     const onceLeft = failOnceCommands.get(cmd);
@@ -113,74 +158,7 @@ const { invokeMock, defaultImpl, failCommands, failOnceCommands } = vi.hoisted((
     if (failCommands.has(cmd)) {
       return Promise.reject(new Error('Mock failure: ' + cmd));
     }
-    if (cmd === 'get_store_settings_scoped') {
-      // currency: 'USD' matches get_default_currency below on purpose - the two
-      // readers hit the SAME column (run_set_store_settings stamps
-      // store.currency through Settings::set_default_currency,
-      // crates/kasirmu-bridge/src/settings.rs:556), so a fixture that shows them
-      // disagreeing hands Save one real diff to send on an untouched page and
-      // the zero-write contract below stops being testable.
-      return Promise.resolve({ name: '', address: '', taxId: '', currency: 'USD', branch: '' });
-    }
-    if (cmd === 'get_receipt_settings_scoped') {
-      return Promise.resolve({
-        showCurrency: false, decimalSeparator: 'dot', showTax: true, footer: '',
-        paperWidth: 'standard', showTableNumber: false,
-        marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
-      });
-    }
-    if (cmd === 'list_currencies_scoped') {
-      return Promise.resolve(SAMPLE_CURRENCIES);
-    }
-    if (cmd === 'get_license_status') {
-      // No licence activated: LicenseSettings falls through to its own empty
-      // state, which is what the migrated-section sweep asserts on.
-      return Promise.resolve({ isActive: false, status: 'missing', tier: null, payload: null, message: null });
-    }
-    if (cmd === 'get_default_currency') {
-      return Promise.resolve('USD');
-    }
-    if (cmd === 'get_sync_settings_scoped') {
-      return Promise.resolve({ serverUrl: null, hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' });
-    }
-    if (cmd === 'get_user_preferences_scoped') {
-      return Promise.resolve({ cardsize: '2', fontsize: '1', 'font-smoothing': 'antialiased' });
-    }
-    if (cmd === 'get_brand_settings_scoped') {
-      return Promise.resolve({ primary_colour: '#4f46e5', logo_path: null, store_name: '' });
-    }
-    if (cmd === 'version_scoped') {
-      return Promise.resolve({ name: 'kasirmu-app', version: '0.0.4', rustVersion: '1.80', target: 'x86_64' });
-    }
-    // Unscoped legacy twins — BrandProvider/SettingsContext hit these when no
-    // session token is present (and BrandContext.tsx:54 always uses the
-    // unscoped GET on boot). Returning undefined here crashes ThemeProvider.
-    if (cmd === 'get_store_settings') {
-      return Promise.resolve({ name: '', address: '', taxId: '', currency: 'IDR', branch: '' });
-    }
-    if (cmd === 'get_receipt_settings') {
-      return Promise.resolve({
-        showCurrency: false, decimalSeparator: 'dot', showTax: true, footer: '',
-        paperWidth: 'standard', showTableNumber: false,
-        marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
-      });
-    }
-    if (cmd === 'list_currencies') {
-      return Promise.resolve(SAMPLE_CURRENCIES);
-    }
-    if (cmd === 'get_sync_settings') {
-      return Promise.resolve({ serverUrl: null, hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' });
-    }
-    if (cmd === 'get_user_preferences') {
-      return Promise.resolve({ cardsize: '2', fontsize: '1', 'font-smoothing': 'antialiased' });
-    }
-    if (cmd === 'get_brand_settings') {
-      return Promise.resolve({ primary_colour: '#4f46e5', logo_path: null, store_name: '' });
-    }
-    if (cmd === 'version') {
-      return Promise.resolve({ name: 'kasirmu-app', version: '0.0.4', rustVersion: '1.80', target: 'x86_64' });
-    }
-    return Promise.resolve(undefined);
+    return Promise.resolve(responses[cmd]?.());
   };
   return { invokeMock: vi.fn(impl), defaultImpl: impl, failCommands, failOnceCommands };
 });
@@ -1128,5 +1106,36 @@ describe('SettingsPage shell seams (round 61)', () => {
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('get_store_settings_scoped', expect.any(Object));
     });
+  });
+});
+describe('SettingsPage shell seams (round 162)', () => {
+  it('re-applies the saved accent palette when the always-rendered Revert control is clicked', async () => {
+    await openShell();
+    const root = document.documentElement;
+    expect(root.style.getPropertyValue('--color-accent')).toBe('#4f46e5');
+
+    // Simulate drift away from the saved snapshot: the Revert path must put the
+    // derived palette back (:281-282), not just clear the dirty flag (:283).
+    root.style.setProperty('--color-accent', 'rgb(1, 2, 3)');
+    fireEvent.click(document.querySelector('.settings-btn-revert') as HTMLElement);
+
+    await waitFor(() => expect(root.style.getPropertyValue('--color-accent')).toBe('#4f46e5'));
+    // With no unsaved change the confirm guard stays shut.
+    expect(screen.queryByTestId('unsaved-changes-dialog')).toBeNull();
+  });
+
+  it('retries the token mint, not the workspace list, when the tablet session token errored', async () => {
+    setShellKind('tablet');
+    workspaceState.sessionToken = null;
+    workspaceState.sessionError = 'mint failed';
+    renderPage();
+
+    const alert = await screen.findByRole('alert');
+    // The token-mint failure, not the empty-home one.
+    expect(alert).toHaveTextContent(/Could not start the session for this workspace/i);
+    fireEvent.click(within(alert).getByRole('button', { name: /retry/i }));
+
+    expect(workspaceState.retrySessionToken).toHaveBeenCalledTimes(1);
+    expect(workspaceState.retry).not.toHaveBeenCalled();
   });
 });

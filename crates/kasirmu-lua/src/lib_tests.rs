@@ -2333,3 +2333,69 @@ fn validate_order_in_env_hook_that_raises_fails_closed() {
         "the plugin's message must survive for diagnosis, got: {err}"
     );
 }
+
+/// The VM memory cap does not bound the Rust-side copy of a
+/// `validate_order` result: a table holding many references to one
+/// large Lua string is cheap inside the VM, but every entry is
+/// copied into a fresh Rust `String`, so a buggy or hostile hook
+/// could amplify a few MiB of Lua state into unbounded host
+/// allocation at checkout. The parse site must refuse oversized
+/// error lists fail-closed (Err, as for a raising hook) instead of
+/// copying them, while a list exactly at the cap still passes.
+#[test]
+fn validate_order_oversized_error_list_fails_closed_instead_of_copying_unboundedly() {
+    // Count cap: 129 small entries.
+    let lua = runtime();
+    lua.load_str(
+        "function validate_order(_, _, _) local t = {} \
+         for i = 1, 129 do t[i] = 'no' end return t end",
+    )
+    .unwrap();
+    let err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("an over-count error list must refuse, not copy");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "over-count refusal must be a Script error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("too many"),
+        "refusal must name the count cap, got: {err}"
+    );
+
+    // Byte cap: 65 references to one 1 KiB string — ~65 KiB of
+    // Rust copies from ~1 KiB of Lua string data.
+    let lua = runtime();
+    lua.load_str(
+        "function validate_order(_, _, _) local s = string.rep('x', 1024) \
+         local t = {} for i = 1, 65 do t[i] = s end return t end",
+    )
+    .unwrap();
+    let err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("an over-bytes error list must refuse, not copy");
+    assert!(
+        err.to_string().contains("exceed"),
+        "refusal must name the byte cap, got: {err}"
+    );
+
+    // Exactly at both caps is legitimate and must still pass:
+    // 128 entries, and 64 x 1 KiB = 64 KiB in total.
+    let lua = runtime();
+    lua.load_str(
+        "function validate_order(_, _, _) local t = {} \
+         for i = 1, 128 do t[i] = 'no' end return t end",
+    )
+    .unwrap();
+    assert_eq!(lua.validate_order(&[], 0, "USD").unwrap().len(), 128);
+
+    let lua = runtime();
+    lua.load_str(
+        "function validate_order(_, _, _) local s = string.rep('x', 1024) \
+         local t = {} for i = 1, 64 do t[i] = s end return t end",
+    )
+    .unwrap();
+    let errors = lua.validate_order(&[], 0, "USD").unwrap();
+    assert_eq!(errors.len(), 64);
+    assert_eq!(errors.iter().map(|e| e.len()).sum::<usize>(), 64 * 1024);
+}

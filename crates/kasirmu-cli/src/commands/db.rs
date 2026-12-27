@@ -52,7 +52,14 @@ pub(crate) fn applied_migration_count(conn: &Connection) -> Result<i64> {
 /// path is a runtime error (exit 1), not a fresh store. A file without a
 /// `schema_migrations` ledger counts every registry migration as pending.
 pub(crate) fn run_migrate_check(db_path: &str) -> Result<()> {
-    if !std::path::Path::new(db_path).is_file() {
+    let path = std::path::Path::new(db_path);
+    if path.exists() && !path.is_file() {
+        return Err(crate::error::CliError::Runtime(anyhow::anyhow!(
+            "{db_path} is not a file; migrate --check inspects a database file and never creates one"
+        ))
+        .into());
+    }
+    if !path.is_file() {
         return Err(crate::error::CliError::Runtime(anyhow::anyhow!(
             "no database at {db_path}; run `kasir migrate` first (this check never creates a file)"
         ))
@@ -61,17 +68,27 @@ pub(crate) fn run_migrate_check(db_path: &str) -> Result<()> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {db_path} read-only"))?;
 
-    let has_ledger: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
-        [],
-        |row| row.get(0),
-    )?;
+    // Context on every read: this is the diagnostic an operator runs on a
+    // suspect file, and a raw rusqlite error ("file is not a database",
+    // "no such column: id") naming no path sends them hunting.
+    let has_ledger: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |row| row.get(0),
+        )
+        .with_context(|| format!("inspecting the database at {db_path}"))?;
     let applied: Vec<String> = if has_ledger == 0 {
         Vec::new()
     } else {
-        let mut stmt = conn.prepare("SELECT id FROM schema_migrations")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<std::result::Result<_, _>>()?
+        let mut stmt = conn
+            .prepare("SELECT id FROM schema_migrations")
+            .with_context(|| format!("reading the migration ledger in {db_path}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .with_context(|| format!("reading the migration ledger in {db_path}"))?;
+        rows.collect::<std::result::Result<_, _>>()
+            .with_context(|| format!("reading the migration ledger in {db_path}"))?
     };
     let pending: Vec<&str> = kasirmu_core::migrations::ALL
         .iter()
@@ -157,8 +174,11 @@ const INIT_DB_OCCUPIED_TABLES: &[&str] = &[
 /// CLI-INITDB-RESEEDS-DATA-STORE-01. A table absent from this build's schema
 /// is skipped rather than failing the count (older stores may predate some).
 pub(crate) fn init_db_occupied_tables(conn: &Connection) -> Result<Vec<(&'static str, i64)>> {
+    // COUNT(*), not SELECT 1: query_row on a bare SELECT errors with
+    // QueryReturnedNoRows for an absent table, which made the skip arm
+    // below dead code and errored the whole probe on partial schemas.
     let mut stmt =
-        conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
+        conn.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
     let mut occupied = Vec::new();
     for table in INIT_DB_OCCUPIED_TABLES {
         let present: i64 = stmt.query_row([table], |row| row.get(0))?;
@@ -259,6 +279,34 @@ fn path_label(conn: &Connection) -> String {
 /// `set_batch_with_policy(&tx, .., TrustedLocal)` writes the same rows inside
 /// the caller's transaction.
 pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()> {
+    // --- Feature preset ---
+    // CLI-INITDB-PRESET-DRIFT-01: this match was a second copy of the
+    // preset→features fact and knew only four slugs. Core's
+    // `features::preset_registry` owns SIX (`simple-retail`, `restaurant`,
+    // `full-store`, `cafe`, `franchise`, `custom`) and first-run provisioning
+    // reads the same owner, so `--preset cafe` or `--preset franchise` — two of
+    // the store types the Setup flow asks the merchant to pick — fell into the
+    // "unknown" arm and seeded a store with ZERO features enabled while
+    // exiting 0. A typo (`--preset resturant`) took the same arm and silently
+    // produced a custom store. Resolve through the one owner instead of
+    // restating its lists: a slug this build does not know is refused before
+    // anything is migrated or seeded, so the refusal's "nothing was
+    // changed" promise holds on a fresh database too (resolution used
+    // to run after the fresh-database migration arm).
+    let registry = match kasirmu_core::features::preset_registry(&args.preset) {
+        Some(registry) => registry,
+        None => {
+            return Err(crate::error::CliError::Validation {
+                field: "preset",
+                message: format!(
+                    "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was changed — init-db refuses a preset this build does not know instead of silently seeding a store with every feature disabled.",
+                    args.preset
+                ),
+            }
+            .into());
+        }
+    };
+
     crate::output::status_line(format_args!(
         "seeding database with preset: {}",
         args.preset
@@ -354,32 +402,6 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
         );
     }
 
-    // --- Feature preset ---
-    // CLI-INITDB-PRESET-DRIFT-01: this match was a second copy of the
-    // preset→features fact and knew only four slugs. Core's
-    // `features::preset_registry` owns SIX (`simple-retail`, `restaurant`,
-    // `full-store`, `cafe`, `franchise`, `custom`) and first-run provisioning
-    // reads the same owner, so `--preset cafe` or `--preset franchise` — two of
-    // the store types the Setup flow asks the merchant to pick — fell into the
-    // "unknown" arm and seeded a store with ZERO features enabled while
-    // exiting 0. A typo (`--preset resturant`) took the same arm and silently
-    // produced a custom store. Resolve through the one owner instead of
-    // restating its lists: a slug this build does not know is refused before
-    // the transaction starts, so nothing is half-seeded.
-    let registry = match kasirmu_core::features::preset_registry(&args.preset) {
-        Some(registry) => registry,
-        None => {
-            return Err(crate::error::CliError::Validation {
-                field: "preset",
-                message: format!(
-                    "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was changed — init-db refuses a preset this build does not know instead of silently seeding a store with every feature disabled.",
-                    args.preset
-                ),
-            }
-            .into());
-        }
-    };
-
     // One transaction for the whole init: a failed step must leave nothing
     // behind, not a half-initialised store. Everything below writes through
     // `tx` (which derefs to `&Connection`), and the single commit is last.
@@ -470,11 +492,22 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
     let default_admin_pin = generate_admin_pin();
     let admin_pin_hash = kasirmu_core::auth::hash_pin(&default_admin_pin)
         .map_err(|e| anyhow::anyhow!("hashing default admin PIN: {e}"))?;
-    tx.execute(
-        "INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id) VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params!["user-admin", "admin", admin_pin_hash, "Admin", "role-owner"],
-    )
-    .context("seeding admin user")?;
+    let inserted = tx
+        .execute(
+            "INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params!["user-admin", "admin", admin_pin_hash, "Admin", "role-owner"],
+        )
+        .context("seeding admin user")?;
+    if inserted == 0 {
+        // A pre-existing admin row (id or username conflict) made the
+        // INSERT OR IGNORE a no-op: the generated PIN below would log
+        // nobody in, yet setup would be marked complete. Refuse inside
+        // the transaction so the whole init rolls back and no dead PIN
+        // is ever printed.
+        anyhow::bail!(
+            "kasir init-db refuses to provision a store that already has an admin user row (user-admin/admin): the one-time admin PIN it generates would not match the stored credential. Nothing was changed. If you really want a fresh store, point --db at a new path."
+        );
+    }
     eprintln!(
         "  NOTE: one-time admin PIN is '{default_admin_pin}' — shown once, change it after first login."
     );

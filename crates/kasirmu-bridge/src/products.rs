@@ -1056,9 +1056,10 @@ pub async fn set_recipe_scoped(
         store.set_recipe(&args.parent_product_id, &inputs)?
     };
 
+    let ingredient_count = details.len();
     tracing::info!(
         parent_product_id = %args.parent_product_id,
-        ingredient_count = details.len(),
+        ingredient_count,
         "recipe updated (scoped)"
     );
 

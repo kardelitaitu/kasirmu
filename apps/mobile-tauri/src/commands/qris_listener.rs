@@ -1,10 +1,17 @@
 //! Zero-MDR QRIS Notification Listener IPC commands (tablet shell).
+//!
+//! Status and simulation delegate to `kasirmu_bridge::qris_listener`, the
+//! same bodies the desktop shell calls. This module used to duplicate both:
+//! the status copy hardcoded `platform: "android"` with the listener
+//! supported/enabled/connected on every build target (iOS and host tests
+//! included), so the operator was told bank pushes would auto-confirm where
+//! no listener exists; the simulate copy could drift from the bridge's
+//! release refusal and parser defaults. One body, one behaviour.
 
 use tauri::State;
 
 use kasirmu_bridge::qris_listener::{
     QrisListenerStatusDto, QrisRecentPaymentDto, SimulateQrisNotificationArgs,
-    ensure_simulation_allowed,
 };
 use kasirmu_core::permissions;
 
@@ -19,15 +26,10 @@ pub async fn get_qris_listener_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<QrisListenerStatusDto, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SALES_PROCESS).await?;
-
-    Ok(QrisListenerStatusDto {
-        is_supported: true,
-        is_enabled: true,
-        is_connected: true,
-        platform: "android".to_string(),
-    })
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::qris_listener::get_qris_listener_status_scoped(&ctx, &session_token)
+        .await
+        .map_err(Into::into)
 }
 
 /// Open Android Notification Listener system settings.
@@ -51,32 +53,19 @@ pub async fn simulate_qris_notification_scoped(
     args: SimulateQrisNotificationArgs,
     state: State<'_, AppState>,
 ) -> Result<Option<QrisRecentPaymentDto>, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SALES_PROCESS).await?;
-    // Same release refusal as the bridge body: this shell duplicates the
-    // simulate logic to emit the payment event, so it must not keep a
-    // fake-payment door the bridge closed.
-    ensure_simulation_allowed(cfg!(debug_assertions))
-        .map_err(|e| AppError::Invalid(e.to_string()))?;
-
-    let pkg = args.package_name.as_deref().unwrap_or("com.bca");
-    let now = args.timestamp_ms.unwrap_or_else(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64)
-    });
-
-    let parsed = qris_core::parse_notification(pkg, args.title.as_deref(), &args.text, now);
-    let result: Option<QrisRecentPaymentDto> = parsed.map(Into::into);
+    let ctx = state.bridge_ctx();
+    let result = kasirmu_bridge::qris_listener::simulate_qris_notification_scoped(
+        &ctx,
+        &session_token,
+        args,
+    )
+    .await
+    .map_err(AppError::from)?;
 
     // Routed through the injected EventSink, not a raw AppHandle: the seam is what
-    // keeps a second shell bindable (R10 #3), and state.rs:555 already builds the
-    // sink from this shell's app handle. A raw `app_handle.emit` here was a new
+    // keeps a second shell bindable (R10 #3), and `bridge_ctx()` already builds the
+    // sink from the state's app handle. A raw `app_handle.emit` here was a new
     // blocking finding in verify-architecture-boundaries.
-    //
-    // This command does its own permission gate rather than calling the bridge body
-    // the desktop shell uses, so the ctx is built locally for the emitter alone.
-    let ctx = state.bridge_ctx();
     if let (Some(emitter), Some(payment)) = (ctx.emitter.as_ref(), result.as_ref()) {
         emitter.emit(
             "kasirmu:qrisPaymentNotification",
@@ -86,3 +75,7 @@ pub async fn simulate_qris_notification_scoped(
 
     Ok(result)
 }
+
+#[cfg(test)]
+#[path = "qris_listener_tests.rs"]
+mod tests;

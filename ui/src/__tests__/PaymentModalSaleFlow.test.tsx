@@ -5277,3 +5277,122 @@ describe('PaymentModal — discount write and nested-dialog backdrop (round 125)
     view.unmount();
   });
 });
+
+// ── Round 160: the gift-card Cancel, and the invoice arm that cannot be reached ──
+//
+// GiftCardPayment's Cancel is a live door (PaymentModal.tsx:3089 puts the tender back on
+// Cash) and had never been driven.
+//
+// The neighbouring invoice handler is NOT testable and was verified so: the receipt only
+// receives `onIssueTaxInvoice` when `sessionToken && completedSaleId`
+// (PaymentModal.tsx:2481), so with no token the button is not rendered at all and the
+// `!sessionToken` arm inside it (:2178-2183) can never run — flipping the token prop off
+// mid-receipt removes the button (measured round 160). Recorded, not tested.
+describe('PaymentModal — the gift-card tender door (round 160)', () => {
+  it('returns the gift-card tender to Cash when the cashier cancels it', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') return Promise.resolve({ features: ['gift-cards'] });
+      if (cmd === 'get_gift_card_balance_scoped') {
+        return Promise.resolve({ balance_minor: 1000, currency: 'USD', status: 'active' });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(screen.getByLabelText(/Gift Card/));
+    await userEvent.type(
+      document.getElementById('gift-card-payment-input') as HTMLInputElement,
+      'GC-1000-0000-0000',
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Check' }));
+    await screen.findByText(/Available Balance/i);
+
+    // Cancel closes ONLY the gift-card tender: it sets the method back to cash and leaves
+    // the sale itself open (the modal's own onClose is a different control).
+    const giftPanel = document.querySelector<HTMLElement>('.gift-card-payment');
+    expect(giftPanel, 'the gift-card tender panel must be open').not.toBeNull();
+    await userEvent.click(within(giftPanel!).getByRole('button', { name: 'Cancel' }));
+
+    expect(
+      await screen.findByLabelText(/amount tendered/i),
+      'cancelling the gift-card tender must return the modal to the cash panel',
+    ).toBeInTheDocument();
+    const cashRadio = document.querySelector<HTMLInputElement>(
+      'input[name="payment-method"][value="cash"]',
+    );
+    expect(cashRadio?.checked).toBe(true);
+    expect(document.querySelector('.gift-card-payment')).toBeNull();
+  });
+
+  // ── Round 176: the two kitchen-ticket catch arms ────────────────────
+  it('warns on the cash path when the KDS order itself is refused', async () => {
+    // printKitchenChits failing is one thing (the case above); the CREATE failing is
+    // another arm of the same try. The sale is already committed, so the operator has
+    // to be told the kitchen never received it.
+    const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'create_kds_order_from_sale_scoped') return Promise.reject(new Error('kds down'));
+      return prev(cmd);
+    });
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        autoPrintKitchen={true}
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByLabelText(/amount tendered/i)).toBeInTheDocument());
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const shown = screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+      expect(shown, 'a refused KDS order stayed silent').toMatch(/kitchen/i);
+    });
+  });
+
+  it('warns on the gateway settle path when the KDS order itself is refused', async () => {
+    // `settleGatewaySale` carries its own copy of the KDS block, so the cash proof
+    // above does not cover it.
+    const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'create_kds_order_from_sale_scoped') return Promise.reject(new Error('kds down'));
+      return prev(cmd);
+    });
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+
+    await waitFor(() => {
+      const shown = screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+      expect(shown, 'the gateway path reported nothing').toMatch(/kitchen/i);
+    });
+  });
+});

@@ -519,6 +519,37 @@ fn user_update_unknown_user_is_not_found() {
     assert_eq!(cli.exit_code(), 3);
 }
 
+/// CLI-USER-UPDATE-BLANK-USERNAME-01: `user update --username "   "` stored
+/// an empty username (the core update path trims but never refuses blank,
+/// unlike create), leaving an account no login lookup can name; overlong
+/// username/display values likewise bypassed the create bounds. The CLI
+/// boundary refuses all three before any write, naming the field.
+#[test]
+fn user_update_refuses_blank_or_overlong_username_and_display_name() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+    let long_username = "u".repeat(101);
+    let long_display = "d".repeat(256);
+
+    for (username, display_name, field) in [
+        (Some("   "), None, "username"),
+        (Some(long_username.as_str()), None, "username"),
+        (None, Some(long_display.as_str()), "display_name"),
+    ] {
+        let error = run_user_update(&store, &created.id, username, display_name, None, None)
+            .expect_err("a blank/overlong update must be refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        match cli {
+            CliError::Validation { field: got, .. } => assert_eq!(got, field),
+            other => panic!("expected Validation, got {other:?}"),
+        }
+        let user = store.get_user(&created.id).unwrap().expect("user exists");
+        assert_eq!(user.username, "jdoe", "a refused update writes nothing");
+        assert_eq!(user.display_name, "John Doe");
+    }
+}
+
 #[test]
 fn user_set_pin_stores_a_verifiable_hash_and_never_the_plaintext() {
     let conn = setup_in_memory_db();
@@ -535,6 +566,38 @@ fn user_set_pin_stores_a_verifiable_hash_and_never_the_plaintext() {
     assert!(!kasirmu_core::auth::verify_pin("4321", &after).unwrap());
 }
 
+/// CLI-USER-CREATE-VALIDATION-FIELD-01: `user create` rewrote every core
+/// validation refusal to field `role_id`, so a blank username or display
+/// name was reported to `--format json` consumers as a role problem. The
+/// core field must survive; only a genuine role refusal names `role_id`.
+#[test]
+fn user_create_validation_refusal_names_the_field_that_failed() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    store.seed_default_roles().unwrap();
+    let hash = kasirmu_core::auth::hash_pin("4321").unwrap();
+
+    for (username, display_name, role_id, field) in [
+        ("   ", "Bob", "role-staff", "username"),
+        ("bob", "   ", "role-staff", "display_name"),
+        ("bob", "Bob", "role-nope", "role_id"),
+    ] {
+        let error = run_user_create(&store, username, &hash, display_name, role_id)
+            .expect_err("an invalid create must be refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        match cli {
+            CliError::Validation { field: got, .. } => {
+                assert_eq!(got, field, "the refusal must name the failing field")
+            }
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
+    assert!(
+        store.list_users().unwrap().is_empty(),
+        "no refused create may store a user"
+    );
+}
+
 #[test]
 fn user_set_pin_refuses_a_pin_outside_the_length_bounds() {
     let conn = setup_in_memory_db();
@@ -545,6 +608,229 @@ fn user_set_pin_refuses_a_pin_outside_the_length_bounds() {
     let cli = error.downcast::<CliError>().expect("typed CliError");
     assert!(matches!(cli, CliError::Validation { field: "pin", .. }));
     assert_eq!(cli.exit_code(), 4);
+}
+
+/// The clap dispatcher itself: every `user` arm must reach its handler.
+/// A swapped arm (update routed to set-pin, say) would otherwise only
+/// surface in the black-box binary.
+#[test]
+fn user_dispatcher_routes_every_action_to_the_store() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    store.seed_default_roles().unwrap();
+    let hash = kasirmu_core::auth::hash_pin("4321").unwrap();
+
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::Create {
+                username: "jdoe".into(),
+                pin_hash: hash,
+                display_name: "John Doe".into(),
+                role_id: "role-staff".into(),
+            },
+        },
+    )
+    .unwrap();
+    let created = store
+        .get_user_by_username("jdoe")
+        .unwrap()
+        .expect("create arm stored the user");
+
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::List {
+                limit: Some(10),
+                offset: Some(0),
+            },
+        },
+    )
+    .unwrap();
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::Get {
+                id: created.id.clone(),
+            },
+        },
+    )
+    .unwrap();
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::Update {
+                id: created.id.clone(),
+                username: None,
+                display_name: Some("Shift Lead".into()),
+                role_id: None,
+                active: Some(false),
+            },
+        },
+    )
+    .unwrap();
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::SetPin {
+                id: created.id.clone(),
+                pin: "9999".into(),
+            },
+        },
+    )
+    .unwrap();
+
+    let user = store.get_user(&created.id).unwrap().expect("user exists");
+    assert_eq!(user.display_name, "Shift Lead");
+    assert!(!user.is_active);
+    assert!(kasirmu_core::auth::verify_pin("9999", &user.pin_hash).unwrap());
+}
+
+/// A full page is cut with a continuation hint, an exact page is not, and
+/// out-of-bounds paging values are typed validation refusals — never a
+/// silent unpaged dump.
+#[test]
+fn user_list_truncates_a_full_page_and_refuses_bad_bounds() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let first = make_user(&store);
+    store
+        .create_user(
+            "asmith",
+            &kasirmu_core::auth::hash_pin("4321").unwrap(),
+            "Ann Smith",
+            "role-staff",
+        )
+        .unwrap();
+    // Deactivate one so the text renderer's inactive arm runs too.
+    run_user_update(&store, &first.id, None, None, None, Some(false)).unwrap();
+    run_user_get(&store, &first.id).unwrap();
+
+    run_user_list(&store, Some(1), Some(0)).unwrap();
+    run_user_list(&store, Some(2), Some(0)).unwrap();
+    run_user_list(&store, None, Some(99)).unwrap();
+
+    for (limit, offset, field) in [
+        (Some(0), None, "limit"),
+        (Some(1001), None, "limit"),
+        (None, Some(-1), "offset"),
+    ] {
+        let error = run_user_list(&store, limit, offset).expect_err("bad bounds refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        match cli {
+            CliError::Validation { field: got, .. } => assert_eq!(got, field),
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
+}
+
+/// CLI-USER-UPDATE-DUPLICATE-USERNAME-01: duplicate usernames are conflicts
+/// (exit 5) on both create and update —
+/// never a raw database runtime error — and a refused update changes
+/// nothing. Case/whitespace variants collide after normalisation.
+#[test]
+fn user_create_and_update_duplicate_username_is_a_conflict() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let first = make_user(&store);
+    let second = store
+        .create_user(
+            "asmith",
+            &kasirmu_core::auth::hash_pin("4321").unwrap(),
+            "Ann Smith",
+            "role-staff",
+        )
+        .unwrap();
+    let hash = kasirmu_core::auth::hash_pin("4321").unwrap();
+
+    let error = run_user_create(&store, " JDOE ", &hash, "Copy", "role-staff")
+        .expect_err("duplicate create refused");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Conflict { .. }), "got {cli:?}");
+    assert_eq!(cli.exit_code(), 5);
+
+    let error = run_user_update(&store, &second.id, Some("JDoe"), None, None, None)
+        .expect_err("duplicate update refused");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Conflict { .. }), "got {cli:?}");
+    assert_eq!(cli.exit_code(), 5);
+    assert_eq!(
+        store.get_user(&second.id).unwrap().unwrap().username,
+        "asmith",
+        "a refused rename writes nothing"
+    );
+    assert_eq!(store.get_user(&first.id).unwrap().unwrap().username, "jdoe");
+}
+
+/// Updating to a role that does not exist is a typed validation refusal
+/// naming `role_id`, and the stored row is untouched.
+#[test]
+fn user_update_unknown_role_is_a_validation_refusal() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+
+    let error = run_user_update(&store, &created.id, None, None, Some("role-nope"), None)
+        .expect_err("unknown role refused");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    match cli {
+        CliError::Validation { field, message } => {
+            assert_eq!(field, "role_id");
+            assert!(message.contains("role-nope"), "{message}");
+        }
+        other => panic!("expected Validation, got {other:?}"),
+    }
+    assert_eq!(
+        store.get_user(&created.id).unwrap().unwrap().role_id,
+        "role-staff"
+    );
+}
+
+/// Set-pin bounds are on the trimmed PIN: surrounding whitespace is not
+/// part of the credential, a whitespace-only PIN is too short, 65 chars
+/// is too long, and an unknown id is not-found (exit 3) — with the stored
+/// hash untouched by every refusal.
+#[test]
+fn user_set_pin_trims_and_refuses_out_of_bounds_and_unknown() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+
+    run_user_set_pin(&store, &created.id, " 9999 ").unwrap();
+    let hash = store.get_user(&created.id).unwrap().unwrap().pin_hash;
+    assert!(kasirmu_core::auth::verify_pin("9999", &hash).unwrap());
+    assert!(!kasirmu_core::auth::verify_pin(" 9999 ", &hash).unwrap());
+
+    for pin in ["    ".to_string(), "9".repeat(65)] {
+        let error = run_user_set_pin(&store, &created.id, &pin).expect_err("refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        assert!(matches!(cli, CliError::Validation { field: "pin", .. }));
+    }
+    assert_eq!(
+        store.get_user(&created.id).unwrap().unwrap().pin_hash,
+        hash,
+        "refusals leave the stored hash untouched"
+    );
+
+    let error = run_user_set_pin(&store, "user-missing", "9999").expect_err("unknown id");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::NotFound { .. }), "got {cli:?}");
+    assert_eq!(cli.exit_code(), 3);
+}
+
+/// The JSON DTO is the credential boundary: serialising it can never carry
+/// `pin_hash`, even though the core `User` row holds one.
+#[test]
+fn user_json_dto_never_serialises_the_pin_hash() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+
+    let value = serde_json::to_value(UserJson::from(&created)).unwrap();
+    let object = value.as_object().expect("a JSON object");
+    assert!(!object.contains_key("pin_hash"));
+    assert_eq!(object["username"], "jdoe");
+    assert_eq!(object["is_active"], true);
 }
 
 // ── settings lane ─────────────────────────────────────────────────
@@ -990,4 +1276,98 @@ fn export_csv_unknown_kind_is_a_validation_error() {
     let cli = error.downcast::<CliError>().expect("typed CliError");
     assert!(matches!(cli, CliError::Validation { field: "kind", .. }));
     assert_eq!(cli.exit_code(), 4);
+}
+
+// ── CLI-DB-BLANK-PATH-01: a whitespace-only --db created a blank-named file ──
+
+/// The empty-path guard refused `""` but not `"   "`: a blank `--db`
+/// (an unset shell variable padded with spaces, a copied value with
+/// only whitespace) provisioned a real database file whose name is
+/// spaces — invisible in listings and unfindable for the operator who
+/// meant to name a store. A whitespace-only path, a whitespace-only
+/// final component, and their `file:` URI spelling are the same blank
+/// input and must refuse before anything is created.
+#[test]
+fn open_db_refuses_a_blank_whitespace_db_path_without_creating_anything() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-blank-db");
+    let blank_file = dir.path().join("   ");
+    let cases = [
+        "   ".to_string(),
+        "\t".to_string(),
+        blank_file.display().to_string(),
+        format!("file:{}/%20%20", dir.path().display()),
+    ];
+    for path in &cases {
+        let err = match open_db(path) {
+            Ok(_) => panic!("open_db({path:?}) must refuse a blank database path"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains("blank"),
+            "message for {path:?} should name the blank path: {err}"
+        );
+        assert!(
+            err.to_string().contains("var/kasir.db"),
+            "message for {path:?} should name a real default: {err}"
+        );
+    }
+    assert!(
+        !blank_file.exists(),
+        "a refused blank --db must not create the blank-named file"
+    );
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "a refused blank --db must leave the directory untouched, found: {entries:?}"
+    );
+}
+
+// ── rekey dispatch guard: rotation never provisions its store ──
+
+/// `rekey` is a write lane routed through `open_store_for_rekey`, not
+/// the provisioning `open_db`: a mistyped `--db` must refuse before
+/// anything is created, because rotating a just-created empty file
+/// would report a successful rotation of nothing. An existing file
+/// opens through the same dispatch.
+#[test]
+fn rekey_dispatch_refuses_a_missing_store_without_creating_it() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-rekey-guard");
+    let missing = dir.path().join("typo.db");
+    let command = Command::Rekey(RekeyArgs { confirm: true });
+
+    let err = match super::open_for_command(&command, missing.to_str().unwrap()) {
+        Ok(_) => panic!("rekey must refuse a store it would have to create"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string()
+            .contains("never opens a store it would have to create"),
+        "the refusal must name the guard: {err}"
+    );
+    assert!(
+        err.to_string().contains("typo.db"),
+        "the refusal must name the path: {err}"
+    );
+    assert!(!missing.exists(), "a refused rekey must create no file");
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "a refused rekey must leave no sidecars, found: {entries:?}"
+    );
+
+    // The same dispatch opens an existing store file.
+    let existing = dir.path().join("store.db");
+    std::fs::write(&existing, b"").unwrap();
+    let conn = super::open_for_command(&command, existing.to_str().unwrap())
+        .expect("rekey dispatch must open an existing store");
+    let foreign_keys: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(foreign_keys, 1, "the opened store carries CLI pragmas");
 }

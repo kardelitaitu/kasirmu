@@ -4336,3 +4336,241 @@ fn s30b_assignment_changed_workspace_dimension() {
         "writing a first assignment is a change"
     );
 }
+
+// ── Slice 32e: staff fault doors ─────────────────────────────────────
+//
+// The slice-31 measurement left seven uncovered lines in staff.rs:
+// the ghost-caller self-edit refusal, the session-eviction log arm,
+// the three PIN-hash failure mappings, the vanished updated user,
+// and the owner role missing after bootstrap seeding.
+
+/// A ghost caller editing ITSELF with an empty-grant role slips
+/// past the subset check (nothing is a subset of nothing), so the
+/// self-edit arm is the only thing standing between it and an
+/// allowed write: it must refuse as user-not-found, never wave the
+/// edit through because the caller row could not be read.
+#[test]
+fn s32e_role_policy_ghost_self_edit_refuses_user_not_found() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-empty', 'Empty', 'No grants', '[]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Control: the same ghost assigning the empty role to somebody
+    // else passes this policy (the scope policy refuses it there).
+    enforce_role_assignment_policy(&store, "user-ghost", None, "role-empty", true)
+        .expect("empty grant set is a subset of an unresolvable caller");
+
+    let denied = enforce_role_assignment_policy(
+        &store,
+        "user-ghost",
+        Some("user-ghost"),
+        "role-empty",
+        true,
+    );
+    assert!(
+        matches!(&denied, Err(BridgeError::PermissionDenied(m)) if m == "user not found"),
+        "a ghost self-edit must refuse user-not-found, got {denied:?}"
+    );
+}
+
+/// Session eviction keeps exactly the named token: the account's
+/// other sessions go, the kept session and every other account's
+/// sessions stay, and an empty keep-token keeps none of the
+/// account's sessions (an empty string is not a session anyone
+/// holds, so it must not act as a wildcard keep).
+#[test]
+fn s32e_session_eviction_keeps_only_the_named_token() {
+    // Capture the eviction log event: the kept token is a live
+    // credential, so the log line must carry it masked, never raw.
+    // A thread-scoped subscriber (the data_tests Capture shape) is
+    // also what makes the macro evaluate its fields at all.
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>);
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _m: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn event(&self, ev: &tracing::Event<'_>) {
+            struct V<'a>(&'a std::sync::Mutex<Vec<(String, String)>>);
+            impl tracing::field::Visit for V<'_> {
+                fn record_debug(&mut self, f: &tracing::field::Field, val: &dyn std::fmt::Debug) {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((f.name().to_string(), format!("{val:?}")));
+                }
+                fn record_str(&mut self, f: &tracing::field::Field, val: &str) {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((f.name().to_string(), val.to_string()));
+                }
+            }
+            ev.record(&mut V(&self.0));
+        }
+        fn new_span(&self, _s: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _i: &tracing::span::Id, _v: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _i: &tracing::span::Id, _f: &tracing::span::Id) {}
+        fn enter(&self, _i: &tracing::span::Id) {}
+        fn exit(&self, _i: &tracing::span::Id) {}
+    }
+
+    let bridge = staff_door_bridge();
+    insert_session(&bridge, "cashier-token-2", "user-cashier", "role-lite");
+
+    let capture = Capture::default();
+    let ctx = bridge.ctx();
+    {
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        invalidate_user_sessions_except(&ctx, "user-cashier", "cashier-token", "pin_rotated");
+    }
+    let fields = capture.0.lock().unwrap().clone();
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(
+        field("removed"),
+        Some("1"),
+        "one session evicted: {fields:?}"
+    );
+    assert_eq!(
+        field("keep_token"),
+        Some("***"),
+        "the kept token must be masked in the log: {fields:?}"
+    );
+    assert!(
+        fields.iter().all(|(_, v)| !v.contains("cashier-token")),
+        "no log field may carry the raw token: {fields:?}"
+    );
+    {
+        let map = bridge.sessions();
+        let sessions = map.read().unwrap();
+        assert!(sessions.contains_key("cashier-token"), "kept session stays");
+        assert!(
+            !sessions.contains_key("cashier-token-2"),
+            "the account's other session is evicted"
+        );
+        assert!(sessions.contains_key("owner-token"), "other accounts stay");
+    }
+
+    invalidate_user_sessions_except(&ctx, "user-cashier", "", "pin_rotated");
+    let map = bridge.sessions();
+    let sessions = map.read().unwrap();
+    assert!(
+        !sessions.contains_key("cashier-token"),
+        "an empty keep-token keeps nothing"
+    );
+    assert!(sessions.contains_key("owner-token"), "other accounts stay");
+}
+
+/// An updated user row that vanishes inside the update transaction
+/// after the core write has re-read it (a trigger deleting it as
+/// the PIN rotation clears the login lockout stands in for the
+/// corrupt / concurrently-purged shapes) refuses by name and rolls
+/// the whole edit back: the account is still there afterwards with
+/// its old values, never a half-applied rename of a missing row.
+#[tokio::test]
+async fn s32e_update_staff_vanished_user_refuses_and_rolls_back() {
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO login_attempts (id, username, attempted_at)
+             VALUES ('s32e-attempt', 'cashier', 0);
+             CREATE TRIGGER s32e_vanish_user
+             AFTER DELETE ON login_attempts WHEN OLD.username = 'cashier'
+             BEGIN DELETE FROM users WHERE id = 'user-cashier'; END;",
+        )
+        .unwrap();
+    }
+    let args = UpdateStaffScopedArgs {
+        id: "user-cashier".into(),
+        username: "cashier".into(),
+        display_name: "Renamed Cashier".into(),
+        role_id: "role-lite".into(),
+        is_active: true,
+        pin: Some("5678".into()),
+        profile: None,
+        assignment: None,
+    };
+    let fault = update_staff_scoped("owner-token".into(), args, &ctx).await;
+    assert!(
+        matches!(&fault, Err(BridgeError::Internal(m)) if m.contains("updated user user-cashier vanished")),
+        "a vanished updated user must refuse by name, got {fault:?}"
+    );
+
+    let db = ctx.lock_global().await;
+    let store = Store::new(&db);
+    let cashier = store
+        .get_user("user-cashier")
+        .unwrap()
+        .expect("the rollback restores the account");
+    assert_eq!(
+        cashier.display_name, "Cashier",
+        "the edit rolled back whole"
+    );
+    assert_eq!(cashier.pin_hash, "hash", "the PIN rotation rolled back too");
+}
+
+/// Bootstrap seeds the roles, creates the owner, then re-reads the
+/// owner role for the session it returns. If that role is gone by
+/// the re-read (a trigger removing it as the assignment lands
+/// stands in for the damaged-database shape), bootstrap refuses as
+/// an internal fault instead of minting a session with invented
+/// permissions.
+#[test]
+fn s32e_bootstrap_refuses_when_the_owner_role_vanishes() {
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch(
+        "CREATE TRIGGER s32e_drop_owner_role
+         AFTER INSERT ON assignments WHEN NEW.role_id = 'role-owner'
+         BEGIN
+             UPDATE users SET role_id = 'role-admin' WHERE id = NEW.user_id;
+             DELETE FROM assignments WHERE user_id = NEW.user_id;
+             DELETE FROM roles WHERE id = 'role-owner';
+         END;",
+    )
+    .unwrap();
+    let args = BootstrapOwnerArgs {
+        username: "owner".into(),
+        display_name: "Owner".into(),
+        pin: "1234".into(),
+    };
+    let fault = run_bootstrap_owner(&conn, &args);
+    assert!(
+        matches!(&fault, Err(BridgeError::Internal(m)) if m.contains("owner role not found after seeding")),
+        "a vanished owner role must refuse bootstrap, got {fault:?}"
+    );
+}
+
+/// The PIN-hash fault mapping all three staff doors share: a
+/// hasher fault refuses as `Internal` naming the hashing step —
+/// never as a validation error the caller could retry past, and
+/// never a stored empty hash — while a healthy hasher's output
+/// passes through verbatim.
+#[test]
+fn s32e_hash_staff_pin_fault_refuses_as_internal() {
+    let err = hash_staff_pin_with("1234", |_pin| {
+        Err::<String, _>("s32e hash fault".to_string())
+    })
+    .expect_err("a hashing fault must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m == "hashing PIN: s32e hash fault"),
+        "{err:?}"
+    );
+
+    let hashed = hash_staff_pin_with("1234", |pin| Ok::<_, String>(format!("hashed:{pin}")))
+        .expect("a healthy hasher passes through");
+    assert_eq!(hashed, "hashed:1234");
+}

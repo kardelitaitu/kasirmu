@@ -55,15 +55,6 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 None
             }
         };
-        // Reject external bind without a PSK.
-        let bind = if bind == "0.0.0.0" && psk.is_none() {
-            tracing::warn!(
-                "lan_server.bind is 0.0.0.0 but lan_server.psk is empty — falling back to 127.0.0.1"
-            );
-            "127.0.0.1".to_string()
-        } else {
-            bind
-        };
         // noise-psk-v2 (M6): derive the Argon2id key once at startup from the
         // store's persisted salt and hold this device's own static key. Both
         // live in one sealed setting (see load_or_create_psk_v2), never as
@@ -83,7 +74,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             Some(passphrase) => load_or_create_psk_v2(&db, passphrase),
             None => load_or_create_loopback_psk_v2(&db),
         };
-        (format!("{bind}:9180"), psk, psk_v2)
+        (resolve_lan_bind_addr(&bind, psk.is_some()), psk, psk_v2)
     };
     // ── kds-sync: discovery payload + live queue provider ──────
     // The discovery response identifies this POS terminal to
@@ -495,6 +486,38 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
+/// Resolve the configured LAN bind host to a socket address.
+///
+/// External bind requires an operator PSK for EVERY non-loopback
+/// spelling, not only the exact string "0.0.0.0": a LAN IP, "::", or a
+/// padded value used to slip past the exact-string guard, after which
+/// the forwarder refused to serve at all and even loopback peers lost
+/// the listener. Unparseable values (hostnames, host:port, blank) fail
+/// closed to loopback rather than producing a malformed or widened
+/// listener address.
+fn resolve_lan_bind_addr(bind: &str, has_operator_psk: bool) -> String {
+    const LOOPBACK: &str = "127.0.0.1:9180";
+    let trimmed = bind.trim();
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return LOOPBACK.to_string();
+    }
+    let Ok(ip) = trimmed.parse::<std::net::IpAddr>() else {
+        tracing::warn!(
+            bind = %bind,
+            "lan_server.bind is not an IP literal — falling back to 127.0.0.1"
+        );
+        return LOOPBACK.to_string();
+    };
+    if !ip.is_loopback() && !has_operator_psk {
+        tracing::warn!(
+            bind = %bind,
+            "lan_server.bind is external but lan_server.psk is empty — falling back to 127.0.0.1"
+        );
+        return LOOPBACK.to_string();
+    }
+    std::net::SocketAddr::new(ip, 9180).to_string()
+}
+
 /// Setting that holds the sealed noise-psk-v2 material for this terminal:
 /// the per-store salt plus this device's static secret, as ONE sealed value
 /// so a half-written pair cannot exist.
@@ -517,7 +540,7 @@ fn load_or_create_psk_v2(
     passphrase: &str,
 ) -> Option<kasirmu_lan::PskV2Config> {
     let config = load_or_create_psk_v2_material(db, passphrase, NOISE_V2_SETTING)?;
-    Some(apply_pinned_peers(db, config))
+    apply_pinned_peers(db, config)
 }
 
 /// Sealed random passphrase protecting the loopback listener when no
@@ -567,19 +590,21 @@ fn load_or_create_loopback_psk_v2(db: &rusqlite::Connection) -> Option<kasirmu_l
 /// (`kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING`) onto the loaded identity.
 ///
 /// A missing or blank value is the documented enrolment mode, logged loudly at
-/// startup so it is never on by accident. A MALFORMED value is ignored with an
-/// error rather than pinning a subset: half a pin list is worse than none,
-/// because the operator would believe enrolment was closed.
+/// startup so it is never on by accident. A MALFORMED or unreadable value
+/// refuses the identity entirely (`None`): the operator set a pin list
+/// intending closed enrolment, so ignoring it would silently reopen
+/// enrolment to any passphrase holder — fail-open on a security control.
+/// The bridge enrolment doors refuse a malformed list the same way.
 fn apply_pinned_peers(
     db: &rusqlite::Connection,
     config: kasirmu_lan::PskV2Config,
-) -> kasirmu_lan::PskV2Config {
+) -> Option<kasirmu_lan::PskV2Config> {
     let setting = kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING;
     let raw = match kasirmu_core::Settings::get(db, setting) {
         Ok(raw) => raw,
         Err(e) => {
-            tracing::error!(error = %e, setting, "could not read the LAN peer pin list; enrolment stays open");
-            return config;
+            tracing::error!(error = %e, setting, "could not read the LAN peer pin list; refusing LAN peers");
+            return None;
         }
     };
     match kasirmu_lan::PskV2Config::parse_pinned_peers(raw.as_deref()) {
@@ -591,7 +616,7 @@ fn apply_pinned_peers(
                  recorded as pending (lan_server.noise_v2.pending_peers); approve the keys \
                  you trust to close enrolment"
             );
-            config
+            Some(config)
         }
         Ok(keys) => {
             tracing::info!(
@@ -600,16 +625,16 @@ fn apply_pinned_peers(
                 salt = %config.salt_hex(),
                 "LAN noise-psk-v2 peer pinning enabled: only these device keys are accepted"
             );
-            config.with_pinned_peers(keys)
+            Some(config.with_pinned_peers(keys))
         }
         Err(e) => {
             tracing::error!(
                 error = %e,
                 setting,
-                "the LAN peer pin list is malformed; IGNORING it and keeping enrolment open \
-                 (fix the JSON array of 32-byte hex keys)"
+                "the LAN peer pin list is malformed; refusing LAN peers until it is fixed \
+                 (JSON array of 32-byte hex keys)"
             );
-            config
+            None
         }
     }
 }
@@ -827,6 +852,44 @@ mod tests {
     }
 
     #[test]
+    fn malformed_pin_list_refuses_lan_identity() {
+        // The operator set a pin list intending closed enrolment; a
+        // malformed value must fail closed (no LAN identity), never
+        // silently reopen enrolment to any passphrase holder. The
+        // bridge enrolment doors already refuse a malformed list.
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            "[\"zz\"]",
+        )
+        .unwrap();
+        assert!(
+            load_or_create_psk_v2(&db, "operator-passphrase").is_none(),
+            "malformed pin list must refuse the LAN identity"
+        );
+    }
+
+    #[test]
+    fn valid_pin_list_is_adopted_and_empty_stays_open() {
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(9)),
+        )
+        .unwrap();
+        let config =
+            load_or_create_psk_v2(&db, "operator-passphrase").expect("valid pin list loads");
+        assert_eq!(config.pinned_peers_hex(), vec![key_hex(9)]);
+
+        let db = kasirmu_core::migrations::fresh_db();
+        let config = load_or_create_psk_v2(&db, "operator-passphrase")
+            .expect("no pin list is documented open enrolment");
+        assert!(config.pinned_peers_hex().is_empty());
+    }
+
+    #[test]
     fn pinned_key_is_not_recorded_as_pending() {
         let db = kasirmu_core::migrations::fresh_db();
         kasirmu_core::Settings::set(
@@ -901,3 +964,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "setup_lan_tests.rs"]
+mod setup_lan_tests;

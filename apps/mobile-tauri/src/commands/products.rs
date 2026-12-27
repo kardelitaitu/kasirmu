@@ -10,7 +10,7 @@ use kasirmu_core::availability::UsageCounts;
 use kasirmu_core::entitlements::Entitlements;
 use kasirmu_core::{Money, Store};
 
-use kasirmu_core::events::{ProductCreated, StockAdjusted};
+use kasirmu_core::events::{ProductCreated, ProductDeleted, StockAdjusted};
 
 use foundation::validate_not_empty;
 
@@ -527,6 +527,123 @@ pub async fn lookup_product_by_sku_scoped(
     run_lookup_product_by_sku(&db_guard, &sku)
 }
 
+/// Refuse a tax-rate list naming an unknown rate BEFORE any write,
+/// mirroring the bridge twin (`ensure_tax_rates_resolvable`):
+/// `set_product_tax_rates` validates after the product write, so a
+/// bad id left a half-created product / a landed rename behind.
+fn ensure_tax_rates_resolvable(store: &Store<'_>, tax_rate_ids: &[String]) -> Result<(), AppError> {
+    for id in tax_rate_ids {
+        if store.get_tax_rate(id)?.is_none() {
+            return Err(kasirmu_core::CoreError::NotFound {
+                entity: "tax_rate",
+                id: id.clone(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a negative cost / ghost supplier BEFORE any write, mirroring
+/// the bridge twin (`ensure_product_attributes_resolvable`): core
+/// validates both only in the last write, after rename/reprice/tax
+/// had already landed when it refused.
+fn ensure_product_attributes_resolvable(
+    store: &Store<'_>,
+    cost_minor: Option<i64>,
+    default_supplier_id: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(cost) = cost_minor
+        && cost < 0
+    {
+        return Err(kasirmu_core::CoreError::Validation {
+            field: "cost_minor",
+            message: format!("cost must be non-negative, got {cost}"),
+        }
+        .into());
+    }
+    if let Some(supplier_id) = default_supplier_id
+        && store.get_supplier(supplier_id)?.is_none()
+    {
+        return Err(kasirmu_core::CoreError::Validation {
+            field: "default_supplier_id",
+            message: "no supplier exists with that id".into(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Write half of `create_product_scoped` (extracted for testing).
+fn run_create_product(store: &Store<'_>, args: &CreateProductScopedArgs) -> Result<(), AppError> {
+    let currency: kasirmu_core::Currency = args
+        .currency
+        .parse()
+        .map_err(|_| AppError::Invalid(format!("invalid currency '{}'", args.currency)))?;
+    let price = Money {
+        minor_units: args.price_minor,
+        currency,
+    };
+    ensure_tax_rates_resolvable(store, &args.tax_rate_ids)?;
+    ensure_product_attributes_resolvable(
+        store,
+        Some(args.cost_minor),
+        args.default_supplier_id.as_deref(),
+    )?;
+    store.create_product_with_attributes(
+        &args.sku,
+        &args.name,
+        price,
+        args.category_id.as_deref(),
+        args.barcode.as_deref(),
+        args.initial_stock,
+        Some(&args.product_type),
+        &kasirmu_core::db::CreateProductAttributes {
+            cost_minor: args.cost_minor,
+            brand: args.brand.clone(),
+            rack_location: args.rack_location.clone(),
+            notes: args.notes.clone(),
+            unit: args.unit.clone(),
+            is_active: args.is_active,
+            default_supplier_id: args.default_supplier_id.clone(),
+        },
+    )?;
+    store.set_product_tax_rates(&args.sku, &args.tax_rate_ids)?;
+    Ok(())
+}
+
+/// Write half of `update_product_scoped` (extracted for testing).
+fn run_update_product(store: &Store<'_>, args: &UpdateProductScopedArgs) -> Result<(), AppError> {
+    let currency: kasirmu_core::Currency = args
+        .currency
+        .parse()
+        .map_err(|_| AppError::Invalid(format!("invalid currency '{}'", args.currency)))?;
+    let price = Money {
+        minor_units: args.price_minor,
+        currency,
+    };
+    ensure_tax_rates_resolvable(store, &args.tax_rate_ids)?;
+    ensure_product_attributes_resolvable(
+        store,
+        args.cost_minor,
+        args.default_supplier_id
+            .as_ref()
+            .and_then(|supplier| supplier.as_deref()),
+    )?;
+    store.update_product(
+        &args.sku,
+        &args.name,
+        price,
+        args.category_id.as_deref(),
+        args.barcode.as_deref(),
+        args.product_type.as_deref(),
+        None,
+    )?;
+    store.set_product_tax_rates(&args.sku, &args.tax_rate_ids)?;
+    store.update_product_attributes(&args.sku, &to_update_attributes(args))?;
+    Ok(())
+}
+
 /// Create product resolved from a session token. ADR #7.
 #[command]
 #[specta::specta]
@@ -574,36 +691,7 @@ pub async fn create_product_scoped(
             &Entitlements::from_subscription(&sub, UsageCounts::default()).tier,
         )?;
 
-        let currency: kasirmu_core::Currency = args
-            .currency
-            .parse()
-            .map_err(|_| AppError::Invalid(format!("invalid currency '{}'", args.currency)))?;
-
-        let price = Money {
-            minor_units: args.price_minor,
-            currency,
-        };
-
-        store.create_product_with_attributes(
-            &args.sku,
-            &args.name,
-            price,
-            args.category_id.as_deref(),
-            args.barcode.as_deref(),
-            args.initial_stock,
-            Some(&args.product_type),
-            &kasirmu_core::db::CreateProductAttributes {
-                cost_minor: args.cost_minor,
-                brand: args.brand.clone(),
-                rack_location: args.rack_location.clone(),
-                notes: args.notes.clone(),
-                unit: args.unit.clone(),
-                is_active: args.is_active,
-                default_supplier_id: args.default_supplier_id.clone(),
-            },
-        )?;
-
-        store.set_product_tax_rates(&args.sku, &args.tax_rate_ids)?;
+        run_create_product(&store, &args)?;
     } // db and store dropped here before .await
 
     // Publish the ProductCreated domain event so that subscribers
@@ -660,29 +748,7 @@ pub async fn update_product_scoped(
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db_guard);
 
-    let currency: kasirmu_core::Currency = args
-        .currency
-        .parse()
-        .map_err(|_| AppError::Invalid(format!("invalid currency '{}'", args.currency)))?;
-
-    let price = Money {
-        minor_units: args.price_minor,
-        currency,
-    };
-
-    store.update_product(
-        &args.sku,
-        &args.name,
-        price,
-        args.category_id.as_deref(),
-        args.barcode.as_deref(),
-        args.product_type.as_deref(),
-        None,
-    )?;
-
-    store.set_product_tax_rates(&args.sku, &args.tax_rate_ids)?;
-
-    store.update_product_attributes(&args.sku, &to_update_attributes(&args))?;
+    run_update_product(&store, &args)?;
 
     Ok(UpdateProductResult { sku: args.sku })
 }
@@ -762,16 +828,88 @@ pub async fn delete_product_scoped(
     // uses (`kasirmu-bridge/src/products.rs:1006`) and run it BEFORE the store is opened.
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::PRODUCTS_DELETE).await?;
-    let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db_guard);
-    store.delete_product(&args.sku)?;
+    let delete_version = {
+        let conn_arc = state.resolve_store(&session_token)?;
+        let db_guard = conn_arc
+            .lock()
+            .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+        let store = Store::new(&db_guard);
+        run_delete_product(&store, &args.sku)?
+    };
+
+    // SYNC-DELETE-NEVER-PROPAGATES-01 (bridge twin): publish the event
+    // the sync enqueuer subscribes to. The tablet fork deleted silently,
+    // so the product stayed sellable on every other terminal and a stale
+    // product.created could re-create it. Version is deleted-row + 1 so
+    // the delete beats the update it supersedes.
+    {
+        let event = ProductDeleted {
+            sku: args.sku.clone(),
+            version: Some(delete_version),
+        };
+        let kernel = state.kernel.lock().await;
+        let bus = kernel.event_bus();
+        if let Err(e) = bus.publish(&event) {
+            tracing::warn!(sku = %args.sku, error = %e, "event bus publish failed");
+        }
+    }
     Ok(())
 }
 
+/// Write half of `delete_product_scoped`: versioned delete, returning
+/// the version the `ProductDeleted` event must carry.
+fn run_delete_product(store: &Store<'_>, sku: &str) -> Result<i64, AppError> {
+    Ok(store.delete_product_versioned(sku)?)
+}
+
 // ── Recipe / BOM commands ───────────────────────────────────────────
+
+/// Map core recipe details onto the wire DTO (shared by get/set).
+fn recipe_dtos(details: Vec<kasirmu_core::recipe::RecipeItemDetails>) -> Vec<RecipeItemDto> {
+    details
+        .into_iter()
+        .map(|d| RecipeItemDto {
+            id: d.id,
+            parent_product_id: d.parent_product_id,
+            ingredient_product_id: d.ingredient_product_id,
+            ingredient_sku: d.ingredient_sku,
+            ingredient_name: d.ingredient_name,
+            quantity_required: d.quantity_required,
+            unit: d.unit,
+            cost_minor: d.cost_minor,
+        })
+        .collect()
+}
+
+/// Inner halves of the recipe doors (extracted for testing).
+fn run_get_recipe(
+    store: &Store<'_>,
+    parent_product_id: &str,
+) -> Result<Vec<RecipeItemDto>, AppError> {
+    Ok(recipe_dtos(store.get_recipe_details(parent_product_id)?))
+}
+
+fn run_set_recipe(
+    store: &Store<'_>,
+    args: &SetRecipeScopedArgs,
+) -> Result<Vec<RecipeItemDto>, AppError> {
+    let inputs: Vec<kasirmu_core::recipe::RecipeIngredientInput> = args
+        .ingredients
+        .iter()
+        .map(|i| kasirmu_core::recipe::RecipeIngredientInput {
+            ingredient_product_id: i.ingredient_product_id.clone(),
+            quantity_required: i.quantity_required,
+            unit: i.unit.clone(),
+        })
+        .collect();
+    Ok(recipe_dtos(
+        store.set_recipe(&args.parent_product_id, &inputs)?,
+    ))
+}
+
+fn run_delete_recipe(store: &Store<'_>, parent_product_id: &str) -> Result<usize, AppError> {
+    Ok(store.delete_recipe(parent_product_id)?)
+}
 
 /// Look up recipe ingredients for a composite product, store-scoped.
 #[command]
@@ -789,22 +927,10 @@ pub async fn get_recipe_scoped(
             .lock()
             .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db_guard);
-        store.get_recipe_details(&parent_product_id)?
+        run_get_recipe(&store, &parent_product_id)?
     };
 
-    Ok(details
-        .into_iter()
-        .map(|d| RecipeItemDto {
-            id: d.id,
-            parent_product_id: d.parent_product_id,
-            ingredient_product_id: d.ingredient_product_id,
-            ingredient_sku: d.ingredient_sku,
-            ingredient_name: d.ingredient_name,
-            quantity_required: d.quantity_required,
-            unit: d.unit,
-            cost_minor: d.cost_minor,
-        })
-        .collect())
+    Ok(details)
 }
 
 /// Set or update the recipe for a composite product, store-scoped.
@@ -818,38 +944,16 @@ pub async fn set_recipe_scoped(
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::PRODUCTS_UPDATE).await?;
 
-    let inputs: Vec<kasirmu_core::recipe::RecipeIngredientInput> = args
-        .ingredients
-        .iter()
-        .map(|i| kasirmu_core::recipe::RecipeIngredientInput {
-            ingredient_product_id: i.ingredient_product_id.clone(),
-            quantity_required: i.quantity_required,
-            unit: i.unit.clone(),
-        })
-        .collect();
-
     let details = {
         let conn_arc = state.resolve_store(&session_token)?;
         let db_guard = conn_arc
             .lock()
             .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db_guard);
-        store.set_recipe(&args.parent_product_id, &inputs)?
+        run_set_recipe(&store, &args)?
     };
 
-    Ok(details
-        .into_iter()
-        .map(|d| RecipeItemDto {
-            id: d.id,
-            parent_product_id: d.parent_product_id,
-            ingredient_product_id: d.ingredient_product_id,
-            ingredient_sku: d.ingredient_sku,
-            ingredient_name: d.ingredient_name,
-            quantity_required: d.quantity_required,
-            unit: d.unit,
-            cost_minor: d.cost_minor,
-        })
-        .collect())
+    Ok(details)
 }
 
 /// Delete the recipe for a composite product, store-scoped.
@@ -868,7 +972,7 @@ pub async fn delete_recipe_scoped(
             .lock()
             .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db_guard);
-        store.delete_recipe(&parent_product_id)?
+        run_delete_recipe(&store, &parent_product_id)?
     };
     Ok(count)
 }

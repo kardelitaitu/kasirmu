@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 16 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=16 h2-partial=25 h2-closed=567 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 16 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=16 h2-partial=25 h2-closed=569 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -18317,6 +18317,41 @@ difference, i.e. the same clock, and the zone replay caught it as vacuous.
 **Repair.** The desktop row is re-pinned 4 -> 5 with the reason recorded in the pin table, and the TABLET row was left at 4 (its own module did not change; a first pass at this repair bumped the wrong constant because the two rows carried near-identical comment blocks, which is exactly the kind of drift the pin exists to make visible). `cargo nextest run -p kasirmu-app --all-features census` is 16/16 green.
 
 **Why it was not caught.** Two layers of habit: local runs exclude the shells, and the census only runs when the shell crate is compiled. Nothing in the gate set grades `apps/*-tauri/tests` outside the crate's own suite, so a pin left stale by a bridge edit is invisible until somebody runs the shell tests - which, until this round, nobody did.
+
+## SESSION-CLOCK-SEAM-NON-SEND-01 - the shared clock seam stopped both Tauri shells compiling under --all-features (FIXED 2026-12-27 round 156, testing lane, 3c0ab99d3)
+
+**Defect.** `cargo check -p kasirmu-app --all-features` failed with eight errors of the form
+
+    error[E0277]: `dyn Fn() -> std::option::Option<i64>` cannot be shared between threads safely
+
+at `apps/desktop-tauri/src/commands/auth.rs:70` and `:85` (the tablet twins too), raised from `tauri::generate_handler!` (`apps/desktop-tauri/src/app_builder.rs:55`). The compiler chain names the cause: the future of `kasirmu_bridge::auth::session::impersonate_user_scoped` is not `Send` because it holds `&dyn Fn() -> Option<i64>` across an `await`, and `tauri::ipc::private::ResultFutureTag::future` requires `F: Future + Send` (`tauri-2.12.7/src/ipc/command.rs:326`).
+
+Commit ab0a5837f ("refactor(bridge): share one body behind the session clock seams (slice31b)", 2026-12-27 12:50) changed the four clock seams in `crates/kasirmu-bridge/src/auth/session.rs` from `now_ts: impl FnOnce() -> Option<i64>` to `now_ts: &dyn Fn() -> Option<i64>` (session_keepalive_with_clock :366, switch_organization_with_clock :461, switch_organization_with_clock_and_verifier :486, impersonate_user_scoped_with_clock :668) and made the production wrappers pass `&now_ts` (:344, :447, :655). The motive was coverage - a generic seam monomorphises a per-test copy, so the production copy's refusal arms stayed dark - and the refactor did reach 354/354 lines in that file. The trait object, however, carries no auto traits, so the two ASYNC doors stopped being `Send`.
+
+**Blast radius.** `.github/workflows/dev-ci.yml:387` runs `cargo check --workspace --all-targets --all-features`, so the rust-check job was red from 12:50, and the `Coverage report` job (`:830-833`) runs `cargo llvm-cov nextest --workspace --all-features` with NO exclusion since 2026-12-26, so it could not build the report either. Locally the same command aborted the confirming probe for the crate floors before a single test ran.
+
+**Repair.** The four seams now read `now_ts: &(dyn Fn() -> Option<i64> + Send + Sync)`. A production `fn now_ts` item and every seam-test closure (nothing, `&AtomicUsize`, the poisoning-clock helper's `Arc<RwLock<_>>`) are already `Send + Sync`, so the shared-body coverage gain is kept and the single-snapshot property still holds: `cargo test -p kasirmu-bridge --lib s31b_` (1/1) and `s28b_` (8/8) pass, and `cargo check -p kasirmu-app --all-features` exits 0 in 6.5s.
+
+**Why it was not caught.** Three habits. The pre-commit step 9 compiles only the STAGED crates and runs `cargo check --all-targets` without `--all-features`. The clippy job (`:580`) also omits `--all-features`, so the only lane that sees this is the rust-check job, which runs on push. And the local habit every lane inherited - `cargo llvm-cov nextest --workspace --exclude kasirmu-app --exclude kasirmu-mobile` - is exactly the command that hides it, even though CI stopped excluding the shells on 2026-12-26.
+
+**Follow-up (owner: any lane touching a seam).** Any `&dyn Fn` or `&dyn Trait` handed to a bridge door that a Tauri command awaits needs `+ Send + Sync`; `cargo check -p kasirmu-app --all-features` is the cheap detector, not `cargo check -p kasirmu-bridge`.
+
+## PROFILE-PHONE-15-DIGIT-TEST-STALE-01 - the E.164 ceiling moved to 15 digits and the older crate kept pinning 14 (FIXED 2026-12-27 round 156, testing lane, 807cb7213)
+
+**Defect.** `kasirmu-core`'s profile suite failed deterministically, three nextest tries in a row, blocking the workspace coverage probe:
+
+    thread 'db::profile::tests::validate_email_and_phone_and_dob_and_pay' panicked at crates/kasirmu-core/src/db/profile_tests.rs:170:9:
+    phone "+141555501234567" must be rejected
+
+Commit 282ab9f71 ("fix(foundation): accept 15-digit E.164 profile phones", 2026-12-27 09:25) relaxed the validator in `foundation/src/profile.rs:181` from `(7..=14)` to `(7..=15)` digits - E.164's real ceiling - and added a new `foundation/src/profile_tests.rs` (214 lines) for the new rule. The older twin in `crates/kasirmu-core/src/db/profile_tests.rs:167` still listed the now-valid 15-digit number among its rejected samples, so the two crates disagreed and only the one the commit touched was exercised.
+
+**Blast radius.** The failure aborted `cargo llvm-cov nextest --workspace --all-features` at test 7,042 of 16,782, so the canonical `coverage-probe.json` could not be produced and the crate floors could not be confirmed; `cargo test -p kasirmu-core` was red on every host.
+
+**Repair.** The reject list now carries a SIXTEEN-digit number (`+1415555012345678`) and the boundary itself is asserted positively: a 15-digit E.164 phone must validate. `cargo test -p kasirmu-core --lib validate_email_and_phone_and_dob_and_pay` is 1/1 green and the wider `profile` filter is 93/93.
+
+**Why it was not caught.** A validation rule lives in TWO crates' tests and the change touched one of them. Nothing grades the pair against each other, and the crate that broke (`kasirmu-core`) is not the crate the validator lives in (`foundation`), so a `cargo test -p foundation` habit reads green.
+
+**Follow-up (owner: whoever next moves a shared validator).** Grep the OLD boundary literal across the workspace before landing the relaxation: `grep -rn '141555501234567' --include=*.rs .` found this pin in one call.
 
 ## PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)
 

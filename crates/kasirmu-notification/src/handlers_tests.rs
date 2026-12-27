@@ -995,3 +995,87 @@ fn production_handlers_share_one_global_limiter() {
     assert!(Arc::ptr_eq(&receipt.limiter, &stock.limiter));
     assert!(Arc::ptr_eq(&order.limiter, &NotificationLimiter::global()));
 }
+
+#[tokio::test]
+async fn failed_stock_alert_releases_dedupe_claim_for_redelivery() {
+    // The receipt handler's failed-send release is pinned above; the
+    // stock handler has its own Err arm. If it kept the claim, a
+    // transient provider failure would suppress the low-stock alert
+    // for the whole dedupe window even though nothing was sent.
+    let mock = Arc::new(MockNotificationClient::new());
+    mock.set_should_fail(true);
+    let handler = stock_handler(mock.clone(), 5, "+6289876543210");
+    let event = StockAdjusted {
+        sku: "COFFEE".into(),
+        delta: -1,
+        new_qty: 3,
+        reason: "sale".into(),
+    };
+    handler.handle(&event).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(mock.sent_count(), 0);
+    mock.set_should_fail(false);
+    handler.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+    assert_eq!(mock.sent_count(), 1);
+    // Once accepted, the same event is a duplicate again.
+    handler.handle(&event).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(mock.sent_count(), 1);
+}
+
+#[test]
+fn notification_handlers_carry_registry_classification() {
+    // scripts/handler-classification.json is the census contract
+    // (ADR-62 D4): all three WhatsApp handlers are registered as
+    // command_contributor. handler_type() must agree with the
+    // registry, or a future mechanical gate reads a different seam
+    // classification than the census declares.
+    let mock = Arc::new(MockNotificationClient::new());
+    let order = order_handler(mock.clone(), Some("+6281234567890"));
+    let receipt = receipt_handler(mock.clone(), "+6281234567890");
+    let stock = stock_handler(mock, 5, "+6289876543210");
+    assert_eq!(
+        EventHandler::<SaleCompleted>::handler_type(&order),
+        HandlerType::CommandContributor
+    );
+    assert_eq!(
+        EventHandler::<SaleCompleted>::handler_type(&receipt),
+        HandlerType::CommandContributor
+    );
+    assert_eq!(
+        EventHandler::<StockAdjusted>::handler_type(&stock),
+        HandlerType::CommandContributor
+    );
+}
+
+#[tokio::test]
+async fn stock_low_alert_blank_sku_and_reason_become_dash_parameters() {
+    // Meta template text parameters must be non-empty without
+    // newlines/tabs, and the client validation refuses anything
+    // else before the network. A whitespace-only SKU or an empty
+    // adjustment reason must therefore collapse to the "-"
+    // placeholder instead of losing the whole low-stock alert to
+    // that refusal.
+    let mock = Arc::new(MockNotificationClient::new());
+    let handler = stock_handler(mock.clone(), 5, "+6289876543210");
+
+    let event = StockAdjusted {
+        sku: " \n\t ".into(),
+        delta: -1,
+        new_qty: 3,
+        reason: String::new(),
+    };
+
+    handler.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+
+    let msgs = mock.sent_messages();
+    assert_eq!(msgs.len(), 1, "blank fields must not lose the alert");
+    assert_eq!(
+        msgs[0].parameters_json.matches("\"-\"").count(),
+        2,
+        "both blank parameters render as the dash placeholder: {}",
+        msgs[0].parameters_json
+    );
+}

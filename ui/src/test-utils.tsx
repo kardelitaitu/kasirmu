@@ -11,7 +11,7 @@ import {
 /** Default session token exposed by the workspace test helper. */
 export const MOCK_SESSION_TOKEN = 'mock-session-token';
 
-const defaultWorkspaceValue: WorkspaceContextValue = {
+export const defaultWorkspaceValue: WorkspaceContextValue = {
   activeWorkspace: null,
   setActiveWorkspace: vi.fn(),
   activeInstance: null,

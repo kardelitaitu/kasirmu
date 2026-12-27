@@ -739,6 +739,18 @@ fn validation_hook(value: mlua::Result<mlua::Value>) -> Result<Option<mlua::Func
     }
 }
 
+/// Caps on a `validate_order` error list, enforced at the parse
+/// site before any entry is copied to Rust. The VM memory cap does
+/// not bound that copy: a table of many references to one large Lua
+/// string is cheap inside the VM, yet each entry becomes a fresh
+/// Rust `String`, so an uncapped list amplifies a few MiB of Lua
+/// state into unbounded host allocation at checkout. 128 messages
+/// / 64 KiB total is far beyond any cashier-facing rule list; past
+/// it the hook is buggy or hostile and the parse refuses
+/// fail-closed, as for a raising hook.
+const MAX_VALIDATION_ERRORS: usize = 128;
+const MAX_VALIDATION_ERROR_BYTES: usize = 64 * 1024;
+
 /// Parse a `validate_order` hook return into its error list.
 ///
 /// The documented contract is `string[]` — unlike `apply_discount` and
@@ -760,17 +772,28 @@ fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
     match val {
         mlua::Value::Table(tbl) => {
             let mut errors = Vec::new();
+            let mut total_bytes = 0usize;
             for pair in tbl.pairs() {
                 // Strict: typed String read coerces 42 to "42"; a
                 // non-string entry is a plugin bug, fail closed.
                 let (_, val): (mlua::Value, mlua::Value) =
                     pair.map_err(|e| LuaError::Script(e.to_string()))?;
                 match val {
-                    mlua::Value::String(s) => errors.push(
-                        s.to_str()
-                            .map_err(|e| LuaError::Script(e.to_string()))?
-                            .to_string(),
-                    ),
+                    mlua::Value::String(s) => {
+                        if errors.len() >= MAX_VALIDATION_ERRORS {
+                            return Err(LuaError::Script(format!(
+                                "validate_order returned too many errors (max {MAX_VALIDATION_ERRORS})"
+                            )));
+                        }
+                        let text = s.to_str().map_err(|e| LuaError::Script(e.to_string()))?;
+                        total_bytes += text.len();
+                        if total_bytes > MAX_VALIDATION_ERROR_BYTES {
+                            return Err(LuaError::Script(format!(
+                                "validate_order errors exceed {MAX_VALIDATION_ERROR_BYTES} bytes in total"
+                            )));
+                        }
+                        errors.push(text.to_string());
+                    }
                     other => {
                         return Err(LuaError::Script(format!(
                             "validate_order entries must be strings, got {}",

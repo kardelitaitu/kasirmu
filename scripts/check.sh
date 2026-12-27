@@ -7,7 +7,7 @@
 # lint-i18n — and it never calls check.sh. So a red pre-push is not a failure of
 # this matrix, and a green push does not mean these steps ran.
 # Nothing here mirrors .github/workflows/ci.yml either: that workflow was
-# retired to ci.yml.bak in 23c96330. There are EIGHT live workflows, not two, and
+# retired to ci.yml.bak in 23c96330. There are NINE live workflows, not two, and
 # this line said "two" for months after the others were reinstated:
 #   dev-ci.yml    PRs and pushes to main
 #   release.yml   v* tags
@@ -17,9 +17,10 @@
 #   website-visual-baselines.yml  manual-only Linux visual baseline generator
 #   cli-package-dev.yml  manual-only unsigned CLI packaging proof
 #   fuzz-nightly.yml     nightly coverage-guided fuzz runs, not a merge gate
+#   stats.yml            lines-of-code badge publish on push to main
 # Count them rather than trust this comment:
 #   ls .github/workflows/*.yml
-# See docs/operations/ci-pipeline.md, which now says eight throughout.
+# See docs/operations/ci-pipeline.md, which now says nine throughout.
 # NOTE for whoever adds the next workflow: this comment AND the matching line in
 # docs/operations/agent-gates.md are both policed by verify-agents-mirrors.py,
 # which fails on a live workflow the docs do not count. Restoring the digest-drift

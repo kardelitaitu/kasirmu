@@ -1,22 +1,19 @@
 //! QRIS Auto dynamic-charge IPC — tablet twin of the desktop module of the
-//! same name. The desktop form is a thin `BridgeCtx` delegate; the tablet
-//! `AppState` cannot build a `BridgeCtx` yet (the documented blocker behind
-//! `browser.rs`/`health.rs`/`scale.rs`), so this follows the tablet's own
-//! current sync-command shape: resolve the scope inline, brief DB lock for
-//! the sync config, drop the guard before the HTTP await. The DTO types are
-//! imported from [`kasirmu_bridge::qris_auto`] so the IPC wire shape is identical
-//! on both clients (one TS surface, ipc-parity); when the tablet gains the
-//! ctx plumbing this module becomes the desktop's delegate verbatim.
+//! same name: thin wrappers over [`kasirmu_bridge::qris_auto`] (ADR-49).
+//!
+//! This module used to carry its own copy of both bodies, written when the
+//! tablet `AppState` could not build a `BridgeCtx`. It can now, and the copy
+//! had already drifted past a money guard: the bridge binds a charge to the
+//! sale's stored IDR total before any network call
+//! (`assert_charge_matches_the_sale`), while the tablet copy sent whatever
+//! amount the UI named — a stale or recomputed total raised a real dynamic
+//! QR for the wrong money. Delegating keeps one body for both shells.
 
 use serde::Deserialize;
 use tauri::State;
 
 use kasirmu_bridge::qris_auto::{QrisAutoChargeDto, QrisAutoStatusDto};
-use kasirmu_core::db::Store;
-use kasirmu_core::permissions;
-use kasirmu_core::sync_client::{self, SyncConfig};
 
-use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -50,32 +47,16 @@ pub async fn qris_auto_charge_scoped(
     args: QrisAutoChargeArgs,
     state: State<'_, AppState>,
 ) -> Result<QrisAutoChargeDto, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SALES_PROCESS).await?;
-    let conn_arc = state.resolve_store(&session_token)?;
-    let config = {
-        let db_guard = conn_arc
-            .lock()
-            .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-        let db = &*db_guard;
-        let store = Store::new(db);
-        SyncConfig::from_settings(&store)?
-    };
-    let Some(config) = config else {
-        return Err(AppError::Invalid(
-            "Cloud sync is not configured — QRIS Auto needs the server URL and API token."
-                .to_string(),
-        ));
-    };
-    sync_client::qris_charge_on_server(
-        &config,
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::qris_auto::qris_auto_charge_scoped(
+        &ctx,
+        &session_token,
         &args.sale_id,
         args.amount_minor,
-        args.idempotency_key.as_deref(),
+        args.idempotency_key,
     )
     .await
-    .map(QrisAutoChargeDto::from)
-    .map_err(|e| AppError::Internal(e.to_string()))
+    .map_err(Into::into)
 }
 
 /// Poll a charge's settlement status (scoped, ADR #7).
@@ -86,25 +67,12 @@ pub async fn qris_auto_status_scoped(
     args: QrisAutoStatusArgs,
     state: State<'_, AppState>,
 ) -> Result<QrisAutoStatusDto, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SALES_PROCESS).await?;
-    let conn_arc = state.resolve_store(&session_token)?;
-    let config = {
-        let db_guard = conn_arc
-            .lock()
-            .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-        let db = &*db_guard;
-        let store = Store::new(db);
-        SyncConfig::from_settings(&store)?
-    };
-    let Some(config) = config else {
-        return Err(AppError::Invalid(
-            "Cloud sync is not configured — QRIS Auto needs the server URL and API token."
-                .to_string(),
-        ));
-    };
-    sync_client::qris_status_from_server(&config, &args.order_id)
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::qris_auto::qris_auto_status_scoped(&ctx, &session_token, &args.order_id)
         .await
-        .map(QrisAutoStatusDto::from)
-        .map_err(|e| AppError::Internal(e.to_string()))
+        .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "qris_auto_tests.rs"]
+mod tests;

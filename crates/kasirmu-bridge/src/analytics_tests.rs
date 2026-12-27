@@ -303,3 +303,198 @@ async fn slice6_analytics_blank_dates_refuse_and_inverted_range_is_empty() {
         assert!(rows.is_empty(), "daily {label} must return no rows");
     }
 }
+
+// ── Slice 32d: analytics fault doors ────────────────────────────────
+//
+// The slice-31 ranking left seven uncovered lines here: both doors'
+// open-store and store-lock error closures, and the display-name
+// fallback for a staff row whose global user is gone. Each is a
+// refusal/fallback an operator relies on — a fault must never read
+// as an empty analytics table, and a deleted user must never gain a
+// fabricated name.
+
+#[tokio::test]
+async fn s32d_analytics_traversal_session_store_refuses_at_both_doors() {
+    // A session bound to a store id that cannot name a file inside
+    // the data directory refuses at open_store on both doors.
+    let bridge = analytics_state(|_| ());
+    mint_session(&bridge, "evil-token", "user-owner", "role-owner", "../evil");
+    let ctx = bridge.ctx();
+
+    let summary =
+        get_staff_analytics_scoped(&ctx, "evil-token", "2026-07-01".into(), "2026-07-31".into())
+            .await;
+    assert!(
+        matches!(&summary, Err(BridgeError::Internal(m)) if m.contains("opening store db")),
+        "summary must refuse a traversal session store: {summary:?}"
+    );
+    let daily = get_staff_analytics_daily_scoped(
+        &ctx,
+        "evil-token",
+        "user-staff".into(),
+        "2026-07-01".into(),
+        "2026-07-31".into(),
+    )
+    .await;
+    assert!(
+        matches!(&daily, Err(BridgeError::Internal(m)) if m.contains("opening store db")),
+        "daily must refuse a traversal session store: {daily:?}"
+    );
+}
+
+#[tokio::test]
+async fn s32d_analytics_poisoned_store_lock_refuses_at_both_doors() {
+    // A poisoned store mutex is an Internal refusal on both doors,
+    // never a panic and never a fabricated empty series.
+    let bridge = analytics_state(|_| ());
+    mint_session(
+        &bridge,
+        "owner-token",
+        "user-owner",
+        "role-owner",
+        "store-a",
+    );
+    {
+        let conn = bridge.db_manager().open_store("store-a").unwrap();
+        let clone = std::sync::Arc::clone(&conn);
+        let _ = std::thread::spawn(move || {
+            let _guard = clone.lock().unwrap();
+            panic!("poison the store lock");
+        })
+        .join();
+        assert!(conn.lock().is_err(), "the store lock must be poisoned");
+    }
+    let ctx = bridge.ctx();
+
+    let summary = get_staff_analytics_scoped(
+        &ctx,
+        "owner-token",
+        "2026-07-01".into(),
+        "2026-07-31".into(),
+    )
+    .await;
+    assert!(
+        matches!(&summary, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "summary must refuse a poisoned store lock: {summary:?}"
+    );
+    let daily = get_staff_analytics_daily_scoped(
+        &ctx,
+        "owner-token",
+        "user-staff".into(),
+        "2026-07-01".into(),
+        "2026-07-31".into(),
+    )
+    .await;
+    assert!(
+        matches!(&daily, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "daily must refuse a poisoned store lock: {daily:?}"
+    );
+}
+
+#[tokio::test]
+async fn s32d_analytics_deleted_global_user_falls_back_to_the_id() {
+    // The staff member's global identity row is deleted while their
+    // shifts/sales survive in the store DB: the summary still shows
+    // the row, named by its id — never a fabricated display name and
+    // never a dropped row that hides the sales.
+    let bridge = analytics_state(|conn| {
+        conn.execute("DELETE FROM users WHERE id = 'user-staff'", [])
+            .unwrap();
+    });
+    mint_session(
+        &bridge,
+        "owner-token",
+        "user-owner",
+        "role-owner",
+        "store-a",
+    );
+    let ctx = bridge.ctx();
+
+    let rows = get_staff_analytics_scoped(
+        &ctx,
+        "owner-token",
+        "2026-07-01".into(),
+        "2026-07-31".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "the deleted user's row must survive");
+    assert_eq!(rows[0].user_id, "user-staff");
+    assert_eq!(
+        rows[0].display_name, "user-staff",
+        "a missing global user falls back to the id, not a fabricated name"
+    );
+    assert_eq!(rows[0].sale_count, 3);
+    assert_eq!(
+        totals(&rows[0].sale_totals_by_currency),
+        vec![("IDR".to_string(), 1, 75000), ("USD".to_string(), 2, 20000)]
+    );
+}
+
+#[tokio::test]
+async fn s32d_daily_door_refuses_bad_session_staff_role_and_blank_dates() {
+    // The daily door gates exactly like its summary sibling: session
+    // first, then analytics:view, then date validation.
+    let bridge = analytics_state(|_| ());
+    mint_session(
+        &bridge,
+        "owner-token",
+        "user-owner",
+        "role-owner",
+        "store-a",
+    );
+    mint_session(
+        &bridge,
+        "staff-token",
+        "user-staff",
+        "role-staff",
+        "store-a",
+    );
+    let ctx = bridge.ctx();
+
+    let invalid = get_staff_analytics_daily_scoped(
+        &ctx,
+        "missing-token",
+        "user-staff".into(),
+        "2026-07-01".into(),
+        "2026-07-31".into(),
+    )
+    .await;
+    assert!(
+        matches!(invalid, Err(BridgeError::InvalidSession)),
+        "daily must refuse a bad session: {invalid:?}"
+    );
+
+    let denied = get_staff_analytics_daily_scoped(
+        &ctx,
+        "staff-token",
+        "user-staff".into(),
+        "2026-07-01".into(),
+        "2026-07-31".into(),
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "role-staff lacks analytics:view on the daily door too: {denied:?}"
+    );
+
+    for (label, from, to) in [
+        ("blank from", "", "2026-07-31"),
+        ("blank to", "2026-07-01", ""),
+        ("malformed", "31-07-2026", "2026-07-31"),
+    ] {
+        let err = get_staff_analytics_daily_scoped(
+            &ctx,
+            "owner-token",
+            "user-staff".into(),
+            from.into(),
+            to.into(),
+        )
+        .await
+        .expect_err("blank/malformed daily date must be refused");
+        assert!(
+            matches!(&err, BridgeError::Core { .. }),
+            "daily {label} must refuse as a core validation error, got {err:?}"
+        );
+    }
+}

@@ -531,7 +531,10 @@ function selfTest() {
 // Lowered 113 -> 111 on 2026-12-27: the check-cite-lines.py shorthand
 // examples now carry a comment-citation: allow pragma (illustrative
 // shapes, not live pins), so two rows left the unresolvable set.
-const UNRESOLVED_BASELINE = 111;
+// Lowered 111 -> 108 on 2026-12-27: three citations qualified to real
+// paths (bridge edc, platform manager, bridge locations_tests) during
+// the PR #167 repair, so three rows left the unresolvable set.
+const UNRESOLVED_BASELINE = 108;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

@@ -1096,7 +1096,8 @@ fn invalid_location_connections_are_refused() {
     };
     // Each variant breaks exactly one clause of the location gate: source
     // is not the branch, wrong source port, wrong target port, target is
-    // hardware, target does not exist.
+    // hardware. (A target that does not exist is refused earlier by the
+    // endpoint gate — see below.)
     for wire in [
         variant("bad-source", "ws-1", "location-out", "ws-1", "location-in"),
         variant(
@@ -1120,13 +1121,6 @@ fn invalid_location_connections_are_refused() {
             "printer",
             "location-in",
         ),
-        variant(
-            "bad-target-missing",
-            "branch",
-            "location-out",
-            "ghost",
-            "location-in",
-        ),
     ] {
         let wire_id = wire["id"].as_str().unwrap().to_owned();
         let err = validate_semantic_json(&nodes, &[wire])
@@ -1138,6 +1132,22 @@ fn invalid_location_connections_are_refused() {
         );
         assert_eq!(err.wire_id.as_deref(), Some(wire_id.as_str()));
     }
+
+    // A location wire to a missing target surfaces the endpoint gate
+    // first, matching the frontend contract's precedence: a missing node
+    // is more fundamental than a wrong connection.
+    let wire = variant(
+        "bad-target-missing",
+        "branch",
+        "location-out",
+        "ghost",
+        "location-in",
+    );
+    let err = validate_semantic_json(&nodes, &[wire])
+        .expect_err("a location wire to nowhere must not validate");
+    assert_eq!(validation_code(&err), "unknown-wire-endpoint");
+    assert_eq!(err.wire_id.as_deref(), Some("bad-target-missing"));
+    assert_eq!(err.node_id.as_deref(), Some("ghost"));
 }
 
 #[test]
@@ -1375,8 +1385,10 @@ fn kds_fed_by_a_store_pos_is_refused_as_invalid_operation_source() {
         err.message
     );
 
-    // A feed from a node that is not in the graph is refused the same
-    // way: an unknown source is not a Restaurant POS.
+    // A feed from a node that is not in the graph is refused earlier, by
+    // the endpoint gate: a missing node is more fundamental than a wrong
+    // source (the frontend tier table ranks unknown-wire-endpoint above
+    // invalid-operation-source).
     let nodes = vec![
         branch_with_profile(),
         typed_node("kds-1", "workspace", Some("kds")),
@@ -1384,7 +1396,7 @@ fn kds_fed_by_a_store_pos_is_refused_as_invalid_operation_source() {
     let wires = vec![operation_wire("op-1", "ghost", "kds-1")];
     let err = validate_semantic_json(&nodes, &wires)
         .expect_err("a KDS fed from nowhere must not validate");
-    assert_eq!(validation_code(&err), "invalid-operation-source");
+    assert_eq!(validation_code(&err), "unknown-wire-endpoint");
 }
 
 #[test]
@@ -1621,12 +1633,13 @@ fn warehouse_operation_feed_from_restaurant_pos_is_refused() {
     assert_eq!(err.port_id.as_deref(), Some("operation-in"));
     assert!(err.message.contains("Retail POS"), "got: {}", err.message);
 
-    // A feed from a node outside the graph is not a Retail POS either.
+    // A feed from a node outside the graph is refused earlier, by the
+    // endpoint gate (unknown-wire-endpoint outranks the source codes).
     let nodes = vec![branch_with_profile(), typed_node("wh", "warehouse", None)];
     let wires = vec![operation_wire("op-1", "ghost", "wh")];
     let err = validate_semantic_json(&nodes, &wires)
         .expect_err("a warehouse fed from nowhere must not validate");
-    assert_eq!(validation_code(&err), "invalid-warehouse-operation-source");
+    assert_eq!(validation_code(&err), "unknown-wire-endpoint");
 }
 
 #[test]
@@ -1640,4 +1653,31 @@ fn validation_error_display_carries_the_message_verbatim() {
         "topology validation error: semantic topology requires a Branch Location node"
     );
     assert_eq!(err.clone(), err);
+}
+
+#[test]
+fn semantic_wire_to_or_from_a_ghost_node_is_refused() {
+    // Parity with the frontend contract (topologyContract.ts): a
+    // non-location wire referencing a node outside the graph must not
+    // round-trip to Apply. The semantic-connection gate skips wires whose
+    // endpoints do not resolve, so without an endpoint gate a ghost-target
+    // wire validated silently whenever the rest of the graph was sound.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("ws-1", "workspace", Some("store-pos")),
+    ];
+    for (wire_id, from, to, ghost) in [
+        ("op-ghost-target", "ws-1", "ghost", "ghost"),
+        ("op-ghost-source", "ghost", "ws-1", "ghost"),
+    ] {
+        let wires = vec![
+            semantic_location_wire("loc-1", "ws-1"),
+            operation_wire(wire_id, from, to),
+        ];
+        let err = validate_semantic_json(&nodes, &wires)
+            .expect_err("a wire referencing a missing node must not validate");
+        assert_eq!(validation_code(&err), "unknown-wire-endpoint", "{wire_id}");
+        assert_eq!(err.wire_id.as_deref(), Some(wire_id));
+        assert_eq!(err.node_id.as_deref(), Some(ghost));
+    }
 }

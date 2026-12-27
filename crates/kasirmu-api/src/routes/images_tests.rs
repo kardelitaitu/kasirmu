@@ -1737,3 +1737,216 @@ fn init_image_quota_from_env_is_idempotent() {
     assert_eq!(init_image_quota_from_env(), first);
     assert_eq!(image_quota_bytes(), first);
 }
+
+// ── Quota accounting failure arms ────────────────────────────────────
+
+/// The quota figure itself unreadable (the `bytes` column gone, while
+/// the existence lookup still answers): the upload must fail CLOSED
+/// with a 500 and store nothing. Reading an unreadable usage figure
+/// as "0 bytes used" would let a broken spine mint unlimited quota.
+#[tokio::test]
+async fn quota_lookup_failure_fails_closed_and_stores_nothing() {
+    let (state, dir, _scratch) = temp_image_dir();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("ALTER TABLE image_refs RENAME COLUMN bytes TO bytes_gone")
+            .unwrap();
+    }
+    let claims = claims_for("tenant-a");
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims,
+        PutImageQuery::default(),
+        Bytes::from(img),
+        DEFAULT_IMAGE_QUOTA_BYTES,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .contains("image spine lookup failed"),
+        "error must name the spine lookup: {json}"
+    );
+    assert!(
+        !dir.join(format!("{hash}.webp")).exists(),
+        "a quota lookup failure must not write the file"
+    );
+    cleanup(&dir);
+}
+
+/// A hand-edited spine row with negative `bytes` (the column carries
+/// no CHECK) must not wrap through `as u64` into a usage figure that
+/// refuses every later upload: the sum is clamped at zero, so an
+/// upload that fits the cap on its own still passes.
+#[tokio::test]
+async fn negative_spine_bytes_do_not_brick_the_quota() {
+    let (state, dir, _scratch) = temp_image_dir();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at) \
+             VALUES ('tenant-a', 'ffffffffffffffff', 1, -1000000, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
+    let claims = claims_for("tenant-a");
+    let img = make_webp_body();
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims,
+        PutImageQuery::default(),
+        Bytes::from(img.clone()),
+        img.len() as u64,
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "negative stored bytes clamp to zero used, never wrap"
+    );
+    cleanup(&dir);
+}
+
+// ── Refcount-write failure: orphan cleanup ───────────────────────────
+
+/// Install a trigger that makes every `image_refs` insert abort, so
+/// the refcount write fails AFTER the quota lookups and the atomic
+/// file store have both succeeded.
+async fn break_refcount_writes(state: &AppState) {
+    let db = state.db.lock().await;
+    db.execute_batch(
+        "CREATE TRIGGER fail_image_ref_insert BEFORE INSERT ON image_refs \
+         BEGIN SELECT RAISE(ABORT, 'refcount write broken'); END;",
+    )
+    .unwrap();
+}
+
+/// Refcount write fails for a file THIS upload created: the orphan
+/// is removed (nobody references it, and the GC grace window is the
+/// only other reclaimer) and the answer is a 500 naming the refcount
+/// write — never a 201 for bytes no spine row makes fetchable.
+#[tokio::test]
+async fn refcount_failure_removes_the_orphan_it_created() {
+    let (state, dir, _scratch) = temp_image_dir();
+    break_refcount_writes(&state).await;
+    let token = test_token(&state, "tenant-a");
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+    let resp = router(state)
+        .oneshot(image_req("PUT", "/api/v1/images", &token, img))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .contains("image refcount write failed"),
+        "error must name the refcount write: {json}"
+    );
+    assert!(
+        !dir.join(format!("{hash}.webp")).exists(),
+        "the orphan file this upload created must be removed"
+    );
+    cleanup(&dir);
+}
+
+/// Refcount write fails for a DUPLICATE file (already on the volume,
+/// e.g. another tenant's copy of the same content-addressed bytes):
+/// the shared file must NOT be removed — this upload did not create
+/// it, and deleting it would break the tenant still serving it.
+#[tokio::test]
+async fn refcount_failure_keeps_a_pre_existing_duplicate_file() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+    std::fs::write(dir.join(format!("{hash}.webp")), &img).unwrap();
+    break_refcount_writes(&state).await;
+    let token = test_token(&state, "tenant-a");
+    let resp = router(state)
+        .oneshot(image_req("PUT", "/api/v1/images", &token, img.clone()))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        std::fs::read(dir.join(format!("{hash}.webp"))).unwrap(),
+        img,
+        "a pre-existing duplicate file must survive a failed refcount write"
+    );
+    cleanup(&dir);
+}
+
+// ── Foreign volume entries ───────────────────────────────────────────
+
+/// A directory squatting on `{hash}.webp` (a botched restore, a stray
+/// `mkdir`): the spine row exists, but there are no servable bytes.
+/// The single fetch is a uniform 404 and the pack skips the frame —
+/// never a 500, never a panic on the read error.
+#[tokio::test]
+async fn directory_squatting_on_an_image_name_is_not_served() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+    std::fs::create_dir_all(dir.join(format!("{hash}.webp"))).unwrap();
+    {
+        let db = state.db.lock().await;
+        Store::new(&db)
+            .ref_image("tenant-a", &hash, img.len() as i64)
+            .unwrap();
+    }
+    let token = test_token(&state, "tenant-a");
+    let resp = router(state.clone())
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images/{hash}"),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let resp = get_pack(&state, "tenant-a", &[&hash]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.is_empty(), "a directory contributes no pack frame");
+    cleanup(&dir);
+}
+
+/// The volume audit walks whatever the directory holds, including a
+/// filename that is not valid UTF-8: such an entry is foreign (it
+/// cannot be a `{hash16}.webp` the store wrote) and is ignored, not
+/// counted as a refused image and never quarantined.
+#[cfg(unix)]
+#[test]
+fn audit_image_volume_ignores_non_utf8_filenames() {
+    use std::os::unix::ffi::OsStringExt;
+    let (dir, _scratch) = scratch_image_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let foreign = std::ffi::OsString::from_vec(vec![0xff, 0xfe, b'.', b'w', b'e', b'b', b'p']);
+    // APFS refuses to create a non-UTF-8 name at all (EILSEQ); the
+    // arm exists for the Linux cloud volume, where ext4 allows it.
+    if std::fs::write(dir.join(&foreign), make_webp_body()).is_err() {
+        return;
+    }
+    let good = make_webp_body();
+    let good_hash = sha256_hex16(&good);
+    std::fs::write(dir.join(format!("{good_hash}.webp")), &good).unwrap();
+
+    let report = audit_image_volume(&dir, true);
+    assert_eq!(report.scanned, 1, "only the real image is scanned");
+    assert_eq!(report.ok, 1);
+    assert!(report.refused.is_empty());
+    assert_eq!(report.quarantined, 0);
+    assert!(
+        dir.join(&foreign).exists(),
+        "quarantine mode must not move a foreign file"
+    );
+}

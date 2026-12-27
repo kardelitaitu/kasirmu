@@ -108,11 +108,20 @@ pub(crate) fn validate_overwrite_output_path(path: &str) -> Result<(), BridgeErr
 /// directories) plus the final name, falling back to the lexical absolute
 /// path when the parent does not exist yet.
 pub(super) fn resolve_lexical(path: &Path) -> PathBuf {
+    resolve_lexical_from(path, std::env::current_dir())
+}
+
+/// [`resolve_lexical`] with the working-directory reading supplied,
+/// so the unreadable-cwd fallback is reachable from a test (the
+/// same seam shape `bootstrap_owner_at` uses for its clock). A
+/// relative path with no readable cwd stays relative: inventing a
+/// base directory would resolve the protected-path comparison
+/// against a directory the caller never named.
+pub(super) fn resolve_lexical_from(path: &Path, cwd: std::io::Result<PathBuf>) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
+        cwd.map(|cwd| cwd.join(path))
             .unwrap_or_else(|_| path.to_path_buf())
     };
     match (absolute.parent(), absolute.file_name()) {
@@ -152,12 +161,26 @@ pub(crate) fn protected_db_paths(db_path: &Path) -> Vec<PathBuf> {
 /// [`validate_new_output_path`], so a file appearing between validation
 /// and write is refused rather than truncated.
 pub(crate) fn write_new_file(path: &str, bytes: &[u8]) -> Result<(), BridgeError> {
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|e| BridgeError::Invalid(format!("creating output file '{path}': {e}")))?;
-    file.write_all(bytes)
+    write_new_file_to(path, file, bytes)
+}
+
+/// The write itself, over any writer: a mid-write fault (a full
+/// disk is the production shape) refuses as `Internal` naming the
+/// output, never as the `Invalid` the create arm uses — the path
+/// was fine, the device was not. Split from the create door so the
+/// fault is schedulable in a fixture.
+pub(super) fn write_new_file_to(
+    path: &str,
+    mut writer: impl Write,
+    bytes: &[u8],
+) -> Result<(), BridgeError> {
+    writer
+        .write_all(bytes)
         .map_err(|e| BridgeError::Internal(format!("writing output file '{path}': {e}")))
 }
 
@@ -377,6 +400,40 @@ pub(super) fn created_at_in_window(created_at: &str, window: &ExportDateWindow) 
     window.from.is_none_or(|start| day >= start) && window.to.is_none_or(|end| day <= end)
 }
 
+/// The existing-key scan both import quota gates run: every key
+/// already in the table, so payload rows naming one count as
+/// updates rather than creations. One body for both arms — the
+/// products and users scans differed only in their SQL and labels,
+/// and a fault arm fixed in one copy and not the other is exactly
+/// how a gate learns to count against a half-read table. The SQL
+/// is a parameter so each fault arm (prepare, query, row step,
+/// key decode) is schedulable in a fixture; production passes the
+/// two fixed scans below. Any fault refuses whole: a shrunken
+/// existing set over-counts creations and refuses a lawful import,
+/// a silently-empty one waves the batch past the quota.
+pub(super) fn load_existing_gate_keys(
+    store: &Store<'_>,
+    sql: &str,
+    plural_label: &str,
+    singular_label: &str,
+) -> Result<std::collections::HashSet<String>, BridgeError> {
+    let mut stmt = store
+        .conn()
+        .prepare_cached(sql)
+        .map_err(|e| BridgeError::Internal(format!("loading {plural_label}: {e}")))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| BridgeError::Internal(format!("querying {plural_label}: {e}")))?;
+    let mut keys = std::collections::HashSet::new();
+    while let Some(row) = rows
+        .next()
+        .map_err(|e| BridgeError::Internal(format!("reading {singular_label}: {e}")))?
+    {
+        keys.insert(row.get::<_, String>(0)?);
+    }
+    Ok(keys)
+}
+
 /// The batch quota gate for `import_data` (W4-S2), extracted so tests
 /// drive the exact production decision.
 ///
@@ -396,22 +453,12 @@ pub fn gate_import_product_batch(
     products: &[serde_json::Value],
 ) -> Result<i64, BridgeError> {
     let tier = store.resolve_tier_fail_closed()?;
-    let mut existing_skus = std::collections::HashSet::new();
-    {
-        let mut stmt = store
-            .conn()
-            .prepare_cached("SELECT sku FROM products")
-            .map_err(|e| BridgeError::Internal(format!("loading existing skus: {e}")))?;
-        let mut rows = stmt
-            .query([])
-            .map_err(|e| BridgeError::Internal(format!("querying existing skus: {e}")))?;
-        while let Some(row) = rows
-            .next()
-            .map_err(|e| BridgeError::Internal(format!("reading existing sku: {e}")))?
-        {
-            existing_skus.insert(row.get::<_, String>(0)?);
-        }
-    }
+    let existing_skus = load_existing_gate_keys(
+        store,
+        "SELECT sku FROM products",
+        "existing skus",
+        "existing sku",
+    )?;
     let new_products = products
         .iter()
         .filter_map(|val| serde_json::from_value::<kasirmu_core::Product>(val.clone()).ok())
@@ -444,22 +491,12 @@ pub fn gate_import_user_batch(
     users: &[serde_json::Value],
 ) -> Result<i64, BridgeError> {
     let tier = store.resolve_tier_fail_closed()?;
-    let mut existing_users = std::collections::HashSet::new();
-    {
-        let mut stmt = store
-            .conn()
-            .prepare_cached("SELECT id FROM users")
-            .map_err(|e| BridgeError::Internal(format!("loading existing users: {e}")))?;
-        let mut rows = stmt
-            .query([])
-            .map_err(|e| BridgeError::Internal(format!("querying existing users: {e}")))?;
-        while let Some(row) = rows
-            .next()
-            .map_err(|e| BridgeError::Internal(format!("reading existing user id: {e}")))?
-        {
-            existing_users.insert(row.get::<_, String>(0)?);
-        }
-    }
+    let existing_users = load_existing_gate_keys(
+        store,
+        "SELECT id FROM users",
+        "existing users",
+        "existing user id",
+    )?;
     let new_users = users
         .iter()
         .filter_map(|val| serde_json::from_value::<kasirmu_core::User>(val.clone()).ok())

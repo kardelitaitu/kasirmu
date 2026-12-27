@@ -1830,3 +1830,303 @@ fn audit_chain_mac_is_keyed_and_domain_separated() {
     assert_ne!(mac, audit_chain_mac_with_secret(&other, b"3|headhash"));
     assert_ne!(mac, audit_chain_mac_with_secret(&secret, b"2|headhash"));
 }
+
+#[test]
+fn cloud_export_secret_roundtrip_and_legacy_passthrough() {
+    // The cloud-export family had no in-crate test at all: a BigQuery
+    // service-account key sealed here must roundtrip, and a pre-sealing
+    // plaintext row must pass through unchanged for migration.
+    let secret = "{\"type\":\"service_account\",\"private_key\":\"-----BEGIN-----\"}";
+    let sealed = encrypt_cloud_export_secret(secret).unwrap();
+    assert_ne!(sealed, secret);
+    assert_eq!(decrypt_cloud_export_secret(&sealed).unwrap(), secret);
+    assert_eq!(
+        decrypt_cloud_export_secret("legacy-plaintext-key").unwrap(),
+        "legacy-plaintext-key"
+    );
+    let empty = encrypt_cloud_export_secret("").unwrap();
+    assert_eq!(decrypt_cloud_export_secret(&empty).unwrap(), "");
+}
+
+#[test]
+fn cloud_export_secret_tampered_or_foreign_ciphertext_refuses() {
+    // Ciphertext-shaped values that fail decryption are tampering, not
+    // legacy plaintext: they must error, never pass through as if they
+    // were the credential (the COR-17/30 hole this family documents).
+    let sealed = encrypt_cloud_export_secret("real-credential").unwrap();
+    let mut tampered = sealed.clone();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    assert!(decrypt_cloud_export_secret(&tampered).is_err());
+
+    // Domain separation: another family's sealed row is not a cloud
+    // credential, even though both use the portable derivation shape.
+    let foreign = encrypt_payment_gateway_config("gateway-config").unwrap();
+    assert!(decrypt_cloud_export_secret(&foreign).is_err());
+    assert!(decrypt_payment_gateway_config(&sealed).is_err());
+}
+
+#[test]
+fn cloud_export_rewrap_migrates_legacy_and_leaves_unreadable() {
+    // Rotation sweep over this family: legacy plaintext is rewritten
+    // under the current key and reads back; foreign ciphertext is
+    // reported Unreadable and left for a key restore, not destroyed.
+    match rewrap_resumable(AtRestFamily::CloudExportAtRest, "legacy-plaintext-key").unwrap() {
+        RewrapOutcome::Rewritten(rewritten) => {
+            assert_eq!(
+                decrypt_cloud_export_secret(&rewritten).unwrap(),
+                "legacy-plaintext-key"
+            );
+        }
+        other => panic!("legacy plaintext must rewrite, got {other:?}"),
+    }
+    let foreign = encrypt_payment_gateway_config("gateway-config").unwrap();
+    assert_eq!(
+        rewrap_resumable(AtRestFamily::CloudExportAtRest, &foreign).unwrap(),
+        RewrapOutcome::Unreadable
+    );
+    let sealed = encrypt_cloud_export_secret("already-current").unwrap();
+    assert_eq!(
+        rewrap_resumable(AtRestFamily::CloudExportAtRest, &sealed).unwrap(),
+        RewrapOutcome::AlreadyCurrent
+    );
+}
+
+// ── Licence rewrap: the rotation door that must refuse what it cannot move ──
+
+/// `rewrap_license_api_key` had no in-crate coverage. Its contract is the
+/// rotation safety property: rows it can move come back re-sealed under the
+/// current writer, rows already current (and the empty value) come back as
+/// `Ok(None)` so a resumed sweep does not rewrite them, and a
+/// ciphertext-shaped row NO candidate opens is an `Err` — never `Ok(None)`,
+/// which a sweep would read as "nothing to do" while retiring the outgoing
+/// key would strand the credential.
+#[test]
+fn license_rewrap_moves_readable_rows_and_refuses_foreign_ones() {
+    if master_key_from_env_checked().is_err() {
+        return; // ambient malformed key: writers refuse; covered by the env-process suite
+    }
+
+    // Nothing stored, and already-current: no write either way.
+    assert_eq!(rewrap_license_api_key("", Some("machine-a")).unwrap(), None);
+    let current = encrypt_license_api_key("oz-live-current").expect("seal current");
+    assert_eq!(
+        rewrap_license_api_key(&current, Some("machine-a")).unwrap(),
+        None,
+        "a current seal must not be rewritten by a resumed sweep"
+    );
+
+    // A pre-M3c machine-bound row moves to the current family and is then
+    // dead to the machine derivation.
+    let legacy = encrypt_api_key("oz-live-legacy-row", "machine-a").expect("seal legacy");
+    let moved = rewrap_license_api_key(&legacy, Some("machine-a"))
+        .expect("legacy row must move")
+        .expect("legacy row must produce a new value");
+    assert_ne!(moved, legacy);
+    assert!(is_current_license_api_key_seal(&moved));
+    assert_eq!(
+        decrypt_license_api_key(&moved, "machine-a").expect("moved row reads"),
+        "oz-live-legacy-row"
+    );
+    assert!(
+        decrypt(&moved, &derive_key(API_KEY_DOMAIN, "machine-a")).is_err(),
+        "the moved row must be dead to the machine derivation"
+    );
+    // Resuming the sweep over the moved row is a no-op.
+    assert_eq!(
+        rewrap_license_api_key(&moved, Some("machine-a")).unwrap(),
+        None
+    );
+
+    // The same legacy row WITHOUT the machine id cannot be opened by any
+    // candidate: the sweep must abort (Err), not report a clean no-op.
+    assert!(
+        rewrap_license_api_key(&legacy, None).is_err(),
+        "an unmovable licence row must refuse, never report Ok(None)"
+    );
+
+    // Pre-sealing plaintext is migrated, not left cleartext at rest.
+    let sealed_plain = rewrap_license_api_key("oz-live-plaintext", Some("machine-a"))
+        .expect("plaintext must move")
+        .expect("plaintext must produce a sealed value");
+    assert_ne!(sealed_plain, "oz-live-plaintext");
+    assert!(is_current_license_api_key_seal(&sealed_plain));
+    assert_eq!(
+        decrypt_license_api_key(&sealed_plain, "machine-a").expect("sealed plaintext reads"),
+        "oz-live-plaintext"
+    );
+
+    // Ciphertext-shaped but foreign (another family's row) and tampered
+    // rows refuse: treating either as plaintext or as already-current
+    // would strand or expose the credential at rotation.
+    let foreign = encrypt_sync_api_key("oz-live-foreign").expect("seal foreign");
+    assert!(
+        rewrap_license_api_key(&foreign, Some("machine-a")).is_err(),
+        "a foreign family's ciphertext must refuse"
+    );
+    let mut tampered = current.clone();
+    let last = tampered.pop().expect("sealed value is non-empty");
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    assert!(
+        rewrap_license_api_key(&tampered, Some("machine-a")).is_err(),
+        "a tampered licence row must refuse"
+    );
+    let future = current.replacen("kasirmu.v2.", "kasirmu.v3.", 1);
+    assert!(
+        rewrap_license_api_key(&future, Some("machine-a")).is_err(),
+        "an unknown envelope version must refuse, never pass as plaintext"
+    );
+}
+
+/// The licence family is the one `AtRestFamily` variant a generic sweep must
+/// not drive through `rewrap`, but its survey identity must still agree with
+/// its writer: a sweep comparing key ids would otherwise misclassify every
+/// current licence row as unconverted.
+#[test]
+fn license_family_survey_identity_matches_its_writer() {
+    if master_key_from_env_checked().is_err() {
+        return; // ambient malformed key: writers refuse; covered by the env-process suite
+    }
+    let sealed = encrypt_license_api_key("oz-live-survey").expect("seal");
+    let EnvelopeSurvey::V2 { key_id } = survey_envelope(&sealed) else {
+        panic!("writer output must survey as v2: {sealed}");
+    };
+    assert_eq!(key_id, current_key_id(AtRestFamily::LicenseApiKey));
+    assert!(is_current_envelope(AtRestFamily::LicenseApiKey, &sealed));
+    assert!(opens_under_current_key_only(
+        AtRestFamily::LicenseApiKey,
+        &sealed
+    ));
+
+    let legacy = encrypt_api_key("oz-live-survey-legacy", "machine-a").expect("seal legacy");
+    assert!(
+        !is_current_envelope(AtRestFamily::LicenseApiKey, &legacy),
+        "a machine-bound row is readable but not current"
+    );
+    assert!(!opens_under_current_key_only(
+        AtRestFamily::LicenseApiKey,
+        &legacy
+    ));
+}
+
+// ── Envelope shape refusals: malformed v2 never demotes to plaintext ──
+
+/// Values inside the reserved `kasirmu.v<digits>.` namespace that are not
+/// well-formed v2 envelopes must classify `Malformed` and refuse in readers
+/// — including the legacy-passthrough family, where demotion would hand the
+/// stored ciphertext back as if it were the credential. The one exception
+/// is a value that merely starts with the brand letters (`kasirmu.vault…`):
+/// no version digits, so it is not ours and stays legacy plaintext.
+#[test]
+fn malformed_envelope_shapes_refuse_and_brand_lookalikes_stay_legacy() {
+    let payload = "A".repeat(43); // base64url shape past the nonce+tag floor
+    for value in [
+        "kasirmu.v2".to_string(),                         // no payload separator
+        "kasirmu.v2.0123456789abcdef".to_string(),        // key id but no payload
+        format!("kasirmu.v2.nothexkid0000000.{payload}"), // non-hex key id
+        "kasirmu.v2.0123456789abcdef.abc".to_string(),    // payload too short
+    ] {
+        assert_eq!(
+            survey_envelope(&value),
+            EnvelopeSurvey::Malformed,
+            "{value} must survey as malformed"
+        );
+        assert!(has_ciphertext_shape(&value), "{value} is not plaintext");
+        assert!(
+            decrypt_smtp_at_rest(&value).is_err(),
+            "passthrough family must refuse {value}, not return it"
+        );
+        assert!(decrypt_sync_api_key(&value).is_err());
+    }
+
+    // A single-character corruption of the brand must not demote a real
+    // envelope to legacy plaintext either.
+    let sealed = encrypt_sync_api_key("brand-secret").expect("seal");
+    let corrupted_brand = sealed.replacen("kasirmu.", "kasirmx.", 1);
+    assert_eq!(survey_envelope(&corrupted_brand), EnvelopeSurvey::Malformed);
+    assert!(decrypt_smtp_at_rest(&corrupted_brand).is_err());
+    assert!(decrypt_sync_api_key(&corrupted_brand).is_err());
+
+    // Brand lookalike with no version digits: not our envelope, so the
+    // passthrough family still treats it as the legacy plaintext it is.
+    let lookalike = "kasirmu.vault-legacy-password";
+    assert_eq!(survey_envelope(lookalike), EnvelopeSurvey::LegacyPlaintext);
+    assert!(!has_ciphertext_shape(lookalike));
+    assert_eq!(decrypt_smtp_at_rest(lookalike).unwrap(), lookalike);
+
+    // The internal decrypt door refuses the same shapes on its own, so the
+    // refusal does not depend on the candidate-list pre-check surviving.
+    let key = derive_static_key(SMTP_AT_REST_DOMAIN);
+    let future = sealed.replacen("kasirmu.v2.", "kasirmu.v3.", 1);
+    let err = decrypt(&future, &key).expect_err("unknown version must refuse");
+    assert!(
+        err.to_string().contains("unsupported"),
+        "error must name the version refusal: {err}"
+    );
+    let err = decrypt("kasirmu.v2", &key).expect_err("malformed envelope must refuse");
+    assert!(
+        err.to_string().contains("malformed"),
+        "error must name the malformed envelope: {err}"
+    );
+}
+
+/// The payment-gateway reader's legacy passthrough is format-gated like its
+/// siblings: a tampered or foreign ciphertext is an error, never the stored
+/// value handed back as gateway credentials.
+#[test]
+fn payment_gateway_tampered_or_foreign_ciphertext_refuses() {
+    if master_key_from_env_checked().is_err() {
+        return; // ambient malformed key: writers refuse; covered by the env-process suite
+    }
+    let sealed = encrypt_payment_gateway_config("gateway-secret").expect("seal");
+    let mut tampered = sealed.clone();
+    let last = tampered.pop().expect("sealed value is non-empty");
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    assert!(
+        decrypt_payment_gateway_config(&tampered).is_err(),
+        "tampered gateway config must refuse, not pass through"
+    );
+    let foreign = encrypt_sync_api_key("gateway-secret").expect("seal foreign");
+    assert!(
+        decrypt_payment_gateway_config(&foreign).is_err(),
+        "another family's ciphertext must refuse, not pass through"
+    );
+}
+
+/// Two refusal arms no public writer can produce, pinned at the internal
+/// door: a payload that authenticates but is not UTF-8 (a foreign or
+/// corrupted writer's row) must error rather than lossy-convert into a
+/// credential that was never stored, and a payload no base64 dialect
+/// decodes must error naming the decode, not fall through as empty bytes.
+#[test]
+fn decrypt_refuses_non_utf8_plaintext_and_undecodable_payload() {
+    let key = derive_static_key(SMTP_AT_REST_DOMAIN);
+
+    // Craft a v1-shaped payload by hand: valid AES-GCM tag over bytes that
+    // are not UTF-8, under the exact key `decrypt` will use.
+    let cipher = Aes256Gcm::new(&Array::from(key));
+    let nonce_bytes = [7u8; 12];
+    let ciphertext = cipher
+        .encrypt(
+            &Array::from(nonce_bytes),
+            Payload {
+                msg: &[0xff, 0xfe, 0xfd],
+                aad: b"",
+            },
+        )
+        .expect("craft non-UTF8 payload");
+    let mut combined = nonce_bytes.to_vec();
+    combined.extend_from_slice(&ciphertext);
+    let err = decrypt(&base64_encode(&combined), &key)
+        .expect_err("authenticated non-UTF8 plaintext must refuse");
+    assert!(
+        err.to_string().contains("UTF-8"),
+        "error must name the UTF-8 refusal: {err}"
+    );
+
+    let err = decrypt("!!!not-base64!!!", &key).expect_err("undecodable payload must refuse");
+    assert!(
+        err.to_string().contains("base64"),
+        "error must name the base64 decode failure: {err}"
+    );
+}

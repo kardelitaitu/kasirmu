@@ -62,6 +62,36 @@ pub fn sniff_format(bytes: &[u8]) -> Result<&'static str, &'static str> {
          (HEIC, AVIF, BMP, GIF, TIFF and others are rejected)")
 }
 
+/// A buffered, seekable image source: the two bounds
+/// `image::ImageReader` needs, named so the dimension read can
+/// take a trait object instead of a generic reader.
+pub trait ImageReaderSource: std::io::BufRead + std::io::Seek {}
+
+impl<T: std::io::BufRead + std::io::Seek> ImageReaderSource for T {}
+
+/// Read the declared dimensions without decoding, refusing as
+/// [`MediaError::InvalidImage`] when the format guess or the
+/// dimension read faults.
+///
+/// The reader is a trait object so the format-guess fault is
+/// reachable in tests through one shared body: production
+/// reads from an in-memory cursor, whose reads cannot fault,
+/// but the arm must still refuse as `InvalidImage` rather than
+/// panic if the input source ever changes.
+///
+/// # Errors
+///
+/// Returns [`MediaError::InvalidImage`] naming the faulting
+/// stage (`reading image format` or `reading image dimensions`).
+pub fn read_image_dimensions(reader: &mut dyn ImageReaderSource) -> Result<(u32, u32), MediaError> {
+    let reader = image::ImageReader::new(reader)
+        .with_guessed_format()
+        .map_err(|e| MediaError::InvalidImage(format!("reading image format: {e}")))?;
+    reader
+        .into_dimensions()
+        .map_err(|e| MediaError::InvalidImage(format!("reading image dimensions: {e}")))
+}
+
 /// Transcode `input_bytes` to 512 px WebP at quality 40 with adaptive fallback.
 ///
 /// Pipeline: decode, resize to 512 px longest edge, encode as lossy
@@ -77,14 +107,7 @@ pub fn sniff_format(bytes: &[u8]) -> Result<&'static str, &'static str> {
 /// at the floor quality.
 pub fn transcode_to_webp(input_bytes: &[u8]) -> Result<Vec<u8>, MediaError> {
     // Decompression-bomb dimension check before full decode
-    let (width, height) = {
-        let reader = image::ImageReader::new(std::io::Cursor::new(input_bytes))
-            .with_guessed_format()
-            .map_err(|e| MediaError::InvalidImage(format!("reading image format: {e}")))?;
-        reader
-            .into_dimensions()
-            .map_err(|e| MediaError::InvalidImage(format!("reading image dimensions: {e}")))?
-    };
+    let (width, height) = read_image_dimensions(&mut std::io::Cursor::new(input_bytes))?;
 
     if width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err(MediaError::InvalidImage(format!(

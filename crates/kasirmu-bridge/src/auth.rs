@@ -18,6 +18,7 @@
 //! `AppState::resolve_session` with no copying. No `.await` happens while the
 //! write guard is held.
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -85,7 +86,7 @@ fn unix_secs_from(
 /// unreadable. Each credential door names its own refusal text; the
 /// shared part is that `None` is an `Internal` denial, never a
 /// defaulted timestamp the door proceeds with.
-fn now_or_refuse(refusal: &str) -> Result<i64, BridgeError> {
+pub(crate) fn now_or_refuse(refusal: &str) -> Result<i64, BridgeError> {
     now_or_refuse_from(now_unix_secs(), refusal)
 }
 
@@ -406,18 +407,7 @@ fn insert_session_with_token(
         // fair eviction (unlike the previous non-deterministic keys().next()).
         const MAX_SESSIONS: usize = 256;
         if session_store.len() >= MAX_SESSIONS {
-            let oldest_entry = session_store
-                .iter()
-                .min_by_key(|(_, ctx)| ctx.created_at)
-                .map(|(token, _)| token.clone());
-
-            if let Some(old_token) = oldest_entry {
-                session_store.remove(&old_token);
-                tracing::warn!(
-                    old_token = %mask_token(&old_token),
-                    "session store full — evicted oldest session by created_at"
-                );
-            }
+            evict_oldest_session(&mut session_store);
         }
 
         let context = SessionContext::new(
@@ -439,6 +429,27 @@ fn insert_session_with_token(
     kasirmu_core::location_resolver::invalidate_location_cache();
 
     Ok(token)
+}
+
+/// Remove the oldest session by `created_at`, warning with the masked
+/// token only. Split out of [`insert_session_with_token`] so the
+/// empty-map arm is pinned directly: at the call site the map holds at
+/// least `MAX_SESSIONS` entries, so an oldest entry always exists
+/// there, but the helper itself must no-op on an empty map rather
+/// than panic or invent a victim.
+fn evict_oldest_session(session_store: &mut HashMap<String, SessionContext>) {
+    let oldest_entry = session_store
+        .iter()
+        .min_by_key(|(_, ctx)| ctx.created_at)
+        .map(|(token, _)| token.clone());
+
+    if let Some(old_token) = oldest_entry {
+        session_store.remove(&old_token);
+        tracing::warn!(
+            old_token = %mask_token(&old_token),
+            "session store full — evicted oldest session by created_at"
+        );
+    }
 }
 
 /// Authenticate a staff member by username and PIN.
@@ -471,6 +482,18 @@ pub async fn staff_login(
     staff_login_with(ctx, args, &Argon2PinVerifier).await
 }
 
+/// The host device identity, or the literal `unknown-device` when it
+/// cannot be read. Split out of [`staff_login_with`] because
+/// [`crate::health::get_device_id`] answers `Ok` on every path today
+/// (its own env fallback is the same literal), so the fault arm is
+/// unreachable through the door; the posture it pins is that a failed
+/// host read degrades to a server-chosen constant — never to the
+/// caller's presented id and never to an empty key the limiter would
+/// share across terminals.
+fn host_device_or_unknown(result: Result<String, BridgeError>) -> String {
+    result.unwrap_or_else(|_| "unknown-device".to_owned())
+}
+
 /// [`staff_login`] with the PIN comparison injected.
 ///
 /// The verifier is the only part of the door a test needs to observe: the
@@ -499,9 +522,7 @@ async fn staff_login_with(
     // which no caller can choose. Resolved before the DB lock — this is an
     // `async` call and holding the guard across it would make the future
     // non-`Send`.
-    let host_device = crate::health::get_device_id()
-        .await
-        .unwrap_or_else(|_| "unknown-device".to_owned());
+    let host_device = host_device_or_unknown(crate::health::get_device_id().await);
 
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
@@ -792,7 +813,18 @@ fn issue_device_id(conn: &rusqlite::Connection, user_id: &str) -> String {
         let excess = ids.len() - MAX_REGISTERED_DEVICE_IDS;
         ids.drain(0..excess);
     }
-    match serde_json::to_string(&ids) {
+    persist_device_registry(conn, user_id, &ids);
+    minted
+}
+
+/// Persist the device registry, best-effort: an encode fault or a
+/// write fault warns and drops, leaving whatever registry was stored
+/// before untouched, so the login that issued the id still succeeds.
+/// Generic over the payload so the encode-fault arm is reachable in a
+/// test — a `Vec<String>` cannot fail to serialize, and the arm must
+/// stay pinned against a payload that one day can.
+fn persist_device_registry<T: Serialize>(conn: &rusqlite::Connection, user_id: &str, ids: &T) {
+    match serde_json::to_string(ids) {
         Ok(value) => {
             if let Err(e) = Settings::set_batch(conn, &[(device_registry_key(user_id), value)]) {
                 tracing::warn!(error = %e, "could not persist the issued device id");
@@ -800,7 +832,6 @@ fn issue_device_id(conn: &rusqlite::Connection, user_id: &str) -> String {
         }
         Err(e) => tracing::warn!(error = %e, "could not encode the device registry"),
     }
-    minted
 }
 
 /// Create a new session and return an opaque session token.
@@ -1056,16 +1087,7 @@ pub async fn create_session(
             &args.user_id,
         )
         .map_err(|e| BridgeError::Internal(format!("replicating session user: {e}")))?;
-        if !replicated {
-            tracing::error!(
-                user_id = %args.user_id,
-                store_id = %args.store_id,
-                "session creation denied — authenticated user vanished from the global DB"
-            );
-            return Err(BridgeError::Invalid(
-                "Authenticated user no longer exists".into(),
-            ));
-        }
+        refuse_if_user_not_replicated(replicated, &args.user_id, &args.store_id)?;
 
         // F14a: the same seam, for the starter CATALOG.
         //
@@ -1338,6 +1360,32 @@ pub async fn create_session(
     })
 }
 
+/// Refuse session creation when the authenticated user could not be
+/// replicated into the store DB because the global row is gone.
+/// Split out of [`create_session`] because the arm is unreachable in a
+/// single thread through the door — `verify_instance_access` already
+/// required the live user row moments earlier — so `false` here means
+/// the row was deleted between the two reads, and that race must fail
+/// closed with the uniform denial rather than mint a session whose
+/// identity no store DB can resolve.
+fn refuse_if_user_not_replicated(
+    replicated: bool,
+    user_id: &str,
+    store_id: &str,
+) -> Result<(), BridgeError> {
+    if replicated {
+        return Ok(());
+    }
+    tracing::error!(
+        user_id = %user_id,
+        store_id = %store_id,
+        "session creation denied — authenticated user vanished from the global DB"
+    );
+    Err(BridgeError::Invalid(
+        "Authenticated user no longer exists".into(),
+    ))
+}
+
 /// ADR #58 §2.3: refresh `sub` from the licence server when a paid
 /// tenant is inside its 3-day pre-expiry window.
 ///
@@ -1484,8 +1532,7 @@ pub async fn verify_pin(
         )));
     }
 
-    let valid = kasirmu_core::auth::verify_pin(pin, &user.pin_hash)
-        .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))?;
+    let valid = pin_verification(kasirmu_core::auth::verify_pin(pin, &user.pin_hash))?;
     if valid {
         // PIN correct — clear the limiter for this account.
         store.clear_login_attempts(&user.username)?;

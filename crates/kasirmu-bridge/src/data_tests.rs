@@ -8529,7 +8529,7 @@ fn s30c_protected_path_scan_fault_refuses_instead_of_shrinking_the_set() {
     // export proceeded with a silently shrunken set and could land
     // on a database sidecar. The collection now refuses whole.
     let err = collect_protected_db_paths(vec![
-        Ok("/tmp/s30c/store.db".to_string()),
+        Ok("/data/kasirmu/store.db".to_string()),
         Err(rusqlite::Error::InvalidColumnType(
             2,
             "file".into(),
@@ -8547,15 +8547,15 @@ fn s30c_protected_path_scan_fault_refuses_instead_of_shrinking_the_set() {
     // and its backup generations.
     let protected = collect_protected_db_paths(vec![
         Ok(String::new()),
-        Ok("/tmp/s30c/store.db".to_string()),
+        Ok("/data/kasirmu/store.db".to_string()),
     ])
     .unwrap();
     assert!(
-        protected.contains(&std::path::PathBuf::from("/tmp/s30c/store.db")),
+        protected.contains(&std::path::PathBuf::from("/data/kasirmu/store.db")),
         "the database itself is protected: {protected:?}"
     );
     assert!(
-        protected.contains(&std::path::PathBuf::from("/tmp/s30c/store.db-wal")),
+        protected.contains(&std::path::PathBuf::from("/data/kasirmu/store.db-wal")),
         "the wal sidecar is protected: {protected:?}"
     );
     assert!(
@@ -8833,4 +8833,254 @@ async fn s31c_users_arm_read_faults_roll_back() {
             .unwrap();
         assert_eq!(landed, 0, "{tag}: the new account must not land");
     }
+}
+
+// ── Slice 32e: data helpers fault doors ─────────────────────────────
+//
+// The slice-31 measurement left seven uncovered lines in
+// data/helpers.rs, all of them fault closures: the current-dir
+// fallback in resolve_lexical, the write failure in write_new_file,
+// and the query/next (products) plus prepare/query/next (users)
+// arms of the two import quota gates. The tests below pin those
+// arms plus the neighbouring region-only doors the same scan
+// showed never taken: traversal through validate_new_output_path,
+// a malformed date_to bound, and a tier read fault in both gates.
+
+/// A caller-named output carrying `..` is refused by the containment
+/// check inside `validate_new_output_path` itself — the export door
+/// must not rely on some earlier caller having screened the path —
+/// while a fresh contained path still passes.
+#[test]
+fn s32e_new_output_path_refuses_traversal() {
+    let err = validate_new_output_path("../s32e-escape.kasirpkg", &[])
+        .expect_err("a traversing output path must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("path traversal rejected")),
+        "{err:?}"
+    );
+
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s32e-output");
+    let fresh = dir.path().join("fresh.kasirpkg");
+    validate_new_output_path(&fresh.display().to_string(), &[])
+        .expect("a fresh contained path passes");
+}
+
+/// A malformed `date_to` bound refuses by name, exactly as a
+/// malformed `date_from` does: silently dropping the unreadable end
+/// would export a wider window than the caller asked for.
+#[test]
+fn s32e_export_window_refuses_a_malformed_date_to() {
+    let err = export_date_window(Some("2026-01-01"), Some("2026-13-01"))
+        .expect_err("a month-13 date_to must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("date_to must be a calendar date")),
+        "{err:?}"
+    );
+
+    // Control: both bounds readable builds the inclusive window.
+    let window = export_date_window(Some("2026-01-01"), Some("2026-01-31"))
+        .unwrap()
+        .expect("both bounds present");
+    assert_eq!(window.from.unwrap().to_string(), "2026-01-01");
+    assert_eq!(window.to.unwrap().to_string(), "2026-01-31");
+}
+
+/// Both quota gates resolve the tier before counting, and a tier
+/// read fault refuses the batch whole. Fail-closed means an
+/// unreadable subscription table is never read as "no cap" (and
+/// never as the Free cap either: the fault surfaces, so the
+/// operator fixes the database instead of importing against a
+/// guessed tier).
+#[test]
+fn s32e_import_gates_refuse_on_a_tier_read_fault() {
+    for gate in ["products", "users"] {
+        let conn = fresh_conn();
+        conn.execute_batch("ALTER TABLE tenant_subscription RENAME TO tenant_subscription_away;")
+            .unwrap();
+        let store = Store::new(&conn);
+        let err = match gate {
+            "products" => gate_import_product_batch(&store, &[product_value("new-1")]),
+            _ => gate_import_user_batch(&store, &[user_value("u-new-1", "new-1")]),
+        }
+        .expect_err("a tier read fault must refuse the gate");
+        assert!(
+            matches!(
+                &err,
+                BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Db,
+                    ..
+                }
+            ),
+            "{gate}: {err:?}"
+        );
+    }
+
+    // Gate order: the tier resolves BEFORE the existing-key scan,
+    // so with both tables unreadable the refusal is the tier's
+    // typed Db error, not the scan's Internal one. A gate that
+    // swallowed the tier fault and guessed a tier would surface
+    // the scan fault instead.
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "ALTER TABLE tenant_subscription RENAME TO tenant_subscription_away;
+         ALTER TABLE products RENAME TO products_away;",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let err = gate_import_product_batch(&store, &[product_value("new-1")])
+        .expect_err("a tier read fault must refuse before the scan");
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "tier fault must surface first: {err:?}"
+    );
+}
+
+/// The existing-key scan's prepare arm in both gates: when the
+/// catalog table cannot be read, the gate refuses naming the scan
+/// instead of counting every payload row as new (which would
+/// over-refuse) or as existing (which would wave the batch past
+/// the quota).
+#[test]
+fn s32e_import_gates_refuse_on_a_scan_prepare_fault() {
+    let conn = fresh_conn();
+    conn.execute_batch("ALTER TABLE products RENAME TO products_away;")
+        .unwrap();
+    let store = Store::new(&conn);
+    let err = gate_import_product_batch(&store, &[product_value("new-1")])
+        .expect_err("an unreadable catalog must refuse the product gate");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("loading existing skus")),
+        "{err:?}"
+    );
+
+    let conn = fresh_conn();
+    conn.execute_batch("ALTER TABLE users RENAME TO users_away;")
+        .unwrap();
+    let store = Store::new(&conn);
+    let err = gate_import_user_batch(&store, &[user_value("u-new-1", "new-1")])
+        .expect_err("an unreadable users table must refuse the user gate");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("loading existing users")),
+        "{err:?}"
+    );
+}
+
+/// With no readable working directory, a relative path resolves
+/// to itself — never against an invented base — so a protected
+/// comparison stays honest about what it could not resolve. With
+/// a readable cwd the same path joins it and canonicalises.
+#[test]
+fn s32e_resolve_lexical_without_a_cwd_keeps_the_relative_form() {
+    let unresolved = helpers::resolve_lexical_from(
+        std::path::Path::new("s32e-relative.db"),
+        Err(std::io::Error::other("s32e cwd fault")),
+    );
+    assert_eq!(
+        unresolved,
+        std::path::PathBuf::from("s32e-relative.db"),
+        "no cwd, no invented base directory"
+    );
+
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s32e-cwd");
+    let resolved = helpers::resolve_lexical_from(
+        std::path::Path::new("s32e-relative.db"),
+        Ok(dir.path().to_path_buf()),
+    );
+    assert_eq!(
+        resolved.parent().unwrap(),
+        std::fs::canonicalize(dir.path()).unwrap(),
+        "a readable cwd is joined and canonicalised: {resolved:?}"
+    );
+    assert!(resolved.ends_with("s32e-relative.db"));
+}
+
+/// A writer that faults mid-write refuses as `Internal` naming
+/// the output file — the path passed validation, so this is a
+/// device fault, not a caller error — and a healthy writer
+/// receives the bytes whole.
+#[test]
+fn s32e_write_new_file_write_fault_refuses_as_internal() {
+    struct FaultyWriter;
+    impl std::io::Write for FaultyWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("s32e write fault"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let err = helpers::write_new_file_to("out.kasirpkg", FaultyWriter, b"package-bytes")
+        .expect_err("a faulting write must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("writing output file 'out.kasirpkg'")),
+        "{err:?}"
+    );
+
+    let mut sink: Vec<u8> = Vec::new();
+    helpers::write_new_file_to("out.kasirpkg", &mut sink, b"package-bytes").unwrap();
+    assert_eq!(sink, b"package-bytes");
+}
+
+/// The shared existing-key scan's fault arms, driven directly: a
+/// prepare fault, a query fault and a row-step fault each refuse
+/// naming the scan, and a blob key aborts instead of reading as
+/// absent. The healthy scan returns exactly the stored keys.
+#[test]
+fn s32e_gate_key_scan_fault_arms_name_the_scan() {
+    let conn = fresh_conn();
+    seed_catalog(&conn, 2);
+    let store = Store::new(&conn);
+    let keys = helpers::load_existing_gate_keys(
+        &store,
+        "SELECT sku FROM products",
+        "existing skus",
+        "existing sku",
+    )
+    .unwrap();
+    assert_eq!(keys.len(), 2);
+    assert!(keys.contains("seed-0") && keys.contains("seed-1"));
+
+    for (case, sql, needle) in [
+        ("prepare", "SELECT sku FROM nope", "loading existing skus"),
+        (
+            "query",
+            "SELECT sku FROM products WHERE sku = ?1",
+            "querying existing skus",
+        ),
+        (
+            "row step",
+            "SELECT json_extract('not json', '$.a')",
+            "reading existing sku",
+        ),
+    ] {
+        let err = helpers::load_existing_gate_keys(&store, sql, "existing skus", "existing sku")
+            .expect_err("a faulting scan must refuse");
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains(needle)),
+            "{case}: {err:?}"
+        );
+    }
+
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency) \
+         VALUES ('id-blob', x'00ff', 'Blob', 100, 'USD')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        helpers::load_existing_gate_keys(
+            &store,
+            "SELECT sku FROM products",
+            "existing skus",
+            "existing sku",
+        )
+        .is_err(),
+        "a blob key must abort the scan, not read as absent"
+    );
 }

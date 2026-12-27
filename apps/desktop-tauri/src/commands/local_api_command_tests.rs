@@ -169,6 +169,28 @@ async fn enable_is_idempotent_while_running() {
 }
 
 #[tokio::test]
+async fn enable_while_running_persists_enabled_intent() {
+    // A server started without the persisted intent (boot auto-start
+    // race, or a start_and_store caller) must still record the
+    // operator's enable, or the next boot silently leaves it off
+    // while this session reported success.
+    let (state, image_dir, _port, _scratch) = lifecycle_state();
+    start_and_store(&state, image_dir.clone(), 0).await.unwrap();
+    assert!(!build_status(&state).await.unwrap().enabled);
+
+    let s = run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert!(s.enabled, "enable must persist even when already running");
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_ENABLED).unwrap(),
+        Some("1".into())
+    );
+}
+
+#[tokio::test]
 async fn enable_with_taken_port_errors_and_stays_off() {
     let (state, image_dir, port, _scratch) = lifecycle_state();
     // Occupy the configured port before the enable attempt.

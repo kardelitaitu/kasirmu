@@ -16,7 +16,7 @@ fn export_args_debug_redacts_password_but_keeps_diagnostic_fields() {
     let args = ExportDataArgs {
         types: vec!["products".into(), "sales".into()],
         password: SENTINEL.into(),
-        output_path: "/tmp/export.kasirpkg".into(),
+        output_path: "exports/export.kasirpkg".into(),
         date_from: Some("2026-01-01".into()),
         date_to: None,
     };
@@ -32,7 +32,7 @@ fn export_args_debug_redacts_password_but_keeps_diagnostic_fields() {
         // Redaction must not blank the whole struct: operators still need
         // the non-secret fields to diagnose a failed export.
         assert!(rendered.contains("products"), "{rendered}");
-        assert!(rendered.contains("/tmp/export.kasirpkg"), "{rendered}");
+        assert!(rendered.contains("exports/export.kasirpkg"), "{rendered}");
         assert!(rendered.contains("2026-01-01"), "{rendered}");
     }
 }
@@ -40,7 +40,7 @@ fn export_args_debug_redacts_password_but_keeps_diagnostic_fields() {
 #[test]
 fn import_preview_args_debug_redacts_password() {
     let args = ImportPreviewArgs {
-        file_path: "/tmp/incoming.kasirpkg".into(),
+        file_path: "imports/incoming.kasirpkg".into(),
         password: SENTINEL.into(),
     };
     for rendered in [format!("{args:?}"), format!("{args:#?}")] {
@@ -49,14 +49,14 @@ fn import_preview_args_debug_redacts_password() {
             "import-preview password leaked into Debug output: {rendered}"
         );
         assert!(rendered.contains("<redacted>"), "{rendered}");
-        assert!(rendered.contains("/tmp/incoming.kasirpkg"), "{rendered}");
+        assert!(rendered.contains("imports/incoming.kasirpkg"), "{rendered}");
     }
 }
 
 #[test]
 fn import_data_args_debug_redacts_password() {
     let args = ImportDataArgs {
-        file_path: "/tmp/incoming.kasirpkg".into(),
+        file_path: "imports/incoming.kasirpkg".into(),
         password: SENTINEL.into(),
     };
     for rendered in [format!("{args:?}"), format!("{args:#?}")] {
@@ -65,6 +65,6 @@ fn import_data_args_debug_redacts_password() {
             "import password leaked into Debug output: {rendered}"
         );
         assert!(rendered.contains("<redacted>"), "{rendered}");
-        assert!(rendered.contains("/tmp/incoming.kasirpkg"), "{rendered}");
+        assert!(rendered.contains("imports/incoming.kasirpkg"), "{rendered}");
     }
 }

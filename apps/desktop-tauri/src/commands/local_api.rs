@@ -148,8 +148,13 @@ async fn run_set_enabled(
         return build_status(state).await;
     }
 
-    // Already running? Idempotent success.
+    // Already running? Idempotent success — but still persist the
+    // enabled intent: a server started without it (boot auto-start
+    // race) would otherwise report success here and stay off next boot.
     if state.local_api.lock().await.is_some() {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "1")?;
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         return build_status(state).await;
     }
 

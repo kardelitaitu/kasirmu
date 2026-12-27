@@ -1,0 +1,53 @@
+//! The tablet LAN client identity loader.
+//!
+//! `setup_lan.rs` is compiled only for the real app (`#[cfg(not(test))]`), so
+//! the one security decision its daemon makes before dialling — which Noise
+//! static secret to present, and when to fall back to an ephemeral identity —
+//! lived where no test could reach it. It now lives here, and the daemon
+//! reads it (same extraction as `lan_backoff`).
+
+/// Sealed per-device Noise static secret for the LAN client identity.
+const NOISE_STATIC_SETTING: &str = "lan_client.noise_static";
+
+/// Load the persisted static secret, generating and sealing one on
+/// first use. `None` (unreadable/unpersistable) falls back to an
+/// ephemeral identity in the client — connectivity over pinnability,
+/// logged loudly.
+pub(crate) fn load_or_create_noise_static(db: &rusqlite::Connection) -> Option<String> {
+    match kasirmu_core::Settings::get(db, NOISE_STATIC_SETTING) {
+        Ok(Some(sealed)) => match kasirmu_core::crypto::decrypt_lan_psk(&sealed) {
+            // Opening is not enough: the plaintext must be a 32-byte hex
+            // secret. Wrong material sealed into the slot would otherwise
+            // be presented verbatim and fail every handshake with
+            // StaticKeyLength, bricking LAN sync instead of falling back
+            // to the ephemeral identity below.
+            Ok(secret) if is_static_secret_hex(secret.trim()) => Some(secret.trim().to_string()),
+            _ => {
+                tracing::error!(
+                    "sealed LAN noise static secret could not be opened; using an ephemeral LAN identity this session"
+                );
+                None
+            }
+        },
+        Ok(None) => {
+            let secret = kasirmu_lan::PskV2Config::fresh_static_secret_hex().ok()?;
+            let sealed = kasirmu_core::crypto::encrypt_lan_psk(&secret).ok()?;
+            kasirmu_core::Settings::set(db, NOISE_STATIC_SETTING, &sealed).ok()?;
+            tracing::info!("generated LAN noise static identity (sealed)");
+            Some(secret)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "could not read LAN noise static secret; using an ephemeral LAN identity");
+            None
+        }
+    }
+}
+
+/// A Noise static secret as persisted: 32 bytes, hex-encoded.
+fn is_static_secret_hex(secret: &str) -> bool {
+    secret.len() == 64 && secret.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+#[path = "lan_identity_tests.rs"]
+mod tests;

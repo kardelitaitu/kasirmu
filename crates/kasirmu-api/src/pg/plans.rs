@@ -77,3 +77,7 @@ pub async fn set_tenant_plan(
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "plans_tests.rs"]
+mod tests;

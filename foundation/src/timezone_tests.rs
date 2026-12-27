@@ -63,6 +63,15 @@ fn an_unrecognised_zone_is_none_rather_than_a_silent_utc() {
     assert!(resolve_offset("Mars/Olympus_Mons").is_none());
     assert!(resolve_offset("+25:00").is_none());
     assert!(resolve_offset("utc+thirty").is_none());
+    // A non-digit in the HH:MM shape is unresolvable, never a guessed
+    // offset: "+0a:00" must not read as +00:00 or +07:00 by accident.
+    assert!(resolve_offset("+0a:00").is_none());
+    assert!(resolve_offset("+07:0a").is_none());
+    // The report parser refuses the same shapes plus out-of-range fields.
+    assert!(parse_utc_offset("+0a:00").is_none());
+    assert!(parse_utc_offset("+07:0a").is_none());
+    assert!(parse_utc_offset("+24:00").is_none());
+    assert!(parse_utc_offset("+07:60").is_none());
 }
 
 #[test]

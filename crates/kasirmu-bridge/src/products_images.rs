@@ -113,9 +113,9 @@ pub async fn ingest_to_store(
     // Re-check the opened handle: the path could have been swapped
     // for a non-regular (or oversize) file between the metadata
     // check and the open, and the handle is the thing actually read.
-    let opened = file.metadata().await.map_err(reading_source_error)?;
-    validate_source_metadata(opened.is_file(), opened.len(), source_path)?;
-    let raw_bytes = read_bounded_source(file, opened.len()).await?;
+    let opened = file.metadata().await;
+    let mut file = file;
+    let raw_bytes = read_opened_source(&mut file, opened, source_path).await?;
 
     // --- Sniff magic bytes (extension is ignored) ---
     let _input_format = sniff_format(&raw_bytes)
@@ -135,22 +135,105 @@ pub async fn ingest_to_store(
         .await
         .map_err(|e| BridgeError::Internal(format!("creating image store dir: {e}")))?;
 
-    // Only write if the file doesn't exist (dedupe hit). An existing
-    // destination that is not itself a regular file (a directory or
-    // a symlink squatting at {hash16}.webp) is NOT a dedupe hit: the
-    // bytes are not stored there, so handing back the hash would
-    // point every reference at a directory or through a link to
-    // bytes stored elsewhere. `symlink_metadata` judges the
-    // destination itself, never its target. Refuse instead of
-    // claiming success.
-    match tokio::fs::symlink_metadata(&store_path).await {
-        Ok(existing) if existing.file_type().is_file() => {}
-        Ok(_) => {
-            return Err(BridgeError::Internal(format!(
-                "image store destination is not a regular file: {}",
-                store_path.display()
-            )));
-        }
+    store_webp_bytes(
+        &parent_dir,
+        &store_path,
+        &hash16,
+        &webp_bytes,
+        open_temp_file,
+    )
+    .await?;
+
+    Ok(IngestedImage {
+        hash16,
+        byte_len: webp_bytes.len(),
+    })
+}
+
+/// The one phrasing for a source read failure, whichever stage
+/// (metadata, open, opened-handle metadata, bounded read) faulted.
+fn reading_source_error(e: std::io::Error) -> BridgeError {
+    BridgeError::Invalid(format!("reading source file: {e}"))
+}
+
+/// Re-validate the OPENED handle, then bounded-read it.
+///
+/// The path metadata check before the open cannot speak for the
+/// handle actually read: the path could have been swapped for a
+/// non-regular or oversize file between check and open, the
+/// handle metadata read itself can fault, and the file can grow
+/// or fault mid-read. Each refusal is the same `Invalid` the
+/// pre-open gate raises, and no partial bytes reach the sniffer.
+/// The reader is a trait object (and the metadata result a
+/// value) so those race arms are reachable in tests through
+/// ONE shared body: a real file cannot be made to swap, grow
+/// past the cap, or fault its metadata on demand, and a
+/// generic seam would monomorphise a copy per reader type,
+/// leaving the production copy's arms uncovered.
+async fn read_opened_source(
+    reader: &mut (dyn tokio::io::AsyncRead + Unpin + Send),
+    opened: std::io::Result<std::fs::Metadata>,
+    source_path: &str,
+) -> Result<Vec<u8>, BridgeError> {
+    let opened = opened.map_err(reading_source_error)?;
+    validate_source_metadata(opened.is_file(), opened.len(), source_path)?;
+    read_bounded_source(reader, opened.len()).await
+}
+
+/// Opens the unique temp file a new image is committed through.
+///
+/// A plain fn pointer, not a generic closure, so the production
+/// opener and the test openers run ONE shared `store_webp_bytes`
+/// body: a generic seam would monomorphise a copy per opener and
+/// the production copy would keep the very refusal arms the
+/// tests exist to pin.
+type TempOpener = fn(
+    &Path,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send>,
+>;
+
+/// The production temp opener: `create_new`, so a planted symlink
+/// or debris at the temp path is never followed or truncated.
+fn open_temp_file(
+    temp_path: &Path,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send>> {
+    let temp_path = temp_path.to_owned();
+    Box::pin(async move {
+        tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .await
+    })
+}
+
+/// Store `webp_bytes` at `store_path` unless a regular file is
+/// already there (the dedupe hit).
+///
+/// An existing destination that is not itself a regular file (a
+/// directory or a symlink squatting at `{hash16}.webp`) is NOT a
+/// dedupe hit: the bytes are not stored there, so handing back
+/// the hash would point every reference at a directory or
+/// through a link to bytes stored elsewhere. `symlink_metadata`
+/// judges the destination itself, never its target. Refuse
+/// instead of claiming success. A commit failure (the temp
+/// write, flush, sync or rename faulting after the destination
+/// check passed) likewise refuses: the caller must never be
+/// handed a hash for bytes that are not stored.
+async fn store_webp_bytes(
+    parent_dir: &Path,
+    store_path: &Path,
+    hash16: &str,
+    webp_bytes: &[u8],
+    open_temp: TempOpener,
+) -> Result<(), BridgeError> {
+    match tokio::fs::symlink_metadata(store_path).await {
+        Ok(existing) if existing.file_type().is_file() => Ok(()),
+        Ok(_) => Err(BridgeError::Internal(format!(
+            "image store destination is not a regular file: {}",
+            store_path.display()
+        ))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // A unique temp name per ingest, created with
             // `create_new`: the predictable `.{hash16}.tmp` opened
@@ -166,43 +249,18 @@ pub async fn ingest_to_store(
                 std::process::id(),
                 TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));
-            let tmp = match tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)
-                .await
-            {
+            let tmp = match open_temp(&temp_path).await {
                 Ok(tmp) => tmp,
                 Err(e) => {
                     return Err(BridgeError::Internal(format!("creating temp file: {e}")));
                 }
             };
-            commit_temp_image(
-                tmp,
-                &temp_path,
-                &store_path,
-                &webp_bytes,
-                |file| async move { file.sync_all().await },
-            )
-            .await?;
+            commit_temp_image(Box::new(tmp), &temp_path, store_path, webp_bytes).await
         }
-        Err(e) => {
-            return Err(BridgeError::Internal(format!(
-                "checking image store destination: {e}"
-            )));
-        }
+        Err(e) => Err(BridgeError::Internal(format!(
+            "checking image store destination: {e}"
+        ))),
     }
-
-    Ok(IngestedImage {
-        hash16,
-        byte_len: webp_bytes.len(),
-    })
-}
-
-/// The one phrasing for a source read failure, whichever stage
-/// (metadata, open, opened-handle metadata, bounded read) faulted.
-fn reading_source_error(e: std::io::Error) -> BridgeError {
-    BridgeError::Invalid(format!("reading source file: {e}"))
 }
 
 /// The source gate, applied to the path metadata before opening and
@@ -227,14 +285,15 @@ fn validate_source_metadata(is_file: bool, len: u64, source_path: &str) -> Resul
 
 /// Read at most the input cap (plus the one proof byte) from
 /// `reader`, refusing a source that grew past the cap after its
-/// metadata was checked. Generic over the reader so the grown-file
-/// and read-fault arms are reachable in tests: both are races
-/// against a real file, and the cap is a memory-safety invariant
-/// that must not rest on the metadata check alone.
-async fn read_bounded_source<R>(reader: R, declared_len: u64) -> Result<Vec<u8>, BridgeError>
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
+/// metadata was checked. The reader is a trait object so the
+/// grown-file and read-fault arms are reachable in tests
+/// through one shared body: both are races against a real
+/// file, and the cap is a memory-safety invariant that must
+/// not rest on the metadata check alone.
+async fn read_bounded_source(
+    reader: &mut (dyn tokio::io::AsyncRead + Unpin + Send),
+    declared_len: u64,
+) -> Result<Vec<u8>, BridgeError> {
     let mut raw_bytes = Vec::with_capacity(declared_len.min(MAX_INPUT_BYTES) as usize);
     let mut limited = tokio::io::AsyncReadExt::take(reader, MAX_INPUT_BYTES + 1);
     tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut raw_bytes)
@@ -250,30 +309,47 @@ where
     Ok(raw_bytes)
 }
 
+/// The temp sink a new image is committed through: an async
+/// writer whose sync step consumes it, so the handle is
+/// dropped before the rename.
+///
+/// A trait object, not a generic writer plus sync closure, so
+/// production and the scripted test writers run ONE shared
+/// `commit_temp_image` body: a generic seam monomorphises a
+/// copy per writer, and each copy keeps the stage arms the
+/// other writers drive.
+trait TempSink: tokio::io::AsyncWrite + Unpin + Send {
+    /// Flush the sink to durable storage, consuming it.
+    fn sync_boxed(
+        self: Box<Self>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>>;
+}
+
+impl TempSink for tokio::fs::File {
+    fn sync_boxed(
+        self: Box<Self>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>> {
+        Box::pin(async move { self.sync_all().await })
+    }
+}
+
 /// Write `webp_bytes` to the temp sink, flush and sync it, then
 /// rename it onto `store_path`; any stage failure removes the temp
 /// file and faults as `Internal` naming the stage, so a refused
 /// ingest never strands debris or claims the image is stored.
 ///
-/// Generic over the sink (and its sync step, which consumes it so
-/// the handle is dropped before the rename) so each stage failure
-/// is reachable in tests with a scripted writer: a real file
-/// cannot be made to fail flush or sync on demand. Production
-/// passes the `create_new` temp `File` and its `sync_all` — flush
-/// plus sync before the rename, because dropping the handle alone
-/// left a renamed-but-empty store file under CI load.
-async fn commit_temp_image<W, S, Fut>(
-    mut tmp: W,
+/// Each stage failure is reachable in tests with a scripted
+/// sink: a real file cannot be made to fail flush or sync on
+/// demand. Production passes the `create_new` temp `File`,
+/// whose sync is `sync_all` — flush plus sync before the
+/// rename, because dropping the handle alone left a
+/// renamed-but-empty store file under CI load.
+async fn commit_temp_image(
+    mut tmp: Box<dyn TempSink>,
     temp_path: &Path,
     store_path: &Path,
     webp_bytes: &[u8],
-    sync: S,
-) -> Result<(), BridgeError>
-where
-    W: tokio::io::AsyncWrite + Unpin,
-    S: FnOnce(W) -> Fut,
-    Fut: std::future::Future<Output = std::io::Result<()>>,
-{
+) -> Result<(), BridgeError> {
     if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut tmp, webp_bytes).await {
         drop(tmp);
         let _ = tokio::fs::remove_file(temp_path).await;
@@ -284,7 +360,7 @@ where
         let _ = tokio::fs::remove_file(temp_path).await;
         return Err(BridgeError::Internal(format!("flushing temp file: {e}")));
     }
-    if let Err(e) = sync(tmp).await {
+    if let Err(e) = tmp.sync_boxed().await {
         let _ = tokio::fs::remove_file(temp_path).await;
         return Err(BridgeError::Internal(format!("syncing temp file: {e}")));
     }

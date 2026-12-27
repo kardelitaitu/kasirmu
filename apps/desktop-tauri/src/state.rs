@@ -89,7 +89,7 @@ mod db_open;
 pub(crate) use db_open::open_store_connection;
 // Re-exported for `state_tests.rs`, which reaches these through `use super::*`.
 #[cfg(test)]
-pub(crate) use db_open::sqlite_header_uses_wal;
+pub(crate) use db_open::{shm_path_for, sqlite_header_uses_wal};
 
 /// Env var names as consts: DeepSource RS-W1015 flags string literals
 /// passed directly to `env` functions.

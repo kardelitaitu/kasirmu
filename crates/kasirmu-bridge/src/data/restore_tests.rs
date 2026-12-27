@@ -14,7 +14,7 @@ async fn restore_status_refuses_an_oversize_request() {
     std::fs::write(
         restore_request_path(&live),
         format!(
-            "{{\"candidate_path\":\"/tmp/c.db\",\"requested_at\":\"t\",\"verdict\":\"Acceptable\",\"candidate_schema\":null,\"confirmed_store_name\":\"s\",\"candidate_sha256\":\"h\",\"pad\":\"{pad}\"}}"
+            "{{\"candidate_path\":\"/data/kasirmu/c.db\",\"requested_at\":\"t\",\"verdict\":\"Acceptable\",\"candidate_schema\":null,\"confirmed_store_name\":\"s\",\"candidate_sha256\":\"h\",\"pad\":\"{pad}\"}}"
         ),
     )
     .unwrap();

@@ -4141,3 +4141,180 @@ async fn s30e_membership_write_faults_refuse_by_name() {
         "a broken membership table must fault the write as Core: {denied:?}"
     );
 }
+
+// ── Slice 32d: picker clock seam, boot device id, ghost membership ──
+//
+// The slice-31 ranking left ~eight uncovered lines here. The two
+// picker doors spelled the unreadable-clock refusal inline where
+// `auth::now_or_refuse` already owns it (now shared, pinned in
+// auth); `verify_binding_hmac` carried a dead HMAC-init Err arm
+// (SHA-256 accepts any key length, picker precedent). The two
+// reachable doors below were unpinned: boot's env device-id
+// precedence, and the membership write's unknown-user refusal,
+// which only an org-global caller can reach — a restricted caller
+// is refused earlier by the staff-reach gate.
+
+#[test]
+fn s32d_boot_device_id_explicit_wins_and_empty_env_does_not_shadow() {
+    // COMPUTERNAME exported empty (a container default) must not
+    // shadow the HOSTNAME that names the bound terminal.
+    let lookup = |name: &str| match name {
+        "COMPUTERNAME" => Some(String::new()),
+        "HOSTNAME" => Some("tablet-host".to_string()),
+        _ => None,
+    };
+    assert_eq!(
+        resolve_boot_device_id(Some("tablet-explicit".into()), lookup),
+        "tablet-explicit",
+        "an explicit device id wins over the environment"
+    );
+    assert_eq!(resolve_boot_device_id(None, lookup), "tablet-host");
+    assert_eq!(
+        resolve_boot_device_id(Some(String::new()), lookup),
+        "tablet-host",
+        "an empty explicit id falls through to the environment"
+    );
+
+    // COMPUTERNAME still takes precedence when it actually names one.
+    let both = |name: &str| match name {
+        "COMPUTERNAME" => Some("tablet-computer".to_string()),
+        "HOSTNAME" => Some("tablet-host".to_string()),
+        _ => None,
+    };
+    assert_eq!(resolve_boot_device_id(None, both), "tablet-computer");
+
+    // Nothing anywhere: empty, which boot reads as the primary store.
+    assert_eq!(resolve_boot_device_id(None, |_| None), "");
+    assert_eq!(
+        resolve_boot_device_id(None, |_| Some(String::new())),
+        "",
+        "empty env values alone are still no device id"
+    );
+}
+
+#[tokio::test]
+async fn s32d_owner_assigning_membership_to_a_ghost_user_refuses_by_name() {
+    // An org-global owner passes the staff-reach gate for any
+    // target, so the unknown-user refusal is the replication step's:
+    // Invalid naming the ghost, with the existing membership intact
+    // — never a silent success assigning instances to nobody.
+    let tb = picker_state(|_| {});
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+
+    // Control: a real assignment lands first.
+    set_user_workspace_instances_scoped(
+        &ctx,
+        "owner-token",
+        "user-owner".into(),
+        vec!["ws-a-1".into()],
+        Some("ws-a-1".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_user_workspace_instances_scoped(&ctx, "owner-token", "user-owner".into())
+            .await
+            .unwrap(),
+        vec!["ws-a-1".to_string()]
+    );
+
+    let denied = set_user_workspace_instances_scoped(
+        &ctx,
+        "owner-token",
+        "user-ghost".into(),
+        vec!["ws-a-1".into()],
+        None,
+    )
+    .await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Invalid(m)) if m.contains("unknown user: user-ghost")),
+        "assigning membership to a ghost must refuse by name: {denied:?}"
+    );
+    assert_eq!(
+        get_user_workspace_instances_scoped(&ctx, "owner-token", "user-owner".into())
+            .await
+            .unwrap(),
+        vec!["ws-a-1".to_string()],
+        "the refused ghost assignment must not disturb existing membership"
+    );
+}
+
+#[tokio::test]
+async fn s32d_boot_validly_bound_terminal_boots_into_its_workspace() {
+    // The bound happy path, pinned in this module rather than only
+    // cross-module: a validly signed binding to a live instance
+    // boots bound, naming that store and instance — the fallback
+    // tests around it only prove the refusals.
+    let tb = s18b_bound_to_ghost();
+    s18b_keyring(Some("s18b-secret"));
+    let res = resolve_boot_store(&tb.ctx(), Some("tablet-s18b-live".into()))
+        .await
+        .unwrap();
+    assert!(res.is_bound, "valid binding must boot bound: {res:?}");
+    assert_eq!(res.store_id, "store-a");
+    assert_eq!(res.instance_id.as_deref(), Some("ws-a-1"));
+}
+
+#[tokio::test]
+async fn s32d_picker_primary_fallback_read_fault_refuses_not_empty() {
+    // The "default" picker re-reads under the primary id when the
+    // default store is empty. If that re-read faults (here: an
+    // ill-typed instance name the DTO cannot decode), the picker
+    // must refuse — an empty list would read as "no workspaces"
+    // and strand the terminal at a blank picker.
+    let tb = picker_state(|conn| {
+        conn.execute_batch(
+            "DELETE FROM workspace_instances WHERE location_id = 'default';\
+             UPDATE locations SET is_primary = 0 WHERE id = 'default';\
+             INSERT INTO locations (id, name, is_primary) VALUES ('store-a', 'Store A', 1);\
+             INSERT INTO workspace_instances (id, type_key, location_id, name, description, colour, status) \
+             VALUES ('ws-global-a', 'store-pos', 'store-a', 'POS', '', NULL, 'active');",
+        )
+        .unwrap();
+    });
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute("DELETE FROM workspace_instances", []).unwrap();
+        db.execute("DELETE FROM locations", []).unwrap();
+    }
+    let ctx = tb.ctx();
+
+    // Control: the primary fallback lists the global row.
+    let rows = list_workspaces(
+        &ctx,
+        s18b_ticket(&tb, "user-owner", s18b_now() + 300),
+        "default".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "primary fallback rows: {rows:?}");
+
+    // Corrupt the global row's name to a blob and empty the default
+    // store DB again so the picker takes the fallback re-read.
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE workspace_instances SET name = x'fffe' WHERE id = 'ws-global-a'",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute("DELETE FROM workspace_instances", []).unwrap();
+        db.execute("DELETE FROM locations", []).unwrap();
+    }
+    let denied = list_workspaces(
+        &ctx,
+        s18b_ticket(&tb, "user-owner", s18b_now() + 300),
+        "default".into(),
+    )
+    .await;
+    assert!(
+        denied.is_err(),
+        "a faulting primary-fallback read must refuse, not list empty: {denied:?}"
+    );
+}

@@ -1457,3 +1457,364 @@ async fn pg_product_statements_fail_closed_when_the_schema_is_gone() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// Keyset edges the boundary test does not reach: products sharing one
+/// name walk in SKU order without repeating or skipping (the comparison
+/// is on the whole `(name, sku)` pair, not the name alone), a cursor
+/// whose row vanished mid-walk restarts from the beginning instead of
+/// serving an empty page a client would read as a complete catalogue
+/// (PAGES-01), and an over-large limit is clamped to
+/// `MAX_PRODUCT_PAGE_LIMIT` with `has_more` still telling the truth.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_products_page_same_name_tiebreak_vanished_cursor_and_clamp() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_page_keyset").await else {
+        return;
+    };
+    // Same name, inserted out of SKU order: only the (name, sku) pair
+    // orders them, and resuming after the middle one must serve exactly
+    // the last -- a name-only comparison would skip or repeat a row.
+    for sku in ["SAME-3", "SAME-1", "SAME-2"] {
+        create_product(&pool, "tenant-a", sku, "Twin", usd(100), None, None, 0)
+            .await
+            .expect("create same-name product");
+    }
+    let first = list_products_page(&pool, "tenant-a", Some(2), None)
+        .await
+        .expect("first same-name page");
+    let skus: Vec<&str> = first
+        .products
+        .iter()
+        .map(|p| p.product.sku.as_str())
+        .collect();
+    assert_eq!(skus, vec!["SAME-1", "SAME-2"]);
+    assert!(first.has_more);
+    let second = list_products_page(&pool, "tenant-a", Some(2), first.next_after.as_deref())
+        .await
+        .expect("second same-name page");
+    let skus: Vec<&str> = second
+        .products
+        .iter()
+        .map(|p| p.product.sku.as_str())
+        .collect();
+    assert_eq!(
+        skus,
+        vec!["SAME-3"],
+        "the tiebreak row is neither skipped nor repeated"
+    );
+    assert!(!second.has_more);
+    assert_eq!(second.next_after, None);
+
+    // A cursor naming no row of this tenant (deleted mid-walk, or
+    // another tenant's SKU) restarts the walk; it must never answer an
+    // empty page that reads as "catalogue complete".
+    let restarted = list_products_page(&pool, "tenant-a", Some(2), Some("SAME-GONE"))
+        .await
+        .expect("vanished-cursor page");
+    let skus: Vec<&str> = restarted
+        .products
+        .iter()
+        .map(|p| p.product.sku.as_str())
+        .collect();
+    assert_eq!(
+        skus,
+        vec!["SAME-1", "SAME-2"],
+        "a vanished cursor restarts, not truncates"
+    );
+    assert!(restarted.has_more);
+
+    // Over-large limit: clamped to the ceiling, not obeyed and not
+    // refused, and the probe row still reports has_more honestly.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id) \
+                 SELECT 'bulk-' || g, 'BULK-' || lpad(g::text, 4, '0'), \
+                        'Bulk ' || lpad(g::text, 4, '0'), 100, 'USD', 'tenant-b' \
+                 FROM generate_series(1, 502) AS g",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    let clamped = list_products_page(&pool, "tenant-b", Some(usize::MAX), None)
+        .await
+        .expect("over-large-limit page");
+    assert_eq!(
+        clamped.products.len(),
+        MAX_PRODUCT_PAGE_LIMIT,
+        "an over-large limit clamps to the ceiling"
+    );
+    assert!(
+        clamped.has_more,
+        "rows past the ceiling are reported, not hidden"
+    );
+    assert_eq!(clamped.next_after.as_deref(), Some("BULK-0500"));
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Stock precedence when the two stores DIVERGE, which no earlier test
+/// forces: `stock_summary` rows win over the legacy `inventory.qty`
+/// aggregate even when the aggregate disagrees, a summary that sums to
+/// zero reports `Some(0)` rather than falling back to a stale aggregate,
+/// and only with no summary rows at all does the aggregate answer.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_product_stock_summary_wins_over_divergent_inventory_aggregate() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_stock_prec").await else {
+        return;
+    };
+    let created = create_product(
+        &pool,
+        "tenant-a",
+        "PREC-1",
+        "Precedence",
+        usd(100),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create product");
+    {
+        let client = pool.get().await.unwrap();
+        // Legacy aggregate says 99; two locations say 2 + 3.
+        client
+            .execute(
+                "INSERT INTO inventory (product_id, qty) VALUES ($1, 99)",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO inventory_locations (id, name) VALUES ('loc-a', 'A'), ('loc-b', 'B')",
+                &[],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO stock_summary (item_id, location_id, qty) \
+                 VALUES ($1, 'loc-a', 2), ($1, 'loc-b', 3)",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+    }
+    let fetched = get_product(&pool, "tenant-a", "PREC-1")
+        .await
+        .expect("get")
+        .expect("product exists");
+    assert_eq!(
+        fetched.stock_qty,
+        Some(5),
+        "location rows sum and win over the divergent aggregate"
+    );
+
+    // Shelves emptied at every location: zero is the answer, the stale
+    // aggregate must not resurrect 99 units.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "UPDATE stock_summary SET qty = 0 WHERE item_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+    }
+    let fetched = get_product(&pool, "tenant-a", "PREC-1")
+        .await
+        .expect("get zeroed")
+        .expect("product exists");
+    assert_eq!(
+        fetched.stock_qty,
+        Some(0),
+        "zeroed locations report zero, not the aggregate"
+    );
+
+    // Summary rows gone entirely: only now does the aggregate answer.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "DELETE FROM stock_summary WHERE item_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+    }
+    let fetched = get_product(&pool, "tenant-a", "PREC-1")
+        .await
+        .expect("get fallback")
+        .expect("product exists");
+    assert_eq!(
+        fetched.stock_qty,
+        Some(99),
+        "no location rows: the aggregate answers"
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Image-spine edges the lifecycle test does not reach: a NEGATIVE grace
+/// sweeps every zero-refcount row however fresh (matching the SQLite
+/// path) while still never touching an active row, a repeat `ref_image`
+/// re-stamps `bytes` so quota follows the latest record rather than
+/// summing uploads, and the GC sweep list of an empty spine is empty,
+/// not an error.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_image_gc_negative_grace_and_ref_bytes_restamp() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_gc_edges").await else {
+        return;
+    };
+    assert_eq!(
+        image_ref_tenants(&pool).await.expect("empty sweep list"),
+        Vec::<String>::new(),
+        "no rows, no tenants to sweep"
+    );
+
+    let hash_a = "aaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbb";
+    // First record 100 bytes, repeat upload re-stamps to 40: quota is
+    // the stored record once, never 100 + 40 and never the stale 100.
+    ref_image(&pool, "tenant-a", hash_a, 100).await.unwrap();
+    ref_image(&pool, "tenant-a", hash_a, 40).await.unwrap();
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-a").await.unwrap(),
+        40,
+        "a repeat ref re-stamps bytes instead of accumulating them"
+    );
+
+    // A FRESH zero-refcount row: positive grace keeps it, negative
+    // grace sweeps it, and the active row survives both.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO image_refs (tenant_id, hash, refcount, bytes) \
+                 VALUES ('tenant-a', $1, 0, 999)",
+                &[&hash_b],
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        gc_images(&pool, "tenant-a", 86_400)
+            .await
+            .unwrap()
+            .is_empty(),
+        "positive grace keeps a fresh zero-refcount row"
+    );
+    assert_eq!(
+        gc_images(&pool, "tenant-a", -1).await.unwrap(),
+        vec![hash_b.to_string()],
+        "negative grace sweeps every zero-refcount row, however fresh"
+    );
+    assert!(
+        image_ref_exists(&pool, "tenant-a", hash_a).await.unwrap(),
+        "the active row survives a negative-grace sweep"
+    );
+    assert_eq!(image_bytes_used(&pool, "tenant-a").await.unwrap(), 40);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// `list_missing_hashes` preserves the caller's list shape: a missing
+/// hash asked twice is reported twice (the desktop pushes per
+/// reference, so deduplicating here would under-report), a present hash
+/// asked twice is absent from the answer entirely, and a present hash
+/// past the 10k chunk boundary is still found -- the second chunk's
+/// placeholders start after the tenant parameter, the exact offset
+/// whose absence once made every non-empty call fail.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_missing_hashes_preserves_duplicates_and_crosses_chunk_boundary() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_missing_dup").await else {
+        return;
+    };
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO image_refs (tenant_id, hash, refcount) \
+                 VALUES ('tenant-a', 'hash-present', 1)",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    let candidates: Vec<String> = ["hash-absent", "hash-present", "hash-absent", "hash-present"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        list_missing_hashes(&pool, "tenant-a", &candidates)
+            .await
+            .expect("list_missing_hashes duplicates"),
+        vec!["hash-absent", "hash-absent"],
+        "missing duplicates are reported per reference; present ones never appear"
+    );
+
+    // 10_000 absent hashes fill the first chunk; the present hash and
+    // one more absent hash live in the second.
+    let mut long_candidates: Vec<String> = (0..10_000).map(|i| format!("absent-{i:05}")).collect();
+    long_candidates.push("hash-present".to_string());
+    long_candidates.push("absent-tail".to_string());
+    let missing = list_missing_hashes(&pool, "tenant-a", &long_candidates)
+        .await
+        .expect("list_missing_hashes past the chunk boundary");
+    assert_eq!(missing.len(), 10_001);
+    assert!(
+        !missing.iter().any(|h| h == "hash-present"),
+        "the present hash in the second chunk is found, not reported missing"
+    );
+    assert_eq!(missing.last().map(String::as_str), Some("absent-tail"));
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// A `Money` whose currency bytes are not UTF-8 (constructible only by
+/// hand -- the parser refuses it) must be refused as Validation with
+/// no product row left behind, never stored as a garbled currency the
+/// read mapper would then fail on forever.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_create_product_refuses_non_utf8_currency_bytes() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_bad_currency").await else {
+        return;
+    };
+    let price = Money {
+        minor_units: 100,
+        currency: Currency([0xff, 0xff, 0xff]),
+    };
+    let err = create_product(
+        &pool,
+        "tenant-a",
+        "CUR-1",
+        "Bad Currency",
+        price,
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect_err("non-UTF8 currency bytes must be refused");
+    assert!(
+        matches!(&err, PgError::Validation(detail) if detail.contains("currency")),
+        "expected currency Validation, got {err:?}"
+    );
+    assert!(
+        get_product(&pool, "tenant-a", "CUR-1")
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused create must leave no product row"
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}

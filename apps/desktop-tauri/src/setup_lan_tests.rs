@@ -1,0 +1,125 @@
+use super::*;
+
+#[test]
+fn external_bind_without_operator_psk_falls_back_to_loopback() {
+    // The documented contract: external bind requires an operator PSK.
+    // Every non-loopback spelling must fall back, not only the exact
+    // string "0.0.0.0" — otherwise the forwarder downstream refuses to
+    // serve at all and even loopback peers lose the listener.
+    for bind in ["0.0.0.0", "192.168.1.10", "::", " 0.0.0.0 ", "10.0.0.5"] {
+        assert_eq!(
+            resolve_lan_bind_addr(bind, false),
+            "127.0.0.1:9180",
+            "bind {bind:?} without operator PSK must fall back to loopback"
+        );
+    }
+}
+
+#[test]
+fn external_bind_with_operator_psk_is_preserved() {
+    assert_eq!(resolve_lan_bind_addr("0.0.0.0", true), "0.0.0.0:9180");
+    assert_eq!(
+        resolve_lan_bind_addr("192.168.1.10", true),
+        "192.168.1.10:9180"
+    );
+    assert_eq!(resolve_lan_bind_addr("::", true), "[::]:9180");
+}
+
+#[test]
+fn loopback_and_invalid_binds_resolve_fail_closed() {
+    assert_eq!(resolve_lan_bind_addr("127.0.0.1", false), "127.0.0.1:9180");
+    assert_eq!(resolve_lan_bind_addr("::1", false), "[::1]:9180");
+    assert_eq!(resolve_lan_bind_addr("localhost", false), "127.0.0.1:9180");
+    // Unparseable / host:port / blank values must not produce a
+    // malformed or widened listener address.
+    for bind in [
+        "",
+        "  ",
+        "evil.example",
+        "127.0.0.1:9999",
+        "[::1]",
+        "0.0.0.0:9180",
+    ] {
+        assert_eq!(
+            resolve_lan_bind_addr(bind, true),
+            "127.0.0.1:9180",
+            "bind {bind:?} must fail closed to loopback"
+        );
+    }
+}
+
+fn setting(db: &rusqlite::Connection, key: &str) -> Option<String> {
+    kasirmu_core::Settings::get(db, key).unwrap()
+}
+
+#[test]
+fn corrupt_sealed_material_refuses_and_is_left_untouched() {
+    // Corrupt sealed material must fail closed AND stay as evidence:
+    // silently regenerating would mint a new salt/device key and break
+    // every paired peer while looking healthy.
+    let db = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(&db, NOISE_V2_SETTING, "not-sealed-material").unwrap();
+    assert!(load_or_create_psk_v2(&db, "operator-passphrase").is_none());
+    assert_eq!(
+        setting(&db, NOISE_V2_SETTING).as_deref(),
+        Some("not-sealed-material")
+    );
+}
+
+#[test]
+fn material_reload_reuses_salt_across_passphrase_rotation() {
+    let db = kasirmu_core::migrations::fresh_db();
+    let first = load_or_create_psk_v2(&db, "operator-passphrase").expect("first load mints");
+    let sealed = setting(&db, NOISE_V2_SETTING).expect("material persisted");
+    assert!(!sealed.contains("operator-passphrase"));
+    let second = load_or_create_psk_v2(&db, "operator-passphrase").expect("reload opens");
+    assert_eq!(first.salt_hex(), second.salt_hex(), "salt must be stable");
+    // A rotated passphrase reuses the same salt/static identity by
+    // design (unseal docs): it derives a different PSK, so peers on
+    // the old passphrase fail the handshake, not startup.
+    let rotated = load_or_create_psk_v2(&db, "rotated-passphrase").expect("rotation loads");
+    assert_eq!(first.salt_hex(), rotated.salt_hex());
+    assert_eq!(
+        setting(&db, NOISE_V2_SETTING).as_deref(),
+        Some(sealed.as_str())
+    );
+}
+
+#[test]
+fn unpersistable_material_refuses_instead_of_serving_unpersisted() {
+    // If the sealed material cannot be persisted, serving it anyway
+    // would look healthy until restart minted a different identity.
+    let db = kasirmu_core::migrations::fresh_db();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuse_noise_insert BEFORE INSERT ON settings          WHEN NEW.key = '{NOISE_V2_SETTING}'          BEGIN SELECT RAISE(ABORT, 'refused'); END;          CREATE TRIGGER refuse_noise_update BEFORE UPDATE ON settings          WHEN NEW.key = '{NOISE_V2_SETTING}'          BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+    ))
+    .unwrap();
+    assert!(load_or_create_psk_v2(&db, "operator-passphrase").is_none());
+    assert_eq!(setting(&db, NOISE_V2_SETTING), None);
+}
+
+#[test]
+fn corrupt_or_blank_loopback_passphrase_refuses_untouched() {
+    for sealed in [
+        "not-sealed".to_string(),
+        kasirmu_core::crypto::encrypt_lan_psk("   ").unwrap(),
+    ] {
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(&db, LOOPBACK_PSK_SETTING, &sealed).unwrap();
+        assert!(load_or_create_loopback_psk_v2(&db).is_none());
+        assert_eq!(
+            setting(&db, LOOPBACK_PSK_SETTING).as_deref(),
+            Some(sealed.as_str())
+        );
+        assert_eq!(setting(&db, LOOPBACK_NOISE_V2_SETTING), None);
+    }
+}
+
+#[test]
+fn loopback_auto_provision_is_stable_across_reload() {
+    let db = kasirmu_core::migrations::fresh_db();
+    let first = load_or_create_loopback_psk_v2(&db).expect("auto-provisions");
+    assert!(setting(&db, LOOPBACK_PSK_SETTING).is_some());
+    let second = load_or_create_loopback_psk_v2(&db).expect("reloads");
+    assert_eq!(first.salt_hex(), second.salt_hex());
+}

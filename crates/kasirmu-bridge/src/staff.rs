@@ -58,6 +58,25 @@ pub use dto::{
 
 // ── Shared helpers ──────────────────────────────────────────────────
 
+/// Hash a staff PIN for storage, mapping a hasher fault to the
+/// one `Internal` shape every staff door returns. Create, update
+/// (rotation) and bootstrap each carried their own copy of this
+/// mapping; one body means the three doors cannot drift apart on
+/// what a hashing failure looks like on the wire.
+fn hash_staff_pin(pin: &str) -> Result<String, BridgeError> {
+    hash_staff_pin_with(pin, hash_pin)
+}
+
+/// [`hash_staff_pin`] with the hasher supplied, so the fault arm
+/// is reachable from a test: the production hasher only fails on
+/// an argon2 internal fault no fixture can schedule.
+fn hash_staff_pin_with<E: std::fmt::Display>(
+    pin: &str,
+    hash: impl Fn(&str) -> Result<String, E>,
+) -> Result<String, BridgeError> {
+    hash(pin).map_err(|e| BridgeError::Internal(format!("hashing PIN: {e}")))
+}
+
 /// Verify a permission for one user against a [`Store`] already bound to the
 /// global identity DB. Port of `authz::require_permission_for_user`.
 fn require_permission_for_user(
@@ -1188,8 +1207,7 @@ pub async fn create_staff_scoped(
     validate_not_empty("role_id", &args.role_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let pin_hash =
-        hash_pin(&args.pin).map_err(|e| BridgeError::Internal(format!("hashing PIN: {e}")))?;
+    let pin_hash = hash_staff_pin(&args.pin)?;
 
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
@@ -1414,8 +1432,7 @@ pub async fn update_staff_scoped(
         // Hash server-side; never accept plaintext beyond the command boundary.
         let pin_rotated = if let Some(pin) = args.pin.as_deref().filter(|p| !p.is_empty()) {
             validate_min_length("pin", pin, 4).map_err(|e| BridgeError::Invalid(e.to_string()))?;
-            let pin_hash =
-                hash_pin(pin).map_err(|e| BridgeError::Internal(format!("hashing PIN: {e}")))?;
+            let pin_hash = hash_staff_pin(pin)?;
             store.update_user_pin(&args.id, &pin_hash)?;
             // A successful rotation also clears any accumulated failed-login
             // lockout for this account (atomic with the rotation).
@@ -1534,8 +1551,7 @@ pub fn run_bootstrap_owner(
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_min_length("pin", &args.pin, 4).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let pin_hash =
-        hash_pin(&args.pin).map_err(|e| BridgeError::Internal(format!("hashing PIN: {e}")))?;
+    let pin_hash = hash_staff_pin(&args.pin)?;
 
     let store = Store::new(conn);
 

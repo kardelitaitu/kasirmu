@@ -46,6 +46,50 @@ fn open_db_creates_a_missing_parent_directory() {
     // failed, and could not succeed at all under the machine-level Windows TEMP.
 }
 
+/// A db path naming an existing directory, or sitting under a parent
+/// that is a regular file, must refuse naming the step that failed --
+/// not a raw rusqlite/OS error with no path -- and create nothing.
+/// These are the two provisioning-lane path shapes an operator hits by
+/// pointing the db flag at a folder or at a path through a file.
+#[test]
+fn open_db_refuses_a_directory_and_a_parent_that_is_a_file() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-opendb-refusals");
+
+    let as_dir = dir.path().join("store-dir");
+    std::fs::create_dir(&as_dir).unwrap();
+    let err = match open_db(as_dir.to_str().unwrap()) {
+        Ok(_) => panic!("a directory must not open as a database"),
+        Err(e) => e,
+    };
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("opening database at") && rendered.contains("store-dir"),
+        "the refusal must name the open step and the path: {rendered}"
+    );
+    assert!(
+        std::fs::read_dir(&as_dir).unwrap().next().is_none(),
+        "nothing may be created inside the named directory"
+    );
+
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let under_file = blocker.join("kasir.db");
+    let err = match open_db(under_file.to_str().unwrap()) {
+        Ok(_) => panic!("a parent that is a file must refuse"),
+        Err(e) => e,
+    };
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("creating database directory") && rendered.contains("blocker"),
+        "the refusal must name the directory step and the parent: {rendered}"
+    );
+    assert_eq!(
+        std::fs::read(&blocker).unwrap(),
+        b"not a directory",
+        "the blocking file is untouched"
+    );
+}
+
 // ── List commands on empty DB ──────────────────────────────────────
 
 #[test]
@@ -342,6 +386,157 @@ fn init_db_provisions_a_fresh_store() {
         .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
         .unwrap();
     assert!(roles >= 3, "the preset roles must be seeded, got {roles}");
+}
+
+/// `init_db_occupied_tables` documents that a table absent from this
+/// build's schema is skipped (older stores may predate some). The probe
+/// used `query_row` on `SELECT 1 ... WHERE name = ?1`, which errors with
+/// QueryReturnedNoRows when the table is absent instead of returning the
+/// zero the `present == 0` arm expects -- so the skip arm was dead and a
+/// partial-schema store errored instead of reporting its occupied tables.
+#[test]
+fn init_db_occupied_tables_skips_absent_tables() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE products (id TEXT);
+         INSERT INTO products VALUES ('p1'), ('p2');
+         CREATE TABLE customers (id TEXT);",
+    )
+    .unwrap();
+
+    let occupied = init_db_occupied_tables(&conn)
+        .expect("absent occupied-check tables must be skipped, not error");
+    assert_eq!(occupied, vec![("products", 2)]);
+}
+
+/// The unknown-preset refusal promises "Nothing was changed", but preset
+/// resolution ran after the fresh-database migration arm: `init-db
+/// --preset nope` on a brand-new database applied every migration before
+/// refusing, so the validation error left a fully migrated store behind.
+#[test]
+fn init_db_unknown_preset_refuses_before_migrating_a_fresh_store() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let args = crate::cli::InitDbArgs {
+        preset: "nope".to_owned(),
+    };
+
+    let error = run_init_db(&mut conn, &args).expect_err("unknown preset must refuse");
+    let cli = error
+        .downcast::<CliError>()
+        .expect("unknown preset stays a typed validation error");
+    assert_eq!(cli.exit_code(), 4, "{cli}");
+
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "a refused preset must not migrate the database");
+}
+
+/// The admin seed is `INSERT OR IGNORE`, and the one-time PIN was printed
+/// unconditionally. On a migrated store that already carries a
+/// `user-admin` row (but neither init marker, so the guards pass), the
+/// insert was silently ignored: init-db reported success and printed a
+/// PIN that does not log anyone in, while marking setup complete.
+#[test]
+fn init_db_refuses_when_the_admin_row_already_exists() {
+    let mut conn = setup_in_memory_db();
+    make_store(&conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) \
+         VALUES ('user-admin', 'admin', 'pre-existing-hash', 'Admin', 'role-owner')",
+        [],
+    )
+    .unwrap();
+    let args = crate::cli::InitDbArgs {
+        preset: "simple-retail".to_owned(),
+    };
+
+    let error = run_init_db(&mut conn, &args)
+        .expect_err("a pre-existing admin row must refuse, not print a dead PIN");
+    assert!(
+        error.to_string().contains("admin"),
+        "refusal must name the admin row: {error}"
+    );
+
+    // The whole init transaction rolled back: no setup markers, and the
+    // pre-existing credential is untouched.
+    let completed =
+        kasirmu_core::Settings::get(&conn, kasirmu_core::settings::keys::SETUP_COMPLETE).unwrap();
+    assert_eq!(completed, None);
+    let hash: String = conn
+        .query_row(
+            "SELECT pin_hash FROM users WHERE id = 'user-admin'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hash, "pre-existing-hash");
+}
+
+/// `migrate --check` is the read-only diagnostic an operator runs when a
+/// store looks wrong, so its refusals must name the file inspected. A
+/// directory got the missing-file remedy ("run `kasir migrate` first",
+/// which cannot succeed on a directory), and a corrupt file or a
+/// malformed ledger surfaced a raw rusqlite error naming no path at all.
+#[test]
+fn migrate_check_refusals_name_the_inspected_path() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-check");
+
+    let as_dir = dir.path().to_str().unwrap().to_owned();
+    let error = run_migrate_check(&as_dir).expect_err("a directory is not a database");
+    assert!(
+        error.to_string().contains(&as_dir) && error.to_string().contains("not a file"),
+        "directory refusal must name the path as not a file: {error}"
+    );
+
+    let corrupt = dir.path().join("corrupt.db");
+    std::fs::write(&corrupt, b"this is not a sqlite database").unwrap();
+    let corrupt = corrupt.to_str().unwrap().to_owned();
+    let error = run_migrate_check(&corrupt).expect_err("a corrupt file must refuse");
+    assert!(
+        format!("{error:#}").contains(&corrupt),
+        "corrupt-file refusal must name the path: {error:#}"
+    );
+
+    let malformed = dir.path().join("malformed.db");
+    let conn = rusqlite::Connection::open(&malformed).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations (note TEXT); INSERT INTO schema_migrations VALUES ('x');",
+    )
+    .unwrap();
+    drop(conn);
+    let malformed = malformed.to_str().unwrap().to_owned();
+    let error = run_migrate_check(&malformed).expect_err("a ledger without id must refuse");
+    assert!(
+        format!("{error:#}").contains(&malformed),
+        "malformed-ledger refusal must name the path: {error:#}"
+    );
+}
+
+/// An empty (zero-byte) file is a valid empty SQLite database: every
+/// registry migration is pending, the check is a Finding, and the
+/// read-only open must not grow or otherwise write the file.
+#[test]
+fn migrate_check_on_an_empty_file_reports_all_pending_without_writing() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-check-empty");
+    let empty = dir.path().join("empty.db");
+    std::fs::write(&empty, b"").unwrap();
+
+    let error = run_migrate_check(empty.to_str().unwrap())
+        .expect_err("an empty database has every migration pending");
+    let cli = error
+        .downcast::<CliError>()
+        .expect("pending migrations stay a typed Finding");
+    assert!(matches!(cli, CliError::Finding(_)), "{cli:?}");
+    assert_eq!(
+        std::fs::metadata(&empty).unwrap().len(),
+        0,
+        "migrate --check must not write the file it inspects"
+    );
 }
 
 #[test]
@@ -869,6 +1064,220 @@ fn run_customer_create_accepts_valid_email_and_phone() {
     assert!(
         result.is_ok(),
         "valid email and phone should pass: {result:?}"
+    );
+}
+
+/// The customer render seam: text list/get keep their exact shapes (absent
+/// contacts as `-` in the table, `(none)` in the detail, spend in major
+/// units), JSON is one pretty document/array, an empty store is `[]` in
+/// JSON and the sentence in text, and an unknown format is refused rather
+/// than silently rendered as text.
+#[test]
+fn customer_render_list_and_get_text_json_and_unknown_format() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    assert_eq!(
+        render_customer_list(&[], "text").unwrap(),
+        "No customers found."
+    );
+    assert_eq!(render_customer_list(&[], "json").unwrap(), "[]");
+    assert!(render_customer_list(&[], "yaml").is_err());
+
+    run_customer_create(
+        &store,
+        "Alice",
+        Some("alice@test.com"),
+        Some("+1-555-0100"),
+        Some("vip"),
+    )
+    .unwrap();
+    run_customer_create(&store, "Bob", None, None, None).unwrap();
+    let customers = store.list_customers().unwrap();
+    assert_eq!(customers.len(), 2);
+
+    let text = render_customer_list(&customers, "text").unwrap();
+    assert!(text.starts_with("ID"), "{text}");
+    let alice_row = text
+        .lines()
+        .find(|line| line.contains("Alice"))
+        .expect("Alice row");
+    assert!(alice_row.contains("alice@test.com"), "{alice_row}");
+    assert!(alice_row.contains("+1-555-0100"), "{alice_row}");
+    let bob_row = text
+        .lines()
+        .find(|line| line.contains("Bob"))
+        .expect("Bob row");
+    assert!(
+        bob_row.trim_end().ends_with('-'),
+        "absent contacts render as '-' in the list: {bob_row:?}"
+    );
+    assert!(!text.ends_with('\n'), "caller adds the final newline");
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&render_customer_list(&customers, "json").unwrap()).unwrap();
+    let rows = parsed.as_array().expect("a JSON array");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "Alice");
+    assert_eq!(rows[0]["email"], "alice@test.com");
+    assert_eq!(rows[1]["name"], "Bob");
+    assert!(rows[1]["email"].is_null(), "absent email is null: {rows:?}");
+    assert!(rows[1]["phone"].is_null(), "absent phone is null: {rows:?}");
+
+    let alice = &customers[0];
+    conn.execute(
+        "UPDATE customers SET loyalty_points = 7, total_spent_minor = 12345, currency = 'USD' WHERE id = ?1",
+        params![alice.id],
+    )
+    .unwrap();
+    let alice = store.get_customer(&alice.id).unwrap().unwrap();
+    let detail = render_customer_get(&alice, "text").unwrap();
+    for needle in [
+        "Name:    Alice",
+        "Email:   alice@test.com",
+        "Phone:   +1-555-0100",
+        "Points:  7",
+        "Spent:   123.45 USD",
+        "Notes:   vip",
+    ] {
+        assert!(
+            detail.contains(needle),
+            "detail must contain {needle:?}:\n{detail}"
+        );
+    }
+    let bob = store.get_customer(&customers[1].id).unwrap().unwrap();
+    let detail = render_customer_get(&bob, "text").unwrap();
+    assert!(detail.contains("Email:   (none)"), "{detail}");
+    assert!(detail.contains("Phone:   (none)"), "{detail}");
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&render_customer_get(&alice, "json").unwrap()).unwrap();
+    assert_eq!(parsed["id"], alice.id.as_str());
+    assert_eq!(parsed["loyalty_points"], 7);
+    assert_eq!(parsed["total_spent_minor"], 12345);
+    assert!(render_customer_get(&alice, "yaml").is_err());
+}
+
+/// `customer list` refuses out-of-range page bounds as a typed validation
+/// error (exit 4) naming the field — never a silent clamp — and accepts
+/// the boundary values. The category lane pinned this shape; the customer
+/// lane shares `page_bounds` but had no pin of its own wiring.
+#[test]
+fn customer_list_refuses_out_of_range_page_bounds_as_validation() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    for (limit, offset, field) in [
+        (Some(0), None, "limit"),
+        (Some(1001), None, "limit"),
+        (Some(-5), None, "limit"),
+        (None, Some(-1), "offset"),
+    ] {
+        let err = run_customer_list(&store, limit, offset)
+            .expect_err("out-of-range page bounds must be refused, not clamped");
+        let cli = err
+            .downcast::<CliError>()
+            .expect("the refusal must stay a typed CliError");
+        assert!(
+            matches!(&cli, CliError::Validation { field: f, .. } if *f == field),
+            "limit={limit:?} offset={offset:?} must name field {field}: {cli:?}"
+        );
+        assert_eq!(cli.exit_code(), 4);
+    }
+    run_customer_list(&store, Some(1), Some(0)).unwrap();
+    run_customer_list(&store, Some(1000), Some(0)).unwrap();
+}
+
+/// A blank or overlong customer name is refused as validation naming
+/// `name`, and no row is written; whitespace-only contact fields are
+/// refused the same way empty ones are (the foundation types trim first,
+/// so `"   "` is empty, not a contact).
+#[test]
+fn customer_create_refuses_blank_and_overlong_names_without_writing() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    for name in ["", "   ", &"x".repeat(256)] {
+        let err = run_customer_create(&store, name, None, None, None)
+            .expect_err("a blank/overlong name must be refused");
+        let cli = err
+            .downcast::<CliError>()
+            .expect("the refusal must stay a typed CliError");
+        assert!(
+            matches!(&cli, CliError::Validation { field: "name", .. }),
+            "name refusal must name the field: {cli:?}"
+        );
+        assert_eq!(cli.exit_code(), 4);
+    }
+    for (email, phone, field) in [(Some("   "), None, "email"), (None, Some("   "), "phone")] {
+        let err = run_customer_create(&store, "Alice", email, phone, None)
+            .expect_err("a whitespace-only contact must be refused");
+        let cli = err
+            .downcast::<CliError>()
+            .expect("the refusal must stay a typed CliError");
+        assert!(
+            matches!(&cli, CliError::Validation { field: f, .. } if *f == field),
+            "contact refusal must name {field}: {cli:?}"
+        );
+    }
+    assert!(
+        store.list_customers().unwrap().is_empty(),
+        "no refused create may write a row"
+    );
+    // The 255-character boundary itself is accepted.
+    run_customer_create(&store, &"x".repeat(255), None, None, None).unwrap();
+    assert_eq!(store.list_customers().unwrap().len(), 1);
+}
+
+/// The `run_customer` dispatch itself: create writes, list and get read it
+/// back, and a missing get stays a typed not-found through the dispatch.
+#[test]
+fn run_customer_dispatches_create_list_and_get() {
+    let conn = setup_in_memory_db();
+    run_customer(
+        &conn,
+        CustomerArgs {
+            action: CustomerAction::Create {
+                name: "Dispatch Dana".to_string(),
+                email: Some("dana@test.com".to_string()),
+                phone: None,
+                notes: None,
+            },
+        },
+    )
+    .unwrap();
+    let store = make_store(&conn);
+    let customers = store.list_customers().unwrap();
+    assert_eq!(customers.len(), 1);
+    assert_eq!(customers[0].name, "Dispatch Dana");
+
+    run_customer(
+        &conn,
+        CustomerArgs {
+            action: CustomerAction::List {
+                limit: Some(10),
+                offset: None,
+            },
+        },
+    )
+    .unwrap();
+    run_customer(
+        &conn,
+        CustomerArgs {
+            action: CustomerAction::Get {
+                id: customers[0].id.clone(),
+            },
+        },
+    )
+    .unwrap();
+    assert_not_found(
+        run_customer(
+            &conn,
+            CustomerArgs {
+                action: CustomerAction::Get {
+                    id: "no-such-customer".to_string(),
+                },
+            },
+        ),
+        "customer",
     );
 }
 

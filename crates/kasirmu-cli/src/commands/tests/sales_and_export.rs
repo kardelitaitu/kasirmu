@@ -646,6 +646,104 @@ fn init_db_refuses_a_seed_demo_store_and_keeps_its_currency() {
     assert!(sales > 0, "the demo data must still be there");
 }
 
+/// The occupied-table refusal names at most six tables and counts the
+/// rest: a store holding data in eight of the tables `init-db` does not
+/// own must be refused with the first six named (with their row counts)
+/// and the remaining two summarised, not listed — and nothing may be
+/// seeded or reset by the refused run.
+#[test]
+fn init_db_refusal_counts_occupied_tables_beyond_the_first_six() {
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency) VALUES
+             ('p1','COFFEE','Coffee',350,'IDR'),
+             ('p2','TEA','Tea',300,'IDR');
+         INSERT INTO categories (id, name, colour) VALUES ('cat-1','Drinks','#000000');
+         INSERT INTO customers (id, name, email, phone, notes, loyalty_points,
+                                total_spent_minor, currency, created_at, updated_at)
+             VALUES ('cust-1','Sari','','','',0,0,'IDR',
+                     '2026-12-22T11:00:00.000Z','2026-12-22T11:00:00.000Z');
+         INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-1','u1','completed',350,'cash','IDR',1,350,0,
+                     '2026-12-22T11:00:00.000Z','2026-12-22T11:00:00.000Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency,
+                                 line_position)
+             VALUES ('l1','sale-1','COFFEE',1,350,350,'IDR',0);
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+             VALUES ('pay-1','sale-1','cash',350,'IDR','2026-12-22T11:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('p1', 2, '2026-12-22T11:00:00.000Z');
+         INSERT INTO stock_movements (id, item_id, delta, reason, created_at)
+             VALUES ('mov-1','p1',2,'opening','2026-12-22T11:00:00.000Z');",
+    )
+    .unwrap();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").unwrap();
+    let occupied_before = init_db_occupied_tables(&conn).unwrap();
+    assert_eq!(
+        occupied_before.len(),
+        8,
+        "precondition: eight occupied tables, got {occupied_before:?}"
+    );
+    let roles_before: i64 = conn
+        .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
+        .unwrap();
+
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+    let err = run_init_db(&mut conn, &args)
+        .expect_err("init-db must refuse a store holding data in eight tables");
+    let rendered = format!("{err:#}");
+    for shown in [
+        "products: 2 row(s)",
+        "categories: 1 row(s)",
+        "customers: 1 row(s)",
+        "sales: 1 row(s)",
+        "sale_lines: 1 row(s)",
+        "payments: 1 row(s)",
+    ] {
+        assert!(
+            rendered.contains(shown),
+            "the refusal must name {shown}: {rendered}"
+        );
+    }
+    assert!(
+        rendered.contains("and 2 more table(s)"),
+        "the refusal must count the tables beyond the first six: {rendered}"
+    );
+    for hidden in ["inventory:", "stock_movements:"] {
+        assert!(
+            !rendered.contains(hidden),
+            "the refusal must summarise, not list, {hidden}: {rendered}"
+        );
+    }
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "a refused init-db must leave the live currency untouched"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get_store_name(&conn).unwrap(),
+        None,
+        "a refused init-db must not rename the store"
+    );
+    assert_eq!(
+        init_db_occupied_tables(&conn).unwrap(),
+        occupied_before,
+        "a refused init-db must leave every occupied table untouched"
+    );
+    let roles_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        roles_after, roles_before,
+        "a refused init-db must seed no roles"
+    );
+}
+
 /// A migrated-only store (every business table empty) is exactly what
 /// `init-db` is for; the data guard must let it through and seed it.
 #[test]
@@ -966,12 +1064,44 @@ fn export_csv_output_refusals_name_the_write_step() {
         Some(as_dir.to_str().unwrap()),
     )
     .expect_err("writing over a directory must be refused");
+    // CLI-BACKUP-OUTPUT-BLANK-NAME-01: a directory output is now refused
+    // up front as typed validation, before any write is attempted.
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(
+        cli,
+        CliError::Validation {
+            field: "output",
+            ..
+        }
+    ));
+    assert_eq!(cli.exit_code(), 4);
+    assert!(as_dir.is_dir(), "the directory is left in place");
+
+    // A read-only existing file still reaches the write step, and that
+    // refusal names the step and the path.
+    let readonly = dir.path().join("daily.csv");
+    std::fs::write(&readonly, b"old report").unwrap();
+    let mut perms = std::fs::metadata(&readonly).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&readonly, perms).unwrap();
+    let err = super::run_export_window(
+        &conn,
+        "daily-summary",
+        None,
+        None,
+        Some(readonly.to_str().unwrap()),
+    )
+    .expect_err("writing over a read-only file must be refused");
     let rendered = format!("{err:#}");
     assert!(
         rendered.contains("writing the report to"),
         "the refusal must name the write step: {rendered}"
     );
-    assert!(as_dir.is_dir(), "the directory is left in place");
+    assert_eq!(
+        std::fs::read(&readonly).unwrap(),
+        b"old report",
+        "the read-only report is untouched"
+    );
 
     let blocker = dir.path().join("blocker");
     std::fs::write(&blocker, b"not a directory").unwrap();

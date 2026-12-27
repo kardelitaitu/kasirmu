@@ -488,7 +488,7 @@ fn store_db_directory_resolves_a_bare_filename_to_the_current_directory() {
 
     assert_eq!(store_db_directory("kasir.db"), PathBuf::from("."));
     assert_eq!(store_db_directory("var/kasir.db"), PathBuf::from("var"));
-    assert_eq!(store_db_directory("/tmp/kasir.db"), PathBuf::from("/tmp"));
+    assert_eq!(store_db_directory("/data/kasir.db"), PathBuf::from("/data"));
 }
 
 // ── DEMO-SEED-NO-OPENING-LEDGER-01: a demo store carried inventory rows and
@@ -1053,4 +1053,243 @@ fn seed_days_validation_bounds_the_window_at_both_ends() {
     assert!(validate_seed_days(SEED_DEMO_MAX_DAYS + 1).is_err());
     let err = validate_seed_days(u32::MAX).expect_err("u32::MAX must be refused");
     assert!(err.to_string().contains("3650"), "names the cap: {err}");
+}
+
+// ── CLI-SEED-DEMO-FK-LEAK-01: a failed seed left foreign_keys OFF ──
+
+/// `run_seed_demo` relaxes FK checks for the bulk slice and re-enables
+/// them only on the success path. A refused write halfway (here a
+/// trigger aborting the first payment, the same refusal shape as the
+/// atomicity tests above) propagated with `?` and left the caller's
+/// connection with FK enforcement OFF, so every later write on that
+/// connection silently skipped referential checks. The temporary
+/// relaxation must be restored on the failure path too.
+#[test]
+fn failed_seed_demo_restores_the_callers_foreign_key_setting() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("fk-leak.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TRIGGER seed_demo_refuse_payment BEFORE INSERT ON payments
+         BEGIN SELECT RAISE(ABORT, 'seeded payment refused'); END;",
+    )
+    .unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+
+    let err = run_seed_demo(&conn, &args).expect_err("a refused payment must fail the seed");
+    assert!(
+        format!("{err:#}").contains("seeded payment refused"),
+        "the refusal must surface, got: {err:#}"
+    );
+
+    let foreign_keys: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        foreign_keys, 1,
+        "a failed seed must not leave the caller's connection with FK checks off"
+    );
+}
+
+// ── restaurant-only dispatch through run_seed_demo ──
+
+/// The restaurant slice is exercised directly (`seed_restaurant`) and
+/// through `--all`, but a restaurant-only `run_seed_demo` dispatch was
+/// not pinned: a routing slip there would seed the retail catalogue
+/// (or nothing) while reporting success. Restaurant-only must seed
+/// menu items and sales, and no retail-type products.
+#[test]
+fn seed_demo_restaurant_only_seeds_no_retail_products() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("restaurant-only.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: false,
+        restaurant: true,
+        all: false,
+        days: 1,
+    };
+
+    run_seed_demo(&conn, &args).expect("restaurant-only seed-demo must succeed");
+
+    let restaurant_products: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE product_type = 'restaurant'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        restaurant_products > 0,
+        "restaurant-only must seed menu items"
+    );
+    let retail_products: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE product_type = 'retail'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        retail_products, 0,
+        "restaurant-only must not seed the retail catalogue"
+    );
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert!(sales > 0, "restaurant-only must seed sales history");
+}
+
+// ── empty per-store file is a store to populate, not a foreign file ──
+
+/// The per-store preflight refuses a `store-*.sqlite` that already holds
+/// tables but is not a kasir.mu store. The other side of that guard was
+/// unpinned: a zero-byte file the app (or an operator) created ahead of
+/// time has no schema at all, so it must pass preflight and be migrated,
+/// reference-copied and ledger-seeded like any other per-store database
+/// — not refused as foreign, and not silently skipped while the run
+/// reports success.
+#[test]
+fn seed_demo_populates_an_empty_per_store_file() {
+    let dir = kasirmu_test_support::tempdir();
+    let main_path = dir.path().join("main.db");
+    let conn = Connection::open(&main_path).unwrap();
+
+    let store_path = dir.path().join("store-empty.sqlite");
+    std::fs::write(&store_path, b"").unwrap();
+
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    run_seed_demo(&conn, &args).expect("an empty per-store file must be populated, not refused");
+
+    let store = Connection::open(&store_path).unwrap();
+    let inventory: i64 = store
+        .query_row("SELECT COUNT(*) FROM inventory WHERE qty <> 0", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        inventory, 35,
+        "the empty per-store file must receive the retail reference copy"
+    );
+    let movements: i64 = store
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        movements, 35,
+        "the empty per-store file must carry the opening-stock ledger"
+    );
+}
+
+// ── opening-stock baseline is one transaction ────────────────────────
+
+/// The baseline writes a `stock_movements` row AND its `stock_summary`
+/// twin per product; the pair only means anything together
+/// (`SUM(delta) == summary.qty`). A refused write on either side must
+/// roll the whole baseline back — a movement without its summary (or
+/// the reverse) is exactly the ledger/summary disagreement the
+/// baseline exists to prevent, and a later re-run would skip the
+/// product because movement history already exists, cementing it.
+fn assert_opening_stock_baseline_is_atomic(trigger: &str, refusal: &str) {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('p1','COFFEE','Coffee',350,'USD','retail'),
+                    ('p2','TEA','Tea',300,'USD','retail');
+         INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('p1', 7, '2026-12-22T00:00:00.000Z'),
+                    ('p2', 3, '2026-12-22T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute_batch(trigger).unwrap();
+
+    let err = super::seed_opening_stock_baseline(&conn)
+        .expect_err("a refused baseline write must fail the baseline");
+    assert!(
+        format!("{err:#}").contains(refusal),
+        "the refusal must surface: {err:#}"
+    );
+
+    for table in ["stock_movements", "stock_summary"] {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            rows, 0,
+            "{table} kept {rows} rows from a refused baseline — ledger and summary can now disagree"
+        );
+    }
+}
+
+#[test]
+fn opening_stock_baseline_rolls_back_when_the_movement_write_is_refused() {
+    assert_opening_stock_baseline_is_atomic(
+        "CREATE TRIGGER refuse_movement BEFORE INSERT ON stock_movements
+         BEGIN SELECT RAISE(ABORT, 'movement refused'); END;",
+        "movement refused",
+    );
+}
+
+#[test]
+fn opening_stock_baseline_rolls_back_when_the_summary_write_is_refused() {
+    assert_opening_stock_baseline_is_atomic(
+        "CREATE TRIGGER refuse_summary BEFORE INSERT ON stock_summary
+         BEGIN SELECT RAISE(ABORT, 'summary refused'); END;",
+        "summary refused",
+    );
+}
+
+// ── reference copy must not silently skip a missing table ────────────
+
+/// `copy_reference_data` read each reference table's columns from the
+/// main DB and `continue`d when the list was empty — which is also
+/// what `PRAGMA table_info` returns for a table that does not exist.
+/// In the real flow the main DB was migrated and seeded immediately
+/// before the copy, so a missing reference table means schema drift
+/// or corruption; skipping it left the per-store database silently
+/// incomplete while seed-demo reported success. The copy must refuse
+/// loudly, naming the table, and copy nothing at all.
+#[test]
+fn copy_reference_data_refuses_a_reference_table_missing_from_the_main_db() {
+    let dir = kasirmu_test_support::tempdir();
+    let main_path = dir.path().join("main.db");
+    {
+        let mut main = Connection::open(&main_path).unwrap();
+        kasirmu_core::migrations::run(&mut main).unwrap();
+        main.execute_batch(
+            "INSERT INTO categories (id, name, colour, created_at, updated_at)
+                 VALUES ('cat-x','X','#000000','2026-12-22T00:00:00.000Z','2026-12-22T00:00:00.000Z');
+             DROP TABLE suppliers;",
+        )
+        .unwrap();
+    }
+    let store = kasirmu_core::migrations::fresh_db();
+
+    let err = super::copy_reference_data(main_path.to_str().unwrap(), &store)
+        .expect_err("a missing reference table must refuse the copy");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("suppliers") && rendered.contains("main.db"),
+        "the refusal must name the missing table and the main DB: {rendered}"
+    );
+
+    let categories: i64 = store
+        .query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        categories, 0,
+        "a refused copy must leave the per-store DB untouched, not half-copied"
+    );
 }

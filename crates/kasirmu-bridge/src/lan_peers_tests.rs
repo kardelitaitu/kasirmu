@@ -580,10 +580,18 @@ async fn s28d_reject_expired_entry_succeeds_and_prunes_other_expired() {
     let stored =
         parse_pending_peers(read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref()).unwrap();
     assert_eq!(stored.len(), 1);
-    assert_eq!(
-        s28d_audit_targets(&tb).await,
-        vec![("lan.peer.rejected".to_string(), key_hex(38))]
-    );
+    // Audit rows fork on the profile (see the approve/reject audit test
+    // above): a confirmed Free row carries no audit retention, so the
+    // recorder skips the event in release and only the debug promotion
+    // lets it land.
+    if seeded_row_reaches_a_paid_tier() {
+        assert_eq!(
+            s28d_audit_targets(&tb).await,
+            vec![("lan.peer.rejected".to_string(), key_hex(38))]
+        );
+    } else {
+        assert!(s28d_audit_targets(&tb).await.is_empty());
+    }
 }
 
 /// The doors accept a padded uppercase key (enrolment normalises
@@ -617,14 +625,21 @@ async fn s28d_padded_uppercase_keys_record_canonical_audit_target() {
     .await
     .unwrap();
 
-    assert_eq!(
-        s28d_audit_targets(&tb).await,
-        vec![
-            ("lan.peer.approved".to_string(), key_hex(41)),
-            ("lan.peer.rejected".to_string(), key_hex(42)),
-        ],
-        "audit targets must be the canonical keys, matching the pin list"
-    );
+    if seeded_row_reaches_a_paid_tier() {
+        assert_eq!(
+            s28d_audit_targets(&tb).await,
+            vec![
+                ("lan.peer.approved".to_string(), key_hex(41)),
+                ("lan.peer.rejected".to_string(), key_hex(42)),
+            ],
+            "audit targets must be the canonical keys, matching the pin list"
+        );
+    } else {
+        // Release: the Free row's missing audit retention skips both
+        // events (profile fork documented above); the pin list itself
+        // was still canonicalised by the doors.
+        assert!(s28d_audit_targets(&tb).await.is_empty());
+    }
 }
 
 /// When the settings write itself fails, no door claims success, no

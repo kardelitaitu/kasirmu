@@ -139,6 +139,16 @@ fn sqlite_file_uri(path: &str) -> Option<(String, Vec<(String, String)>)> {
     Some((decoded_path, pairs))
 }
 
+/// Whether a plain or decoded `--db` path is blank: empty, whitespace
+/// only, or a whitespace-only final component (`var/   `). A blank name
+/// provisions a database file the operator cannot find in a listing.
+fn db_path_is_blank(path: &str) -> bool {
+    path.trim().is_empty()
+        || std::path::Path::new(path)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().trim().is_empty())
+}
+
 /// Whether a `--db` value names a private temporary/in-memory SQLite database
 /// rather than a file an operator can reopen.
 ///
@@ -149,13 +159,13 @@ fn sqlite_file_uri(path: &str) -> Option<(String, Vec<(String, String)>)> {
 /// `PRAGMA database_list` after opening, which catches any spelling SQLite
 /// accepts as in-memory that this parser does not know about.
 fn db_path_names_no_file(path: &str) -> bool {
-    if path.is_empty() || path.eq_ignore_ascii_case(":memory:") {
+    if db_path_is_blank(path) || path.eq_ignore_ascii_case(":memory:") {
         return true;
     }
     let Some((decoded_path, query)) = sqlite_file_uri(path) else {
         return false;
     };
-    if decoded_path.is_empty() || decoded_path.eq_ignore_ascii_case(":memory:") {
+    if db_path_is_blank(&decoded_path) || decoded_path.eq_ignore_ascii_case(":memory:") {
         return true;
     }
     query
@@ -182,7 +192,7 @@ pub(crate) fn open_db(path: &str) -> Result<Connection> {
     // refused like their plain spellings.
     if db_path_names_no_file(path) {
         anyhow::bail!(
-            "kasir cannot use {path:?} as --db: an empty database path, `:memory:`, a `file:` URI with no file, or a `file:` URI carrying mode=memory all name a private temporary/in-memory SQLite database that vanishes when the process exits, so a provisioning lane would report success against a store no one can reopen. Nothing was created, migrated or written. Pass a real file path (the default is var/kasir.db), e.g. --db var/kasir.db."
+            "kasir cannot use {path:?} as --db: an empty database path, a blank (whitespace-only) database path, `:memory:`, a `file:` URI with no file, or a `file:` URI carrying mode=memory all name a private temporary/in-memory SQLite database that vanishes when the process exits, so a provisioning lane would report success against a store no one can reopen. Nothing was created, migrated or written. Pass a real file path (the default is var/kasir.db), e.g. --db var/kasir.db."
         );
     }
     // The default --db path is var/kasir.db, and rusqlite will not create a

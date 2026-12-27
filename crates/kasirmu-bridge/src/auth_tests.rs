@@ -6373,8 +6373,12 @@ async fn s30a_impersonate_operator_row_corrupting_at_the_audit_mints_nothing() {
 // impersonation audit lookup `?` — as uncovered lines no test
 // could reach: 13 lines, 7 regions, all in arms the seam tests
 // already drove in their own copies. The seams are now
-// `&(dyn Fn() -> Option<i64> + Sync)`, one body for production
-// and tests (`Sync` keeps the async doors' futures `Send`).
+// `&(dyn Fn() -> Option<i64> + Send + Sync)`, one body for
+// production and tests. The `Send + Sync` half is required, not
+// cosmetic: switch_organization and impersonate_user_scoped are
+// awaited inside Tauri commands whose futures must be `Send`, and
+// a bare `&dyn Fn()` held across an `await` makes them non-Send
+// (measured 2026-12-27: both shells failed to compile).
 //
 // `Fn` (not `FnOnce`) makes a second read expressible, so the
 // single-snapshot property each door documents — keepalive stamps
@@ -6491,4 +6495,138 @@ async fn s31b_each_session_door_reads_the_clock_exactly_once() {
         .clone();
     assert_eq!(minted.created_at, now);
     assert_eq!(minted.expires_at, Some(now + 1800));
+}
+
+// ── Slice 32a: auth fault doors ─────────────────────────────────
+//
+// The slice-31 measurement left eight uncovered lines in auth.rs:
+// the eviction helper's empty-map arm, the host-device fallback, the
+// device-registry encode fault, the vanished-user replication
+// refusal, and the PIN-verification fault closure in its production
+// (PlatformError) instantiation. Each arm is unreachable through its
+// door today — the map is full when eviction runs, get_device_id
+// never errors, a Vec<String> cannot fail to serialize, the user row
+// was verified moments before replication, and the argon2 verifier
+// answers Ok(false) for every malformed hash — so each sits behind a
+// small private seam pinned directly below. The verify_pin door now
+// shares pin_verification with staff_login instead of spelling the
+// same fault mapping a second time.
+
+#[test]
+fn s32a_pin_verification_production_error_type_is_internal() {
+    // The s30a pin drove the generic helper with a &str error; the
+    // instantiation both doors actually run carries PlatformError,
+    // and its fault arm must answer the same Internal text.
+    let err = pin_verification(Err(platform_core::PlatformError::Internal(
+        "argon2 exploded".into(),
+    )))
+    .expect_err("a verifier library fault must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.as_str() == "PIN verification failed: internal error: argon2 exploded"),
+        "got {err:?}"
+    );
+    assert!(pin_verification::<platform_core::PlatformError>(Ok(true)).expect("match"));
+}
+
+#[test]
+fn s32a_host_device_fallback_is_unknown_device() {
+    // A readable host identity passes through untouched; a failed
+    // read degrades to the server-chosen constant, never to an
+    // empty limiter key.
+    assert_eq!(
+        host_device_or_unknown(Ok("host-1".into())),
+        "host-1",
+        "a readable host id is used as-is"
+    );
+    assert_eq!(
+        host_device_or_unknown(Err(BridgeError::Internal("env unreadable".into()))),
+        "unknown-device",
+        "a failed host read falls back to the literal"
+    );
+}
+
+#[test]
+fn s32a_evict_oldest_session_empty_map_and_oldest_first() {
+    // Empty map: a no-op, not a panic and not an invented victim.
+    let mut empty: std::collections::HashMap<String, SessionContext> =
+        std::collections::HashMap::new();
+    evict_oldest_session(&mut empty);
+    assert!(empty.is_empty());
+
+    // Oldest by created_at goes first, one per call; the rest stay.
+    let mut store: std::collections::HashMap<String, SessionContext> =
+        std::collections::HashMap::new();
+    for (token, created_at) in [("tok-new", 30), ("tok-old", 10), ("tok-mid", 20)] {
+        store.insert(
+            token.into(),
+            SessionContext::new(
+                "user-owner".into(),
+                "role-owner".into(),
+                "terminal-1".into(),
+                "s1".into(),
+                "pos-main".into(),
+                "pos".into(),
+                None,
+                created_at,
+            ),
+        );
+    }
+    evict_oldest_session(&mut store);
+    assert!(
+        !store.contains_key("tok-old"),
+        "the oldest session is evicted"
+    );
+    assert_eq!(store.len(), 2, "exactly one session is evicted");
+    evict_oldest_session(&mut store);
+    assert!(
+        !store.contains_key("tok-mid") && store.contains_key("tok-new"),
+        "the next-oldest goes next; the newest survives"
+    );
+}
+
+#[test]
+fn s32a_persist_device_registry_encode_fault_writes_nothing() {
+    // A payload that cannot serialize warns and drops: the registry
+    // stored before survives byte-for-byte, so a later login still
+    // recognises its registered device.
+    struct Boom;
+    impl Serialize for Boom {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("encode exploded"))
+        }
+    }
+
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, &device_registry_key("user-owner"), "[\"dev-keep\"]").unwrap();
+
+    persist_device_registry(&conn, "user-owner", &Boom);
+    assert_eq!(
+        read_registered_device_ids(&conn, "user-owner"),
+        vec!["dev-keep".to_string()],
+        "an encode fault leaves the stored registry untouched"
+    );
+
+    // The clean payload still persists through the same seam.
+    persist_device_registry(&conn, "user-owner", &vec!["dev-a".to_string()]);
+    assert_eq!(
+        read_registered_device_ids(&conn, "user-owner"),
+        vec!["dev-a".to_string()],
+        "a serializable registry is written"
+    );
+}
+
+#[test]
+fn s32a_replication_refusal_for_a_vanished_user() {
+    // Replicated: creation proceeds. Not replicated (the global row
+    // was deleted between instance-access verification and the store
+    // copy): the uniform Invalid denial, never a minted session.
+    refuse_if_user_not_replicated(true, "user-owner", "s1").expect("a replicated user proceeds");
+    let err = refuse_if_user_not_replicated(false, "user-owner", "s1")
+        .expect_err("a vanished user must not mint a session");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.as_str() == "Authenticated user no longer exists"),
+        "got {err:?}"
+    );
 }
