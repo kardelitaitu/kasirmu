@@ -51,6 +51,37 @@ struct CallbackEntry {
 /// registration itself is capped.
 const MAX_CALLBACKS_PER_OWNER: usize = 128;
 
+/// Caps on retained callback-error detail in dispatch aggregation.
+/// Owners are uncapped (only callbacks per owner are), and one
+/// callback may raise a huge error string, so retaining and joining
+/// every error lets many failing plugins amplify into unbounded
+/// Rust allocation in the aggregated message -- the same shape the
+/// `validate_order` error-list cap guards. The first
+/// `MAX_RETAINED_CALLBACK_ERRORS` errors are kept, each truncated
+/// to `MAX_CALLBACK_ERROR_BYTES` (16 x 4 KiB = the same 64 KiB
+/// diagnostic budget); the rest are counted as omitted. Failure
+/// accounting (partial Ok / all-fail count) is unaffected.
+const MAX_RETAINED_CALLBACK_ERRORS: usize = 16;
+const MAX_CALLBACK_ERROR_BYTES: usize = 4096;
+
+/// Record one dispatch failure: always counted, retained only
+/// within the caps above.
+fn record_callback_error(errors: &mut Vec<String>, failed: &mut usize, error: String) {
+    *failed += 1;
+    if errors.len() >= MAX_RETAINED_CALLBACK_ERRORS {
+        return;
+    }
+    if error.len() > MAX_CALLBACK_ERROR_BYTES {
+        let mut end = MAX_CALLBACK_ERROR_BYTES;
+        while !error.is_char_boundary(end) {
+            end -= 1;
+        }
+        errors.push(format!("{}... [truncated]", &error[..end]));
+    } else {
+        errors.push(error);
+    }
+}
+
 /// Deep-copy a Lua value for per-plugin dispatch, so one plugin
 /// mutating its sale/event table cannot change what the next plugin
 /// sees. Tables are copied recursively with depth/node caps (the
@@ -213,7 +244,9 @@ impl LuaEventBridge {
     /// Dispatch a callback snapshot taken by
     /// [`snapshot_callbacks`](LuaEventBridge::snapshot_callbacks), with the
     /// same partial-failure / all-fail contract as
-    /// [`fire`](LuaEventBridge::fire).
+    /// [`fire`](LuaEventBridge::fire). Retained error detail in the
+    /// all-fail message is capped (see
+    /// `MAX_RETAINED_CALLBACK_ERRORS`); the failure count is exact.
     pub fn fire_snapshot(
         lua: &Lua,
         event: &str,
@@ -225,13 +258,14 @@ impl LuaEventBridge {
         }
 
         let mut errors: Vec<String> = Vec::new();
+        let mut failed_count = 0usize;
         let mut success_count = 0usize;
 
         for callback in callbacks {
             let callback: Function = match callback {
                 Ok(f) => f,
                 Err(e) => {
-                    errors.push(e);
+                    record_callback_error(&mut errors, &mut failed_count, e);
                     continue;
                 }
             };
@@ -242,22 +276,30 @@ impl LuaEventBridge {
             let owned_args = match clone_value(lua, &args) {
                 Ok(v) => v,
                 Err(e) => {
-                    errors.push(format!("callback for '{event}' failed: {e}"));
+                    record_callback_error(
+                        &mut errors,
+                        &mut failed_count,
+                        format!("callback for '{event}' failed: {e}"),
+                    );
                     continue;
                 }
             };
             match callback.call::<()>(owned_args) {
                 Ok(()) => success_count += 1,
-                Err(e) => errors.push(format!("callback for '{event}' failed: {e}")),
+                Err(e) => record_callback_error(
+                    &mut errors,
+                    &mut failed_count,
+                    format!("callback for '{event}' failed: {e}"),
+                ),
             }
         }
 
         // Documented contract: Ok unless EVERY callback failed.
         if success_count > 0 {
-            if !errors.is_empty() {
+            if failed_count > 0 {
                 tracing::warn!(
                     event,
-                    failed = errors.len(),
+                    failed = failed_count,
                     succeeded = success_count,
                     "partial callback failures for event"
                 );
@@ -265,13 +307,18 @@ impl LuaEventBridge {
             return Ok(());
         }
 
-        if errors.is_empty() {
+        if failed_count == 0 {
             return Ok(());
         }
 
+        let omitted = failed_count - errors.len();
+        let omitted_note = if omitted > 0 {
+            format!("; ... and {omitted} more error(s) omitted")
+        } else {
+            String::new()
+        };
         Err(crate::LuaError::Script(format!(
-            "all {} callbacks for '{event}' failed: {}",
-            errors.len(),
+            "all {failed_count} callbacks for '{event}' failed: {}{omitted_note}",
             errors.join("; ")
         )))
     }

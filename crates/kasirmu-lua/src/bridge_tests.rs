@@ -853,3 +853,83 @@ fn clone_value_under_exhausted_memory_refuses_instead_of_truncating() {
     };
     assert_eq!(copy.raw_get::<i64>("total_minor").unwrap(), 500);
 }
+
+#[test]
+fn fire_snapshot_error_aggregation_is_capped_but_count_stays_exact() {
+    // Per-owner registration is capped, but owners are not, and a
+    // snapshot may carry arbitrarily many retrieval errors: retaining
+    // and joining every error string lets many failing plugins
+    // amplify into unbounded Rust allocation in the aggregated
+    // message. Retained detail is capped (first errors kept, the
+    // rest counted as omitted); the all-fail count stays exact and
+    // partial failure still returns Ok.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+
+    let snapshot: Vec<Result<Function, String>> = (0..100)
+        .map(|i| Err(format!("err-{i} {}", "x".repeat(10_000))))
+        .collect();
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("all 100 callbacks for 'evt' failed"),
+        "failure count must stay exact, got prefix: {}",
+        &msg[..msg.len().min(120)]
+    );
+    assert!(msg.contains("err-0"), "first errors are retained");
+    assert!(
+        !msg.contains("err-99"),
+        "errors past the retention cap are omitted, not joined"
+    );
+    assert!(
+        msg.contains("84 more"),
+        "omitted errors are counted, got suffix: {}",
+        &msg[msg.len().saturating_sub(120)..]
+    );
+    assert!(
+        msg.len() < 70_000,
+        "aggregated message must stay bounded, got {} bytes",
+        msg.len()
+    );
+
+    // The cap changes retained detail only, never accounting: many
+    // failures plus one success is still a partial-failure Ok.
+    let mut snapshot: Vec<Result<Function, String>> =
+        (0..100).map(|i| Err(format!("err-{i}"))).collect();
+    snapshot.push(Ok(counting_callback(&lua)));
+    LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1, "surviving callback still runs");
+}
+
+#[test]
+fn fire_snapshot_single_huge_callback_error_is_truncated() {
+    // One hostile callback raising a huge error string must not make
+    // the aggregated Rust-side message huge either: each retained
+    // error is truncated, with the truncation marked.
+    let lua = make_lua();
+    let bad = lua
+        .load("return function() error(string.rep('y', 100000)) end")
+        .eval::<Function>()
+        .unwrap();
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", vec![Ok(bad)], Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("all 1 callbacks for 'evt' failed"),
+        "got prefix: {}",
+        &msg[..msg.len().min(120)]
+    );
+    assert!(msg.contains("[truncated]"), "truncation must be marked");
+    assert!(
+        msg.len() < 5_000,
+        "single retained error must be truncated, got {} bytes",
+        msg.len()
+    );
+
+    // Truncation must land on a char boundary, never split a
+    // multi-byte character (which would panic on slicing).
+    let snapshot = vec![Err(format!("a{}", "\u{e9}".repeat(5_000)))];
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("[truncated]"));
+    assert!(msg.len() < 5_000, "got {} bytes", msg.len());
+}
