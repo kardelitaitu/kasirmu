@@ -32,6 +32,7 @@ import productsFtl from '@/locales/products.ftl?raw';
 import tablesFtl from '@/locales/tables.ftl?raw';
 import RetailPosScreen from '@/features/retail/RetailPosScreen';
 import * as salesApi from '@/api/sales';
+import * as settingsApi from '@/api/settings';
 import type { Sale } from '@/api/sales';
 import * as hardwareApi from '@/api/hardware';
 import * as productsApi from '@/api/products';
@@ -1466,5 +1467,89 @@ describe('RetailPosScreen hotkeys and document Escape (round 157)', () => {
     await waitFor(() => expect(qs('.retail-load-error')).not.toBeNull());
     fireEvent.click(qs<HTMLElement>('.retail-load-error-dismiss')!);
     await waitFor(() => expect(qs('.retail-load-error')).toBeNull());
+  });
+});
+
+// ── Modal exits and the reminder popup (round 158) ─────────────────
+//
+// Round 157 drove the keyboard; this block drives the controls the
+// keyboard has no key for. The discount panel's Cancel is the one modal
+// exit the screen still owns a closure for (RetailModals.tsx:594 calls
+// `discount.onCancel`), the function bar's own buttons are separate
+// closures from the hotkey arms (:2381/:2383/:2385), and the reminder
+// popup (:2396-:2398) only renders when a count is above zero, so a
+// held-cart row is the one path to it that a mount can reach.
+describe('RetailPosScreen modal exits and reminder popup (round 158)', () => {
+  /** Keyboard dispatch at body: the screen's handler is on `document`. */
+  function press158(key: string): void {
+    fireEvent.keyDown(document.body, { key });
+  }
+
+  function fnButton158(key: string): HTMLElement {
+    const el = qs<HTMLElement>('[aria-keyshortcuts="' + key + '"]');
+    expect(el).not.toBeNull();
+    return el!;
+  }
+
+  async function addIndomie158(): Promise<void> {
+    const row = screen.getByText('Indomie Goreng').closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Add Indomie Goreng to cart' }));
+    await waitFor(() => expect(qs('.retail-cart-line')).not.toBeNull());
+  }
+
+  it('closes the discount panel through its Cancel button', async () => {
+    await mount();
+    await addIndomie158();
+    press158('F3');
+    await waitFor(() => expect(qs('.retail-discount-overlay')).not.toBeNull());
+    fireEvent.click(within(qs<HTMLElement>('.retail-discount-overlay')!).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(qs('.retail-discount-overlay')).toBeNull(), { timeout: 2000 });
+  });
+
+  it('opens the customer search from the function bar button', async () => {
+    await mount();
+    fireEvent.click(fnButton158('F7'));
+    await waitFor(() => expect(qs('.retail-customer-overlay')).not.toBeNull());
+  });
+
+  it('opens the shift panel from the function bar button', async () => {
+    await mount();
+    fireEvent.click(fnButton158('F9'));
+    await waitFor(() => expect(qs('.retail-shift-overlay')).not.toBeNull());
+  });
+
+  it('opens the quick-return panel from the function bar button', async () => {
+    await mount();
+    fireEvent.click(fnButton158('F11'));
+    await waitFor(() => expect(quickReturnInput()).not.toBeNull());
+  });
+
+  it('opens the held-cart list from the reminder popup row', async () => {
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValue([
+      { id: 'held-1', label: 'Tab A', line_count: 1, created_at: '2026-12-27T09:00:00Z', user_id: 'user-1', bill_type: 'hold' } as never,
+    ]);
+    await mount();
+    await waitFor(() => expect(qs('.retail-reminder-row--held-cart')).not.toBeNull());
+    fireEvent.click(qs<HTMLElement>('.retail-reminder-row--held-cart')!);
+    await waitFor(() => expect(qs('.retail-held-carts-overlay')).not.toBeNull());
+  });
+
+  it('toggles the low-stock filter from the reminder popup row', async () => {
+    await mount();
+    // The catalogue fixture ships an item at or below its threshold, so the
+    // popup's low-stock row is present without any extra setup.
+    await waitFor(() => expect(qs('.retail-reminder-row--low-stock')).not.toBeNull());
+    fireEvent.click(qs<HTMLElement>('.retail-reminder-row--low-stock')!);
+    await waitFor(() => expect(qs('.retail-reminder-row--low-stock')!.getAttribute('aria-pressed')).toBe('true'));
+  });
+
+  it('opens the credit list from the reminder popup row', async () => {
+    vi.mocked(settingsApi.listCreditSalesScoped).mockResolvedValue([
+      { saleId: 'sale-c1', settledAt: null, customerName: 'Bu Ani' } as never,
+    ]);
+    await mount();
+    await waitFor(() => expect(qs('.retail-reminder-row--credit')).not.toBeNull());
+    fireEvent.click(qs<HTMLElement>('.retail-reminder-row--credit')!);
+    await waitFor(() => expect(qs('.retail-credit-overlay')).not.toBeNull());
   });
 });
