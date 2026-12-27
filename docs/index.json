@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 9331,
+   "lines": 9365,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16627,7 +16627,8 @@
     "Round 167 — the last six API doors, and four small components nobody clicked",
     "Round 168 — every registered route chunk resolved, and three data-management arrows",
     "Round 169 — the UI floors ratcheted onto a fresh identical pair (98.43/97.17/97.49/89.75)",
-    "Round 170 — the five smallest dark files on the board, all five to 100%"
+    "Round 170 — the five smallest dark files on the board, all five to 100%",
+    "Round 171 — the settings modal's trap, the KDS ticker and the keyboard-avoidance listeners"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota lanjutkan lokasi opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk target tmp toko typecheck v1 v8"
   },

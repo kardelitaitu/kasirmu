@@ -9328,3 +9328,37 @@ Selection came from the round-145 board, ordering by PERCENTAGE rather than mass
 ### Ceilings
 
 None. Every branch in all five files is now reachable from a test, which is why they were worth doing before another 90%-plus screen.
+
+## Round 171 — the settings modal's trap, the KDS ticker and the keyboard-avoidance listeners
+
+**Scope:** test files only. **Commit:** 01507c374 (4 files, +449/-3).
+
+| File | Statements | Functions | Branches |
+|---|---|---|---|
+| `features/kds/hooks/useTicketSla.ts` | 47/52 -> **52/52** | 10/13 -> **13/13** | 15/22 -> **22/22** |
+| `hooks/useKeyboardAvoidance.ts` | 37/44 -> **44/44** | 6/7 -> **7/7** | 17/29 -> **28/29** |
+| `features/settings/WorkspaceSettingsModal.tsx` | 37/41 -> **40/41** | 10/12 -> **12/12** | 36/44 -> **43/44** |
+| `hooks/useTerminalProfile.ts` | 31/35 -> **32/35** | 6/6 | 12/16 -> **15/16** |
+
+### What was dark, and why
+
+- **`useTicketSla`'s shared 1 Hz ticker was completely unmeasured.** Every case in the suite used REAL timers, so the interval callback (`:137`) and the prev-comparison inside its updater (`:226-228`) had never executed - the whole reason PERF-KDS-01 replaced thirty per-card intervals with one was untested. Fake timers plus a mocked `Date.now` now prove the exact second, that a frozen clock republishes the SAME object, that a second card JOINS the running interval instead of starting another, and that only the last unsubscribe clears it.
+- **`useKeyboardAvoidance`** was tested with the container always attached and `window.visualViewport` always undefined. So the no-container return, the `scrollBy` call itself (the element sat below the fold but jsdom has no `scrollBy`, so the `typeof` guard took its FALSE arm), and the `visualViewport` resize listener - the mobile path the hook exists for - had never run. The resize case also pins the precedence: `visibleBottom` is `min(containerBottom, visualViewport.height)`, so the keyboard height wins and the shortfall was 256px, not the 156px the container alone would predict.
+- **`WorkspaceSettingsModal`** - its own suite replaces the focus-trap hook with a bare `vi.fn()`, so the Escape callback it is handed never ran, and it never touches the nested-depth tracker. The new file keeps the REAL trap, the REAL depth tracker and the real exit animation, and proves: Escape closes, a backdrop press closes while a press on the panel does not, and `enterNestedModal()` suspends the trap so an Escape aimed at the inner dialog cannot also dismiss the outer one.
+- **`useTerminalProfile`** - the empty-token guard (`:41`) had never run because every case passed a token, and neither cancellation arm (`:64`, `:68`) had been taken because the one cancellation case unmounts before the profile read is even issued.
+
+### Findings recorded, not fixed from this lane
+
+- **The empty-token guard's comment contradicts its code.** The comment says the hook stays in the loading state, but the guard sits INSIDE the try, so the `finally` still runs and the hook settles at `loading: false` with a null profile. Harmless today - `AppShell.tsx:100` reads only `isKdsKiosk`, false either way - but a consumer that gated a spinner on `loading` would flash the empty state. Retrieved as a documented measurement in the case, not edited.
+- **`useWorkspaceOptional`'s catch is dead.** Its only trigger is `useWorkspace()` throwing with no provider - but the modal mounts its own `SettingsProvider`, and that provider calls `useWorkspace` itself, so with no provider the CHILD throws first and the tree dies regardless of the fallback. Measured: with the workspace module left real and no provider, all four cases failed inside `SettingsContext.tsx:280`, never inside the modal.
+
+### Ceilings (4 arms, each proved)
+
+- `WorkspaceSettingsModal.tsx:95` - the dead catch above.
+- `WorkspaceSettingsModal.tsx:148` - `workspaceCtx?.setActiveWorkspace`'s nullish arm; the only mounted shape has a context (the no-context shape is the dead case).
+- `useKeyboardAvoidance.ts:61` - `style.scrollMargin ?? ''`; `CSSStyleDeclaration.scrollMargin` is always a string, never nullish.
+- `useTerminalProfile.ts:57-60` - `if (!activeTerminal)`: above it, `terminals.find(...) ?? terminals[0]` is non-null whenever `terminals.length > 0`, so the guard cannot fire.
+
+### Verification
+
+79 tests green across the six suites; the four files measured from `/tmp/c147c`; UI typecheck at the standing EXACTLY 26 production errors (one `afterEach` import error caught by that count and fixed before the commit); ESLint exit 0; guard group 363/363.
