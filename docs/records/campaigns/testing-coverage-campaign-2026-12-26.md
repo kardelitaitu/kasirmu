@@ -6779,3 +6779,65 @@ Harness facts: this screen's copy comes from shared-ui/locales/bundles.ftl, whic
 failed-load case asserts the role=alert surface and addresses the retry button inside that card
 rather than by text. One statement remains: :188, the edit-path `if (!existing) return;`, which
 needs an editingId whose row has vanished from the list between opening the editor and saving.
+
+## Round 119 - the topology Apply panel driven through its own deps (118/118 statements)
+
+Target: ui/src/features/locations/nodeTopologyEditorApplyPanel.ts (409 lines). It had
+no suite of its own; the six editor suites mount it but reach it only side-on, so the
+UNION figure was 82/118 = 69.49% statements, 18/25 functions, 51/98 branches
+(/tmp/nap1).
+
+New suite: ui/src/__tests__/topologyApplyPanel.test.ts, 29 cases, commit 6d9028d26.
+Every dependency is passed IN, so the hook is driven directly through renderHook
+with a deps object a case can restage; only the two calls that leave the panel are
+mocked (verifyPin, and validateEditorGraph - its rules belong to
+nodeTopologyEditorHelpers.test.ts and here the gate needs a verdict it can be told).
+planTopologyDiff, summarizeTopologyPlan, isTopologyRevisionConflict and parseAppError
+stay real.
+
+RESULT, union of the new suite and the six editor suites (/tmp/nap7, 492 tests):
+statements 118/118 = 100%, functions 25/25 = 100%, lines 105/105 = 100%,
+branches 96/98 = 97.95%.
+
+Arms closed:
+
+- the dirty chip: null while clean; loaded-instance basis; synthesized basis from
+  the committed snapshot; the type change counted as a destructive recreate; the
+  both-sides-absent snapshot basis.
+- the Apply GATE: a blocked canvas opens the issues panel and toasts the count
+  instead of the dialog; a dismissed warehouse prompt rides through
+  topologyIssueKey(nodeId, messageId); the preview vectors (created, updated,
+  archived, typeChanged) and the three-step effectiveStoreId fallback
+  (storeProfileId prop, then metadata, then the session store).
+- confirmApply's PIN gate: in-flight no-op; rejected PIN; missing session; a
+  throwing verify; the session-remembered fast path; the remember flag writing both
+  the ref and PIN_VERIFIED_SESSIONS.
+- the save: the positional payload, the info toast, commitSnapshot, the deferred
+  finishApply(revision), the id-map remap of nodes AND both wire endpoints with the
+  history stacks and selection cleared, a bare record read as the id map, an id map
+  that is not an object ignored, and the no-save-composer case.
+- the failure ladder: the revision conflict (toast, failApply, the reload handshake
+  deferred to the next tick), a TopologyApplyValidationError staying quiet, a plain
+  Error reported with the localized copy and NO raw text, and a typed error whose
+  message is appended in parentheses.
+
+MEASURED FACT worth carrying: planTopologyDiff compares the node side's purpose with
+?? existing.purpose_key ?? 'general' but compares it against the RAW
+existing.purpose_key, so an instance whose purpose_key was omitted reads as an
+UPDATE. That is not a mis-classification - computeTopologyDiff's update payload
+writes the normalized 'general' back - so the case pins the update as the record
+that makes the default explicit rather than asserting a zero.
+
+CEILINGS (2 branch arms, both argued in the suite header):
+
+- nodeTopologyEditorApplyPanel.ts:199 - 'if (sessionToken)' inside the remember
+  branch; the only path in has already returned at :187 when the token is missing.
+- nodeTopologyEditorApplyPanel.ts:342 - the '?? id' half of
+  wsNodes.get(id)?.name ?? id; the id is built from the same wsNodes map, so the
+  lookup always hits.
+
+Verification: 29/29 new cases; 392/392 with errorPolicyCompliance,
+featureCommentPaths, screenExtraction and mockFactorySurface; UI typecheck at the
+standing 26 production errors (four slips in the first draft - the index-signature
+reads and the exactOptionalPropertyTypes seed - brought it to 30, and the COUNT is
+the gate); ESLint exit 0.
