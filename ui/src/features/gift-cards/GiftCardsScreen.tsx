@@ -140,8 +140,8 @@ export default function GiftCardsScreen() {
     // `Number.isInteger` guard caught, so its result is the whole validation.
     // CURRENCY GUARD, the same one the tender panel got (round 244). `amount_minor` is a
     // DENOMINATION, not a value: the operator types in the STORE's currency (:61), while
-    // `top_up_gift_card` (crates/kasirmu-core/src/db/gift_cards.rs:915) credits the CARD's
-    // balance and stamps the ledger note with `parse_currency(&card.currency)` (:1015).
+    // `top_up_gift_card` (crates/kasirmu-core/src/db/gift_cards.rs:673) credits the CARD's
+    // balance and refuses a currency that disagrees with it (validate_card_for_top_up, :687).
     // Typed 50 on an IDR till against a KWD card, that is 50 fils (0.050 KWD) instead of
     // 50 KWD: a 1000x under-credit written into stored value.
     //
