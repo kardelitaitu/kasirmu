@@ -1898,6 +1898,46 @@ fn import_snapshot_refuses_a_rate_scoped_to_both_columns() {
 }
 
 #[test]
+fn import_snapshot_lands_a_legal_entity_scoped_rate_and_refuses_a_ghost_entity() {
+    // The legal-entity half of the scope rule: a rate scoped to an
+    // entity this store has lands AS entity-scoped (never flattened
+    // to tenant-global), and a rate scoped to an entity this store
+    // does not have is skipped whole, exactly like a ghost location.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    seed_scope(&conn, "ent-a", "loc-a");
+    let mut entity_rate = tax_rate("r-entity", "Entity", 1100);
+    entity_rate.legal_entity_id = Some("ent-a".into());
+    let mut ghost = tax_rate("r-entity-ghost", "Ghost", 1500);
+    ghost.legal_entity_id = Some("ent-ghost".into());
+    let snapshot = transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![],
+        tax_rates: vec![entity_rate, ghost],
+        users: vec![],
+    };
+    assert_eq!(
+        import_snapshot(&store, &snapshot).unwrap(),
+        1,
+        "the resolvable entity rate lands, the ghost entity rate skips"
+    );
+    assert_eq!(
+        stored_scope(&store, "r-entity"),
+        (Some("ent-a".into()), None, None, None),
+        "entity scope survives the wire, not flattened to tenant-global"
+    );
+    let ghost_present: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM tax_rates WHERE id = 'r-entity-ghost'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ghost_present, 0, "a ghost-entity row is not written at all");
+}
+
+#[test]
 fn import_snapshot_clears_a_stale_scope_when_the_server_row_is_unscoped() {
     // The ON CONFLICT clause assigns the four columns UNCONDITIONALLY, not via
     // COALESCE. The server is the authoritative copy in a pull, so a scope
@@ -2763,6 +2803,45 @@ fn import_snapshot_skips_a_tax_rate_with_a_malformed_or_inverted_window() {
         table_count(&store, "tax_rates"),
         2,
         "t-vat (kept) + t-ok; the inverted row never lands"
+    );
+}
+
+#[test]
+fn import_snapshot_skips_tax_rates_with_misshapen_or_empty_windows() {
+    // The window guard's remaining arms: a bound that is not even
+    // YYYY-MM-DD shaped, an impossible calendar date as the END
+    // bound, and an empty window (from == to, exclusive end) are all
+    // skipped like the malformed-start case, while a usable sibling
+    // still lands.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut misshapen = tax_rate("t-shape", "Shape", 500);
+    misshapen.effective_from = Some("2026/01/01".into());
+    let mut impossible_end = tax_rate("t-end", "End", 500);
+    impossible_end.effective_from = Some("2026-01-01".into());
+    impossible_end.effective_to = Some("2026-02-30".into());
+    let mut empty = tax_rate("t-empty", "Empty", 500);
+    empty.effective_from = Some("2026-06-01".into());
+    empty.effective_to = Some("2026-06-01".into());
+    let snapshot = audit_snapshot(
+        vec![],
+        vec![
+            misshapen,
+            impossible_end,
+            empty,
+            tax_rate("t-ok", "OK", 500),
+        ],
+        vec![],
+    );
+    assert_eq!(
+        import_snapshot(&store, &snapshot).unwrap(),
+        1,
+        "only the usable rate lands"
+    );
+    assert_eq!(
+        table_count(&store, "tax_rates"),
+        1,
+        "misshapen, impossible-end and empty windows never land"
     );
 }
 
