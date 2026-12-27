@@ -247,3 +247,7 @@ pub fn validate_layout(scope_type: &str, layout: &ReceiptLayout) -> Result<(), V
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "receipt_format_tests.rs"]
+mod tests;

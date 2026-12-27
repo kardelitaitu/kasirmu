@@ -45,9 +45,12 @@ pub const BASE62_ALPHABET: &[u8; 62] =
 /// Format an index id as a dynamic-width Base62 string (minimum 2 characters).
 ///
 /// - `value <= 0`: `"00"` (the [`INDEX_ID_NONE`] sentinel)
-/// - `1..=3843` (< 62^2): padded to 2 characters (`01`–`zz`)
-/// - `3844..=238327` (< 62^3): 3 characters (`100`–`zzz`)
-/// - `238328..=14776335` (< 62^4): 4 characters (`1000`–`zzzz`)
+/// - `1..=3843` (< 62^2): padded to 2 characters (`01`–`ZZ`)
+/// - `3844..=238327` (< 62^3): 3 characters (`100`–`ZZZ`)
+/// - `238328..=14776335` (< 62^4): 4 characters (`1000`–`ZZZZ`)
+///
+/// The ceiling digit is `Z`, not `z`: the alphabet orders `a`–`z` (10..35)
+/// before `A`–`Z` (36..61), so lowercase `zzzz` parses to 8,478,225.
 #[must_use]
 pub fn format_base62_index(value: i64) -> String {
     // `try_from` rather than `as`: the guard this replaces proved the cast
@@ -284,3 +287,7 @@ pub fn resolve_receipt_date(
         local.format("%Y").to_string(),
     ))
 }
+
+#[cfg(test)]
+#[path = "receipt_code_tests.rs"]
+mod tests;
