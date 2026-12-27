@@ -693,3 +693,37 @@ fn callback_limit_is_per_owner_across_all_events() {
         .unwrap();
     assert_eq!(bridge.callback_count(), 129);
 }
+
+#[test]
+fn fire_snapshot_retrieval_errors_follow_the_all_fail_contract() {
+    // A callback that cannot be retrieved from the registry counts
+    // as a failure of that callback: partial failure still returns
+    // Ok and runs the survivors, but a snapshot where every entry
+    // failed retrieval is an aggregated error naming the cause —
+    // never a silent Ok that looks like a clean dispatch.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+
+    let snapshot = vec![
+        Err("failed to retrieve callback for 'evt': gone".to_string()),
+        Ok(counting_callback(&lua)),
+    ];
+    LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1, "surviving callback still runs");
+
+    let snapshot = vec![
+        Err("failed to retrieve callback for 'evt': gone".to_string()),
+        Err("failed to retrieve callback for 'evt': also gone".to_string()),
+    ];
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("all 2 callbacks for 'evt' failed"),
+        "all-fail must aggregate, got: {msg}"
+    );
+    assert!(
+        msg.contains("gone") && msg.contains("also gone"),
+        "got: {msg}"
+    );
+    assert_eq!(fire_count(&lua), 1, "no callback ran");
+}
