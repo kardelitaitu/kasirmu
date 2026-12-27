@@ -2071,3 +2071,190 @@ fn export_csv_rejects_bad_windows() {
         assert_eq!(error["error"]["field"], field, "{args:?}");
     }
 }
+
+/// The default (text) customer read lanes: a populated list renders its
+/// table (absent contacts as `-`), and `get` renders every field, with
+/// absent contacts as `(none)` and lifetime spend in major units. The JSON
+/// lanes are pinned elsewhere; the text lanes had no success-path pin.
+#[test]
+fn customer_default_text_list_and_get_render_rows_and_absent_contacts() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let created = store.run(&[
+        "customer",
+        "create",
+        "Cust One",
+        "--email",
+        "a@b.co",
+        "--phone",
+        "081234567890",
+        "--notes",
+        "vip",
+    ]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    assert!(
+        stdout(&created).contains("Created customer: Cust One ("),
+        "text create names the customer: {}",
+        stdout(&created)
+    );
+    let created = store.run(&["customer", "create", "Cust Two"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+
+    let list = store.run(&["customer", "list"]);
+    assert_eq!(code(&list), 0, "stderr: {}", stderr(&list));
+    let text = stdout(&list);
+    for needle in [
+        "ID",
+        "Name",
+        "Email",
+        "Phone",
+        "Cust One",
+        "a@b.co",
+        "081234567890",
+        "Cust Two",
+    ] {
+        assert!(
+            text.contains(needle),
+            "text list must contain {needle:?}:\n{text}"
+        );
+    }
+    let two_row = text
+        .lines()
+        .find(|line| line.contains("Cust Two"))
+        .expect("Cust Two row in text list");
+    assert!(
+        two_row.trim_end().ends_with('-'),
+        "absent contacts render as '-' in the list: {two_row:?}"
+    );
+
+    // Resolve ids through the JSON lane, then plant spend/points so the
+    // text detail has non-default values to render.
+    let json = store.run(&["customer", "list", "--format", "json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let id_of = |name: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("{name} in JSON list: {rows}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let one = id_of("Cust One");
+    let two = id_of("Cust Two");
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute(
+        "UPDATE customers SET loyalty_points = 7, total_spent_minor = 12345, currency = 'USD' WHERE id = ?1",
+        rusqlite::params![one],
+    )
+    .expect("plant spend");
+    drop(conn);
+
+    let get = store.run(&["customer", "get", &one]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let text = stdout(&get);
+    for needle in [
+        "Name:    Cust One",
+        "Email:   a@b.co",
+        "Phone:   081234567890",
+        "Points:  7",
+        "Spent:   123.45 USD",
+        "Notes:   vip",
+        "Created: ",
+        "Updated: ",
+    ] {
+        assert!(
+            text.contains(needle),
+            "text get must contain {needle:?}:\n{text}"
+        );
+    }
+
+    let get = store.run(&["customer", "get", &two]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let text = stdout(&get);
+    assert!(text.contains("Email:   (none)"), "absent email:\n{text}");
+    assert!(text.contains("Phone:   (none)"), "absent phone:\n{text}");
+}
+
+/// The default (text) user lanes: list/get render the seeded admin without
+/// any credential material, create/update report in text, and deactivation
+/// flips the rendered Active flag from yes to no.
+#[test]
+fn user_default_text_list_get_create_and_update_render_without_credentials() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let admin = seeded_admin(&store);
+    let id = admin["id"].as_str().unwrap().to_owned();
+    let username = admin["username"].as_str().unwrap().to_owned();
+    let display_name = admin["display_name"].as_str().unwrap().to_owned();
+    let role_id = admin["role_id"].as_str().unwrap().to_owned();
+
+    let list = store.run(&["user", "list"]);
+    assert_eq!(code(&list), 0, "stderr: {}", stderr(&list));
+    let text = stdout(&list);
+    for needle in [
+        "Username",
+        "Display Name",
+        "Role",
+        "Active",
+        &username,
+        &display_name,
+        &role_id,
+    ] {
+        assert!(
+            text.contains(needle),
+            "text list must contain {needle:?}:\n{text}"
+        );
+    }
+    assert!(!text.contains("argon2"), "no credential verifier:\n{text}");
+
+    let get = store.run(&["user", "get", &id]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let text = stdout(&get);
+    for needle in [
+        format!("Username: {username}"),
+        format!("Name:     {display_name}"),
+        format!("Role:     {role_id}"),
+        "Active:   yes".to_owned(),
+        "Created:  ".to_owned(),
+        "Updated:  ".to_owned(),
+    ] {
+        assert!(
+            text.contains(&needle),
+            "text get must contain {needle:?}:\n{text}"
+        );
+    }
+    assert!(!text.contains("argon2"), "no credential verifier:\n{text}");
+    assert!(!text.contains("pin_hash"), "no credential field:\n{text}");
+
+    // Create a second user in text mode, reusing the admin's stored PHC
+    // hash as the --pin-hash argument (the value itself is never printed).
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    let pin_hash: String = conn
+        .query_row(
+            "SELECT pin_hash FROM users WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )
+        .expect("admin hash");
+    drop(conn);
+    let created = store.run(&["user", "create", "bob", &pin_hash, "Bob", &role_id]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    assert_eq!(stdout(&created).trim(), "Created user: Bob (bob)");
+
+    let updated = store.run(&["user", "update", &id, "--active", "false"]);
+    assert_eq!(code(&updated), 0, "stderr: {}", stderr(&updated));
+    assert_eq!(
+        stdout(&updated).trim(),
+        format!("Updated user: {display_name} ({username})")
+    );
+
+    let get = store.run(&["user", "get", &id]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    assert!(
+        stdout(&get).contains("Active:   no"),
+        "deactivation must render as no:\n{}",
+        stdout(&get)
+    );
+}
