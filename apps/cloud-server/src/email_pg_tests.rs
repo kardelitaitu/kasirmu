@@ -103,6 +103,23 @@ async fn throwaway_pg_db(
     Some((db_url, db_name, admin_pool))
 }
 
+/// One seeded stock-alert row: `(id, threshold, product, qty, status,
+/// triggered_at, ack_at, ack_by, resolved_at)`. Named because the
+/// nine-field tuple trips `clippy::type_complexity` under `-D warnings`,
+/// and the name keeps the three optional acknowledgement/resolution
+/// fields distinct at the seed table below.
+type StockAlertSeed<'a> = (
+    &'a str,
+    String,
+    &'a str,
+    i64,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 /// Integration test against a live Postgres instance — seeds a product,
 /// a completed sale with lines, stock, and the settings the loop reads,
 /// then exercises the whole analytics bundle + settings helpers on the
@@ -416,18 +433,7 @@ async fn pg_integration_email_loop_reads_postgres() {
             .await
             .unwrap();
         }
-        // (id, threshold, product, qty, status, triggered_at, ack_at, ack_by, resolved_at)
-        let alerts: [(
-            &str,
-            String,
-            &str,
-            i64,
-            &str,
-            &str,
-            Option<&str>,
-            Option<&str>,
-            Option<&str>,
-        ); 4] = [
+        let alerts: [StockAlertSeed<'_>; 4] = [
             (
                 &alert_ack_id,
                 format!("{ns}-threshold"),

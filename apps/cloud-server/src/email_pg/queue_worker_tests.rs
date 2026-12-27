@@ -708,6 +708,20 @@ async fn pg_integration_cycle_continues_past_a_tenant_refusal() {
     cleanup_queue_tenant(&pool, &good).await;
 }
 
+/// One refusal-arm case: `(label, send_at, recipients, host, from,
+/// expected error fragment)`. Named because the six-field tuple trips
+/// `clippy::type_complexity` under `-D warnings`, and the name keeps
+/// which `&str` is the host and which the from-address readable at the
+/// table below.
+type RefusalArmCase<'a> = (
+    &'a str,
+    String,
+    Vec<String>,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+);
+
 /// Misconfiguration and not-due arms refuse/skip before any claim, so
 /// fixing the config inside the window can still send: empty recipient
 /// list and a not-due schedule are quiet no-ops; an empty SMTP host
@@ -723,8 +737,7 @@ async fn pg_integration_refusal_arms_never_burn_the_period() {
         .format("%H:%M")
         .to_string();
 
-    // (label, send_at, recipients, host, from, expected error fragment)
-    let cases: Vec<(&str, String, Vec<String>, &str, &str, Option<&str>)> = vec![
+    let cases: Vec<RefusalArmCase<'_>> = vec![
         (
             "empty-recipients",
             due_now.clone(),
