@@ -547,7 +547,7 @@ impl SyncQueue {
         // would poison every later blank-id item into a silent
         // skip. The refusal itself is the loud signal -- the daemon
         // retains its anchor until the corrupt remote row is fixed.
-        refuse_blank_envelope_id(item)?;
+        refuse_blank_envelope_identity("id", &item.id)?;
 
         // Origin-identity gate, same reasoning one field over: the
         // origin gate below is an exact match against this
@@ -561,7 +561,27 @@ impl SyncQueue {
         // normalised it. No producer pads or blanks the id it
         // stamped; refuse instead of trimming the identity into
         // one that matches.
-        refuse_blank_origin_terminal_id(item)?;
+        if let Some(origin) = item.origin_terminal_id.as_deref() {
+            refuse_blank_envelope_identity("origin_terminal_id", origin)?;
+        }
+
+        // Tenant/sale identity gate, same reasoning for the two
+        // remaining exact-match envelope identities. tenant_id is
+        // compared verbatim against the pull's expected tenant
+        // (itself trimmed) and producers refuse a blank/padded
+        // tenant at enqueue, so a blank one names no store and a
+        // padded one is corrupt drift -- on an install with no
+        // expected tenant to compare against it would apply
+        // another store's mutation into this catalog under the
+        // local tenant. sale_id is the O-M04 point-probe identity:
+        // a padded copy misses the exact probe that dedupes the
+        // sale, and a blank one names no sale (`None` is the
+        // no-sale case). Refuse instead of trimming either
+        // identity into one that matches.
+        refuse_blank_envelope_identity("tenant_id", &item.tenant_id)?;
+        if let Some(sale_id) = item.sale_id.as_deref() {
+            refuse_blank_envelope_identity("sale_id", sale_id)?;
+        }
 
         // A quarantined item must not be retried by every subsequent page
         // pull. Operators can inspect the retained payload and explicitly
@@ -1117,46 +1137,25 @@ impl SyncQueue {
     }
 }
 
-/// Refuse an envelope whose id is blank or whitespace-padded: it
-/// cannot key the applied receipt or the dead-letter row without
-/// aliasing distinct deliveries onto one ledger entry (see the
-/// gate at the head of `apply_remote_atomic_full`).
-fn refuse_blank_envelope_id(item: &OfflineQueueItem) -> Result<(), CoreError> {
-    if item.id.trim().is_empty() {
+/// Refuse an envelope identity (`id`, `origin_terminal_id`,
+/// `tenant_id`, `sale_id`) that is blank or whitespace-padded:
+/// every one is an exact-match key (receipt/dead-letter ledger,
+/// origin gate, expected-tenant comparison, sale point probe), so
+/// a blank value names nothing and a padded copy misses the match
+/// it was minted for (see the gates at the head of
+/// `apply_remote_atomic_full`). Optional identities are only
+/// checked when present -- `None` stays the legacy unknown case.
+fn refuse_blank_envelope_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
+    if value.trim().is_empty() {
         return Err(CoreError::Validation {
-            field: "id",
-            message: "sync item id must not be empty".into(),
+            field,
+            message: format!("sync item {field} must not be empty"),
         });
     }
-    if item.id.trim() != item.id {
+    if value.trim() != value {
         return Err(CoreError::Validation {
-            field: "id",
-            message: "sync item id must not be whitespace-padded".into(),
-        });
-    }
-    Ok(())
-}
-
-/// Refuse an envelope whose origin terminal id is blank or
-/// whitespace-padded: the origin gate compares it exactly, so a
-/// padded self-origin would re-apply this terminal's own mutation
-/// and a blank one names no terminal at all (see the gate at the
-/// head of `apply_remote_atomic_full`). `None` stays the legacy
-/// unknown-origin case and is never refused.
-fn refuse_blank_origin_terminal_id(item: &OfflineQueueItem) -> Result<(), CoreError> {
-    let Some(origin) = item.origin_terminal_id.as_deref() else {
-        return Ok(());
-    };
-    if origin.trim().is_empty() {
-        return Err(CoreError::Validation {
-            field: "origin_terminal_id",
-            message: "sync item origin_terminal_id must not be empty".into(),
-        });
-    }
-    if origin.trim() != origin {
-        return Err(CoreError::Validation {
-            field: "origin_terminal_id",
-            message: "sync item origin_terminal_id must not be whitespace-padded".into(),
+            field,
+            message: format!("sync item {field} must not be whitespace-padded"),
         });
     }
     Ok(())

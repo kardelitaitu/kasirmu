@@ -8651,3 +8651,86 @@ fn apply_remote_atomic_refuses_a_blank_or_padded_origin_terminal_id() {
         );
     }
 }
+
+#[test]
+fn apply_remote_atomic_refuses_a_blank_or_padded_tenant_or_sale_id() {
+    // The remaining envelope identities are exact-match keys too.
+    // tenant_id is compared verbatim against the pull's expected
+    // tenant (itself trimmed), and producers refuse a blank/padded
+    // tenant at enqueue -- so a blank tenant names no store, and a
+    // padded one is corrupt drift that, on an install with no
+    // expected tenant to compare against, would apply another
+    // store's mutation into this catalog under the local tenant.
+    // sale_id is the O-M04 point-probe identity: a padded copy
+    // misses the exact probe that dedupes the sale, and a blank
+    // one names no sale at all (None is the no-sale case). No
+    // producer pads or blanks either id it stamped; refuse before
+    // any ledger is probed instead of trimming the identity into
+    // one that matches.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for (raw_tenant, raw_id) in [
+        (" tenant-1", "remote-tenant-pad-left"),
+        ("tenant-1 ", "remote-tenant-pad-right"),
+        ("   ", "remote-tenant-blank"),
+        ("", "remote-tenant-empty"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            tenant_id: raw_tenant.into(),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a blank/padded tenant must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "tenant_id"),
+            "tenant {raw_tenant:?} must refuse naming the tenant field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "tenant {raw_tenant:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "tenant {raw_tenant:?} must not leave an applied receipt"
+        );
+    }
+
+    for (raw_sale, raw_id) in [
+        (" sale-1", "remote-sale-pad-left"),
+        ("sale-1 ", "remote-sale-pad-right"),
+        ("   ", "remote-sale-blank"),
+        ("", "remote-sale-empty"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            sale_id: Some(raw_sale.into()),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a blank/padded sale id must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
+            "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "sale {raw_sale:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "sale {raw_sale:?} must not leave an applied receipt"
+        );
+    }
+}
