@@ -133,12 +133,13 @@ pub async fn send_test_report(
     for (idx, mailbox) in mailboxes.into_iter().enumerate() {
         use lettre::AsyncTransport;
 
-        let msg = lettre::Message::builder()
-            .from(from.clone())
-            .to(mailbox)
-            .subject(&report_email.subject)
-            .multipart(multipart.clone())
-            .map_err(|e| BridgeError::Internal(format!("Failed to build email: {e}")))?;
+        let msg = finish_report_message(
+            lettre::Message::builder()
+                .from(from.clone())
+                .to(mailbox)
+                .subject(&report_email.subject),
+            multipart.clone(),
+        )?;
 
         transport.send(msg).await.map_err(|e| {
             BridgeError::Internal(format!("SMTP send to recipient #{}: {e}", idx + 1))
@@ -146,6 +147,21 @@ pub async fn send_test_report(
     }
 
     Ok(format!("Test report sent to {total} recipient(s)"))
+}
+
+/// Finish a report message from its builder, naming a lettre build
+/// refusal as an internal fault. The production builder always sets
+/// from/to/subject, so lettre's missing-originator/recipient refusals
+/// cannot fire on that path; the seam keeps the error mapping pinned
+/// by test instead of dead. Private: header construction stays in
+/// [`send_test_report`], no caller can inject headers through here.
+fn finish_report_message(
+    builder: lettre::message::MessageBuilder,
+    multipart: lettre::message::MultiPart,
+) -> Result<lettre::Message, BridgeError> {
+    builder
+        .multipart(multipart)
+        .map_err(|e| BridgeError::Internal(format!("Failed to build email: {e}")))
 }
 
 /// Get the current report schedule configuration.
