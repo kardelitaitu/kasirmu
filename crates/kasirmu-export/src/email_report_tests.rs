@@ -1404,3 +1404,155 @@ fn merge_drops_stored_optional_values_with_the_wrong_json_type() {
     assert!(parsed.password.is_none(), "got: {merged}");
     assert_eq!(parsed.username.as_deref(), Some("relay-account"));
 }
+
+// ── Error paths: fail loud, never echo the secret ────────────────────
+
+/// A stored blob that no longer deserializes must error, and the error
+/// must not echo the blob — it carries the (possibly cleartext, legacy)
+/// password, and errors travel to logs and UI surfaces.
+#[test]
+fn get_smtp_config_corrupt_blob_errors_without_echoing_the_secret() {
+    let s = FakeSettings::default();
+    s.set_setting(
+        SMTP_CONFIG_SETTINGS_KEY,
+        r#"{"host":"smtp.old.com","port":"not-a-port","username":"ops","password":"cleartext-secret","from":"a@b.com","use_tls":true}"#,
+    )
+    .unwrap();
+    let err = get_smtp_config(&s).unwrap_err();
+    assert!(
+        !err.to_string().contains("cleartext-secret"),
+        "error must not echo the stored secret: {err}"
+    );
+}
+
+/// Tampered ciphertext fails closed (F-029): the read errors instead of
+/// handing back ciphertext or cleartext, and the error names neither.
+#[test]
+fn get_smtp_config_tampered_ciphertext_fails_closed() {
+    let s = FakeSettings::default();
+    save_smtp_config(
+        &s,
+        &SmtpConfig {
+            host: "smtp.test.com".into(),
+            from: "t@t.com".into(),
+            password: Some("tamper-target-secret".into()),
+            ..SmtpConfig::default()
+        },
+    )
+    .unwrap();
+    let raw = s.get_setting(SMTP_CONFIG_SETTINGS_KEY).unwrap().unwrap();
+    let mut blob: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let sealed = blob["password"].as_str().unwrap().to_string();
+    // Flip one interior base64 character to a different valid character:
+    // same format, failed authentication.
+    let mut chars: Vec<char> = sealed.chars().collect();
+    let mid = chars.len() / 2;
+    chars[mid] = if chars[mid] == 'A' { 'B' } else { 'A' };
+    blob["password"] = serde_json::Value::String(chars.into_iter().collect());
+    s.set_setting(SMTP_CONFIG_SETTINGS_KEY, &blob.to_string())
+        .unwrap();
+
+    let err = get_smtp_config(&s).unwrap_err();
+    assert!(
+        !err.to_string().contains("tamper-target-secret"),
+        "error must not echo the secret: {err}"
+    );
+}
+
+/// The merge refuses an incoming blob it cannot parse, while a stored
+/// value it cannot parse (or that is not an object at all, or holds only
+/// empty strings) simply preserves nothing.
+#[test]
+fn merge_unparseable_incoming_errors_unparseable_stored_preserves_nothing() {
+    assert!(merge_smtp_password_json("not json", None).is_err());
+    assert!(merge_smtp_password_json(r#"{"host":1}"#, None).is_err());
+
+    let incoming = r#"{"host":"smtp.new.com","port":465,"username":null,"password":null,"from":"a@b.com","use_tls":true}"#;
+    for stored in ["not json", "[1,2,3]", r#"{"username":"","password":""}"#] {
+        let merged = merge_smtp_password_json(incoming, Some(stored)).unwrap();
+        let parsed: SmtpConfig = serde_json::from_str(&merged).unwrap();
+        assert!(parsed.username.is_none(), "stored {stored}: {merged}");
+        assert!(parsed.password.is_none(), "stored {stored}: {merged}");
+    }
+}
+
+/// A settings store that fails: every entry point propagates the error
+/// instead of reporting "not configured" / "saved" — the silent-success
+/// shape. A failed read on save must also not reach the write.
+#[test]
+fn settings_store_errors_propagate_from_every_smtp_entry_point() {
+    struct FailingSettings {
+        fail_get: bool,
+        fail_set: bool,
+        writes: std::cell::Cell<usize>,
+    }
+    impl SettingsStore for FailingSettings {
+        type Error = ExportError;
+        fn get_setting(&self, _key: &str) -> Result<Option<String>, ExportError> {
+            if self.fail_get {
+                Err(ExportError::Internal("store read failed".into()))
+            } else {
+                Ok(None)
+            }
+        }
+        fn set_setting(&self, _key: &str, _value: &str) -> Result<(), ExportError> {
+            self.writes.set(self.writes.get() + 1);
+            if self.fail_set {
+                Err(ExportError::Internal("store write failed".into()))
+            } else {
+                Ok(())
+            }
+        }
+        fn delete_settings_with_prefix_except(
+            &self,
+            _prefix: &str,
+            _keep_prefix: &str,
+        ) -> Result<usize, ExportError> {
+            Ok(0)
+        }
+    }
+
+    let blob = r#"{"host":"smtp.new.com","port":465,"username":null,"password":null,"from":"a@b.com","use_tls":true}"#;
+    let read_fails = FailingSettings {
+        fail_get: true,
+        fail_set: false,
+        writes: std::cell::Cell::new(0),
+    };
+    assert!(get_smtp_config(&read_fails).is_err());
+    assert!(smtp_password_configured(&read_fails).is_err());
+    assert!(merged_smtp_password_json(&read_fails, blob).is_err());
+    assert!(save_smtp_config_json(&read_fails, blob).is_err());
+    assert_eq!(
+        read_fails.writes.get(),
+        0,
+        "a save whose read failed must not write"
+    );
+
+    let write_fails = FailingSettings {
+        fail_get: false,
+        fail_set: true,
+        writes: std::cell::Cell::new(0),
+    };
+    assert!(save_smtp_config_json(&write_fails, blob).is_err());
+}
+
+/// The configured-boolean reads the raw blob: an ill-typed, empty, or
+/// absent stored password is "not configured", never an error and never
+/// a leak of the value.
+#[test]
+fn smtp_password_configured_false_for_ill_typed_or_empty_stored_password() {
+    let s = FakeSettings::default();
+    for blob in [
+        r#"{"password":12345}"#,
+        r#"{"password":""}"#,
+        r#"{"password":null}"#,
+        r#"{"host":"smtp.old.com"}"#,
+        "not json",
+    ] {
+        s.set_setting(SMTP_CONFIG_SETTINGS_KEY, blob).unwrap();
+        assert!(
+            !smtp_password_configured(&s).unwrap(),
+            "blob {blob} must read as not configured"
+        );
+    }
+}
