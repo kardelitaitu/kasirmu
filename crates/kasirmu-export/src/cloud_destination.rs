@@ -392,7 +392,7 @@ impl CloudExporter {
         }
         validate_destination_config(&config.destination)?;
 
-        let rows = bundle_to_ndjson(bundle);
+        let rows = bundle_to_ndjson(bundle)?;
         if rows.is_empty() {
             return Ok(CloudExportResult {
                 success: true,
@@ -788,60 +788,70 @@ fn stamp_report_row(
     })
 }
 
-/// Append every serializable item of one report section as a stamped row.
+/// Append every item of one report section as a stamped row.
+///
+/// A row that cannot serialize refuses the whole export: dropping it
+/// would send an incomplete bundle to the warehouse while the insert
+/// reports success over the remaining rows.
 fn append_report_rows<T: serde::Serialize>(
     rows: &mut Vec<serde_json::Value>,
     meta: &crate::ExportMetadata,
     report_type: &str,
     items: &[T],
-) {
+) -> Result<(), ExportError> {
     for item in items {
-        if let Ok(val) = serde_json::to_value(item) {
-            rows.push(stamp_report_row(meta, report_type, val));
-        }
+        let val = serde_json::to_value(item).map_err(|e| {
+            ExportError::Internal(format!(
+                "failed to serialize {report_type} row for cloud export: {e}"
+            ))
+        })?;
+        rows.push(stamp_report_row(meta, report_type, val));
     }
+    Ok(())
 }
 
 /// Convert an `AnalyticsBundle` to NDJSON rows, one per report type.
-fn bundle_to_ndjson(bundle: &crate::AnalyticsBundle) -> Vec<serde_json::Value> {
+fn bundle_to_ndjson(
+    bundle: &crate::AnalyticsBundle,
+) -> Result<Vec<serde_json::Value>, ExportError> {
     let mut rows: Vec<serde_json::Value> = Vec::new();
     let meta = &bundle.metadata;
-    append_report_rows(&mut rows, meta, "daily_revenue", &bundle.daily_revenue);
-    append_report_rows(&mut rows, meta, "weekly_revenue", &bundle.weekly_revenue);
-    append_report_rows(&mut rows, meta, "monthly_revenue", &bundle.monthly_revenue);
-    append_report_rows(&mut rows, meta, "top_products", &bundle.top_products);
-    append_report_rows(&mut rows, meta, "hourly_heatmap", &bundle.hourly_heatmap);
+    append_report_rows(&mut rows, meta, "daily_revenue", &bundle.daily_revenue)?;
+    append_report_rows(&mut rows, meta, "weekly_revenue", &bundle.weekly_revenue)?;
+    append_report_rows(&mut rows, meta, "monthly_revenue", &bundle.monthly_revenue)?;
+    append_report_rows(&mut rows, meta, "top_products", &bundle.top_products)?;
+    append_report_rows(&mut rows, meta, "hourly_heatmap", &bundle.hourly_heatmap)?;
     append_report_rows(
         &mut rows,
         meta,
         "category_breakdown",
         &bundle.category_breakdown,
-    );
+    )?;
     append_report_rows(
         &mut rows,
         meta,
         "low_stock_alerts",
         &bundle.low_stock_alerts,
-    );
+    )?;
     append_report_rows(
         &mut rows,
         meta,
         "active_stock_alerts",
         &bundle.active_stock_alerts,
-    );
+    )?;
     append_report_rows(
         &mut rows,
         meta,
         "category_popularity",
         &bundle.category_popularity,
-    );
+    )?;
     append_report_rows(
         &mut rows,
         meta,
         "category_forecast",
         &bundle.category_forecast,
-    );
-    rows
+    )?;
+    Ok(rows)
 }
 
 /// Base64-decode a string.

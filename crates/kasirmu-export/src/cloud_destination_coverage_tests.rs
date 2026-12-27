@@ -129,7 +129,7 @@ fn full_bundle() -> AnalyticsBundle {
 
 #[test]
 fn bundle_to_ndjson_emits_one_stamped_row_per_report_type() {
-    let rows = bundle_to_ndjson(&full_bundle());
+    let rows = bundle_to_ndjson(&full_bundle()).unwrap();
     let types: Vec<&str> = rows
         .iter()
         .map(|r| r["report_type"].as_str().unwrap())
@@ -169,7 +169,7 @@ fn bundle_to_ndjson_keeps_every_row_of_a_multi_row_report() {
     let mut bundle = full_bundle();
     bundle.daily_revenue.push(bundle.daily_revenue[0].clone());
     bundle.daily_revenue.push(bundle.daily_revenue[0].clone());
-    let rows = bundle_to_ndjson(&bundle);
+    let rows = bundle_to_ndjson(&bundle).unwrap();
     assert_eq!(rows.len(), 12);
     assert_eq!(
         rows.iter()
@@ -428,7 +428,7 @@ fn decode_service_account_key_refuses_each_malformed_shape() {
 
 #[test]
 fn bigquery_payload_wraps_each_row_as_json() {
-    let rows = bundle_to_ndjson(&full_bundle());
+    let rows = bundle_to_ndjson(&full_bundle()).unwrap();
     let payload = bigquery_insert_payload(&rows);
     assert_eq!(payload["kind"], "bigquery#tableDataInsertAllRequest");
     assert_eq!(payload["rows"].as_array().unwrap().len(), rows.len());
@@ -566,7 +566,7 @@ fn snowflake_login_body_and_token_parsing() {
 
 #[test]
 fn snowflake_bindings_are_one_based_in_column_order() {
-    let rows = bundle_to_ndjson(&full_bundle());
+    let rows = bundle_to_ndjson(&full_bundle()).unwrap();
     let bindings = snowflake_bindings(&rows[..2]);
     assert_eq!(bindings.len(), 10);
     assert_eq!(bindings["1"]["value"], "2026-12-26T00:00:00.000Z");
@@ -1515,4 +1515,39 @@ fn snowflake_debug_output_redacts_the_password() {
     // The redaction holds through the derived Debug of the wrappers.
     let rendered = format!("{:?}", sf_config("hunter2"));
     assert!(!rendered.contains("hunter2"), "got: {rendered}");
+}
+
+#[test]
+fn append_report_rows_refuses_a_row_that_cannot_serialize() {
+    // A row that fails serialization must refuse the export, not
+    // vanish from the NDJSON while the warehouse insert reports
+    // success over the remaining rows.
+    struct UnserializableRow;
+    impl serde::Serialize for UnserializableRow {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("row cannot serialize"))
+        }
+    }
+    let meta = ExportMetadata {
+        exported_at: "2026-12-27T00:00:00.000Z".into(),
+        tenant_id: "tenant-1".into(),
+        store_name: "Toko Uji".into(),
+        version: "0.0.44".into(),
+    };
+    let mut rows = Vec::new();
+    let err = append_report_rows(&mut rows, &meta, "daily_revenue", &[UnserializableRow])
+        .expect_err("an unserializable row must refuse, not vanish");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("daily_revenue"),
+        "the refusal names the report section: {err}"
+    );
+    assert!(rows.is_empty(), "no partial row is stamped");
+
+    // Serializable rows still append, stamped, in order.
+    append_report_rows(&mut rows, &meta, "daily_revenue", &[1, 2]).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["data"], 1);
+    assert_eq!(rows[1]["data"], 2);
+    assert_eq!(rows[0]["report_type"], "daily_revenue");
 }
