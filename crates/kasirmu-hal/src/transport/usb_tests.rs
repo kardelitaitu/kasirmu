@@ -402,33 +402,6 @@ fn legacy_all(enumeration: &[Classified]) -> Vec<UsbDeviceInfo> {
     all
 }
 
-/// The NEW `probe_all` partition, lifted out of `probe_all` so a test can
-/// drive it with a synthetic enumeration instead of a real bus.
-fn new_all(enumeration: Vec<Classified>) -> Vec<UsbDeviceInfo> {
-    let mut hid: Vec<Classified> = Vec::new();
-    let mut vendor: Vec<Classified> = Vec::new();
-    let mut printer_class: Vec<Classified> = Vec::new();
-    for c in enumeration {
-        match c.class {
-            CLASS_PRINTER => printer_class.push(c),
-            CLASS_VENDOR_SPECIFIC => vendor.push(c),
-            _ => hid.push(c),
-        }
-    }
-    let mut scanner_input = Vec::new();
-    scanner_input.extend(hid.iter().map(|c| Classified {
-        class: c.class,
-        info: c.info.clone(),
-    }));
-    scanner_input.extend(vendor);
-
-    let mut all = Vec::new();
-    all.extend(scanners_from(scanner_input));
-    all.extend(printers_from(printer_class));
-    all.extend(scales_from(hid));
-    all
-}
-
 fn key(d: &UsbDeviceInfo) -> (u16, u16, u8, String, DeviceCategory) {
     (
         d.vid,
@@ -473,7 +446,7 @@ fn busy_bus() -> Vec<Classified> {
 fn probe_all_partition_matches_the_original_three_walks_exactly() {
     let enumeration = busy_bus();
     let expected = legacy_all(&enumeration);
-    let actual = new_all(enumeration);
+    let actual = partition_all(enumeration);
     assert_eq!(
         expected.iter().map(key).collect::<Vec<_>>(),
         actual.iter().map(key).collect::<Vec<_>>(),
@@ -483,7 +456,7 @@ fn probe_all_partition_matches_the_original_three_walks_exactly() {
 
 #[test]
 fn probe_all_keeps_scanners_then_printers_then_scales_order() {
-    let actual = new_all(busy_bus());
+    let actual = partition_all(busy_bus());
     // The blocks are scanners, then printers, then scales: the category must
     // never go back to an earlier block once it has moved on.
     let rank = |c: DeviceCategory| match c {
@@ -610,7 +583,7 @@ fn scale_partition_matches_the_original_and_uses_the_known_name() {
 #[test]
 fn an_empty_bus_yields_three_empty_lists_either_way() {
     let expected = legacy_all(&[]);
-    let actual = new_all(Vec::new());
+    let actual = partition_all(Vec::new());
     assert!(expected.is_empty());
     assert!(actual.is_empty());
 }
@@ -639,7 +612,10 @@ fn every_known_vid_pid_is_classified_identically_by_old_and_new_paths() {
 
     assert_eq!(
         legacy_all(&enumeration).iter().map(key).collect::<Vec<_>>(),
-        new_all(enumeration).iter().map(key).collect::<Vec<_>>()
+        partition_all(enumeration)
+            .iter()
+            .map(key)
+            .collect::<Vec<_>>()
     );
 }
 
@@ -679,6 +655,8 @@ fn probe_classes_requests_every_class_probe_all_needs() {
     // The one walk must ask for all three of the classes the old code walked;
     // missing one silently empties a category.
     let wanted = [CLASS_HID, CLASS_VENDOR_SPECIFIC, CLASS_PRINTER];
+    // The set `probe_all` itself passes to the one walk, not a copy of it.
+    assert_eq!(ALL_CLASSES, &wanted);
     for class in wanted {
         assert!(
             SCANNER_CLASSES.contains(&class)

@@ -1426,4 +1426,52 @@ describe('SalesReportScreen', () => {
     expect(firstDataRow(idr).textContent).toMatch(/^1/);
     expect(firstDataRow(usd).textContent).toMatch(/^1/);
   });
+
+  // ── Compare / print failure / rank toggle (round 122) ─────────
+  it('compares the previous period through the WEEKLY and MONTHLY readers', async () => {
+    resolveDefaultData();
+    mockGetWeeklyRevenue.mockResolvedValue([buildWeeklyRevenue()]);
+    mockGetMonthlyRevenue.mockResolvedValue([buildMonthlyRevenue()]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByTestId('bar-chart')).toBeTruthy());
+    await userEvent.click(screen.getByRole('button', { name: 'Compare to previous period' }));
+    await userEvent.click(screen.getByRole('radio', { name: /weekly/i }));
+    await waitFor(() => expect(mockGetWeeklyRevenue).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole('radio', { name: /monthly/i }));
+    await waitFor(() => expect(mockGetMonthlyRevenue).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps the report usable when the previous-period read fails', async () => {
+    resolveDefaultData();
+    renderScreen();
+    await waitFor(() => expect(screen.getByTestId('bar-chart')).toBeTruthy());
+    // The mount read is the first caller; the compare read is the second.
+    mockGetDailyRevenue.mockRejectedValueOnce(new Error('previous period read failed'));
+    await userEvent.click(screen.getByRole('button', { name: 'Compare to previous period' }));
+    await waitFor(() => expect(mockGetDailyRevenue).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('bar-chart')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('reports a failed print instead of leaving the rejection loose', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    resolveDefaultData();
+    mockPrintSalesReceipt.mockRejectedValue(new Error('no receipt printer registered'));
+    renderScreen();
+    await waitFor(() => expect(screen.getByTestId('bar-chart')).toBeTruthy());
+    await userEvent.click(screen.getByRole('button', { name: 'Print report' }));
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('sales report print failed', expect.any(Error)));
+    await waitFor(() => expect(document.querySelector('.toast__message')).not.toBeNull());
+    errorSpy.mockRestore();
+  });
+
+  it('returns the ranking to revenue after a spell on gross profit', async () => {
+    resolveDefaultData();
+    renderScreen();
+    await waitFor(() => expect(screen.getByTestId('bar-chart')).toBeTruthy());
+    await userEvent.click(screen.getByRole('radio', { name: 'Rank by gross profit' }));
+    await waitFor(() => expect(mockGetTopProducts).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 10, expect.any(String), 'profit'));
+    await userEvent.click(screen.getByRole('radio', { name: 'Rank by revenue' }));
+    await waitFor(() => expect(mockGetTopProducts).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 10, expect.any(String), 'revenue'));
+  });
 });

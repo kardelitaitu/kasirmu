@@ -5207,3 +5207,73 @@ describe('PaymentModal — promotion preview rows', () => {
     expect(previewCall).toBeDefined();
   });
 });
+
+// ── Round 125: the discount write and the nested-dialog backdrop guards ──
+describe('PaymentModal — discount write and nested-dialog backdrop (round 125)', () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      switch (cmd) {
+        case 'start_sale_scoped':
+          return Promise.resolve({ cartId: 'test-cart' });
+        case 'complete_sale_scoped':
+          return Promise.resolve({ saleId: 'sale-1', total: null, lineCount: 1 });
+        case 'list_customers_scoped':
+          return Promise.resolve([]);
+        default:
+          return defaultInvokeImpl(cmd) as Promise<unknown>;
+      }
+    });
+  });
+
+  it('writes the cart discount the cashier staged before settling', async () => {
+    const view = await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        discountPercent={10}
+        discountLabel="Member"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, Record<string, unknown>]>;
+      const discount = calls.find((c) => c[0] === 'set_cart_discount_scoped');
+      expect(discount, 'the staged discount never reached the sale').toBeDefined();
+      expect(discount![1]).toMatchObject({
+        sessionToken: 'mock-token',
+        args: { cartId: 'test-cart', percent: 10, label: 'Member' },
+      });
+    }, { timeout: 5000 });
+    view.unmount();
+  });
+
+  it('does not dismiss the modal when the roster overlay swallows the click', async () => {
+    const onClose = vi.fn();
+    const view = await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /select customer/i }));
+    // The roster overlay is a NESTED dialog: a press on the payment backdrop
+    // underneath it must not close the sale behind the cashier's back.
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+    fireEvent.click(overlay);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector('.payment-customer-search-overlay')).not.toBeNull();
+    view.unmount();
+  });
+});

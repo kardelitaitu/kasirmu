@@ -732,3 +732,55 @@ fn ref_image_refuses_negative_bytes_instead_of_minting_quota_headroom() {
     store.ref_image("tenant-a", "0123456789abcde0", 0).unwrap();
     assert_eq!(store.image_bytes_used("tenant-a").unwrap(), 100);
 }
+
+#[test]
+fn enqueue_image_push_refuses_negative_size_bytes() {
+    // `size_bytes` is the stored size accounting for the pending upload
+    // (producer: the transcoded WebP's byte length) and the column carries
+    // no CHECK: a negative value is corrupt accounting that any sum over
+    // the queue would subtract. Mirror of the `ref_image` bytes refusal.
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store.enqueue_image_push("0123456789abcdef", 100).unwrap();
+    for negative in [-1, i64::MIN] {
+        // Fresh insert path.
+        let err = store
+            .enqueue_image_push("0123456789abcde0", negative)
+            .expect_err("negative size_bytes must be refused, not queued");
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "size_bytes",
+                    ..
+                }
+            ),
+            "size_bytes={negative}: expected size_bytes validation error, got {err:?}"
+        );
+        // Ignored-duplicate path: INSERT OR IGNORE would silently accept
+        // the call today; validation must run before the insert so a
+        // refused size is refused even when the hash is already queued,
+        // and the stored row stays untouched.
+        let err = store
+            .enqueue_image_push("0123456789abcdef", negative)
+            .expect_err("negative size_bytes must be refused on the duplicate path too");
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "size_bytes",
+                    ..
+                }
+            ),
+            "size_bytes={negative}: expected size_bytes validation error, got {err:?}"
+        );
+    }
+    let batch = store.peek_push_batch(10).unwrap();
+    assert_eq!(batch.len(), 1, "refused calls queued nothing: {batch:?}");
+    assert_eq!(batch[0].0, "0123456789abcdef");
+    assert_eq!(batch[0].1, 100, "stored size untouched by refused calls");
+    // Zero stays legitimate, mirroring `ref_image` (empty bookkeeping row
+    // costs nothing and subtracts nothing).
+    store.enqueue_image_push("0123456789abcde0", 0).unwrap();
+    assert_eq!(store.peek_push_batch(10).unwrap().len(), 2);
+}

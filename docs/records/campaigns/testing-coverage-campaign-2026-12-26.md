@@ -8302,3 +8302,151 @@ flows suite. The remaining dark lines are:268, :317, :387, :617, :711, :801-:817
 
 Verification: 133/133 across the three suites; UI typecheck at the standing 26 production
 errors (it caught one unused import before ESLint did); ESLint exit 0.
+
+## Round 122 (reports) - a fresh full-run board, then the sales report's compare readers
+
+First full-UI board since round 114, on the live tree (983 files, 16,039 passed | 3 skipped |
+1 todo, exit 0, 145.9 s): TOTAL lines 36,295/37,051 = 97.95%, statements 96.37%, functions
+96.37%, branches 88.93%. Ranking helper over coverage-summary.json (dark >= 8, pct < 93):
+RetailPosScreen 141 at 88.27, PosScreen 87 at 88.53, PaymentModal 55 at 92.04, SettingsPage 21
+at 86.95, SalesReportScreen 16 at 92.82, build-id.node.ts 15 at 0 (design ceiling),
+utils/action-log.ts 13 at 0 (dead module), WarehouseCountFlow 12 at 92.54.
+
+SalesReportScreen.tsx was chosen for its BRANCH deficit (74.01% on the board) rather than its
+mass. Own-suite basis before: statements 207/223, functions 62/69, branches 131/177. After:
+statements 217/223 (97.31%), functions 65/69, branches 146/177 (82.5%).
+
+Four cases appended to ui/src/__tests__/SalesReportScreen.test.tsx:
+
+- COMPARE READERS: enabling 'Compare to previous period' and switching to Weekly then Monthly
+  drives the prev-period switch at SalesReportScreen.tsx:279-283 - both readers had only ever
+  been called for the CURRENT window, so the previous-period branch of either reader was dead.
+- a refused previous-period read keeps the report usable (:295-296 clears the previous series
+  without painting an error; the mount read is caller one, the compare read caller two).
+- a refused print reports through console.error('sales report print failed', err) plus the
+  print-failed toast (:370-371) and never escapes to the global handler.
+- the ranking returns to revenue after a spell on gross profit (:711), asserted through the
+  NEXT getTopProducts argument ('profit' then 'revenue').
+
+Remaining dark on the file (6 statements, all argued rather than faked): :110 the AdminLocked
+gate (the suite mounts the unlocked screen and a locked mount renders a different component
+entirely); :176 the category bucket's second-row push; :623/:881/:940 the recharts tooltip
+formatter props, which the suite's recharts stub never invokes; :808 the product search
+predicate, which no fixture exercises.
+
+Verification: 62 passed | 1 todo across the two report suites; UI typecheck at the standing 26
+production errors; ESLint exit 0.
+
+## Round 123 (warehouse) - WarehouseCountFlow 149/161 -> 161/161 statements
+
+Target ui/src/features/warehouse/WarehouseCountFlow.tsx (161 statements), own-suite basis over
+its two suites (WarehouseCountFlowCountedInput.test.tsx, warehouseCountFlowFlows.test.tsx):
+statements 149/161, functions 34/36, branches 79/90. The round-122 board reported 12 dark
+statements at 92.54% - the union figure matched here, and every dark statement was a SESSION or
+LOCATION guard the sibling suite could not reach because it always mounts with a live token and
+a chosen location:
+
+- :106 loadCounts with no token (read nothing, claim nothing),
+- :121-122 the products effect with no token or no location (products = null, not []),
+- :155 a refused line read, :167 handleCreate's guard, :197 and :199 the scan guards,
+- :255 handleRecord, :269 handleRemove, :281 handleComplete.
+
+RESULT: statements 161/161 = 100%, functions 35/36, branches 87/90. NEW
+ui/src/__tests__/warehouseCountFlowSessionGuards.test.tsx (10 cases, commit b5e81c079).
+
+Cases: no-session mount reads neither the count list nor the catalogue and claims no empty
+state; a tokenless or locationless mount leaves the catalogue UNKNOWN; a token and a location
+arriving later start both reads; a refused line read paints the localized 'Count failed' and
+never the backend text; a lapsed session writes nothing from scan, record, remove or complete;
+a lapsed session refuses a create (the picker is the only surface that can open the dialog, so
+the create guard needs the picker mounted, not a count); a blank scan adds no line; the create
+dialog's Cancel writes nothing; a refused record and a refused remove each report and keep the
+row on screen.
+
+HARNESS: sessionToken and locationId are PROPS, so the lapse is a re-render - a small Harness
+holds both in useState and publishes its setters from an EFFECT (a module binding assigned
+during render is what the react-hooks lint rules forbid). The first draft asserted
+listStockCounts was called with a location argument it does not take, and put the create half
+of the lapse case in the OPEN-count branch where 'Start Count' does not exist; both were fixed
+by asserting the FIRST argument and splitting the create guard into its own picker-mounted case.
+
+Remaining: one function and three branches, all documented rather than faked.
+
+Verification: 30 tests green across the three suites; UI typecheck at the standing 26
+production errors; ESLint exit 0.
+
+## Round 124 (qr display) - QrisQrDisplay 121/129 -> 123/129, push-confirmation ladder
+
+Target ui/src/components/QrisQrDisplay.tsx (129 statements, own suite QrisQrDisplay.test.tsx
+27 cases): statements 121/129, functions 25/27, branches 100/114 (87.7%). The characterization
+suite pins the manual display and an auto-mode suite pins the poll schedule, but NO test had
+ever DELIVERED a bank push notification, so the guard ladder above setStatus('confirmed') was
+dark.
+
+RESULT: statements 123/129, functions 25/27, branches 104/114 (91.2%). NEW
+ui/src/__tests__/qrisPushConfirmGuards.test.tsx (6 cases, commit 91caeab4b).
+
+Cases: a throwing native listener getter is treated as UNKNOWN rather than off (the dialog
+still opens and claims nothing); an amount belonging to another sale is ignored; a
+notification stamped before the dialog opened is ignored; a fresh matching push confirms the
+dialog (success status, provider shown) and the 1200 ms handoff calls onPaymentConfirmed
+exactly once even if the same push is re-delivered; a replayed fingerprint on a NEW mount is
+dropped by the module-level set (the local 'confirmed' flag is fresh, so only the set can stop
+it); and a settlement poll that rejects once is retried on the 3 s rung before the sale is
+confirmed.
+
+HARNESS: '@/api/tauri'.listen is mocked to return a no-op unsubscribe and every notification
+is delivered as a window CustomEvent('kasirmu:qrisPaymentNotification'); fake timers with
+shouldAdvanceTime are needed for both the poll backoff and the 1200 ms handoff. Each payload
+carries its OWN timestamp because the dedupe set is module-level - a shared stamp would make a
+second case pass for the wrong reason. Note the file's confirmation is a two-step state
+machine (status -> timer -> callback), so a case must advance 1200 ms after the status flips.
+
+Remaining (6 statements): :194-195 the fingerprint CAP trim (needs 51 accepted pushes across
+mounts), :253 and :315 read zero while the behaviour they gate is asserted (V8 attribution
+caveat), :170 the amount-mismatch return reports zero although the mismatch case passes -
+recorded as a lead, not a claim.
+
+Verification: 33 tests green across the two suites; UI typecheck at the standing 26 production
+errors (the first draft moved it to 29: two TS4111 index-signature reads of
+window.__kasirmuNative and one unused fireEvent import); ESLint exit 0.
+
+## Round 125 (payment) - PaymentModal's staged discount, and what its dark list really is
+
+Target ui/src/features/sales/PaymentModal.tsx, own-suite basis over its FOURTEEN PaymentModal*
+suites (273 passed | 1 skipped). Before: statements 631/691, functions 130/141, branches
+667/782. After: statements 636/691, functions 130/141, branches 670/782.
+
+Two cases appended to ui/src/__tests__/PaymentModalSaleFlow.test.tsx (commit 591c08284):
+
+- the staged cart discount is WRITTEN before the sale is finalized: discountPercent 10 with
+  discountLabel 'Member' reaches set_cart_discount_scoped as
+  { sessionToken, args: { cartId, percent: 10, label: 'Member' } }. This is the DIRECT path's
+  copy (:1668-1673); the gateway copy at :986-988 stays dark and is listed below.
+- the roster overlay's backdrop: with the customer roster open, a press on the .payment-overlay
+  underneath it leaves the sale mounted and the roster up.
+
+THE DARK LIST IS NOW MOSTLY FOUR FAMILIES, each with a reason rather than a hope:
+
+1. RAIL-OFF RESETS (:327, :336, :393, :397, :409, :414, :448, :469, :491) - the effects that
+   fall back to cash when the chosen tender's rail disappears. The rails are read once per
+   open, so the only way to land one is to change a rail WHILE the modal is open, which no
+   user gesture can do.
+2. GATEWAY TAIL (:1093-1094, :1219-1220, :1260-1263, :1278-1279) - the receipt build and the
+   loyalty redemption inside settleGatewaySale. LOYALTY-TENDER-NOT-IN-SALE-01 makes points +
+   gateway refuse before a QR is shown, so no settled gateway sale can carry points; the
+   receipt build needs a gateway split the core accepts.
+3. SERIAL + PARTIAL-STOCK mappings (:1025-1027, :2132, :2134, :2383-2384) - serial numbers
+   and shortfall resolution each need a shape the fixtures do not produce.
+4. JSX ARROWS for tenders the default rail set does not offer (:1579 gift card, :2242 QR panel
+   props, :3059 dynamic QR, :3068 pay-later panel, :3088-3089 gift-card panel).
+
+HARNESS FACTS: start_sale_scoped and complete_sale_scoped are the scoped names (defaultInvokeImpl
+only answers the UNSCOPED ones); opening the roster calls list_customers_scoped (the generated
+search_customers_scoped is not the door this screen uses), and an unstubbed call returns {},
+which makes customerSearchResults.map throw inside render. A new describe appended at EOF is
+top-level; splicing at the LAST '});' closes the OUTER describe instead, and the file then fails
+to parse with 'Unexpected end of file' - append to EOF, never splice, when adding a describe.
+
+Verification: 273 passed | 1 skipped across the fourteen suites; UI typecheck at the standing
+26 production errors; ESLint exit 0.

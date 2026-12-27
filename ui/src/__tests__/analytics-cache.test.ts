@@ -436,3 +436,67 @@ describe('shared analytics cache', () => {
     expect(analyticsDataCache.size).toBe(0);
   });
 });
+
+// ── Round 126: the corrupt-snapshot and eviction paths ─────────────
+describe('TtlCache — persistence corners (round 126)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('discards corrupt JSON, a wrong version and a non-array entry list', () => {
+    const bad = memStorage();
+    bad.store.set(ANALYTICS_CACHE_STORAGE_KEY, '{not json');
+    new TtlCache<string>(60_000, 10, bad.api);
+    expect(bad.store.size).toBe(1);
+
+    const versioned = memStorage();
+    versioned.store.set(ANALYTICS_CACHE_STORAGE_KEY, JSON.stringify({ version: 99, entries: [] }));
+    const v = new TtlCache<string>(60_000, 10, versioned.api);
+    expect(v.get('anything')).toBeUndefined();
+
+    const notArray = memStorage();
+    notArray.store.set(ANALYTICS_CACHE_STORAGE_KEY, JSON.stringify({ version: ANALYTICS_CACHE_VERSION, entries: 'nope' }));
+    expect(new TtlCache<string>(60_000, 10, notArray.api).get('anything')).toBeUndefined();
+  });
+
+  it('keeps the good rows of a snapshot that also carries malformed ones', () => {
+    const { store, api } = memStorage();
+    const good = { value: 'kept', expiresAt: Date.now() + 60_000 };
+    store.set(ANALYTICS_CACHE_STORAGE_KEY, JSON.stringify({
+      version: ANALYTICS_CACHE_VERSION,
+      savedAt: Date.now(),
+      entries: [
+        ['good', good],
+        ['bad-shape', 'not-an-object'],
+        [42, good],
+        ['no-expiry', { value: 'x' }],
+        ['no-value', { expiresAt: Date.now() + 1000 }],
+        ['good-2', { value: 'also', expiresAt: Date.now() + 60_000 }],
+      ],
+    }));
+    const cache = new TtlCache<string>(60_000, 10, api);
+    expect(cache.get('good')?.value).toBe('kept');
+    expect(cache.get('good-2')?.value).toBe('also');
+    expect(cache.hydration().restored).toBeGreaterThanOrEqual(2);
+  });
+
+  it('evicts the oldest entry once the cache is over capacity', () => {
+    const cache = new TtlCache<string>(60_000, 2);
+    cache.set('a', '1');
+    cache.set('b', '2');
+    cache.set('c', '3');
+    expect(cache.get('a')).toBeUndefined();
+    expect(cache.get('b')?.value).toBe('2');
+    expect(cache.get('c')?.value).toBe('3');
+    expect(cache.metrics().totals.evictions).toBeGreaterThanOrEqual(1);
+  });
+
+  it('works with no persistence at all', () => {
+    const cache = new TtlCache<string>();
+    cache.set('a', '1');
+    expect(cache.get('a')?.value).toBe('1');
+    cache.clear();
+    expect(cache.get('a')).toBeUndefined();
+  });
+});

@@ -390,6 +390,19 @@ impl Store<'_> {
     /// queue, the existing row is kept (no-op).
     pub fn enqueue_image_push(&self, hash: &str, size_bytes: i64) -> Result<(), CoreError> {
         let hash = Hash16::parse(hash)?;
+        // `size_bytes` is the stored size accounting for the pending
+        // upload (producer: the transcoded WebP's byte length) and the
+        // column carries no CHECK: a negative value is corrupt accounting
+        // that any sum over the queue would subtract. Refuse before the
+        // insert — including the INSERT OR IGNORE duplicate path, which
+        // would otherwise silently accept it (mirror of the `ref_image`
+        // bytes refusal). Zero stays legitimate (empty bookkeeping row).
+        if size_bytes < 0 {
+            return Err(CoreError::Validation {
+                field: "size_bytes",
+                message: "size_bytes must be ≥ 0".into(),
+            });
+        }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         self.conn.execute(
             "INSERT OR IGNORE INTO image_push_queue (hash, size_bytes, next_attempt_at, enqueued_at)

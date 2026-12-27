@@ -170,13 +170,16 @@ export class TtlCache<T> {
     try {
       // If the resolver splits entries across multiple keys, hydration
       // and clear must reach every snapshot under the storageKey prefix.
+      // The enumeration INCLUDES the base key (it matches the same prefix),
+      // so the set dedupes: hydrating the same snapshot twice restored every
+      // row twice and doubled the reported hydration count.
       for (const k of this.persistence.keys?.() ?? []) {
         if (k.startsWith(this.storageKey)) keys.push(k);
       }
     } catch {
       // enumeration unavailable — fall back to the base key only
     }
-    return keys;
+    return [...new Set(keys)];
   }
 
   /** Load a version-matching snapshot from storage; bad data is ignored. */
