@@ -2018,6 +2018,79 @@ describe('RetailPosScreen — interactions', () => {
     // for a freshly created category before they have filed anything under it.
     expect(screen.getByText('Empty Tab')).toBeInTheDocument();
   });
+
+  // ── Serial capture and the quantity picker's stock gate ───────────
+  //
+  // The batch flag read is the ONLY thing that turns the cart's serial box on.
+  // Every other case in this file leaves getProductTrackSerialBatchScoped at the
+  // factory default (an empty list), so trackSerialMap stayed empty, the capture
+  // input never rendered, and the write behind it never ran — the box was correct
+  // but unproven.
+  it('captures a serial number for a serial-tracked line in the cart', async () => {
+    const posState = await import('@/features/sales/usePosState');
+    vi.mocked(posState.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [{ id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: '', qty: 1, unit_price: { minor_units: 3500, currency: 'IDR' } }],
+      total: { minor_units: 3500, currency: 'IDR' },
+      subtotal: { minor_units: 3500, currency: 'IDR' },
+      addProduct: mockAddProduct,
+    }));
+    const salesApi = await import('@/api/sales');
+    vi.mocked(salesApi.getProductTrackSerialBatchScoped).mockResolvedValue([
+      { sku: 'SKU-001', track_serial: true },
+    ]);
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+
+    // The batch answers after the first render, so the box appears late.
+    const serial = await waitFor(() => {
+      const el = document.querySelector('.retail-cart-serial-input');
+      expect(el, 'a serial-tracked line must offer the capture box').not.toBeNull();
+      return el as HTMLInputElement;
+    });
+    fireEvent.change(serial, { target: { value: 'SN-778812' } });
+
+    await waitFor(() => {
+      const after = document.querySelector('.retail-cart-serial-input') as HTMLInputElement;
+      expect(after.value, 'typing a serial must write it back for the settle payload').toBe('SN-778812');
+    });
+  });
+
+  // The picker's stock check only fires for a product whose stock_qty is set, so the
+  // clamp cases above (which null it out) cannot reach it. SKU-004 carries 3 units on
+  // hand: a typed 5 must be refused at the COMMIT site, not merely clamped.
+  it('refuses a picker quantity that would overdraw the stock on hand', async () => {
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getAllByText('Aqua 600ml').length).toBeGreaterThan(0));
+
+    const productBtn = screen.getAllByText('Aqua 600ml')[0]!.closest('button')!;
+    fireEvent.pointerDown(productBtn);
+    await act(async () => { await new Promise(r => setTimeout(r, 500)); });
+    fireEvent.pointerUp(productBtn);
+    await waitFor(() => expect(document.querySelector('.retail-qty-modal')).not.toBeNull());
+
+    fireEvent.change(screen.getByDisplayValue('1'), { target: { value: '5' } });
+    await userEvent.click(screen.getByText('Add'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toMatch(/Insufficient stock for Aqua 600ml/);
+    });
+    expect(mockAddProduct, 'the overdrawn quantity reached the cart').not.toHaveBeenCalled();
+    expect(
+      document.querySelector('.retail-qty-modal'),
+      'the picker must stay open so the operator can correct the quantity',
+    ).not.toBeNull();
+  });
+
+  it('ignores an empty SKU submission', async () => {
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    const skuInputs = await screen.findAllByPlaceholderText(/Scan or type barcode/);
+
+    await userEvent.click(screen.getByText('GO'));
+
+    expect(mockAddProduct).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert'), 'an empty submit must not raise a not-found toast').toBeNull();
+    expect((skuInputs[0] as HTMLInputElement).value).toBe('');
+  });
 });
 
 // ── The retail hold must record the paid figure, not the pre-discount sum ──
