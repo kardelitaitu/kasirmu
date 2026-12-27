@@ -2226,3 +2226,97 @@ fn apply_discount_in_env_refuses_when_lines_table_cannot_be_built() {
         "hook must not run when its lines table could not be built"
     );
 }
+
+/// Validation must fail CLOSED when the lines table cannot be
+/// built: an oversized SKU exhausting the VM memory cap must
+/// surface `Err(LuaError::Script)` from both validate doors, never
+/// the empty error list that means "order is valid" — that would
+/// let checkout proceed past house rules precisely when the cart
+/// is too large to hand to the plugin. The hook must not run on a
+/// partial or empty substitute table either.
+#[test]
+fn validate_order_refuses_when_lines_table_cannot_be_built() {
+    let oversized = || {
+        vec![CartLineData {
+            sku: "x".repeat(11 * 1024 * 1024),
+            qty: 1,
+            unit_price_minor: 100,
+            currency: "USD".into(),
+        }]
+    };
+
+    let lua = runtime();
+    lua.load_str(
+        "validate_calls = 0 \
+         function validate_order(lines, total_minor, currency) \
+           validate_calls = validate_calls + 1 return {} end",
+    )
+    .unwrap();
+    let err = lua
+        .validate_order(&oversized(), 100, "USD")
+        .expect_err("oversized line data must refuse, not read as order-valid");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "allocation failure must be a Script error, got: {err}"
+    );
+    assert_eq!(
+        lua.lua.globals().get::<i64>("validate_calls").unwrap(),
+        0,
+        "hook must not run when its lines table could not be built"
+    );
+
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
+    lua.load_str_in_env(
+        "validate_calls = 0 \
+         function validate_order(lines, total_minor, currency) \
+           validate_calls = validate_calls + 1 return {} end",
+        &env,
+    )
+    .unwrap();
+    let err = lua
+        .validate_order_in_env(&env, &oversized(), 100, "USD")
+        .expect_err("oversized line data must refuse via the env door too");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "allocation failure must be a Script error, got: {err}"
+    );
+    assert_eq!(
+        env.get::<i64>("validate_calls").unwrap(),
+        0,
+        "env hook must not run when its lines table could not be built"
+    );
+}
+
+/// A validate hook that raises through the per-plugin env door
+/// (the one the plugin manager calls at checkout) must refuse the
+/// sale with the plugin's message preserved, exactly as the
+/// global door does — never an empty list reading as order-valid.
+#[test]
+fn validate_order_in_env_hook_that_raises_fails_closed() {
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
+    lua.load_str_in_env(
+        "function validate_order(lines, total_minor, currency) \
+           error('house rule plugin exploded') end",
+        &env,
+    )
+    .unwrap();
+    let err = lua
+        .validate_order_in_env(&env, &[], 0, "USD")
+        .expect_err("a raising validate hook must refuse, not read as order-valid");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "raising validate hook must be a Script error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("house rule plugin exploded"),
+        "the plugin's message must survive for diagnosis, got: {err}"
+    );
+}
