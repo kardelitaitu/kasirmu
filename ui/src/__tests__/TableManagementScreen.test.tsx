@@ -2491,6 +2491,198 @@ describe('TableManagementScreen', () => {
     await waitFor(() => expect(screen.getByTestId('tables-joined-tag-Table 2')).toBeDefined());
     expect(screen.getByTestId('tables-joined-tag-Table 2').textContent).toMatch(/\+T.*1/);
   });
+const modalDialog = () => document.querySelector('.tables-modal-dialog') as HTMLElement | null;
+const manageDialog = () =>
+  document.querySelector('.tables-manage-sections-dialog') as HTMLElement | null;
+
+it('closes the Add Table dialog from its close button and from Cancel', async () => {
+  mockListTables.mockResolvedValue([]);
+  renderScreen();
+  await waitFor(() => expect(screen.getByTestId('tables-add-table-btn')).toBeDefined());
+
+  await userEvent.click(screen.getByTestId('tables-add-table-btn'));
+  await waitFor(() => expect(modalDialog()).not.toBeNull());
+  await userEvent.click(within(modalDialog()!).getByRole('button', { name: /close/i }));
+  await waitFor(() => expect(modalDialog()).toBeNull());
+
+  // …and the footer's Cancel is a separate control with the same effect.
+  await userEvent.click(screen.getByTestId('tables-add-table-btn'));
+  await waitFor(() => expect(modalDialog()).not.toBeNull());
+  await userEvent.click(within(modalDialog()!).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(modalDialog()).toBeNull());
+  expect(mockCreateTable).not.toHaveBeenCalled();
 });
 
+it('closes the manage-sections dialog, backs out of a rename, and refuses a section delete', async () => {
+  mockListTables.mockResolvedValue([makeTable()]);
+  mockListSections.mockResolvedValue(['Main', 'Terrace']);
+  renderScreen();
+  await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
 
+  await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+  await waitFor(() => expect(manageDialog()).not.toBeNull());
+  // Two "close" controls here: the header ✕ (aria-label 'close') and the footer Close.
+  await userEvent.click(manageDialog()!.querySelector('.tables-modal-close-btn') as HTMLElement);
+  await waitFor(() => expect(manageDialog()).toBeNull());
+
+  // Reopen: the edit-mode Cancel (:2507) leaves the dialog up and writes nothing.
+  await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+  await waitFor(() => expect(manageDialog()).not.toBeNull());
+  await userEvent.click(screen.getByTestId('tables-rename-section-Terrace'));
+  await userEvent.click(within(manageDialog()!).getByRole('button', { name: 'Cancel' }));
+  expect(manageDialog()).not.toBeNull();
+  expect(mockSetSetting).not.toHaveBeenCalled();
+
+  // The destructive section delete asks through ConfirmDialog; cancelling that consent
+  // (:3050) must leave the section alone AND the manage dialog open.
+  await userEvent.click(screen.getByTestId('tables-delete-section-Terrace'));
+  await waitFor(() => expect(screen.getByTestId('confirm-dialog-cancel')).toBeDefined());
+  await userEvent.click(screen.getByTestId('confirm-dialog-cancel'));
+  await waitFor(() => expect(screen.queryByTestId('confirm-dialog-cancel')).toBeNull());
+  expect(manageDialog()).not.toBeNull();
+  expect(mockSetSetting).not.toHaveBeenCalled();
+  expect(mockUpdateTableStatus).not.toHaveBeenCalled();
+});
+
+  it('closes the delete consent, the manage footer, and the reserve dialog', async () => {
+    // Detail panel's own delete consent (:2256): cancelling leaves the table AND the panel.
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1' })]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-delete-table-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-delete-table-btn'));
+
+    const detail = document.querySelector('.tables-detail') as HTMLElement;
+    await userEvent.click(within(detail).getByRole('button', { name: 'Cancel' }));
+    expect(mockDeleteTable).not.toHaveBeenCalled();
+
+    // The reserve dialog has TWO exits — the header ✕ (:2942) and the footer Cancel (:3033).
+    await userEvent.click(within(detail).getByRole('button', { name: /reserve table/i }));
+    await waitFor(() => expect(modalDialog()).not.toBeNull());
+    await userEvent.click(within(modalDialog()!).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(modalDialog()).toBeNull());
+    await userEvent.click(within(detail).getByRole('button', { name: /reserve table/i }));
+    await waitFor(() => expect(modalDialog()).not.toBeNull());
+    await userEvent.click(modalDialog()!.querySelector('.tables-modal-close-btn') as HTMLElement);
+    await waitFor(() => expect(modalDialog()).toBeNull());
+  });
+
+  it('closes the move dialog without moving the tab', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' }),
+      makeTable({ id: 't-2', name: 'Table 2', status: 'available' }),
+    ]);
+    mockListOpenBills.mockResolvedValue([
+      {
+        id: 'bill-1',
+        label: 'Table 1',
+        item_count: 1,
+        total_minor: 25000,
+        currency: 'IDR',
+        created_at: '2026-10-12T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ]);
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: JSON.stringify({
+        lines: [
+          { sku: 'SKU-1', name: 'Mie Goreng', qty: 1, unit_price: { minor_units: 25000, currency: 'IDR' } },
+        ],
+      }),
+      item_count: 1,
+      total_minor: 25000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+    });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-move-table-btn')).toBeDefined());
+
+    // Footer Cancel (:2803), then the header ✕ (:2731) on the second open.
+    await userEvent.click(screen.getByTestId('tables-move-table-btn'));
+    await waitFor(() => expect(modalDialog()).not.toBeNull());
+    await userEvent.click(within(modalDialog()!).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(modalDialog()).toBeNull());
+    await userEvent.click(screen.getByTestId('tables-move-table-btn'));
+    await waitFor(() => expect(modalDialog()).not.toBeNull());
+    await userEvent.click(modalDialog()!.querySelector('.tables-modal-close-btn') as HTMLElement);
+    await waitFor(() => expect(modalDialog()).toBeNull());
+
+    // A cancelled move must not touch the tab at all.
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockReleaseTable).not.toHaveBeenCalled();
+  });
+
+  it('closes the manage-sections footer', async () => {
+    mockListSections.mockResolvedValue(['Main']);
+    renderScreen();
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await waitFor(() => expect(manageDialog()).not.toBeNull());
+    await userEvent.click(within(manageDialog()!).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(manageDialog()).toBeNull());
+  });
+
+  it('closes the move dialog when there is nowhere to move, and the merge dialog both ways', async () => {
+    // One occupied table only: both dialogs land on their "no target" panels.
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' })]);
+    mockListOpenBills.mockResolvedValue([
+      {
+        id: 'bill-1',
+        label: 'Table 1',
+        item_count: 1,
+        total_minor: 25000,
+        currency: 'IDR',
+        created_at: '2026-10-12T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ]);
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: JSON.stringify({ lines: [] }),
+      item_count: 1,
+      total_minor: 25000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+    });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-move-table-btn')).toBeDefined());
+
+    // Move: the no-available panel's Close (:2754).
+    await userEvent.click(screen.getByTestId('tables-move-table-btn'));
+    await waitFor(() => expect(modalDialog()).not.toBeNull());
+    expect(screen.getByText('No available tables to move to.')).toBeDefined();
+    await userEvent.click(within(modalDialog()!).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(modalDialog()).toBeNull());
+
+    // Merge: the no-occupied panel's Close (:2858), then the header ✕ (:2835).
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    await waitFor(() => expect(modalDialog()).not.toBeNull());
+    expect(screen.getByText('No other occupied tables with active tabs to merge with.')).toBeDefined();
+    await userEvent.click(within(modalDialog()!).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(modalDialog()).toBeNull());
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    await waitFor(() => expect(modalDialog()).not.toBeNull());
+    await userEvent.click(modalDialog()!.querySelector('.tables-modal-close-btn') as HTMLElement);
+    await waitFor(() => expect(modalDialog()).toBeNull());
+
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+  });
+});
