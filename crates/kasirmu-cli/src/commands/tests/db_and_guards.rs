@@ -869,6 +869,220 @@ fn run_customer_create_accepts_valid_email_and_phone() {
     );
 }
 
+/// The customer render seam: text list/get keep their exact shapes (absent
+/// contacts as `-` in the table, `(none)` in the detail, spend in major
+/// units), JSON is one pretty document/array, an empty store is `[]` in
+/// JSON and the sentence in text, and an unknown format is refused rather
+/// than silently rendered as text.
+#[test]
+fn customer_render_list_and_get_text_json_and_unknown_format() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    assert_eq!(
+        render_customer_list(&[], "text").unwrap(),
+        "No customers found."
+    );
+    assert_eq!(render_customer_list(&[], "json").unwrap(), "[]");
+    assert!(render_customer_list(&[], "yaml").is_err());
+
+    run_customer_create(
+        &store,
+        "Alice",
+        Some("alice@test.com"),
+        Some("+1-555-0100"),
+        Some("vip"),
+    )
+    .unwrap();
+    run_customer_create(&store, "Bob", None, None, None).unwrap();
+    let customers = store.list_customers().unwrap();
+    assert_eq!(customers.len(), 2);
+
+    let text = render_customer_list(&customers, "text").unwrap();
+    assert!(text.starts_with("ID"), "{text}");
+    let alice_row = text
+        .lines()
+        .find(|line| line.contains("Alice"))
+        .expect("Alice row");
+    assert!(alice_row.contains("alice@test.com"), "{alice_row}");
+    assert!(alice_row.contains("+1-555-0100"), "{alice_row}");
+    let bob_row = text
+        .lines()
+        .find(|line| line.contains("Bob"))
+        .expect("Bob row");
+    assert!(
+        bob_row.trim_end().ends_with('-'),
+        "absent contacts render as '-' in the list: {bob_row:?}"
+    );
+    assert!(!text.ends_with('\n'), "caller adds the final newline");
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&render_customer_list(&customers, "json").unwrap()).unwrap();
+    let rows = parsed.as_array().expect("a JSON array");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "Alice");
+    assert_eq!(rows[0]["email"], "alice@test.com");
+    assert_eq!(rows[1]["name"], "Bob");
+    assert!(rows[1]["email"].is_null(), "absent email is null: {rows:?}");
+    assert!(rows[1]["phone"].is_null(), "absent phone is null: {rows:?}");
+
+    let alice = &customers[0];
+    conn.execute(
+        "UPDATE customers SET loyalty_points = 7, total_spent_minor = 12345, currency = 'USD' WHERE id = ?1",
+        params![alice.id],
+    )
+    .unwrap();
+    let alice = store.get_customer(&alice.id).unwrap().unwrap();
+    let detail = render_customer_get(&alice, "text").unwrap();
+    for needle in [
+        "Name:    Alice",
+        "Email:   alice@test.com",
+        "Phone:   +1-555-0100",
+        "Points:  7",
+        "Spent:   123.45 USD",
+        "Notes:   vip",
+    ] {
+        assert!(
+            detail.contains(needle),
+            "detail must contain {needle:?}:\n{detail}"
+        );
+    }
+    let bob = store.get_customer(&customers[1].id).unwrap().unwrap();
+    let detail = render_customer_get(&bob, "text").unwrap();
+    assert!(detail.contains("Email:   (none)"), "{detail}");
+    assert!(detail.contains("Phone:   (none)"), "{detail}");
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&render_customer_get(&alice, "json").unwrap()).unwrap();
+    assert_eq!(parsed["id"], alice.id.as_str());
+    assert_eq!(parsed["loyalty_points"], 7);
+    assert_eq!(parsed["total_spent_minor"], 12345);
+    assert!(render_customer_get(&alice, "yaml").is_err());
+}
+
+/// `customer list` refuses out-of-range page bounds as a typed validation
+/// error (exit 4) naming the field — never a silent clamp — and accepts
+/// the boundary values. The category lane pinned this shape; the customer
+/// lane shares `page_bounds` but had no pin of its own wiring.
+#[test]
+fn customer_list_refuses_out_of_range_page_bounds_as_validation() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    for (limit, offset, field) in [
+        (Some(0), None, "limit"),
+        (Some(1001), None, "limit"),
+        (Some(-5), None, "limit"),
+        (None, Some(-1), "offset"),
+    ] {
+        let err = run_customer_list(&store, limit, offset)
+            .expect_err("out-of-range page bounds must be refused, not clamped");
+        let cli = err
+            .downcast::<CliError>()
+            .expect("the refusal must stay a typed CliError");
+        assert!(
+            matches!(&cli, CliError::Validation { field: f, .. } if *f == field),
+            "limit={limit:?} offset={offset:?} must name field {field}: {cli:?}"
+        );
+        assert_eq!(cli.exit_code(), 4);
+    }
+    run_customer_list(&store, Some(1), Some(0)).unwrap();
+    run_customer_list(&store, Some(1000), Some(0)).unwrap();
+}
+
+/// A blank or overlong customer name is refused as validation naming
+/// `name`, and no row is written; whitespace-only contact fields are
+/// refused the same way empty ones are (the foundation types trim first,
+/// so `"   "` is empty, not a contact).
+#[test]
+fn customer_create_refuses_blank_and_overlong_names_without_writing() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    for name in ["", "   ", &"x".repeat(256)] {
+        let err = run_customer_create(&store, name, None, None, None)
+            .expect_err("a blank/overlong name must be refused");
+        let cli = err
+            .downcast::<CliError>()
+            .expect("the refusal must stay a typed CliError");
+        assert!(
+            matches!(&cli, CliError::Validation { field: "name", .. }),
+            "name refusal must name the field: {cli:?}"
+        );
+        assert_eq!(cli.exit_code(), 4);
+    }
+    for (email, phone, field) in [(Some("   "), None, "email"), (None, Some("   "), "phone")] {
+        let err = run_customer_create(&store, "Alice", email, phone, None)
+            .expect_err("a whitespace-only contact must be refused");
+        let cli = err
+            .downcast::<CliError>()
+            .expect("the refusal must stay a typed CliError");
+        assert!(
+            matches!(&cli, CliError::Validation { field: f, .. } if *f == field),
+            "contact refusal must name {field}: {cli:?}"
+        );
+    }
+    assert!(
+        store.list_customers().unwrap().is_empty(),
+        "no refused create may write a row"
+    );
+    // The 255-character boundary itself is accepted.
+    run_customer_create(&store, &"x".repeat(255), None, None, None).unwrap();
+    assert_eq!(store.list_customers().unwrap().len(), 1);
+}
+
+/// The `run_customer` dispatch itself: create writes, list and get read it
+/// back, and a missing get stays a typed not-found through the dispatch.
+#[test]
+fn run_customer_dispatches_create_list_and_get() {
+    let conn = setup_in_memory_db();
+    run_customer(
+        &conn,
+        CustomerArgs {
+            action: CustomerAction::Create {
+                name: "Dispatch Dana".to_string(),
+                email: Some("dana@test.com".to_string()),
+                phone: None,
+                notes: None,
+            },
+        },
+    )
+    .unwrap();
+    let store = make_store(&conn);
+    let customers = store.list_customers().unwrap();
+    assert_eq!(customers.len(), 1);
+    assert_eq!(customers[0].name, "Dispatch Dana");
+
+    run_customer(
+        &conn,
+        CustomerArgs {
+            action: CustomerAction::List {
+                limit: Some(10),
+                offset: None,
+            },
+        },
+    )
+    .unwrap();
+    run_customer(
+        &conn,
+        CustomerArgs {
+            action: CustomerAction::Get {
+                id: customers[0].id.clone(),
+            },
+        },
+    )
+    .unwrap();
+    assert_not_found(
+        run_customer(
+            &conn,
+            CustomerArgs {
+                action: CustomerAction::Get {
+                    id: "no-such-customer".to_string(),
+                },
+            },
+        ),
+        "customer",
+    );
+}
+
 // ── User CRUD ─────────────────────────────────────────────────────
 
 #[test]
