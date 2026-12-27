@@ -535,6 +535,38 @@ fn user_set_pin_stores_a_verifiable_hash_and_never_the_plaintext() {
     assert!(!kasirmu_core::auth::verify_pin("4321", &after).unwrap());
 }
 
+/// CLI-USER-CREATE-VALIDATION-FIELD-01: `user create` rewrote every core
+/// validation refusal to field `role_id`, so a blank username or display
+/// name was reported to `--format json` consumers as a role problem. The
+/// core field must survive; only a genuine role refusal names `role_id`.
+#[test]
+fn user_create_validation_refusal_names_the_field_that_failed() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    store.seed_default_roles().unwrap();
+    let hash = kasirmu_core::auth::hash_pin("4321").unwrap();
+
+    for (username, display_name, role_id, field) in [
+        ("   ", "Bob", "role-staff", "username"),
+        ("bob", "   ", "role-staff", "display_name"),
+        ("bob", "Bob", "role-nope", "role_id"),
+    ] {
+        let error = run_user_create(&store, username, &hash, display_name, role_id)
+            .expect_err("an invalid create must be refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        match cli {
+            CliError::Validation { field: got, .. } => {
+                assert_eq!(got, field, "the refusal must name the failing field")
+            }
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
+    assert!(
+        store.list_users().unwrap().is_empty(),
+        "no refused create may store a user"
+    );
+}
+
 #[test]
 fn user_set_pin_refuses_a_pin_outside_the_length_bounds() {
     let conn = setup_in_memory_db();

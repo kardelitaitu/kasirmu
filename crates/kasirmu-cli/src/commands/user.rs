@@ -253,16 +253,16 @@ pub(crate) fn run_user_create(
     let u = store
         .create_user(username, pin_hash, display_name, role_id)
         .map_err(|e| match e {
-            CoreError::Validation { message, .. } => {
+            CoreError::Validation { field, message } => {
                 if message == format!("role '{role_id}' does not exist")
                     && let Some(refusal) = explain_empty_roles_store(store, role_id)
                 {
                     return CliError::Runtime(refusal);
                 }
-                CliError::Validation {
-                    field: "role_id",
-                    message,
-                }
+                // CLI-USER-CREATE-VALIDATION-FIELD-01: keep the core field.
+                // Rewriting every refusal to `role_id` told JSON consumers a
+                // blank username/display name was a role problem.
+                CliError::Validation { field, message }
             }
             other => CliError::from_core(&other),
         })?;
