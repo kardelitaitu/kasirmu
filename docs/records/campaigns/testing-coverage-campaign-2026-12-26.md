@@ -9088,3 +9088,66 @@ inner filter (the toolbar only renders with 2+ selected); :1433 the mode
 switch's default (the eight toolbar buttons cover the union); :1507 the picker
 cancel for a vanished target; :2007/:2022/:2023 the wire preview's fallbacks
 for a source or hovered target that left the canvas mid-connect.
+
+## Round 166 — the API layer's last 30 dark statements, and five modules with no contract file
+
+Method: the api area was measured from the round-141 board and every module
+still carrying a dark statement was listed (34 across 20 files). Ten modules
+held 30 of them, and five of those modules had NO contract suite at all —
+qris-listener, receipt-format, payment-gateways, lanPeers, qris-auto — so their
+doors had only ever been reached through screens or not at all.
+
+New file ui/src/__tests__/api-misc-doors-contract.test.ts (node environment,
+12 cases) pins those five modules: the QRIS listener open/status/simulate
+doors, the receipt-format read (scoped and explicitly unscoped) plus both
+whole-record writes, the payment-gateway list/set/delete doors, the LAN peer
+approve/reject pins, and the QRIS auto charge/status pair. Its header records
+why one file covers five modules (none had a contract file and each has fewer
+than four doors) and that a module growing past that should get its own.
+
+Cases were then appended to the five existing contract suites for the doors
+their own file already owned but never called:
+
+| module | before | after | doors opened |
+|---|---|---|---|
+| qris-listener.ts | 1/3 | 3/3 | open settings, simulate notification |
+| receipt-format.ts | 3/6 | 6/6 | get (scoped + null scopes), set layout, set content |
+| payment-gateways.ts | 5/8 | 8/8 | get, list, set, delete |
+| lanPeers.ts | 4/6 | 6/6 | list pending, approve, reject |
+| qris-auto.ts | 3/4 | 4/4 | charge (qr_issued, not paid), status |
+| audit.ts | 10/12 | 12/12 | listSecurityEventsScoped, exportSecurityEventsScoped |
+| inventoryCounts.ts | 19/23 | 23/23 | getCountLines, updateStockCountStatus, listStockAdjustments |
+| workspaces.ts | 17/20 | 20/20 | create/update/archive instance, list-for-store, picker screens, suspend/recover |
+| locations.ts | 17/19 | 19/19 | get/set ticket prefix |
+| purchasing.ts | 24/26 | 26/26 | getPurchaseOrder, updatePoStatus |
+
+Statements 30 gained; all ten modules now report 100% statements and 100%
+functions on their own suites. workspaces.ts keeps four branch arms at
+line 240 (the built-in DEFAULT_WORKSPACE_TYPES list's filter arms) and the
+`storeId ?? null` alternate at :289, none of which a wrapper contract can
+force.
+
+Wire facts worth keeping (each is a way a wrapper can be silently wrong):
+
+- setPaymentGatewayConfigScoped sends `{ args, sessionToken }` — the generated
+  parameter order is (args, sessionToken), the reverse of the wrapper's
+  (sessionToken, args), and both are objects so a swap still typechecks.
+- qrisAutoStatusScoped wraps the id: the wire object is `{ sessionToken, args:
+  { orderId } }`, not `{ sessionToken, orderId }`.
+- getReceiptFormatScoped must cross `terminalId: null, workspaceId: null`
+  explicitly for an unscoped read; omitting the keys is a different request.
+- updateWorkspaceInstanceScoped flattens UpdateInstanceFields and sends
+  `description: null, colour: null` when they are absent — a null clears the
+  stored value where an absent key would keep it.
+- listWorkspaceScreens (the pre-session one) carries a PICKER TICKET as
+  `ticket`, never a session token; its scoped twin is a different command.
+- suspend/recover workspace instances default `storeId` to an explicit null.
+
+Also confirmed by the audit suite's strict tuple helper: its loggedInvoke mock
+does NOT trim the trailing InvokeOptions argument, so those two newer cases
+pin three elements (`undefined` last) where the trim-based suites pin two.
+
+Verification: 75 tests green across the six files; UI typecheck at exactly the
+26 production errors (three TS2359/TS2352 slips on the generated arg types were
+fixed before commit — ReceiptLayoutArgs is mm-suffixed, QrisAutoChargeArgs keys
+on saleId, CreateInstanceRequest needs id/type_key/store_id); ESLint exit 0.
