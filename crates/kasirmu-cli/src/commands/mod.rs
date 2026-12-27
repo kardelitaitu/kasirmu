@@ -139,15 +139,6 @@ fn sqlite_file_uri(path: &str) -> Option<(String, Vec<(String, String)>)> {
     Some((decoded_path, pairs))
 }
 
-/// Whether a `--db` value names a private temporary/in-memory SQLite database
-/// rather than a file an operator can reopen.
-///
-/// Covers the plain spellings (`""`, `:memory:`) and the `file:` URI forms:
-/// a URI whose path component is empty or `:memory:`, or whose query carries
-/// `mode=memory` (SQLite decodes URI query values, so `mem%6fry` and
-/// `%3Amemory%3A` are caught too). [`open_db`] additionally checks
-/// `PRAGMA database_list` after opening, which catches any spelling SQLite
-/// accepts as in-memory that this parser does not know about.
 /// Whether a plain or decoded `--db` path is blank: empty, whitespace
 /// only, or a whitespace-only final component (`var/   `). A blank name
 /// provisions a database file the operator cannot find in a listing.
@@ -158,6 +149,15 @@ fn db_path_is_blank(path: &str) -> bool {
             .is_some_and(|name| name.to_string_lossy().trim().is_empty())
 }
 
+/// Whether a `--db` value names a private temporary/in-memory SQLite database
+/// rather than a file an operator can reopen.
+///
+/// Covers the plain spellings (`""`, `:memory:`) and the `file:` URI forms:
+/// a URI whose path component is empty or `:memory:`, or whose query carries
+/// `mode=memory` (SQLite decodes URI query values, so `mem%6fry` and
+/// `%3Amemory%3A` are caught too). [`open_db`] additionally checks
+/// `PRAGMA database_list` after opening, which catches any spelling SQLite
+/// accepts as in-memory that this parser does not know about.
 fn db_path_names_no_file(path: &str) -> bool {
     if db_path_is_blank(path) || path.eq_ignore_ascii_case(":memory:") {
         return true;

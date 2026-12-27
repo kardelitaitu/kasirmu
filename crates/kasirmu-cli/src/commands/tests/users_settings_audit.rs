@@ -1324,3 +1324,50 @@ fn open_db_refuses_a_blank_whitespace_db_path_without_creating_anything() {
         "a refused blank --db must leave the directory untouched, found: {entries:?}"
     );
 }
+
+// ── rekey dispatch guard: rotation never provisions its store ──
+
+/// `rekey` is a write lane routed through `open_store_for_rekey`, not
+/// the provisioning `open_db`: a mistyped `--db` must refuse before
+/// anything is created, because rotating a just-created empty file
+/// would report a successful rotation of nothing. An existing file
+/// opens through the same dispatch.
+#[test]
+fn rekey_dispatch_refuses_a_missing_store_without_creating_it() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-rekey-guard");
+    let missing = dir.path().join("typo.db");
+    let command = Command::Rekey(RekeyArgs { confirm: true });
+
+    let err = match super::open_for_command(&command, missing.to_str().unwrap()) {
+        Ok(_) => panic!("rekey must refuse a store it would have to create"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string()
+            .contains("never opens a store it would have to create"),
+        "the refusal must name the guard: {err}"
+    );
+    assert!(
+        err.to_string().contains("typo.db"),
+        "the refusal must name the path: {err}"
+    );
+    assert!(!missing.exists(), "a refused rekey must create no file");
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "a refused rekey must leave no sidecars, found: {entries:?}"
+    );
+
+    // The same dispatch opens an existing store file.
+    let existing = dir.path().join("store.db");
+    std::fs::write(&existing, b"").unwrap();
+    let conn = super::open_for_command(&command, existing.to_str().unwrap())
+        .expect("rekey dispatch must open an existing store");
+    let foreign_keys: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(foreign_keys, 1, "the opened store carries CLI pragmas");
+}
