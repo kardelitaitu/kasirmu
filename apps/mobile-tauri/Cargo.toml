@@ -64,6 +64,9 @@ modules-currency = { workspace = true }
 platform-core = { workspace = true }
 platform-kernel = { workspace = true }
 platform-startup = { workspace = true }
+# Canonical sync daemon, push-only on tablet (no `pg` feature: the
+# Postgres stack stays desktop-only).
+platform-sync = { workspace = true }
 platform-instance-guard = { workspace = true }
 tauri = { workspace = true, features = ["protocol-asset"] }
 specta = { workspace = true }

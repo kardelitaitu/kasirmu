@@ -1871,7 +1871,7 @@ fn batch(entries: &[(&str, &str)]) -> HashMap<String, String> {
 /// GLOBAL queue under the session's store id as tenant.
 ///
 /// The queue half is the one worth the ink. The tablet's background sync
-/// daemon (`setup_daemons.rs`, spawned at startup, 30s tick plus wakeup
+/// daemon (`setup_daemons.rs`, spawned at startup, canonical tick plus wakeup
 /// nudge) drains the global queue — it reads `state.db` and pushes
 /// `list_pending_offline_bounded` from there. The manual `sync_run_scoped`
 /// cycle drains the store queue instead, which is why this shell used to

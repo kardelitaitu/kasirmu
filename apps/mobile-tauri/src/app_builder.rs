@@ -38,7 +38,7 @@ pub(crate) fn build_app() -> Result<(), AppError> {
                 tauri::WindowEvent::Focused(true) => {
                     let _ = window.emit("kasirmu://reconnect", ());
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        state.sync_wakeup.notify_one();
+                        state.sync_daemon.nudge();
                     }
                 }
                 tauri::WindowEvent::Focused(false) => {

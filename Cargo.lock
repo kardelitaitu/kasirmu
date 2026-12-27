@@ -3917,6 +3917,7 @@ dependencies = [
  "platform-instance-guard",
  "platform-kernel",
  "platform-startup",
+ "platform-sync",
  "qris-core",
  "rand 0.10.1",
  "reqwest 0.12.28",
