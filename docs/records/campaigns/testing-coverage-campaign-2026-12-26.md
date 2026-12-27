@@ -11952,3 +11952,79 @@ things it lists are the test list.
 Commits: the two suites, this record, the ratchet. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 227 — what a reprint and a bill actually print (2026-12-27, UI)
+
+Round 226 hunted STATEMENT lines. This round changed the lens: rank the two runs of the pair by
+UNCOVERED BRANCH ARMS instead, keep only arms dark in BOTH runs, and group by file. The ranking
+(/Volumes/External/kasirmu-tmp/brank202.py, output 119 files / 2,167 arms) put
+`features/sales/payment/completedSale.ts` at 35 dark arms — the highest density in any file whose
+every line is already covered. That is the signature of a builder that is EXERCISED but only ever
+with one shape of input: lines 68/68, statements 72/72, functions 18/18, branches 242/277.
+
+Two of its three builders were in that state for a reason worth naming. `buildCompletedSaleReceipt`
+is driven by PaymentModal's own suites; `buildPreCheckoutBillReceipt` and `buildReprintReceipt`
+are only ever reached through their screen, and each screen's suite hands the builder the ONE
+fixture that screen needs — for the reprint, a bare cash sale with no tip, no service charge, no
+tax and a tender equal to the total; for the bill, always a pre-numbered bill with no market
+profile. Everything the two builders do with the OTHER read-back fields was dark.
+
+**Cases added** (five describes, 11 cases, in the existing `ui/src/__tests__/completedSale.test.ts`
+so the `makeSaleDetail` / `makeCartLine` fixtures and the `@vitest-environment node` directive come
+along):
+
+- *buildReprintReceipt prints what the sale actually recorded* — the tip and service charge rows
+  (`:681`, `:684`), their absence when zero, the tax total and the per-line tax (`:674`, `:668`,
+  `:669`), the change the till gave back (`:694` true arm), the clamp to zero when the recorded
+  tender was short, `change: null` when no tender was recorded, the unprovable-method row set
+  (`split` → empty payments + the unavailable note), and a LEGACY line with no prices at all →
+  zeros in the SALE currency with no tax row (`:661`-`:666`) while a detail with no subtotal falls
+  back to its total (`:673`).
+- *buildPreCheckoutBillReceipt numbers and stamps the bill* — `CHECK-<table>` when the till has not
+  issued a number yet (`:466` true arms), `BILL-<6 digits>` when there is neither number nor table
+  (`:466` false arms, and the absent `tableNumber` key `:505`), the market tax-registration label
+  and regime for ID / SG / any other country (`:447`-`:450`, `:507`, `:508`), and nothing when the
+  store has no market profile. A line with no display name prints its SKU (`:477`).
+- *a kitchen chit with a line that was never coursed* / *…with a course nobody has ordered before* —
+  the two halves of `COURSE_SORT_ORDER`'s fallback: an uncoursed line sorts after every course
+  instead of subtracting `NaN`, and an unknown course name sorts at 99 too (`:569`, `:570`). The
+  nameless line also covers `:582`.
+
+Measured on the targeted report (`/Volumes/External/kasirmu-tmp/cs203`, `completedSale.test.ts`
+alone, 43 tests): dark arms 45 → 32 in that file, and the pair shows the global effect —
+branches 242/277 → **262/277**, i.e. 20 arms that no full run had ever executed.
+
+**Two fixture traps.** `exactOptionalPropertyTypes: true` rejects `name: undefined` on a CartLine,
+and it rejects a `courseId` cast that widens to `undefined`; the honest fixture is a line built from
+scratch (`{ id, sku, qty, unit_price } as unknown as CartLine`) so the property is ABSENT, not
+present-and-undefined. The first version of the file added three typecheck errors; the count went
+back from 32 to the 29-error baseline once the fixtures were built that way.
+
+**Recorded dead** — the remaining black-arm families in this module, each behind a field the wire
+always sends: `readBackDiscountMinor`'s `detail.tipMinor ?? 0` / `serviceChargeMinor ?? 0`
+(`:168`, `:169`) — the bridge serialises both unconditionally (`#[serde(default)]` on a bare `i64`,
+history.rs:188-199), and the fixture comment in the suite already says so; the dual-shape tender
+reads `payment.amount.minorUnits ?? payment.amount.minor_units` (`:265`, `:269`) — `PaymentDto` is a
+hand mirror carrying both spellings and every caller passes the camelCase one; and the defensive
+`l.unit_price?.currency ?? detail.total?.currency ?? 'IDR'` third arm (`:661`), which needs a line
+whose `unit_price` is absent AND a detail whose `total` is absent — the wire cannot produce it.
+
+**Pair** — `/Volumes/External/kasirmu-tmp/uicov203/{a,b}`, same archive as round 202 plus this
+suite: 1,014 files, 16,646 passed | 3 skipped | 1 todo, both exit 0. Lines 36,695/37,054 = 99.03
+both; statements 41,465/42,324 = 97.97 both; functions 11,055/11,245 = 98.31 both; branches
+26,690 vs 26,689 of 29,424 = 90.70 both. Two files differ between the runs and neither is this
+round's: `TableManagementScreen.tsx` branches 706/704 and `utils/logged-invoke.ts` 3/4 — the
+per-file interleaving recorded in rounds 199, 200 and 202.
+
+**Ratchet — two raises, proposed by BOTH runs:** aggregate `ui` branches 88.6→88.7;
+`features/sales` branches 86.0→86.4. Rejected as jitter (one run each): `features/tables` branches
+81.9 and `utils` branches 91.9.
+
+**Lesson.** Covered-but-untested shapes hide in branches, not lines: a builder whose every line
+runs still has one arm per optional read-back field, and the screen suites that reach it hand it
+one fixture. Score `--suggest` — but score the BRANCH table over the statement table to find them,
+and take the intersection of the two runs, because a single run will offer you jitter as a raise.
+
+Commits: the suite, this record, the ratchet. Nothing pushed.
+
+Open objectives: keep improving test coverage.
