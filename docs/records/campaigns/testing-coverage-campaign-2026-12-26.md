@@ -9362,3 +9362,82 @@ None. Every branch in all five files is now reachable from a test, which is why 
 ### Verification
 
 79 tests green across the six suites; the four files measured from `/tmp/c147c`; UI typecheck at the standing EXACTLY 26 production errors (one `afterEach` import error caught by that count and fixed before the commit); ESLint exit 0; guard group 363/363.
+
+---
+
+## Round 172 - the apply dialog's PIN loop, and the KDS filter options behind their labels
+
+Two presentational components whose handlers had never been driven. Both were
+picked from the round-145 pair (/tmp/cov145a) rather than a stale board, and
+both were re-measured against the suites that actually mount them.
+
+### ui/src/features/locations/TopologyApplyConfirm.tsx
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 37 / 54 (68.52%) | 53 / 54 (98.15%) |
+| functions | 13 / 17 | 17 / 17 (100%) |
+| branches | 43 / 52 | 50 / 52 (96.15%) |
+
+The characterization suite pins the diff summary, the store-scope warning and
+the empty state. Everything the operator DOES in the dialog was dark: typing a
+change note, pressing Enter in the PIN field, the rejected-PIN branch (which
+clears the field, paints the error and re-focuses the input after 50 ms), the
+remember-PIN checkbox, and the overlay's onMouseDown stopper.
+
+New suite ui/src/__tests__/topologyApplyConfirmPin.test.tsx (11 cases) mounts a
+Harness that owns the open flag so Cancel and the rejection re-open are both
+real state changes. Facts worth keeping:
+
+- Apply is enabled only at four digits, and the counter under the note renders
+only while the note is non-empty (the count and the 500 cap come from the
+bundle, so the assertion reads the counter node, not a literal sentence).
+- A rejected PIN is the ONLY path that re-focuses the input, and the focus
+lands after FOCUS_DELAY_MS = 50 - fake timers advance past it before
+  document.activeElement is read.
+- Console of the whole dialog: the PIN is forwarded with the remember flag and
+  the note, and an ACCEPTED apply clears the note (it was consumed) while a
+  dismissal clears it too (it was abandoned).
+
+Ceiling, argued in the suite footer: :122 the '|| pinVerifying' operand of the
+submit guard (every reachable control refuses while it is set), and :135 the
+'if (!accepted)' whose false arm is unreachable because the accepted branch
+returns ten lines above it.
+
+### ui/src/features/kds/components/KdsHeaderLeft.tsx
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 33 / 51 (64.71%) | 51 / 51 (100%) |
+| functions | 15 / 20 | 20 / 20 (100%) |
+| branches | 34 / 45 | 45 / 45 (100%) |
+
+kdsScreenActionFlows replaces this component with a probe and the a11y suite
+only renders it, so none of the six option onClicks, the filter button's
+toggle updater or five of the six label states had ever run.
+
+New suite ui/src/__tests__/kdsHeaderLeftFilter.test.tsx (10 cases) holds all
+six pieces of filter state in a Harness and asserts the interactions the screen
+relies on:
+
+- the button toggles through its own updater and flips kds-btn--filter--open
+  plus aria-expanded;
+- choosing a Completed option (All / Dine in / Takeaway) sets the filter AND
+  closes the panel, and the button label follows the choice;
+- switching Open to Prepared and back to All;
+- a zone chip sets filterMode back to 'all', one chip prints its name while two
+  print the count form, and un-ticking the last one collapses the set to null
+  (the 'all categories' state) rather than to an empty Set;
+- an empty zones list renders the modes without the grid;
+- the caller's backAriaLabel overrides the bundle label on the picker button.
+
+Trap that cost one run: choosing ANY option closes the panel, so the option
+node is gone by the time the selection is asserted. Prove it by re-opening the
+panel through the filter button, never by re-querying the unmounted node.
+
+### Verification
+
+- new suites 22 / 22 green; 385 / 385 with errorPolicyCompliance,
+  featureCommentPaths, screenExtraction and mockFactorySurface
+- UI typecheck at the standing 26 production errors, ESLint clean
+- commit 399861b70 (both files, create mode)
