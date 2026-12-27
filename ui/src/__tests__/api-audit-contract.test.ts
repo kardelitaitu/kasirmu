@@ -20,6 +20,8 @@ import {
   listAuditLogScoped,
   markAuditReviewedScoped,
   exportAuditLogScoped,
+  listSecurityEventsScoped,
+  exportSecurityEventsScoped,
   getAuditReviewStatusScoped,
 } from '@/api/audit';
 
@@ -78,5 +80,19 @@ describe('audit.ts API contract', () => {
     expectSingleInvoke(['get_audit_review_status_scoped', {
       sessionToken: TOKEN,
     }, undefined]);
+  });
+
+  it('listSecurityEventsScoped forwards the paging and filter args', async () => {
+    mockInvoke.mockResolvedValue({ events: [], nextCursor: null });
+    const args = { limit: 25, outcome: 'failure', query: 'pin' } as Parameters<typeof listSecurityEventsScoped>[1];
+    await listSecurityEventsScoped(TOKEN, args);
+    expectSingleInvoke(['list_security_events_scoped', { sessionToken: TOKEN, args }, undefined]);
+  });
+
+  it('exportSecurityEventsScoped forwards the export bounds', async () => {
+    mockInvoke.mockResolvedValue({ path: '/tmp/security.csv', rowCount: 2 });
+    const args = { from: '2026-01-01', to: '2026-02-01' } as Parameters<typeof exportSecurityEventsScoped>[1];
+    await exportSecurityEventsScoped(TOKEN, args);
+    expectSingleInvoke(['export_security_events_scoped', { sessionToken: TOKEN, args }, undefined]);
   });
 });
