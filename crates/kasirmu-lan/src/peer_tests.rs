@@ -1517,3 +1517,89 @@ async fn peer_phase1_plain_discovery_write_timeout_drops_peer() {
         "broadcast queued during the stalled response must not be delivered"
     );
 }
+
+/// Phase 3 station scope, uplink loop: a peer that bound a station
+/// subscription at discover and also uplinks must still only receive
+/// broadcasts routed to its stations — the uplink loop applies the
+/// same delivery filter as the no-uplink loop, so another station's
+/// ticket is skipped (not buffered, not delivered late) while its
+/// own ticket and unscoped traffic flow in order.
+#[tokio::test]
+async fn peer_phase3_scoped_uplink_peer_skips_other_stations_broadcasts() {
+    let (handler, _seen) = recorder();
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "scoped-uplink-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            None,
+            Some(Arc::new(
+                "{\"store_id\":\"s1\",\"store_name\":\"Main\",\"kds_devices\":[]}".to_string(),
+            )),
+            None,
+            None,
+            None,
+            Some(handler),
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(
+        &mut client,
+        b"{\"op\":\"discover\",\"station_ids\":[\"grill\"],\"device_id\":\"kds-grill\"}\n",
+    )
+    .await
+    .unwrap();
+
+    let mut reader = tokio::io::BufReader::new(&mut client);
+    let mut response = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut response),
+    )
+    .await
+    .expect("discovery response must arrive")
+    .unwrap();
+    assert!(
+        response.contains("\"store_id\":\"s1\""),
+        "first line must be the discovery response, got {response:?}"
+    );
+
+    // Another station's ticket, then this peer's ticket, then an
+    // unscoped line: the first must be skipped outright, so the
+    // next two lines are the grill ticket and the sentinel.
+    let _ = tx.send(
+        "{\"type\":\"kds.order_placed\",\"kds_order_id\":\"fryer-1\",\"stations\":[\"fryer\"]}"
+            .into(),
+    );
+    let _ = tx.send(
+        "{\"type\":\"kds.order_placed\",\"kds_order_id\":\"grill-1\",\"stations\":[\"grill\"]}"
+            .into(),
+    );
+    let _ = tx.send("{\"event\":\"sentinel\"}".into());
+
+    for expected in ["grill-1", "sentinel"] {
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .expect("in-scope broadcast must be delivered")
+        .unwrap();
+        assert!(
+            line.contains(expected),
+            "expected {expected:?} next (fryer ticket must be skipped), got {line:?}"
+        );
+    }
+    drop(tx);
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end on broadcast close")
+        .unwrap();
+}
