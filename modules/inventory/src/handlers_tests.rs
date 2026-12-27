@@ -989,3 +989,25 @@ fn stock_handler_classifies_itself_as_an_internal_helper() {
         HandlerType::InternalHelper
     ));
 }
+
+/// A poisoned database lock must refuse the deduction with the
+/// lock failure named, not panic the handler or settle the sale
+/// without deducting.
+#[test]
+fn handler_refuses_when_the_db_lock_is_poisoned() {
+    let db = fresh_db();
+    let poisoner = db.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoner.lock().unwrap();
+        panic!("poison the inventory db lock");
+    })
+    .join();
+    let handler = InventoryStockHandler::new(db);
+    let err = handler
+        .handle(&sale_event("COFFEE", 1))
+        .expect_err("a poisoned lock must refuse");
+    assert!(
+        format!("{err:#}").contains("db lock failed"),
+        "the refusal must name the lock failure, got: {err:#}"
+    );
+}
