@@ -100,10 +100,22 @@ pub async fn fetch_tenant_plan(url: &str, api_key: &str) -> TenantPlanResult {
                 )
                 .await
                 {
-                    Ok(payload) => TenantPlanResult {
-                        ok: true,
-                        plan: Some(payload.plan),
-                        status: "ok".into(),
+                    // The API spec publishes exactly `free` | `pro`.
+                    // Any other value in a 200 is a garbled answer,
+                    // not a plan the UI may render or gate on. The
+                    // value itself is not echoed: it is unbounded
+                    // server text headed for a status line.
+                    Ok(payload) if matches!(payload.plan.as_str(), "free" | "pro") => {
+                        TenantPlanResult {
+                            ok: true,
+                            plan: Some(payload.plan),
+                            status: "ok".into(),
+                        }
+                    }
+                    Ok(_) => TenantPlanResult {
+                        ok: false,
+                        plan: None,
+                        status: "Server returned an unrecognised plan".into(),
                     },
                     Err(e) => TenantPlanResult {
                         ok: false,
@@ -226,11 +238,28 @@ pub async fn register_terminal(
             )
             .await
             {
-                Ok(payload) => TerminalRegistrationResult {
-                    ok: true,
-                    terminal_id: Some(payload.terminal_id),
-                    device_secret: Some(payload.device_secret),
-                    status: "registered".into(),
+                // Re-registration ROTATES the secret server-side, so
+                // a 200 carrying a blank or whitespace/control-bearing
+                // id or secret has already killed the old pairing;
+                // reporting it as registered would persist a garbled
+                // secret no later mint can present. Refuse it whole:
+                // neither half is handed back.
+                Ok(payload)
+                    if minted_credential_is_usable(&payload.terminal_id)
+                        && minted_credential_is_usable(&payload.device_secret) =>
+                {
+                    TerminalRegistrationResult {
+                        ok: true,
+                        terminal_id: Some(payload.terminal_id),
+                        device_secret: Some(payload.device_secret),
+                        status: "registered".into(),
+                    }
+                }
+                Ok(_) => TerminalRegistrationResult {
+                    ok: false,
+                    terminal_id: None,
+                    device_secret: None,
+                    status: "Server returned unusable registration credentials".into(),
                 },
                 Err(e) => TerminalRegistrationResult {
                     ok: false,
@@ -330,11 +359,20 @@ pub async fn request_token_client_credentials(
             )
             .await
             {
-                Ok(tr) => TokenResult {
+                // Callers store an `ok` token straight into
+                // `sync_api_key`; a garbled value would overwrite a
+                // working key with one no later cycle can present.
+                Ok(tr) if minted_credential_is_usable(&tr.token.token) => TokenResult {
                     ok: true,
                     status: "Token obtained".into(),
                     token: Some(tr.token.token),
                     expires_at: tr.token.expires_at,
+                },
+                Ok(_) => TokenResult {
+                    ok: false,
+                    token: None,
+                    status: "Server minted an unusable token".into(),
+                    expires_at: None,
                 },
                 Err(e) => TokenResult {
                     ok: false,
@@ -442,6 +480,15 @@ pub async fn request_token(url: &str, admin_key: Option<&str>) -> TokenResult {
                 )
                 .await
                 {
+                    // Same gate as the client-credentials door: an
+                    // `ok` token is stored as the sync API key, so a
+                    // garbled minted value must never read as obtained.
+                    Ok(tr) if !minted_credential_is_usable(&tr.token.token) => TokenResult {
+                        ok: false,
+                        token: None,
+                        status: "Server minted an unusable token".into(),
+                        expires_at: None,
+                    },
                     Ok(tr) => {
                         let expires = tr.token.expires_at.clone();
                         TokenResult {
@@ -492,14 +539,16 @@ pub async fn request_token(_url: &str, _admin_key: Option<&str>) -> TokenResult 
     }
 }
 
-/// Whether a minted/refreshed key value is a usable credential.
+/// Whether a minted credential value is usable as handed back.
 ///
 /// A blank or whitespace/control-bearing value can never be
 /// presented by a later cycle (the transport construction gate
 /// refuses every such shape), and a blank value would let a retry
-/// ride unauthenticated — so it is not a key at all, however the
-/// mint answered. Mirrors the platform-sync refresh door.
-fn refreshed_key_is_usable(key: &str) -> bool {
+/// ride unauthenticated — so it is not a credential at all, however
+/// the server answered. Every door that hands a minted token,
+/// registration secret, or refreshed key to a caller that persists
+/// it applies this gate; mirrors the platform-sync refresh door.
+fn minted_credential_is_usable(key: &str) -> bool {
     !key.is_empty() && !key.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
@@ -524,7 +573,7 @@ pub async fn request_refresh_token(
     // usable credential: hand back no fresh key, so the caller
     // neither persists it over the stored key nor retries on it.
     // The value itself is never logged.
-    let key = token.token.filter(|key| refreshed_key_is_usable(key));
+    let key = token.token.filter(|key| minted_credential_is_usable(key));
     if key.is_none() {
         tracing::warn!("token refresh minted an unusable key — sync stays on the stored key");
     }
@@ -538,7 +587,7 @@ pub async fn request_refresh_token(
 /// A blank or whitespace/control-bearing key is refused by name and the
 /// stored key is left untouched.
 pub fn persist_refreshed_api_key(conn: &Connection, key: &str) -> Result<(), CoreError> {
-    if !refreshed_key_is_usable(key) {
+    if !minted_credential_is_usable(key) {
         return Err(CoreError::Validation {
             field: "sync_api_key",
             message: "refreshed sync API key is blank or carries whitespace/control characters"
@@ -592,7 +641,10 @@ pub enum SyncAuthHealth {
 /// unreachable — conflating them would revive the very confusion this
 /// function exists to remove.
 pub async fn probe_sync_auth(url: &str, api_key: Option<&str>) -> SyncAuthHealth {
-    let Some(api_key) = api_key.filter(|k| !k.is_empty()) else {
+    // A blank or whitespace/control-bearing stored key is no
+    // credential at all — the same verdict as an absent key, and no
+    // request is made with a value no cycle could present.
+    let Some(api_key) = api_key.filter(|k| minted_credential_is_usable(k)) else {
         return SyncAuthHealth::Unauthenticated;
     };
 
@@ -604,7 +656,11 @@ pub async fn probe_sync_auth(url: &str, api_key: Option<&str>) -> SyncAuthHealth
     // The status text is the only channel `fetch_tenant_plan` reports on.
     // A refused credential answers with the HTTP status; anything else is a
     // transport or parse failure that proves nothing about the credential.
-    if result.status.contains("401") || result.status.contains("403") {
+    // Prefix, not substring: a transport error naming a URL that
+    // merely contains those digits refused nothing.
+    if result.status.starts_with("Server returned 401")
+        || result.status.starts_with("Server returned 403")
+    {
         SyncAuthHealth::Rejected
     } else {
         SyncAuthHealth::Unknown
@@ -745,7 +801,7 @@ pub fn derive_sync_url_if_unset(
 /// silently erase a rejection we could have seen.
 pub async fn probe_sync_connection(url: &str, api_key: Option<&str>) -> PingResult {
     let mut ping = ping_server(url).await;
-    if api_key.is_some_and(|k| !k.is_empty()) {
+    if api_key.is_some_and(minted_credential_is_usable) {
         ping.auth = Some(probe_sync_auth(url, api_key).await);
     }
     ping
