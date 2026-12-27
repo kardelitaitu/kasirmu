@@ -1144,3 +1144,126 @@ fn cleared_empty_credentials_are_not_in_scope_and_do_not_refuse_rotation() {
     assert_eq!(read_setting(&conn, keys::LICENSE_API_KEY), "");
     assert_eq!(read_gateway_config(&conn, "gw-cleared"), "");
 }
+
+/// The store guard runs BEFORE the keychain is read, and names whichever of
+/// the three tables is missing first. A `--db` pointing at a file this
+/// command would have created must refuse as "not a store" even when the
+/// keychain is also unreadable — reporting the keychain instead would send
+/// the operator to fix the wrong thing, and reading a parked key for a
+/// database that cannot be swept is work with no possible outcome.
+#[test]
+fn rekey_refuses_a_non_store_before_touching_the_keychain() {
+    let empty = Connection::open_in_memory().expect("an empty in-memory db");
+    let err = run_rekey_with_keyring(&empty, &RekeyArgs { confirm: true }, &UnreadableKeyring)
+        .expect_err("a non-store refuses before the keychain read");
+    assert!(
+        err.to_string().contains(SETTINGS_TABLE),
+        "the refusal names the missing table, got: {err}"
+    );
+    assert!(
+        !format!("{err:#}").contains("parked-key"),
+        "the keychain must not be read for a non-store, got: {err:#}"
+    );
+
+    // Each missing table is named, in walk order: a store-shaped file missing
+    // only the gateway table must not pass because settings and users exist —
+    // its gateway configs would be walked past and stranded.
+    for (ddl, missing) in [
+        ("CREATE TABLE settings (key TEXT, value TEXT)", USERS_TABLE),
+        (
+            "CREATE TABLE settings (key TEXT, value TEXT); \
+             CREATE TABLE users (id TEXT, national_id TEXT, monthly_take_home_minor TEXT)",
+            PAYMENT_GATEWAYS_TABLE,
+        ),
+    ] {
+        let conn = Connection::open_in_memory().expect("an in-memory db");
+        conn.execute_batch(ddl).expect("seed a partial store");
+        let err = require_rekey_database(&conn).expect_err("a partial store refuses");
+        assert!(
+            err.to_string().contains(missing),
+            "the refusal names {missing}, got: {err}"
+        );
+    }
+}
+
+/// A row deleted between the walk reading it and the visitor answering is not
+/// resurrected and not counted as rewritten: the write matches no row, and
+/// reporting it rewritten would overstate what the rotation converted.
+#[test]
+fn a_row_deleted_mid_walk_is_not_counted_as_rewritten() {
+    let conn = fresh_db();
+    set_setting(&conn, keys::SYNC_API_KEY, "sealed-row-value");
+
+    let tally = walk_at_rest_rows(&conn, |_, _| {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            params![keys::SYNC_API_KEY],
+        )
+        .expect("delete the row mid-walk");
+        Ok(VisitOutcome::Write("replacement".to_string()))
+    })
+    .expect("the walk runs");
+
+    assert_eq!(tally.settings_rows, 1);
+    assert_eq!(
+        tally.rewritten, 0,
+        "a write that matched no row converted nothing"
+    );
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .expect("count settings rows");
+    assert_eq!(remaining, 0, "the deleted row must not be resurrected");
+}
+
+/// A visitor error stops the walk at that row: later rows are not visited, so
+/// a refusal (the licence arm) cannot leave a half-swept store behind it
+/// inside the rotation transaction.
+#[test]
+fn a_visitor_error_stops_the_walk_at_that_row() {
+    let conn = fresh_db();
+    set_setting(&conn, keys::SYNC_API_KEY, "sealed-row-value");
+    add_gateway(&conn, "gw-1", "a-sealed-gateway-config");
+
+    let mut visited = 0;
+    let err = walk_at_rest_rows(&conn, |_, _| {
+        visited += 1;
+        bail!("visitor refusal")
+    })
+    .expect_err("the visitor error propagates");
+    assert!(err.to_string().contains("visitor refusal"), "got: {err}");
+    assert_eq!(visited, 1, "rows after the refusal are not visited");
+}
+
+/// Both visitors skip a blob carrying no sealed field, rather than treating
+/// it as unreadable or not-under-current: a cleared SMTP password or cloud
+/// credential cannot depend on the outgoing key, and counting it in either
+/// tally would break the sweep/verification equality the rotation relies on.
+#[test]
+fn visitors_skip_blobs_with_no_sealed_field() {
+    let smtp = SweepTarget::SmtpPasswordField {
+        key: keys::SMTP_CONFIG.to_string(),
+    };
+    let cloud = SweepTarget::CloudExportCredentialField {
+        key: CLOUD_EXPORT_SETTINGS_KEY.to_string(),
+    };
+    for (target, blob) in [
+        (&smtp, r#"{"host":"mail"}"#),
+        (&smtp, r#"{"host":"mail","password":""}"#),
+        (&cloud, r#"{"enabled":true}"#),
+        (
+            &cloud,
+            r#"{"destination":{"Snowflake":{"account_url":"https://x","password":""}}}"#,
+        ),
+    ] {
+        assert_eq!(
+            rewrap_visitor(target, blob, None).expect("rewrap skips"),
+            VisitOutcome::Skip,
+            "blob = {blob}"
+        );
+        assert_eq!(
+            verify_visitor(target, blob).expect("verify skips"),
+            VisitOutcome::Skip,
+            "blob = {blob}"
+        );
+    }
+}
