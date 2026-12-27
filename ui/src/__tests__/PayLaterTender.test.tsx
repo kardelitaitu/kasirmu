@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, fireEvent } from '@testing-library/react';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluent } from '@/i18n/test-utils';
 import salesFtl from '@/locales/sales.ftl?raw';
@@ -161,6 +161,54 @@ describe('PaymentModal with pay_later tender', () => {
     // Settle button must be disabled because no customer is selected
     const settleBtn = screen.getByTestId('settle-button');
     expect(settleBtn).toBeDisabled();
+  });
+
+  // Round 160: the panel's one door — PaymentModal.tsx:3068 wires
+  // onOpenCustomerSearch to setShowCustomerSearch(true), and nothing had ever clicked it.
+  it('opens the customer search from the pay-later panel and closes it on the backdrop', async () => {
+    const { default: PaymentModal } = await import('@/features/sales/PaymentModal');
+    const { ToastProvider } = await import('@/components/Toast');
+
+    const wrapped = withFluent(
+      <ToastProvider>
+        <PaymentModal
+          open
+          lineItems={[{
+            id: 'line-1' as LineId,
+            sku: 'COFFEE' as Sku,
+            name: 'Coffee',
+            qty: 1,
+            unit_price: idr(2500000),
+          }]}
+          total={idr(2500000)}
+          userId="test-user"
+          selectedCustomer={null}
+          onComplete={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      salesFtl,
+    );
+    await renderInAct(wrapped);
+
+    const payLaterRadio = document.querySelector<HTMLInputElement>(
+      'input[name="payment-method"][value="pay_later"]',
+    );
+    expect(payLaterRadio, 'Pay Later radio must render in retail mode').not.toBeNull();
+    fireEvent.click(payLaterRadio!);
+
+    fireEvent.click(await screen.findByTestId('pay-later-select-customer-btn'));
+    const dialog = await screen.findByRole('dialog', { name: /select customer/i });
+    expect(dialog).toBeInTheDocument();
+
+    // The backdrop is a click target, not the dialog (PaymentModal.tsx:3172-3175), so a
+    // click whose target IS the overlay closes it.
+    const overlay = document.querySelector<HTMLElement>('.payment-customer-search-overlay');
+    expect(overlay, 'the search overlay must be on screen').not.toBeNull();
+    fireEvent.click(overlay!);
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: /select customer/i })).toBeNull(),
+    );
   });
 
   it('enables complete button when pay_later is selected and a customer is present', async () => {
