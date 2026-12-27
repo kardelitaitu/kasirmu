@@ -8526,7 +8526,7 @@ fn s30c_protected_path_scan_fault_refuses_instead_of_shrinking_the_set() {
     // export proceeded with a silently shrunken set and could land
     // on a database sidecar. The collection now refuses whole.
     let err = collect_protected_db_paths(vec![
-        Ok("/tmp/s30c/store.db".to_string()),
+        Ok("/data/kasirmu/store.db".to_string()),
         Err(rusqlite::Error::InvalidColumnType(
             2,
             "file".into(),
@@ -8544,15 +8544,15 @@ fn s30c_protected_path_scan_fault_refuses_instead_of_shrinking_the_set() {
     // and its backup generations.
     let protected = collect_protected_db_paths(vec![
         Ok(String::new()),
-        Ok("/tmp/s30c/store.db".to_string()),
+        Ok("/data/kasirmu/store.db".to_string()),
     ])
     .unwrap();
     assert!(
-        protected.contains(&std::path::PathBuf::from("/tmp/s30c/store.db")),
+        protected.contains(&std::path::PathBuf::from("/data/kasirmu/store.db")),
         "the database itself is protected: {protected:?}"
     );
     assert!(
-        protected.contains(&std::path::PathBuf::from("/tmp/s30c/store.db-wal")),
+        protected.contains(&std::path::PathBuf::from("/data/kasirmu/store.db-wal")),
         "the wal sidecar is protected: {protected:?}"
     );
     assert!(
