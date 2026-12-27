@@ -3766,6 +3766,7 @@ dependencies = [
  "sha2 0.11.0",
  "specta",
  "thiserror 2.0.24",
+ "tokio",
  "tracing",
 ]
 
