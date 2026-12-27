@@ -10713,3 +10713,42 @@ the note at ui/src/__tests__/AppShell.test.tsx:1556 already records this as cove
 Commit this round: 0b70eb1c1 (4 cases + 2 stub callbacks, 94 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 200 — PaymentModal: the kitchen-ticket catches and the rail-downgrade fallbacks (2026-12-27, UI)
+
+`PaymentModal.tsx` over its thirteen mounting suites plus `creditRailWithheld` (282 passed,
+1 skipped): **639 -> 644 of 691 statements** (92.47% -> 93.20%), **50 -> 47 dark**.
+
+- **The two kitchen-ticket catch arms** (:1993-1994 cash, and the gateway path through the same
+  inner `onError`): `create_kds_order_from_sale_scoped` rejects, the sale still settles, and the
+  cashier is told the kitchen ticket failed. Both cases chain on the file's own `invokeMock`
+  implementation (`invokeMock.getMockImplementation()` -> reject one cmd -> restore), so the
+  rejection lands on the single command rather than the whole invoke surface.
+- **A qris rail withdrawn mid-modal** (:393): the session token flips to one whose rail list has
+  qris disabled while qris is the chosen tender; the modal must drop back to cash rather than
+  leave the cashier on a hidden surface.
+- **Cash -> card -> cash as the core rails close** (:490, :491): withdrawing cash while card is
+  on lands on card, and withdrawing card while cash is back on lands on cash.
+
+Two reachability facts are worth recording, because both dead-looking blocks are structural, not
+untested:
+
+1. The modal's OUTER kds catches can only fire if `loadKdsOrders`, `printKitchenChits` or
+   `publishFiredCourses` throws, and none does — each catches internally, reports through the
+   caller's `onError` and returns `[]`. The redaction is real; the outer catch is a belt-and-braces
+   wrapper, and the reachable warning is the inner `onError` the two new cases exercise.
+2. The rails come from `useLocalPaymentRails(sessionToken)` (`src/features/sales/useLocalPaymentRails.ts:271`),
+   not from a prop, and the hook re-reads only when the token or its internal nonce changes. A rail
+   list that changes under a live modal is therefore ONLY a session-token change (renewal,
+   workspace activation), which is why the two downgrade cases are written as a stateful-token
+   harness rather than as a rerender with new props.
+
+Two traps cost an iteration each. First, the accessible name `/card/i` also matches the
+`gift_card` radio, so a role query for card is ambiguous the moment gift cards are licensed —
+address the radios by `input[name="payment-method"][value="..."]` instead. Second, the
+"both core rails gone" block (:478-487) resolves to CREDIT before qris when credit is offered, so
+a cash+card withdrawal can never prove :491; the arm needs card gone while cash stays on.
+
+Commit this round: f21dd5d9d (5 cases across 2 files, 149 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
