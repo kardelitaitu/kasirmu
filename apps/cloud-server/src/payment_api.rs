@@ -228,8 +228,17 @@ async fn qris_charge_handler(
             "amount_minor must be a positive integer (IDR minor units)".into(),
         ));
     }
-    if body.sale_id.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "sale_id is required".into()));
+    // A whitespace-bearing sale_id names no synced sale: the ledger
+    // stores it verbatim, so settlement would resolve to the padded
+    // string and never match the device sale, and a retry under the
+    // correct id derives a different gateway key and mints a second
+    // live QR. Refuse loudly instead of trimming into a sale the
+    // caller did not name (same rule as outbound webhook tenants).
+    if body.sale_id.is_empty() || body.sale_id.chars().any(char::is_whitespace) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "sale_id must be a non-blank identity without whitespace".into(),
+        ));
     }
     if let Some(cur) = &body.currency
         && !cur.eq_ignore_ascii_case("IDR")

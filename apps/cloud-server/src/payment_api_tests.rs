@@ -277,6 +277,40 @@ async fn charge_validates_body_before_any_gateway_call() {
     );
 }
 
+/// A whitespace-bearing `sale_id` is not the identity of any synced sale:
+/// the ledger stores it verbatim, so settlement would resolve to
+/// `" sale-1 "` and never match the device sale `sale-1` — a paid QR
+/// whose sale stays unpaid — and a retry under the correct id derives a
+/// different gateway key and mints a second live QR. Refuse before any
+/// gateway call, like the blank case, instead of trimming into a sale
+/// the caller did not name.
+#[tokio::test]
+async fn charge_refuses_whitespace_bearing_sale_id_before_gateway() {
+    let mock = midtrans_mock().await;
+    let router = payment_router(state_for(&mock.uri()));
+    for body in [
+        r#"{"sale_id":" sale-1","amount_minor":100}"#,
+        r#"{"sale_id":"sale-1 ","amount_minor":100}"#,
+        r#"{"sale_id":"sale 1","amount_minor":100}"#,
+        r#"{"sale_id":"   ","amount_minor":100}"#,
+    ] {
+        let resp = router
+            .clone()
+            .oneshot(authed_post(
+                "/api/payment/midtrans/qris",
+                body,
+                Some("tenant-A"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "body: {body}");
+    }
+    assert!(
+        mock.received_requests().await.unwrap().is_empty(),
+        "a whitespace-bearing sale identity must refuse before any gateway call"
+    );
+}
+
 #[tokio::test]
 async fn charge_fails_closed_without_server_key() {
     let router = payment_router(state_disabled());
