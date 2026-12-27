@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 13504,
+   "lines": 13550,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16706,7 +16706,8 @@
     "Round 246 — a gateway carrying one key, and a terminal that says no (2026-12-28, UI)",
     "Round 247 — a printer slower than the floor (2026-12-28, UI)",
     "Round 248 — tooltips called with less than a chart library gives them (2026-12-28, UI)",
-    "Round 222 — a payload with no optional block, and a drawer that came out over (2026-12-28, UI)"
+    "Round 222 — a payload with no optional block, and a drawer that came out over (2026-12-28, UI)",
+    "Round 223 — a conversion with nothing to convert (2026-12-28, UI)"
    ],
    "keywords": "amplop because bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

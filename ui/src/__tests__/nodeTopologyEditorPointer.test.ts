@@ -1530,5 +1530,36 @@ describe('useTopologyEditorPointer -- stale and foreign gestures (round 186)', (
     expect(h.setPreviewCursor).not.toHaveBeenCalled();
     h.unmount();
   });
+describe('useTopologyEditorPointer -- a conversion that has nothing to convert', () => {
+  it('converts nothing when no drag is in flight', () => {
+    const h = setup({ nodes: [storeOf('n-1', 0, 0)], duplicateStores: true });
+    // Alt pressed with no node held: the mid-drag conversion must be a no-op
+    // rather than creating copies of an empty drag set.
+    act(() => h.api.convertDragToDuplicate());
+    expect(h.dragRefs.duplicateDragRef.current).toBe(false);
+    expect(h.deps.duplicateCopyIdsRef.current).toEqual([]);
+    expect(h.dup.setNodes).not.toHaveBeenCalled();
+    expect(h.dup.setLiveAnnouncement).not.toHaveBeenCalled();
+    h.unmount();
+  });
+
+  it('ignores a second conversion once the drag is already a duplicate', () => {
+    const h = setup({ nodes: [storeOf('n-1', 0, 0)], duplicateStores: true });
+    act(() => h.api.beginNodeDrag(10, 10, new Set(['n-1']), false, 'mouse'));
+    h.move(110, 110);
+    act(() => h.api.convertDragToDuplicate());
+    const copiesAfterFirst = h.deps.duplicateCopyIdsRef.current.length;
+    const nodesAfterFirst = h.dup.getNodes().length;
+
+    // Alt held down: the browser repeats keydown, so the conversion can fire
+    // again mid-drag. The second call must not copy the copies.
+    act(() => h.api.convertDragToDuplicate());
+
+    expect(h.deps.duplicateCopyIdsRef.current).toHaveLength(copiesAfterFirst);
+    expect(h.dup.getNodes()).toHaveLength(nodesAfterFirst);
+    expect(h.dup.getNodes()).toHaveLength(2);
+    h.unmount();
+  });
+});
 });
 

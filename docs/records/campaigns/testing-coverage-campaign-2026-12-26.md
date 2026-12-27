@@ -13501,3 +13501,49 @@ green HEAD.
    card, 1 on the paper) or the next cleanup will "unify" them into a behaviour change.
 3. **A full-suite run is also a repo gate.** The stale cross-file citation could only surface here;
    no targeted run of this screen would ever have seen it.
+
+## Round 223 — a conversion with nothing to convert (2026-12-28, UI)
+
+The ranking pointed at `TopologyScreen.tsx` (34 dark arms, 15 dark statements), and reading its
+suite first saved the round: tablet rendering, the two deep-link hints (including a hint naming a
+deleted store), the Add Branch in-flight guard and the web-managed notice were ALL already pinned.
+
+What was left turned out to be dead by a property of the loaders: `load`, `loadWorkspaceInstances`
+and `loadCompare` each catch their own errors and mark the surface unavailable, so the four
+`.catch(() => undefined)` tails the screen hangs off them (mount load, mount instances, branch-switch
+refetch, compare) can never run -- the promise never rejects. The same holds for the two
+`armRestoreDraft(revision).catch(...)` sites, where the callback has its own try/catch. Six
+statements recorded dead rather than tested.
+
+### The slice that did pay: the pointer seam
+
+`nodeTopologyEditorPointer.ts` had 32 dark arms over 8 dark statements, and its suite drives the hook
+directly with in-memory stores -- no mocks, and refs readable back. Alt+drag's mid-move conversion
+guards the two states a DOM test never produces:
+
+1. **A conversion with no drag in flight.** Alt pressed with nothing held must not fabricate a copy
+   set, announce anything, or write nodes.
+2. **A second conversion mid-drag.** The browser repeats `keydown` while Alt is held, so the
+   conversion fires again -- it must not copy the copies, nor re-push a history entry.
+
+### Evidence
+
+`features/locations/nodeTopologyEditorPointer.ts`: dark statements **8 -> 6**, dark arms **32 -> 30**.
+At workspace level the pair shows the two statements as new coverage (41,522 -> 41,524 covered
+statements) with branches 26,974 -> 26,978 of 29,424.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,785 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,524/42,346 = 98.06% | 11,087/11,267 = 98.40% | 26,978/29,424 = 91.69% |
+| B | 16,785 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,524/42,346 = 98.06% | 11,087/11,267 = 98.40% | 26,978/29,424 = 91.69% |
+
+Both runs proposed the same raise, applied: `features/locations branches 90.9 -> 91.0`.
+
+### Lessons
+
+1. **A `.catch(() => undefined)` on a loader that catches internally is dead code.** Read the
+   loader's own try/catch before writing a test that tries to make it reject.
+2. **A modifier-driven conversion needs the key event twice.** Check for a re-entry guard on the
+   conversion path, not only on the mouse handlers.
+3. **The hook seam is often the cheaper door.** The pointer suite renders no component: it passes
+   refs and stores, so guards phrased in terms of `ref.current` are reachable and assertable there.
