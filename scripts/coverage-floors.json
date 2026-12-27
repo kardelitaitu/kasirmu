@@ -1647,7 +1647,7 @@
     "features/locations": { "prefixes": ["features/locations"], "lines": 97.4, "statements": 96.4, "functions": 96.6, "branches": 90.9 },
     "features/memo": { "prefixes": ["features/memo"], "lines": 97.3, "statements": 96.7, "functions": 95.6, "branches": 94.9 },
     "features/products": { "prefixes": ["features/products"], "lines": 98.0, "statements": 97.5, "functions": 98.0, "branches": 90.1 },
-    "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 84.8 },
+    "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 89.4 },
     "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 97.0, "functions": 96.7, "branches": 89.3 },
     "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.3, "statements": 96.4, "functions": 96.7, "branches": 90.5 },
     "features/retail": { "prefixes": ["features/retail"], "lines": 95.6, "statements": 93.0, "functions": 91.4, "branches": 86.9 },

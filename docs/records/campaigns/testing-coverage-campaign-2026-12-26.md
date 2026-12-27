@@ -12893,3 +12893,79 @@ the 11-rung shell ladder pass, ESLint is clean and tsc sits at its 29-error base
    Tab at every open panel at once is both the cheapest and the most realistic form of it.
 4. A panel whose `--exiting` modifier is dark is usually a panel the fixture never opened: the
    close-shift overlay needs `activeShift`, not just `shouldRender`.
+
+## Round 240 — the purchasing payload nobody had seen, and a count that has to be a whole number (2026-12-28, UI)
+
+Statements are saturated (98.02%), so the ranking is by dark branch arm. Two purchasing files were
+picked because their remaining arms were not exotic: both had been exercised end-to-end, from their
+happy side only.
+
+### Two refusals that cannot fire, and eight that had never run
+
+Both screens refuse to save without a name/code (Suppliers) or a PO number/supplier (Purchase Order),
+and in both files the guard sits directly under a button whose `disabled` expression is the *same two
+trims*:
+
+* `SuppliersScreen.tsx:343` — `disabled={!form.name.trim() || !form.code.trim()}`, so `:138`/`:142` are dead.
+* `PurchaseOrderForm.tsx:389` — `disabled={!poNumber.trim() || !supplierId}`, so `:174`/`:175` are dead.
+
+A guard that duplicates its button is not a coverage gap; it is a second opinion nobody asks for.
+What *was* a gap is the layer underneath: the six `if (form.contact_person.trim()) args.contact_person
+= …` payload guards in the suppliers edit path (`:157`-`:163`), and the three `|| '—'` table cells
+(`:315`-`:317`). Every fixture row in the suite had a contact, a phone and an email, so the fallback
+cells had never been drawn, and every save had been made from a fully populated row, so the guards
+had only ever run their consequent. A store that *clears* a contact field sends a payload that had
+never been asserted — and the assertion has to be `toEqual`, because an empty field must be **absent**,
+not `''`.
+
+### A quantity has two holes, not one
+
+The purchase-order line's onChange guard reads:
+
+    if (e.target.value === '' || (Number.isInteger(v) && v >= 0)) { … }
+
+So the two arms that matter are not 'valid' and 'invalid':
+
+1. `-3` is a whole number, passes `Number.isInteger`, and must be refused by the `>= 0` half. The
+   field keeps its previous value — this is the arm `parseInt` would have silently stored.
+2. `''` is not a number at all, and stores **0** — the arm that keeps an emptied line from summing
+   as `NaN`.
+
+The suite drove neither; both now flip on one case, together with the `i === idx` arms of the two
+`prev.map(...)` updaters, which need a *second* line to exist before the 'leave the others alone'
+branch can be read.
+
+### Evidence
+
+| file | statements | arms |
+|---|---|---|
+| `SuppliersScreen.tsx` | unchanged | 57/69 → 52/69 in-suite (9 arms on 1 line group) |
+| `PurchaseOrderForm.tsx` | unchanged | 35/43 → 39/43 (4 arms) |
+
+Targeted v8 diff: 13 arms flipped in total — `:157`,`:159`-`:163`, `:315`,`:316`,`:317` and `:120`,
+`:152`,`:336`,`:337`. Both suites: **43 passed**.
+
+### The pair
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,747 passed, 3 skipped, 1 todo | 36,701/37,054 = 99.04% | 41,486/42,324 = 98.02% | 11,059/11,245 = 98.34% | 26,908/29,424 = 91.44% |
+| B | 16,747 passed, 3 skipped, 1 todo | 36,701/37,054 = 99.04% | 41,486/42,324 = 98.02% | 11,059/11,245 = 98.34% | 26,910/29,424 = 91.45% |
+
+Every statement and function total is identical; the two-branch spread is the known
+`utils/logged-invoke.ts` flip. `--suggest` on **both** runs proposed exactly one row:
+`features/purchasing branches 84.8 -> 89.4` (measured 91.44/91.45). Applied as the round's only raise;
+the aggregate stayed put (91.4 − 2.0 rounds to the standing 89.4).
+
+### Lessons
+
+1. **A guard whose condition repeats its button's `disabled` is dead code, not a gap.** Before reading
+   a refusal handler for a test worth writing, grep for `disabled={`/`saveDisabled=` on the same
+   variables. The reachable coverage then lives one layer down, in the payload builder.
+2. **A fixture with every optional column populated tests only the consequents.** The payload a form
+   sends when a field is *cleared* is a different assertion, and it needs `toEqual` to catch an empty
+   string leaking onto the wire.
+3. **A numeric field has two independent holes** — a whole-number negative (passes `Number.isInteger`,
+   must be refused) and an emptied field (a real default, not `NaN`). One case can cover both.
+4. **Area raises need both runs to agree, and the aggregate needs the arithmetic to agree.** Branches
+   moved 26,908 vs 26,910 here — harmless for an area floor, decisive for a jitter-rejected aggregate.
