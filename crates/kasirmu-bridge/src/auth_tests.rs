@@ -5570,9 +5570,10 @@ async fn s25b_impersonate_db_faults_mint_nothing() {
 /// A clock read that poisons the session map and then answers a
 /// readable time: the concurrent fault between a door's resolve and
 /// its mint.
-fn s28b_poisoning_clock(app: &TestBridge, now: i64) -> impl FnOnce() -> Option<i64> {
+fn s28b_poisoning_clock(app: &TestBridge, now: i64) -> impl Fn() -> Option<i64> {
     let sessions = app.sessions();
     move || {
+        let sessions = sessions.clone();
         let poisoner = std::thread::spawn(move || {
             let _guard = sessions.write().unwrap();
             panic!("s28b deliberate poison");
@@ -5592,7 +5593,7 @@ fn s28b_keepalive_clock_refusal_leaves_the_session_untouched() {
 
     // Unreadable clock: Internal with the door's exact text, and the
     // stored expiry is neither extended nor cleared.
-    let err = super::session::session_keepalive_with_clock(&app.ctx(), "live-tok", || None)
+    let err = super::session::session_keepalive_with_clock(&app.ctx(), "live-tok", &|| None)
         .expect_err("a pre-epoch clock must refuse the refresh");
     assert!(
         matches!(&err, BridgeError::Internal(m)
@@ -5613,13 +5614,13 @@ fn s28b_keepalive_clock_refusal_leaves_the_session_untouched() {
     // Gate order: unknown and expired tokens keep their
     // InvalidSession answer (and the eviction) without the clock
     // ever being read.
-    let err = super::session::session_keepalive_with_clock(&app.ctx(), "never-issued", || {
+    let err = super::session::session_keepalive_with_clock(&app.ctx(), "never-issued", &|| {
         panic!("the clock must not be read for an unknown token")
     })
     .expect_err("an unknown token must not keep alive");
     assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
     s19a_insert_session(&app, "dead-tok", "user-owner", Some(1));
-    let err = super::session::session_keepalive_with_clock(&app.ctx(), "dead-tok", || {
+    let err = super::session::session_keepalive_with_clock(&app.ctx(), "dead-tok", &|| {
         panic!("the clock must not be read for an expired token")
     })
     .expect_err("an expired token must not keep alive");
@@ -5643,7 +5644,7 @@ async fn s28b_switch_clock_refusal_and_mint_poison_keep_the_old_token() {
         "switch-tok",
         "org-a",
         "9999",
-        || panic!("the clock must not be read before the PIN check passes"),
+        &|| panic!("the clock must not be read before the PIN check passes"),
     )
     .await
     .expect_err("a wrong PIN must not switch organization");
@@ -5657,7 +5658,7 @@ async fn s28b_switch_clock_refusal_and_mint_poison_keep_the_old_token() {
         "switch-tok",
         "org-a",
         "1234",
-        || None,
+        &|| None,
     )
     .await
     .expect_err("a pre-epoch clock must refuse the switch");
@@ -5679,7 +5680,7 @@ async fn s28b_switch_clock_refusal_and_mint_poison_keep_the_old_token() {
         "switch-tok",
         "org-a",
         "1234",
-        || Some(now_unix_secs().unwrap()),
+        &|| Some(now_unix_secs().unwrap()),
     )
     .await
     .expect("a readable clock must switch");
@@ -5703,7 +5704,7 @@ async fn s28b_switch_clock_refusal_and_mint_poison_keep_the_old_token() {
         "switch-tok",
         "org-a",
         "1234",
-        s28b_poisoning_clock(&app, now),
+        &s28b_poisoning_clock(&app, now),
     )
     .await
     .expect_err("a poisoned map must refuse the switched mint");
@@ -5740,7 +5741,7 @@ async fn s28b_impersonate_clock_refusal_records_and_mints_nothing() {
 
     // A blank target refuses before the clock is read.
     let err =
-        super::session::impersonate_user_scoped_with_clock(&app.ctx(), "op-tok", "  ", || {
+        super::session::impersonate_user_scoped_with_clock(&app.ctx(), "op-tok", "  ", &|| {
             panic!("the clock must not be read before the target check passes")
         })
         .await
@@ -5753,7 +5754,7 @@ async fn s28b_impersonate_clock_refusal_records_and_mints_nothing() {
         &app.ctx(),
         "op-tok",
         "user-target",
-        || None,
+        &|| None,
     )
     .await
     .expect_err("a pre-epoch clock must refuse the impersonation");
@@ -5780,7 +5781,7 @@ async fn s28b_impersonate_clock_refusal_records_and_mints_nothing() {
         &app.ctx(),
         "op-tok",
         "user-target",
-        s28b_poisoning_clock(&app, now),
+        &s28b_poisoning_clock(&app, now),
     )
     .await
     .expect_err("a poisoned map must refuse the impersonation mint");
@@ -6231,7 +6232,7 @@ async fn s30a_switch_corrupt_user_row_and_faulting_verifier_keep_old_token() {
         "switch-tok",
         "org-a",
         "1234",
-        || Some(now),
+        &|| Some(now),
         &FaultingVerifier,
     )
     .await
@@ -6281,7 +6282,7 @@ async fn s30a_impersonate_operator_vanishing_at_the_audit_falls_back_to_the_id()
         &app.ctx(),
         "op-tok",
         "user-target",
-        move || {
+        &move || {
             let conn = db.try_lock().expect("the clock read holds no DB lock");
             conn.execute_batch(
                 "PRAGMA foreign_keys = OFF; DELETE FROM users WHERE id = 'user-owner';",
@@ -6315,7 +6316,7 @@ async fn s30a_impersonate_operator_row_corrupting_at_the_audit_mints_nothing() {
         &app.ctx(),
         "op-tok",
         "user-target",
-        move || {
+        &move || {
             let conn = db.try_lock().expect("the clock read holds no DB lock");
             conn.execute(
                 "UPDATE users SET pin_hash = x'00ff' WHERE id = 'user-owner'",
@@ -6346,4 +6347,133 @@ async fn s30a_impersonate_operator_row_corrupting_at_the_audit_mints_nothing() {
         audit_rows(&app).await.is_empty(),
         "a faulted audit lookup records no start event"
     );
+}
+
+// ── Slice 31b: one shared body behind each clock seam ─────────────
+//
+// The three `*_with_clock` doors took the read as a generic
+// `impl FnOnce`, so every test closure monomorphised its own copy
+// of the door and the production copy (the `now_ts` instantiation)
+// kept its refusal arms — unreadable clock in all three doors, the
+// switch's faulting-verifier `?`, both mint `?`s and the
+// impersonation audit lookup `?` — as uncovered lines no test
+// could reach: 13 lines, 7 regions, all in arms the seam tests
+// already drove in their own copies. The seams are now
+// `&dyn Fn() -> Option<i64>`, one body for production and tests.
+//
+// `Fn` (not `FnOnce`) makes a second read expressible, so the
+// single-snapshot property each door documents — keepalive stamps
+// one expiry, the switch mints at one timestamp, impersonation
+// derives expiry and creation from one reading — is pinned here
+// with a counting clock: exactly one read per door, on the
+// success path and on the clock-refusal path alike.
+
+#[tokio::test]
+async fn s31b_each_session_door_reads_the_clock_exactly_once() {
+    let now = now_unix_secs().unwrap();
+
+    // Keepalive: one read stamps the refreshed expiry.
+    let app = TestBridge::new()
+        .with_conn(crate::testing::temp_conn())
+        .with_session_ttl(3600);
+    s19a_insert_session(&app, "live-tok", "user-owner", Some(now + 60));
+    let reads = AtomicUsize::new(0);
+    let result = super::session::session_keepalive_with_clock(&app.ctx(), "live-tok", &|| {
+        reads.fetch_add(1, Ordering::SeqCst);
+        Some(now)
+    })
+    .unwrap();
+    assert_eq!(result.expires_at, Some(now + 3600));
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        1,
+        "keepalive must snapshot the clock once"
+    );
+
+    // Switch: one read mints the replacement; a refusing read is
+    // still exactly one, and the live token survives it.
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+    let reads = AtomicUsize::new(0);
+    let switched = super::session::switch_organization_with_clock(
+        &app.ctx(),
+        "switch-tok",
+        "org-a",
+        "1234",
+        &|| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Some(now)
+        },
+    )
+    .await
+    .expect("a readable clock must switch");
+    assert_eq!(switched.context.org_label.as_deref(), Some("Alpha Co"));
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        1,
+        "the switch must snapshot the mint timestamp once"
+    );
+    let reads = AtomicUsize::new(0);
+    let err = super::session::switch_organization_with_clock(
+        &app.ctx(),
+        &switched.session_token,
+        "org-a",
+        "1234",
+        &|| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            None
+        },
+    )
+    .await
+    .expect_err("a pre-epoch clock must refuse the switch");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.as_str() == "system clock is before the UNIX epoch; refusing to mint a switched session"),
+        "got {err:?}"
+    );
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        1,
+        "a refused switch reads the clock once, not once per check"
+    );
+    assert!(
+        app.sessions()
+            .read()
+            .unwrap()
+            .contains_key(&switched.session_token),
+        "the clock-refused switch leaves the live token in place"
+    );
+
+    // Impersonation: one read derives both the creation time and
+    // the short expiry (1800s literal, not the constant, so a TTL
+    // change cannot pass unnoticed).
+    let app = s30a_impersonate_app().await;
+    let reads = AtomicUsize::new(0);
+    let result = super::session::impersonate_user_scoped_with_clock(
+        &app.ctx(),
+        "op-tok",
+        "user-target",
+        &|| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Some(now)
+        },
+    )
+    .await
+    .expect("a readable clock must impersonate");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        1,
+        "impersonation must snapshot the clock once"
+    );
+    let sessions = app.sessions();
+    let minted = sessions
+        .read()
+        .unwrap()
+        .get(&result.session_token)
+        .expect("the impersonation session is minted")
+        .clone();
+    assert_eq!(minted.created_at, now);
+    assert_eq!(minted.expires_at, Some(now + 1800));
 }
