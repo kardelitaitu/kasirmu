@@ -1961,6 +1961,27 @@ fn trial_unparseable_payload_fails_closed() {
     assert_eq!(sub.trial_ends_at(), None);
 }
 
+/// A valid `trial_ends_at` on a payload that does NOT mark a trial must
+/// not surface: `trial_ends_at` documents `None` when this is not a
+/// trial, and the entitlements projection copies it verbatim, so a paid
+/// (or garbled-flag) payload carrying a stale date would otherwise show
+/// a trial deadline for a subscription that is not on trial. The
+/// datetime reader already gates on the flag; the string reader must
+/// agree with it.
+#[test]
+fn trial_end_date_hidden_when_not_a_trial() {
+    for payload in [
+        r#"{"is_trial":false,"trial_ends_at":"2027-01-15T00:00:00Z"}"#,
+        r#"{"trial_ends_at":"2027-01-15T00:00:00Z"}"#,
+        r#"{"is_trial":"yes","trial_ends_at":"2027-01-15T00:00:00Z"}"#,
+    ] {
+        let sub = sub_with_payload(payload);
+        assert!(!sub.is_trial(), "{payload}");
+        assert_eq!(sub.trial_ends_at(), None, "{payload}");
+        assert_eq!(sub.trial_ends_at_datetime(), None, "{payload}");
+    }
+}
+
 /// Phase C's central invariant: trial-ness is carried as data ALONGSIDE
 /// the tier, and the collapse itself is untouched. `from_db("trial")`
 /// still answers Free, and adding the two fields to an otherwise
