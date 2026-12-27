@@ -9843,3 +9843,49 @@ both assertions were corrected by the run rather than assumed.
 
 Commit 96294c4e6 (4 files, 289 insertions).
 
+
+## Round 179 — the UI floor ratchet, paid on a fresh identical pair (2026-12-27)
+
+The floors were last set in round 151 (95.1 -> 96.4 lines at the previous
+act's end, then 96.4 / 95.1 / 95.4 / 87.7 from the /tmp/head151 pair measured at
+98.08 / 96.52 / 96.48 / 89.10). Rounds 152-154 added hook and card coverage on
+top, so the ratchet was owed again.
+
+Protocol, unchanged: git archive HEAD (c3474e6f7) into /tmp/head155, git init +
+one commit inside so ui/src/build-id.node.ts computes a real sha (a bare export
+stamps unknown and three footer suites fail), ui/node_modules symlinked to the
+checkout. TWO sequential full runs on that one tree, no edits between, each with
+--coverage.reporter=json --coverage.reporter=json-summary: 1006 files, 16,466
+passed | 3 skipped | 1 todo, EXIT 0 both.
+
+| Metric | Run A | Run B | Denominators |
+|---|---|---|---|
+| lines | 36,539 | 36,539 | 37,055 both |
+| statements | 41,241 | 41,241 | 42,325 both |
+| functions | 10,999 | 10,999 | 11,246 both |
+| branches | 26,533 | 26,536 | 29,424 both |
+
+Two branch units differ (TableManagementScreen.tsx, utils/logged-invoke.ts), so
+every candidate used the LOWER run: measured 98.61 lines / 97.44 statements /
+97.80 functions / 90.18 branches.
+
+Act: floors 96.4 -> 96.6 lines, 95.1 -> 95.4 statements, 95.4 -> 95.8
+functions, 87.7 -> 88.1 branches. All four RAISES; nothing lowered. The 34
+per-area floors were re-based on the same pair with the same rule
+(measurement - 2, floored to one decimal, raised only where it cleared the old
+floor by more than 0.05): 42 metrics across 18 areas moved, the largest being
+contexts functions 92.8 -> 94.5 and branches 87.0 -> 89.2, hooks branches 86.9
+-> 89.8, features/tables functions 95.2 -> 96.8, features/products lines 97.3 ->
+98.0, and features/small statements 96.5 -> 96.9.
+
+Recorded as block _ratchet_ui_2026_12_27_round11 with a refreshed _measured_ui
+(files_measured 1005). Method: text surgery on the hand-compacted arrays with
+json.loads as the guard — never a json.dump round trip, which reflows every
+array. Gate: python3.12 scripts/verify/verify-ui-coverage-floors.py exits 0
+(self-test + four aggregates + 34 areas); the narrowest margins after the act
+are features/tables branches 81.79/79.7, features/terminals 82.53/80.5 and
+features/tables statements 96.16/94.1.
+
+Commit 2e5df077f (manifest only; coverage/ui/coverage-summary.json is
+gitignored and was seeded from run A for the gate).
+
