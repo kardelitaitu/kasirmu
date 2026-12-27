@@ -407,3 +407,35 @@ describe('TerminalManagementScreen rejected reads and the register limit', () =>
   });
 });
 });
+
+// ── The validation arms and the register latch (round 119) ────────────
+//
+// Dark because every write case typed a full, valid form first: the register latch never
+// ran. handleSave's two blank-field refusals stay dark ON PURPOSE: the popup's Save is
+// disabled by saveDisabled={!form.name.trim() || !form.deviceId.trim()}, the identical
+// expression the guards test, so a disabled control never dispatches.
+describe('TerminalManagementScreen validation and the register latch', () => {
+  it('sends one register when Save is pressed twice while the first is in flight', async () => {
+    let release: ((value: unknown) => void) | undefined;
+    api.register.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    await openModalAndWait();
+    await userEvent.type(nameField(), 'Back Counter');
+    await userEvent.type(deviceField(), 'dev-777');
+
+    const save = screen.getByRole('button', { name: /^register$|^save$/i });
+    // Two clicks inside ONE act: the state flip has not committed, so the ref is what
+    // refuses the replay. The disabled attribute is dropped so the ref is measured.
+    await act(async () => {
+      fireEvent.click(save);
+      save.removeAttribute('disabled');
+      fireEvent.click(save);
+    });
+    expect(api.register).toHaveBeenCalledTimes(1);
+
+    release?.({ id: 'new-t' });
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+  });
+});
