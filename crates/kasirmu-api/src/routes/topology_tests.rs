@@ -1821,3 +1821,126 @@ fn revision_item_debug_redacts_the_signature() {
     assert!(rendered.contains("actor-redact"), "{rendered}");
     assert!(rendered.contains("diagram-redact"), "{rendered}");
 }
+
+// ── DB-error arms: previous-diagram decode ───────────────────────────
+//
+// A type-corrupt stored diagram (BLOB where TEXT belongs) is not the
+// same as a malformed JSON string. Plan fails closed with a bare
+// `database_error` (no internal detail in the body) rather than
+// diffing against empty and reporting every workspace as a create.
+// Publish keeps the availability stance pinned for malformed JSON
+// above: an unreadable previous diagram diffs against empty and the
+// revision still advances. The asymmetry is deliberate in the current
+// code; these pins make any change to either side a conscious act.
+
+#[tokio::test]
+async fn plan_fails_closed_when_previous_diagram_has_wrong_type() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-blob-diagram", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-blob-diagram");
+    let body = serde_json::json!({
+        "branch_id": "loc-blob-diagram", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-blob-diagram"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET diagram = x'00ff' \
+             WHERE branch_id = 'loc-blob-diagram'",
+            [],
+        )
+        .unwrap();
+    }
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/plan",
+            Some("tenant-blob-diagram"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "database_error");
+    assert!(
+        json.get("message").is_none(),
+        "DB error body must not leak internals: {json}"
+    );
+}
+
+#[tokio::test]
+async fn publish_tolerates_null_and_blob_previous_diagram() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-prev-diagram", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-prev-diagram");
+    let publish = |base_revision: Option<i64>| {
+        serde_json::json!({
+            "branch_id": "loc-prev-diagram",
+            "nodes": nodes,
+            "wires": wires,
+            "base_revision": base_revision
+        })
+        .to_string()
+    };
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-prev-diagram"),
+            Some(&publish(None)),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // NULL (deflated) then BLOB (type-corrupt) previous diagrams both
+    // diff against empty: the one workspace reads as a fresh create
+    // and the revision still advances, matching the malformed-JSON pin.
+    for (diagram_sql, base) in [("NULL", 1), ("x'00ff'", 2)] {
+        {
+            let conn = db.lock().await;
+            conn.execute(
+                &format!(
+                    "UPDATE topology_revisions SET diagram = {diagram_sql} \
+                     WHERE branch_id = 'loc-prev-diagram' AND revision = {base}"
+                ),
+                [],
+            )
+            .unwrap();
+        }
+        let resp = app
+            .clone()
+            .oneshot(authed_req(
+                "POST",
+                "/api/v1/topology/publish",
+                Some("tenant-prev-diagram"),
+                Some(&publish(Some(base))),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED, "diagram={diagram_sql}");
+        let json = body_json(resp).await;
+        assert_eq!(json["revision"], base + 1);
+        assert_eq!(json["summary"]["created"], 1, "diagram={diagram_sql}");
+    }
+}
