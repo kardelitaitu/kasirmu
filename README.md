@@ -25,7 +25,7 @@ kafe, dan restoran.</em>
 
 <p align="center">
 <a href="https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml"><img src="https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml/badge.svg?branch=main" alt="Dev CI"></a>
-<a href="./stats.json"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkardelitaitu%2Fkasirmu%2Fmain%2Fstats.json&style=flat&labelColor=24292F" alt="Lines of code"></a>
+<a href="https://github.com/kardelitaitu/kasirmu/blob/stats-badge/stats.json"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkardelitaitu%2Fkasirmu%2Fstats-badge%2Fstats.json&style=flat&labelColor=24292F" alt="Lines of code"></a>
 <a href="https://github.com/kardelitaitu/kasirmu/releases/latest"><img src="https://img.shields.io/github/v/release/kardelitaitu/kasirmu?style=flat&labelColor=24292F&color=147EFB" alt="Release"></a>
 <a href="./README-technical.md"><img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-147EFB?style=flat&labelColor=24292F" alt="Built with Rust and Tauri v2"></a>
 <a href="./LICENSE"><img src="https://img.shields.io/badge/license-proprietary-147EFB?style=flat&labelColor=24292F" alt="License: proprietary"></a>
@@ -125,7 +125,7 @@ lives in [`README-technical.md`](./README-technical.md) and
   restart, never applied live.
 - Built by a solo developer working with AI agents, with the emphasis on
   exhaustive tests and gates rather than generated volume. Repository
-  statistics are in [`stats.json`](./stats.json).
+  statistics are published to the [`stats-badge`](https://github.com/kardelitaitu/kasirmu/blob/stats-badge/stats.json) branch on every push to `main`.
 
 ## Status and roadmap
 

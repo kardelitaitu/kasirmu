@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scripts/dev/stats.py — portable twin of stats.ps1; generates root stats.json.
+"""scripts/dev/stats.py — portable twin of stats.ps1; generates the lines-of-code badge stats.json.
 
 The badge answers "how big is this repository", so the scan covers every
 hand-written source language, not only the compiled ones. Generated output
@@ -10,7 +10,11 @@ stats.ps1 stays for Windows hosts, this one runs in CI on push to main
 (.github/workflows/stats.yml) and anywhere python3 exists.
 
 Usage:
-    python3 scripts/dev/stats.py [--root DIR] [--self-test]
+    python3 scripts/dev/stats.py [--root DIR] [--out FILE] [--self-test]
+
+Default output is <root>/stats.json for local inspection; CI passes
+--out to a temp path and publishes the file to the stats-badge branch
+(.github/workflows/stats.yml), so main never tracks a stale copy.
 """
 import argparse
 import fnmatch
@@ -126,13 +130,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=None,
                         help="repo root (default: two levels above this script)")
+    parser.add_argument("--out", type=Path, default=None,
+                        help="output file (default: <root>/stats.json)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
     root = (args.root or Path(__file__).resolve().parents[2]).resolve()
     report = scan(root)
-    out = root / "stats.json"
+    out = (args.out or root / "stats.json").resolve()
     out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     stats = report["stats"]
     print(f"Generated stats.json at {out} "
