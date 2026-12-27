@@ -251,6 +251,28 @@ impl InventoryStockHandler {
             }
         } else {
             for (ingredient_product_id, quantity_required, ingredient_sku) in ingredients {
+                // A blank, padded, or control-bearing ingredient id
+                // is a corrupt recipe identity, not a shortage:
+                // product ids are minted unpadded with no controls,
+                // so such a spelling can never exact-match the
+                // ingredient row it almost names. Without this guard
+                // the deduction UPDATE finds no inventory row and
+                // refuses as insufficient stock naming the PARENT
+                // (the LEFT JOIN yields no ingredient SKU), sending
+                // the operator to restock the composite while the
+                // recipe corruption stays invisible. Name the
+                // ingredient identity itself, before any deduction.
+                if ingredient_product_id.trim().is_empty()
+                    || ingredient_product_id.trim() != ingredient_product_id
+                    || ingredient_product_id.chars().any(char::is_control)
+                {
+                    return Err(InventoryError::validation(
+                        "ingredient_product_id",
+                        format!(
+                            "recipe ingredient_product_id for SKU {sku} must not be empty, whitespace-padded, or contain control characters"
+                        ),
+                    ));
+                }
                 // Non-positive would credit stock or deduct nothing.
                 if quantity_required <= 0 {
                     return Err(InventoryError::validation(
