@@ -87,6 +87,27 @@ impl From<foundation::data_paths::DataPathError> for BridgeError {
     }
 }
 
+impl From<foundation::topology_envelope::TopologyEnvelopeError> for BridgeError {
+    fn from(e: foundation::topology_envelope::TopologyEnvelopeError) -> Self {
+        // Arm-for-arm: caller-named refusals stay Invalid, corrupt stored
+        // payloads stay Internal, and the structured validation shape is
+        // rebuilt field-for-field — the wire shape the topology helpers
+        // produced before they moved to foundation.
+        use foundation::topology_envelope::TopologyEnvelopeError as E;
+        match e {
+            E::Invalid(message) => Self::Invalid(message),
+            E::Internal(message) => Self::Internal(message),
+            E::Validation(v) => Self::TopologyValidation {
+                code: v.code,
+                node_id: v.node_id,
+                wire_id: v.wire_id,
+                port_id: v.port_id,
+                message: v.message,
+            },
+        }
+    }
+}
+
 impl From<kasirmu_core::CoreError> for BridgeError {
     fn from(e: kasirmu_core::CoreError) -> Self {
         Self::Core {

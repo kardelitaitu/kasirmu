@@ -71,6 +71,8 @@ live work.
 //! - [`data_paths`] — data-management path policy (output-path protection, export arms/window)
 //! - [`pre_pull_backup`] — pre-pull backup naming, retention and disposal
 //! - [`topology`] — semantic validation for the topology graph
+//! - [`topology_envelope`] — topology envelope, settings-key and template-name logic
+//! - [`topology_revision`] — topology revision shapes and normalisation rules
 //! - [`workspace_type`] — workspace vertical keys
 
 #![deny(unsafe_code)]
@@ -108,7 +110,9 @@ pub mod tax;
 pub mod terminal;
 pub mod timezone;
 pub mod topology;
+pub mod topology_envelope;
 pub mod topology_model;
+pub mod topology_revision;
 pub mod validation;
 pub mod webp;
 pub mod workspace_type;

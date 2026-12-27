@@ -453,10 +453,13 @@ impl serde::Serialize for S33eFailingSerialize {
 
 #[test]
 fn s33e_topology_json_helpers_name_serialize_faults() {
-    let err = topology_json_string(&S33eFailingSerialize, "serialize topology")
-        .expect_err("a failing serializer must fault, not yield an empty envelope");
+    let err = foundation::topology_envelope::topology_json_string(
+        &S33eFailingSerialize,
+        "serialize topology",
+    )
+    .expect_err("a failing serializer must fault, not yield an empty envelope");
     assert!(
-        matches!(&err, BridgeError::Internal(msg) if msg.contains("serialize topology") && msg.contains("s33e serialize fault")),
+        matches!(&err, foundation::topology_envelope::TopologyEnvelopeError::Internal(msg) if msg.contains("serialize topology") && msg.contains("s33e serialize fault")),
         "{err:?}"
     );
     let err = topology_json_bytes(&S33eFailingSerialize, "serialize topology request")
@@ -467,8 +470,11 @@ fn s33e_topology_json_helpers_name_serialize_faults() {
     );
 
     // Controls: real payloads serialise to the JSON both shapes store.
-    let text =
-        topology_json_string(&serde_json::json!({"revision": 3}), "serialize topology").unwrap();
+    let text = foundation::topology_envelope::topology_json_string(
+        &serde_json::json!({"revision": 3}),
+        "serialize topology",
+    )
+    .unwrap();
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["revision"], 3);
     let bytes = topology_json_bytes(
         &serde_json::json!({"revision": 3}),
