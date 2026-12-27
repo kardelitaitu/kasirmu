@@ -13447,3 +13447,57 @@ small branch denominator makes nine arms worth 1.3 points; the arms are the gain
 3. **A fallback can be unreachable because its input crashes downstream first.** Prove it by
    watching the screen fail to render (zero captured charts), then record it instead of casting
    around the type.
+
+## Round 222 — a payload with no optional block, and a drawer that came out over (2026-12-28, UI)
+
+`EodReportScreen.tsx` carried 27 dark arms over six dark statements, and the cause was the fixture
+set rather than the code: every report in the suite carried a receivable block (mostly zeros) and
+every closed shift left the drawer SHORT. The two states the screen has fallbacks for -- a store
+that has never taken a piutang payment, and a drawer that came out over -- had never been loaded.
+
+### Three cases
+
+1. **A report with no currency and no receivable block.** The fields are omitted from the payload
+   entirely (not zeroed), so the printed sheet falls back to USD, the CSV writer emits no piutang
+   row, and the card offers no piutang section. The sheet is asserted on its own text: a real
+   two-decimal amount, no `PIUTANG COLLECTIONS` heading, no `undefined`, no `NaN`.
+2. **A collection total with no count.** The two fields are separately optional; the card answers
+   the missing count as `0 transactions` while the printed line assumes `1 tx`. Both are pinned,
+   because that divergence is deliberate and a future "fix" on one surface would silently change
+   the other.
+3. **An over drawer, and one nobody counted.** Two closed shifts on the store day: one over by
+   25.000 and one with `cashDifferenceMinor` null. The on-screen reconciliation takes the POSITIVE
+   modifier (and not the negative one), the printed line carries the leading `+`, and the uncounted
+   drawer prints an em dash rather than a zero that would read as balanced.
+
+### Evidence
+
+`features/sales/EodReportScreen.tsx`: dark arms **27 -> 18**; dark statements unchanged at 6. Nine
+arms flipped across `:310` (`r.currency ?? 'USD'`), `:343`/`:347` (print), `:426`/`:456` (CSV),
+`:867`/`:875`/`:876` (card), `:980` (summary).
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,783 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,522/42,346 = 98.05% | 11,087/11,267 = 98.40% | 26,974/29,424 = 91.67% |
+| B | 16,783 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,522/42,346 = 98.05% | 11,087/11,267 = 98.40% | 26,977/29,424 = 91.68% |
+
+Two raises agreed by both runs: aggregate ui functions 96.3 -> 96.4 and `features/sales branches
+87.9 -> 88.1`. A third (`features/tables 82.1`) came from run B only and was rejected.
+
+### A red HEAD found on the way
+
+The first pair run failed one test that has nothing to do with this round:
+`featureCommentPaths.test.ts` caught `GiftCardPayment.tsx:81` citing
+`crates/kasirmu-core/src/db/gift_cards.rs:465`, a line that now reads `};` because another lane's
+commit (`e5078c5bf`) shifted the file. The citation was re-pointed to the function's current line
+(`:484`) and its refusal site (`:568`) in its own commit (`9a21efa9b`), and the pair was re-run on a
+green HEAD.
+
+### Lessons
+
+1. **An optional block typed as required is the same trap as a half-configured gateway.** A store
+   that never used the feature sends the fields ABSENT; only then do the `?? 0` arms run.
+2. **Two surfaces may answer the same missing value differently on purpose.** Pin both (0 on the
+   card, 1 on the paper) or the next cleanup will "unify" them into a behaviour change.
+3. **A full-suite run is also a repo gate.** The stale cross-file citation could only surface here;
+   no targeted run of this screen would ever have seen it.
