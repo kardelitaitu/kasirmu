@@ -1011,3 +1011,36 @@ fn handler_refuses_when_the_db_lock_is_poisoned() {
         "the refusal must name the lock failure, got: {err:#}"
     );
 }
+
+/// If the recipe table itself cannot be read (schema drift, a
+/// half-applied migration), the handler must refuse the deduction
+/// rather than fall through to the simple-product arm: deducting
+/// the composite while its ingredients stay untouched is the same
+/// silent stock drift the undecodable-row refusal exists to stop,
+/// one level up. Stock must be exactly where it started.
+#[test]
+fn handler_refuses_when_the_recipe_table_cannot_be_read() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE, qty 10
+        conn.execute_batch("DROP TABLE product_recipes;").unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("an unreadable recipe table must refuse");
+    assert!(
+        format!("{err:#}").contains("deduction failed"),
+        "the refusal must surface as a failed deduction, got: {err:#}"
+    );
+    let conn = db.lock().unwrap();
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, 10, "no stock may move when the recipe read fails");
+}
