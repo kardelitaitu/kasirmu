@@ -296,4 +296,180 @@ describe('useTabLeases hook', () => {
     });
     expect(result.current.getConflict('sale-77')?.terminalId).toBe('terminal-row-id-9');
   });
+
+  // ── Round 136: the legacy in-window pair, malformed LAN frames, and the
+  //    bridge-absent arms. The eight cases above only ever delivered
+  //    well-formed `tables:lock-*` frames over a Tauri webview that accepted
+  //    every command, so five listeners and every fallback stayed dark.
+
+  const legacy = (name: string, payload: unknown) => {
+    const handler = tauriListeners.get(name);
+    expect(handler, `hook must listen to ${name}`).toBeDefined();
+    act(() => {
+      handler?.({ payload });
+    });
+  };
+
+  const domEvent = (name: string, detail: unknown) => {
+    act(() => {
+      window.dispatchEvent(new CustomEvent(`kasirmu:${name}`, { detail }));
+    });
+  };
+
+  it('delivers the legacy in-window lease pair and ignores its empty frames', async () => {
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+
+    legacy('tabs:lease-acquired', { tabId: 'legacy-1', terminalId: 'other', terminalName: 'Peer', timestamp: Date.now(), expiresAt: Date.now() + 60_000 });
+    expect(result.current.getConflict('legacy-1')?.terminalName).toBe('Peer');
+
+    // A frame with no payload at all must be a no-op, not a crash.
+    legacy('tabs:lease-acquired', null);
+    legacy('tabs:lease-acquired', {});
+    expect(result.current.leases['undefined']).toBeUndefined();
+
+    legacy('tabs:lease-released', { tabId: 'legacy-1' });
+    expect(result.current.getConflict('legacy-1')).toBeNull();
+    legacy('tabs:lease-released', null);
+    legacy('tabs:lease-released', {});
+    expect(result.current.leases['legacy-1']).toBeUndefined();
+  });
+
+  it('ignores malformed LAN frames and defaults the fields a peer omitted', async () => {
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+
+    legacy('tables:lock-acquired', null);
+    legacy('tables:lock-acquired', {});
+    legacy('tables:lock-released', null);
+    legacy('tables:lock-released', {});
+
+    legacy('tables:lock-acquired', { table_id: 'table-bare', terminal_id: 'peer-2' });
+    const bare = result.current.leases['table-bare'];
+    expect(bare?.terminalName).toBe('peer-2');
+    expect(bare?.expiresAt).toBeGreaterThanOrEqual(Date.now());
+    expect(result.current.getConflict('table-bare')?.terminalId).toBe('peer-2');
+
+    legacy('tables:lock-acquired', { table_id: 'table-bad-date', terminal_id: 'peer-3', acquired_at: 'not-a-date' });
+    expect(Number.isNaN(result.current.leases['table-bad-date']!.timestamp)).toBe(false);
+  });
+
+  it('clears a plain table lease on release when no held cart was published', async () => {
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+
+    legacy('tables:lock-acquired', { table_id: 'table-plain', terminal_id: 'peer-4', acquired_at: new Date().toISOString() });
+    expect(result.current.getConflict('table-plain')).not.toBeNull();
+
+    legacy('tables:lock-released', { table_id: 'table-plain', terminal_id: 'peer-4', released_at: new Date().toISOString() });
+    expect(result.current.getConflict('table-plain')).toBeNull();
+
+    // A release for a table this window never mapped must not throw on the
+    // undefined lookup (the LAN can deliver a release we never saw acquired).
+    legacy('tables:lock-released', { table_id: 'table-never-seen', terminal_id: 'peer-4', released_at: new Date().toISOString() });
+    expect(result.current.leases['table-never-seen']).toBeUndefined();
+  });
+
+  it('keeps a LAN lease whose terminal id is this terminal out of the conflict list', async () => {
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+
+    legacy('tables:lock-acquired', { table_id: 'table-self', terminal_id: result.current.currentTerminalId });
+    expect(result.current.leases['table-self']).toBeDefined();
+    expect(result.current.getConflict('table-self')).toBeNull();
+  });
+
+  it('answers an empty tab id with null, and forceTakeover claims like a claim', async () => {
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+
+    expect(result.current.getConflict(undefined)).toBeNull();
+    expect(result.current.getConflict(null)).toBeNull();
+    expect(result.current.getConflict('never-seen')).toBeNull();
+
+    await act(async () => { await result.current.claimLease(''); });
+    await act(async () => { await result.current.releaseLease(''); });
+    expect(claimTableLeaseScoped).not.toHaveBeenCalled();
+    expect(releaseTableLeaseScoped).not.toHaveBeenCalled();
+
+    await act(async () => { await result.current.forceTakeover('tab-force', 'Table F'); });
+    expect(result.current.leases['tab-force']?.tableNumber).toBe('Table F');
+    expect(claimTableLeaseScoped).toHaveBeenCalledTimes(1);
+
+    // No table number: the spread must omit the key rather than write undefined.
+    await act(async () => { await result.current.claimLease('tab-bare'); });
+    expect('tableNumber' in result.current.leases['tab-bare']!).toBe(false);
+  });
+
+  it('keeps the local lease when the bridge refuses, and skips the bridge off-webview', async () => {
+    const { isTauriWebview } = await import('@/api/tauri');
+    const webview = vi.mocked(isTauriWebview);
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+
+    claimTableLeaseScoped.mockRejectedValueOnce(new Error('lan down'));
+    await act(async () => { await result.current.claimLease('tab-refused', 'Table R'); });
+    expect(result.current.leases['tab-refused']?.tableNumber).toBe('Table R');
+
+    webview.mockReturnValue(false);
+    await act(async () => { await result.current.claimLease('tab-offline'); });
+    expect(claimTableLeaseScoped).toHaveBeenCalledTimes(1);
+
+    releaseTableLeaseScoped.mockRejectedValueOnce(new Error('lan down'));
+    await act(async () => { await result.current.releaseLease('tab-refused'); });
+    expect(releaseTableLeaseScoped).not.toHaveBeenCalled();
+
+    webview.mockReturnValue(true);
+    releaseTableLeaseScoped.mockRejectedValueOnce(new Error('lan down'));
+    await act(async () => { await result.current.releaseLease('tab-offline'); });
+    expect(releaseTableLeaseScoped).toHaveBeenCalledTimes(1);
+    expect(result.current.leases['tab-offline']).toBeUndefined();
+  });
+
+  it('ignores a DOM lease frame with no detail', async () => {
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+
+    domEvent('tabs:lease-acquired', null);
+    domEvent('tabs:lease-acquired', {});
+    domEvent('tabs:lease-released', null);
+    domEvent('tabs:lease-released', {});
+    expect(Object.keys(result.current.leases)).toHaveLength(0);
+  });
+
+  it('falls back to the local terminal when the workspace has no token or id', async () => {
+    const { useWorkspace } = await import('@/contexts/WorkspaceContext');
+    vi.mocked(useWorkspace).mockImplementationOnce(() => ({ sessionToken: '' } as never));
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+
+    expect(result.current.currentTerminalId).toBe('local-terminal');
+    await act(async () => { await result.current.claimLease('tab-anon'); });
+    expect(claimTableLeaseScoped.calls[0]?.payload).toMatchObject({ sessionToken: '', tabId: 'tab-anon' });
+  });
+
+  it('survives a shell where every event registration rejects', async () => {
+    const { listen } = await import('@/api/tauri');
+    const listenMock = vi.mocked(listen);
+    const original = listenMock.getMockImplementation();
+    listenMock.mockRejectedValue(new Error('no bridge'));
+    try {
+      const view = renderHook(() => useTabLeases());
+      await act(async () => {});
+      expect(Object.keys(view.result.current.leases)).toHaveLength(0);
+      // The unmount path must tolerate the missing unlisten handles.
+      expect(() => view.unmount()).not.toThrow();
+    } finally {
+      listenMock.mockImplementation(original!);
+    }
+  });
+
+  it('survives a tree with no workspace provider at all', async () => {
+    const { useWorkspace } = await import('@/contexts/WorkspaceContext');
+    vi.mocked(useWorkspace).mockImplementationOnce(() => { throw new Error('useWorkspace must be used within'); });
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+    expect(result.current.currentTerminalId).toBe('local-terminal');
+    expect(result.current.currentTerminalName).toBe('Terminal');
+  });
 });
