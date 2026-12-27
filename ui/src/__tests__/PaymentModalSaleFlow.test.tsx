@@ -5472,3 +5472,92 @@ describe('PaymentModal — the gift-card tender door (round 160)', () => {
     });
   });
 });
+// ── Round 216: the gateway discount write and the single-tab gift-card split ──
+//
+// Two payload seams that only exist on their own tender paths. `buildGatewaySale`
+// writes the cart discount BEFORE it rings the lines, so a gateway (QRIS/card)
+// sale charges the discounted figure the cashier just showed the customer — the
+// direct path had a case for its discount, the gateway twin did not.
+//
+// `buildTenderSplits` has three shapes: split rows, the single gift-card tab, and
+// undefined. Only the split-row shape was graded (ADR-82's case turns split mode
+// on), so the single-tab arm — a card covering the whole cart — was unexecuted
+// even though it is the ordinary way a gift card is tendered.
+
+describe('PaymentModal — gateway discount write and the single-tab gift-card split', () => {
+  const callsOf = (cmd: string) =>
+    invokeMock.mock.calls.filter(([c]) => c === cmd) as unknown[][];
+
+  it('writes the cart discount before a gateway sale so the charge matches the shown total', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        discountPercent={10}
+        discountLabel="Member"
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+
+    // The QR display's poll confirms twice for one scan (the reason the attempt id
+    // exists), so the write is re-issued per attempt; every copy must carry the
+    // same discount, or a replay would charge a different figure than the first.
+    await waitFor(() => expect(callsOf('set_cart_discount_scoped').length).toBeGreaterThan(0));
+    for (const call of callsOf('set_cart_discount_scoped')) {
+      const args = (call[1] as { args: Record<string, unknown> }).args;
+      expect(args['percent']).toBe(10);
+      expect(args['label']).toBe('Member');
+    }
+  });
+
+  it('settles a gift card tab as one tender of its own split', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') {
+        return Promise.resolve({ features: ['gift-cards'] });
+      }
+      if (cmd === 'get_gift_card_balance_scoped') {
+        return Promise.resolve({ balance_minor: 1000, currency: 'USD', status: 'active' });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(screen.getByLabelText(/Gift Card/));
+    await userEvent.type(document.getElementById('gift-card-payment-input') as HTMLInputElement, 'GC-1000-0000-0000');
+    await userEvent.click(screen.getByRole('button', { name: 'Check' }));
+    await screen.findByText(/Available Balance/i);
+    const applyButton = screen
+      .getAllByRole('button')
+      .find((b) => /gift-cards-payment-apply-btn|Apply/i.test(b.textContent ?? '')) as HTMLButtonElement;
+    await userEvent.click(applyButton);
+
+    await userEvent.click(screen.getByTestId('settle-button'));
+    await waitFor(() => expect(callsOf('complete_sale_scoped').length).toBe(1));
+
+    const complete = (callsOf('complete_sale_scoped')[0]![1] as {
+      args: { paymentSplits?: Array<{ method: string; amountMinor: number; gatewayReference?: string }> };
+    }).args;
+    expect(complete.paymentSplits).toEqual([
+      { method: 'gift_card', amountMinor: 700, gatewayReference: 'GC-1000-0000-0000' },
+    ]);
+  });
+});
