@@ -10752,3 +10752,38 @@ a cash+card withdrawal can never prove :491; the arm needs card gone while cash 
 Commit this round: f21dd5d9d (5 cases across 2 files, 149 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 201 — RetailPosScreen: the keyboard GUARDS, and what the Escape ladder cannot reach (2026-12-27, UI)
+
+`RetailPosScreen.tsx` over its six mounting suites (194 tests): **1082 -> 1086 of 1203 statements**
+(89.94% -> 90.27%), **121 -> 117 dark**. Small on purpose — the point of the round is the arm
+inventory that came out of it.
+
+The four statements that moved are the GUARD-TRUE arms of the document keydown handler:
+**`if (typing) break;` for F7, F8, F11 and `?`** (:2056, :2057, :2061, :2062). Rounds 157/158
+pressed those keys at `document.body`, where `isEditableTarget` is false, so the suppression arm
+could never run. The new case focuses the catalogue search input and presses all four there:
+no customer panel, no quick-return modal, no shortcut sheet, and the catalogue row is still
+mounted (F8 would have replaced the whole sale screen with the stock inquiry view).
+
+Three sibling arms were measured and are DEAD, not merely untested:
+
+- **:1989 returns before :2024 can ever matter.** `isAnyModalOpen()` is the handler's first guard,
+  and every local overlay in `RetailModals.tsx` renders `aria-modal="true"` (thirteen of them,
+  plus the three add/edit product modals). So the second guard, `if (isAnyOverlayOpen()) return;`
+  at :2024, is unreachable behind a guard that already returned for the same state.
+- **The Escape ladder's five overlay arms (:2014-:2018) likewise never run.** With an overlay open,
+  :1989 returns first; the overlay's own `useFocusTrap` consumes Escape and closes it. Evidence:
+  the round-157 case opens the quick-return panel and presses Escape at `document.body`, the panel
+  closes, and :2015 stays at zero hits — the close came from the trap, not from the document
+  handler. The ladder's reachable arms are the sub-view ones (:2010-:2012) and the sidebar
+  (:2019), and all four are now covered.
+
+Two of the four new cases (sidebar Escape, sales-history sub-view Escape) added no statements —
+those arms were already covered — but they pin the ORDER the ladder depends on: a sub-view is the
+outermost surface, so Escape must reach :2010 even though every flag the later guards name is
+clear. They are kept as regression cases rather than dropped for a zero delta.
+
+Commit this round: bd0a9274b (4 cases, 69 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
