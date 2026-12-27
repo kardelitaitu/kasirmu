@@ -1896,3 +1896,33 @@ fn load_dir_loads_lua_files_in_name_order_and_ignores_others() {
         "b.lua must load after a.lua, got {marker:?}"
     );
 }
+
+#[test]
+fn validate_order_lookup_error_fails_closed_not_as_no_hook() {
+    // Absent validate_order is legitimately "no hook", but a lookup
+    // that ERRORS (hostile __index on the globals table) is a
+    // refusal: reading it as absence would silently skip validation
+    // and let checkout proceed.
+    let lua = runtime();
+    let mt = lua.lua.create_table().unwrap();
+    let index = lua
+        .lua
+        .create_function(|_, _: (mlua::Value, mlua::Value)| {
+            Err::<mlua::Value, _>(mlua::Error::RuntimeError("hostile index".into()))
+        })
+        .unwrap();
+    mt.set("__index", index).unwrap();
+    let globals = lua.lua.globals();
+    globals.set_metatable(Some(mt));
+
+    let result = lua.validate_order(&[], 0, "USD");
+    globals.set_metatable(None);
+
+    let err = result.expect_err("lookup error must refuse, not read as no hook");
+    assert!(
+        err.to_string().contains("hostile index"),
+        "refusal must name the lookup failure, got: {err}"
+    );
+    // With the hostile metatable gone, absence is again no hook.
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
