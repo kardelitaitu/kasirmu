@@ -2359,3 +2359,202 @@ fn backup_verify_text_and_export_csv_stdout_arms() {
         "a window without --output still writes CSV to stdout"
     );
 }
+
+/// The populated default-text margin table: only the empty window and the
+/// JSON array were pinned, so the header, the money rendering, the
+/// unparseable-currency fallback (raw minor units, never a guessed
+/// exponent) and the completed-only filter were unexecuted at the binary
+/// seam an operator actually reads.
+#[test]
+fn report_margin_text_table_renders_rows_and_raw_currency_fallback() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency, \
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at) \
+         VALUES ('sale-usd', 'u1', 'completed', 2000, 'cash', 'USD', 1, 2000, 0, \
+                 '2026-01-01T12:00:00.000Z', '2026-01-01T12:00:00.000Z'), \
+                ('sale-raw', 'u1', 'completed', 500, 'cash', 'US', 1, 500, 0, \
+                 '2026-01-01T12:00:00.000Z', '2026-01-01T12:00:00.000Z'), \
+                ('sale-pending', 'u1', 'pending', 9999, 'cash', 'USD', 1, 9999, 0, \
+                 '2026-01-01T12:00:00.000Z', '2026-01-01T12:00:00.000Z'); \
+         INSERT INTO sale_lines \
+           (id, sale_id, sku, product_name, qty, unit_minor, line_minor, currency, \
+            line_position, cost_minor) \
+         VALUES ('line-usd', 'sale-usd', 'SKU-MARGIN', 'Margin Item', 2, 1000, 2000, \
+                 'USD', 0, 400), \
+                ('line-raw', 'sale-raw', 'SKU-RAW', 'Raw Item', 1, 500, 500, \
+                 'US', 0, 700), \
+                ('line-pending', 'sale-pending', 'SKU-PENDING', 'Pending Item', 1, \
+                 9999, 9999, 'USD', 0, 1);",
+    )
+    .expect("seed margin sales");
+    drop(conn);
+
+    let out = store.run(&[
+        "report",
+        "margin",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-01",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    let mut lines = text.lines();
+    let header = lines.next().expect("header line");
+    for column in [
+        "SKU", "Name", "Qty", "Revenue", "Cost", "Margin", "Margin %",
+    ] {
+        assert!(header.contains(column), "header names {column}:\n{text}");
+    }
+    let usd = lines.next().expect("most profitable row first");
+    assert!(
+        usd.contains("SKU-MARGIN") && usd.contains("Margin Item"),
+        "{usd}"
+    );
+    assert!(
+        usd.contains("20.00 USD"),
+        "revenue renders major units: {usd}"
+    );
+    assert!(
+        usd.contains("8.00 USD"),
+        "cost is per-unit cost times qty: {usd}"
+    );
+    assert!(usd.contains("12.00 USD"), "margin renders: {usd}");
+    assert!(usd.contains("60.00%"), "margin percent renders: {usd}");
+
+    let raw = lines.next().expect("raw-currency row second");
+    assert!(raw.contains("SKU-RAW"), "{raw}");
+    assert!(
+        raw.contains("500 US") && raw.contains("700 US") && raw.contains("-200 US"),
+        "an unparseable currency falls back to raw minor units: {raw}"
+    );
+    assert!(raw.contains("-40.00%"), "negative margin percent: {raw}");
+    assert!(
+        !text.contains("SKU-PENDING"),
+        "only completed sales enter the margin report:\n{text}"
+    );
+
+    let json = store.run(&[
+        "--format",
+        "json",
+        "report",
+        "margin",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-01",
+    ]);
+    assert_eq!(code(&json), 0, "stderr: {}", stderr(&json));
+    let rows: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{rows}");
+    assert_eq!(rows[0]["sku"], "SKU-MARGIN");
+    assert_eq!(rows[0]["revenue_minor"], 2000);
+    assert_eq!(rows[0]["margin_minor"], 1200);
+    assert_eq!(rows[1]["currency"], "US");
+}
+
+/// The operator-facing restore notes at the binary seam: unit tests pin
+/// `restore_database`'s flag and the swap, but nothing pinned what
+/// `kasir restore` tells the operator — a fresh destination must say no
+/// pre-restore snapshot was taken (and leave none), a live destination
+/// must name the snapshot it kept, and JSON mode must carry the result
+/// object on stdout instead of the human sentence.
+#[test]
+fn restore_notes_name_the_snapshot_only_when_one_was_kept() {
+    let source = Store::new();
+    assert_eq!(code(&source.migrate()), 0);
+    let candidate = source.root().join("candidate.db");
+    let out = source.run(&["backup", "--output", candidate.to_str().unwrap()]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let candidate = candidate.to_str().unwrap().to_string();
+
+    // Fresh destination: nothing existed to preserve.
+    let fresh = Store::new();
+    assert!(
+        !fresh.db_path().exists(),
+        "precondition: no destination yet"
+    );
+    let out = fresh.run(&["restore", "--input", &candidate]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert!(out.stdout.is_empty(), "restore text stays off stdout");
+    let err = stderr(&out);
+    assert!(err.contains("candidate accepted:"), "{err}");
+    assert!(
+        err.contains("pre-restore snapshot: none"),
+        "a fresh destination must not announce a snapshot:\n{err}"
+    );
+    assert!(err.contains("restore complete"), "{err}");
+    assert!(
+        !err.contains("migration(s)"),
+        "a current candidate needs no migration note:\n{err}"
+    );
+    let snapshot = fresh.root().join("store.db.pre-restore.db");
+    assert!(
+        !snapshot.exists(),
+        "no empty snapshot may be left at {}",
+        snapshot.display()
+    );
+
+    // Live destination: the replaced store is kept and named.
+    let live = Store::new();
+    assert_eq!(code(&live.migrate()), 0);
+    let out = live.run(&["restore", "--input", &candidate]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let err = stderr(&out);
+    let snapshot = live.root().join("store.db.pre-restore.db");
+    assert!(
+        err.contains(&format!("pre-restore snapshot: {}", snapshot.display())),
+        "a live destination names its recovery point:\n{err}"
+    );
+    assert!(snapshot.is_file(), "the named snapshot must exist");
+    assert!(err.contains("restore complete"), "{err}");
+
+    // JSON mode: one result object on stdout, no human sentence there.
+    let json_store = Store::new();
+    let out = json_store.run(&["--format", "json", "restore", "--input", &candidate]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("restore prints one JSON object");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["input"], candidate);
+    assert_eq!(value["migrated"], 0);
+}
+
+/// A corrupt source must not produce a "backup" an operator could trust:
+/// the core snapshot verifies itself before promotion, so
+/// `backup --verify` over a damaged page fails loudly, keeps no output
+/// file, and never prints the completion line. (This is also why the
+/// CLI findings list is a second belt: core refuses first.)
+#[test]
+fn backup_verify_over_a_damaged_store_keeps_no_output() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    // Same damaged-page shape as the db-check pin: payload of page 2.
+    let mut bytes = std::fs::read(store.db_path()).unwrap();
+    let start = 2 * 4096 + 100;
+    for byte in &mut bytes[start..start + 64] {
+        *byte ^= 0xFF;
+    }
+    std::fs::write(store.db_path(), bytes).unwrap();
+
+    let output = store.root().join("should-not-exist.db");
+    let out = store.run(&["backup", "--output", output.to_str().unwrap(), "--verify"]);
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("failed to verify the backup snapshot"),
+        "the refusal names the snapshot verification:\n{err}"
+    );
+    assert!(
+        !err.contains("backup complete"),
+        "a refused backup must not claim completion:\n{err}"
+    );
+    assert!(
+        !output.exists(),
+        "no unverified snapshot may be promoted to {}",
+        output.display()
+    );
+}
