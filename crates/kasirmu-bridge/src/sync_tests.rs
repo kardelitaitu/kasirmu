@@ -2387,7 +2387,7 @@ async fn s17_sync_run_rejected_outcome_reports_failed_and_empty_queue_is_noop() 
 
 #[tokio::test]
 async fn s17_sync_pull_applies_snapshot_and_removes_backup() {
-    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S17-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[{"id":"tax-s17","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":true,"created_at":null,"updated_at":null}],"users":[]}"#;
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S17-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null,"track_serial":false,"is_active":true}],"tax_rates":[{"id":"tax-s17","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":true,"created_at":null,"updated_at":null}],"users":[]}"#;
     let (url, server) = s17_server(vec![(200, snapshot.to_string())]).await;
     let bridge = crate::testing::TestBridge::new();
     let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
@@ -3283,7 +3283,7 @@ async fn s20b_sync_pull_backup_failure_refuses_before_apply() {
     // written, the pull refuses and the fetched snapshot is never
     // applied. The backup name carries a second-resolution
     // timestamp, so directories squat the next few seconds' names.
-    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S20B-1","name":"Must Not Land","price_minor":100,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[],"users":[]}"#;
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S20B-1","name":"Must Not Land","price_minor":100,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null,"track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#;
     let (url, server) = s17_server(vec![(200, snapshot.to_string())]).await;
     let bridge = crate::testing::TestBridge::new();
     let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
@@ -4764,7 +4764,7 @@ async fn s24a_sync_pull_store_fault_mid_cycle_applies_nothing() {
     // at their HTTP boundaries. Nothing is applied, no recovery
     // backup is stranded beside the live database, and the stored
     // key is untouched.
-    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S24A-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[],"users":[]}"#;
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S24A-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null,"track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#;
     let scenarios: [S24aScenario; 3] = [
         (
             "credentials read after a 401",
@@ -5874,7 +5874,7 @@ async fn s31d_session_revoked_at_credentials_and_backup_phases_stops_cycle() {
 
     // Backup phase: the snapshot arrived, but the session died
     // while it was in flight.
-    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S31D-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[],"users":[]}"#;
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S31D-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null,"track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#;
     let bridge = crate::testing::TestBridge::new();
     let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
     let sessions = bridge.sessions();
@@ -6435,7 +6435,7 @@ async fn s32c_sync_pull_backup_failure_applies_nothing() {
         .unwrap();
     let store_dir = store_db.parent().unwrap().to_path_buf();
     let hook_dir = store_dir.clone();
-    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S32C-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[],"users":[]}"#;
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S32C-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null,"track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#;
     let (url, server) = s21b_hooked_server(vec![(200, snapshot.to_string())], 0, move || {
         // The snapshot is in flight; make the store directory
         // read-only so the backup clone cannot be created in it.

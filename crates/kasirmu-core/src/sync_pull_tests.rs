@@ -60,6 +60,58 @@ fn a_tax_rate_payload_without_is_inclusive_is_rejected_not_defaulted_to_false() 
     assert!(complete.is_inclusive, "true must round-trip as true");
 }
 
+/// Baseline boolean flags on product/user rows must be REQUIRED, like the
+/// tax flags above and like the twin structs in
+/// `platform_sync::transport` (which already refuse absence). All three
+/// columns exist in the baseline schema (`20260813_init.sql:450,457,978`)
+/// and both snapshot producers always emit them
+/// (`sync_store/sqlite.rs:385-390,493`, `sync_store/pg.rs:465-470,585`), so
+/// absence is a drifted payload, not a legacy shape. The defaults were
+/// plausible values the upserts overwrite stored state with:
+/// `track_serial = false` silently drops serial tracking,
+/// product `is_active = true` resurrects a retired product as sellable,
+/// and user `is_active = true` re-enables a disabled operator.
+#[test]
+fn snapshot_product_and_user_baseline_flags_are_required_not_defaulted() {
+    let missing_track_serial: Result<SnapshotProduct, _> = serde_json::from_str(
+        r#"{"sku":"S1","name":"X","price_minor":100,"currency":"USD","is_active":true}"#,
+    );
+    assert!(
+        missing_track_serial.is_err(),
+        "omitting track_serial must fail, not silently drop serial tracking"
+    );
+
+    let missing_product_active: Result<SnapshotProduct, _> = serde_json::from_str(
+        r#"{"sku":"S1","name":"X","price_minor":100,"currency":"USD","track_serial":false}"#,
+    );
+    assert!(
+        missing_product_active.is_err(),
+        "omitting product is_active must fail, not resurrect a retired product"
+    );
+
+    let missing_user_active: Result<SnapshotUser, _> =
+        serde_json::from_str(r#"{"username":"alice","display_name":"Alice","role_id":"cashier"}"#);
+    assert!(
+        missing_user_active.is_err(),
+        "omitting user is_active must fail, not re-enable a disabled operator"
+    );
+
+    // Explicit values still parse and round-trip, including the
+    // retired/disabled states the defaults used to overwrite.
+    let retired: SnapshotProduct = serde_json::from_str(
+        r#"{"sku":"S1","name":"X","price_minor":100,"currency":"USD","track_serial":true,"is_active":false}"#,
+    )
+    .expect("a product carrying both flags must still parse");
+    assert!(retired.track_serial, "true must round-trip as true");
+    assert!(!retired.is_active, "retired must round-trip as retired");
+
+    let disabled: SnapshotUser = serde_json::from_str(
+        r#"{"username":"alice","display_name":"Alice","role_id":"cashier","is_active":false}"#,
+    )
+    .expect("a user carrying is_active must still parse");
+    assert!(!disabled.is_active, "disabled must round-trip as disabled");
+}
+
 #[test]
 fn upsert_tax_rates_lands_the_directive_and_overwrites_unconditionally() {
     let mut conn = crate::migrations::fresh_db();
@@ -192,7 +244,7 @@ fn upsert_products_skips_a_negative_price_and_keeps_the_local_copy() {
 
     // A healthy local copy first, then a snapshot that would poison it.
     let good: Vec<SnapshotProduct> = serde_json::from_str(
-        r#"[{"sku":"PRICE-1","name":"Coffee","price_minor":5000,"currency":"USD"}]"#,
+        r#"[{"sku":"PRICE-1","name":"Coffee","price_minor":5000,"currency":"USD","track_serial":false,"is_active":true}]"#,
     )
     .unwrap();
     let tx = conn.transaction().unwrap();
@@ -200,8 +252,8 @@ fn upsert_products_skips_a_negative_price_and_keeps_the_local_copy() {
     tx.commit().unwrap();
 
     let poisoned: Vec<SnapshotProduct> = serde_json::from_str(
-        r#"[{"sku":"PRICE-1","name":"Coffee","price_minor":-100,"currency":"USD"},
-            {"sku":"PRICE-2","name":"Tea","price_minor":2500,"currency":"USD"}]"#,
+        r#"[{"sku":"PRICE-1","name":"Coffee","price_minor":-100,"currency":"USD","track_serial":false,"is_active":true},
+            {"sku":"PRICE-2","name":"Tea","price_minor":2500,"currency":"USD","track_serial":false,"is_active":true}]"#,
     )
     .unwrap();
     let tx = conn.transaction().unwrap();
@@ -296,10 +348,10 @@ fn apply_snapshot_rejects_invalid_currency_and_applies_nothing() {
     let snapshot = snapshot_from_json(
         r#"{"version":1,
             "products":[
-                {"id":"p-good","sku":"GOOD-1","name":"Good","price_minor":100,"currency":"USD"},
-                {"id":"p-bad","sku":"BAD-CUR","name":"Bad Currency","price_minor":100,"currency":"RP"}],
+                {"id":"p-good","sku":"GOOD-1","name":"Good","price_minor":100,"currency":"USD","track_serial":false,"is_active":true},
+                {"id":"p-bad","sku":"BAD-CUR","name":"Bad Currency","price_minor":100,"currency":"RP","track_serial":false,"is_active":true}],
             "tax_rates":[],
-            "users":[{"id":"u1","username":"alice","display_name":"Alice","role_id":"cashier"}]}"#,
+            "users":[{"id":"u1","username":"alice","display_name":"Alice","role_id":"cashier","is_active":true}]}"#,
     );
     let result = apply_snapshot(&store, &snapshot);
     assert!(
@@ -323,7 +375,7 @@ fn apply_snapshot_canonicalizes_currency_spelling() {
     let store = Store::new(&conn);
     let snapshot = snapshot_from_json(
         r#"{"version":1,"products":[
-            {"id":"p1","sku":"IDR-1","name":"Rupiah Item","price_minor":15000,"currency":" idr "}],
+            {"id":"p1","sku":"IDR-1","name":"Rupiah Item","price_minor":15000,"currency":" idr ","track_serial":false,"is_active":true}],
             "tax_rates":[],"users":[]}"#,
     );
     apply_snapshot(&store, &snapshot).unwrap();
@@ -343,7 +395,7 @@ fn apply_snapshot_rejects_blank_product_and_user_ids() {
     let store = Store::new(&conn);
     let blank_product = snapshot_from_json(
         r#"{"version":1,"products":[
-            {"id":"  ","sku":"NO-ID","name":"No Id","price_minor":100,"currency":"USD"}],
+            {"id":"  ","sku":"NO-ID","name":"No Id","price_minor":100,"currency":"USD","track_serial":false,"is_active":true}],
             "tax_rates":[],"users":[]}"#,
     );
     assert!(
@@ -356,7 +408,7 @@ fn apply_snapshot_rejects_blank_product_and_user_ids() {
     // UUID is generated) and must keep working.
     let absent_id = snapshot_from_json(
         r#"{"version":1,"products":[
-            {"sku":"GEN-ID","name":"Generated","price_minor":100,"currency":"USD"}],
+            {"sku":"GEN-ID","name":"Generated","price_minor":100,"currency":"USD","track_serial":false,"is_active":true}],
             "tax_rates":[],"users":[]}"#,
     );
     apply_snapshot(&store, &absent_id).unwrap();
@@ -367,7 +419,7 @@ fn apply_snapshot_rejects_blank_product_and_user_ids() {
     let store = Store::new(&conn);
     let blank_user = snapshot_from_json(
         r#"{"version":1,"products":[],"tax_rates":[],
-            "users":[{"id":"","username":"bob","display_name":"Bob","role_id":"cashier"}]}"#,
+            "users":[{"id":"","username":"bob","display_name":"Bob","role_id":"cashier","is_active":true}]}"#,
     );
     assert!(
         apply_snapshot(&store, &blank_user).is_err(),
@@ -382,13 +434,13 @@ fn apply_snapshot_rejects_blank_required_fields() {
     // username/display_name/role_id before its transaction; a blank
     // identity or label is corruption, not a row to land.
     let cases = [
-        r#"{"version":1,"products":[{"id":"p1","sku":" ","name":"X","price_minor":1,"currency":"USD"}],"tax_rates":[],"users":[]}"#,
-        r#"{"version":1,"products":[{"id":"p1","sku":"S1","name":"","price_minor":1,"currency":"USD"}],"tax_rates":[],"users":[]}"#,
+        r#"{"version":1,"products":[{"id":"p1","sku":" ","name":"X","price_minor":1,"currency":"USD","track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#,
+        r#"{"version":1,"products":[{"id":"p1","sku":"S1","name":"","price_minor":1,"currency":"USD","track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#,
         r#"{"version":1,"products":[],"tax_rates":[{"id":" ","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":false}],"users":[]}"#,
         r#"{"version":1,"products":[],"tax_rates":[{"id":"t1","name":" ","rate_bps":1100,"is_default":false,"is_inclusive":false}],"users":[]}"#,
-        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":" ","display_name":"Bob","role_id":"cashier"}]}"#,
-        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":"bob","display_name":"","role_id":"cashier"}]}"#,
-        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":"bob","display_name":"Bob","role_id":" "}]}"#,
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":" ","display_name":"Bob","role_id":"cashier","is_active":true}]}"#,
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":"bob","display_name":"","role_id":"cashier","is_active":true}]}"#,
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":"bob","display_name":"Bob","role_id":" ","is_active":true}]}"#,
     ];
     for json in cases {
         let conn = crate::migrations::fresh_db();
@@ -412,7 +464,7 @@ fn apply_snapshot_rejects_oversize_sku_and_name() {
     let store = Store::new(&conn);
     let long_sku = "S".repeat(51);
     let snapshot = snapshot_from_json(&format!(
-        r#"{{"version":1,"products":[{{"id":"p1","sku":"{long_sku}","name":"Ok","price_minor":100,"currency":"USD"}}],"tax_rates":[],"users":[]}}"#
+        r#"{{"version":1,"products":[{{"id":"p1","sku":"{long_sku}","name":"Ok","price_minor":100,"currency":"USD","track_serial":false,"is_active":true}}],"tax_rates":[],"users":[]}}"#
     ));
     assert!(
         apply_snapshot(&store, &snapshot).is_err(),
@@ -420,7 +472,7 @@ fn apply_snapshot_rejects_oversize_sku_and_name() {
     );
     let long_name = "N".repeat(256);
     let snapshot = snapshot_from_json(&format!(
-        r#"{{"version":1,"products":[{{"id":"p1","sku":"OK-SKU","name":"{long_name}","price_minor":100,"currency":"USD"}}],"tax_rates":[],"users":[]}}"#
+        r#"{{"version":1,"products":[{{"id":"p1","sku":"OK-SKU","name":"{long_name}","price_minor":100,"currency":"USD","track_serial":false,"is_active":true}}],"tax_rates":[],"users":[]}}"#
     ));
     assert!(
         apply_snapshot(&store, &snapshot).is_err(),
@@ -439,18 +491,18 @@ fn apply_snapshot_rejects_duplicate_rows_within_snapshot() {
     let cases = [
         // Duplicate sku, different prices.
         r#"{"version":1,"products":[
-            {"id":"p1","sku":"DUP","name":"First","price_minor":100,"currency":"USD"},
-            {"id":"p2","sku":"DUP","name":"Second","price_minor":200,"currency":"USD"}],
+            {"id":"p1","sku":"DUP","name":"First","price_minor":100,"currency":"USD","track_serial":false,"is_active":true},
+            {"id":"p2","sku":"DUP","name":"Second","price_minor":200,"currency":"USD","track_serial":false,"is_active":true}],
             "tax_rates":[],"users":[]}"#,
         // Duplicate product id under different SKUs.
         r#"{"version":1,"products":[
-            {"id":"p1","sku":"SKU-1","name":"One","price_minor":100,"currency":"USD"},
-            {"id":"p1","sku":"SKU-2","name":"Two","price_minor":100,"currency":"USD"}],
+            {"id":"p1","sku":"SKU-1","name":"One","price_minor":100,"currency":"USD","track_serial":false,"is_active":true},
+            {"id":"p1","sku":"SKU-2","name":"Two","price_minor":100,"currency":"USD","track_serial":false,"is_active":true}],
             "tax_rates":[],"users":[]}"#,
         // Duplicate non-blank barcode under different SKUs.
         r#"{"version":1,"products":[
-            {"id":"p1","sku":"BC-1","name":"One","price_minor":100,"currency":"USD","barcode":"8990001"},
-            {"id":"p2","sku":"BC-2","name":"Two","price_minor":100,"currency":"USD","barcode":" 8990001 "}],
+            {"id":"p1","sku":"BC-1","name":"One","price_minor":100,"currency":"USD","track_serial":false,"is_active":true,"barcode":"8990001"},
+            {"id":"p2","sku":"BC-2","name":"Two","price_minor":100,"currency":"USD","track_serial":false,"is_active":true,"barcode":" 8990001 "}],
             "tax_rates":[],"users":[]}"#,
         // Duplicate tax-rate id, different rates.
         r#"{"version":1,"products":[],"tax_rates":[
@@ -459,12 +511,12 @@ fn apply_snapshot_rejects_duplicate_rows_within_snapshot() {
             "users":[]}"#,
         // Duplicate username, different roles.
         r#"{"version":1,"products":[],"tax_rates":[],"users":[
-            {"id":"u1","username":"carol","display_name":"Carol","role_id":"cashier"},
-            {"id":"u2","username":"carol","display_name":"Carol","role_id":"admin"}]}"#,
+            {"id":"u1","username":"carol","display_name":"Carol","role_id":"cashier","is_active":true},
+            {"id":"u2","username":"carol","display_name":"Carol","role_id":"admin","is_active":true}]}"#,
         // Duplicate user id under different usernames.
         r#"{"version":1,"products":[],"tax_rates":[],"users":[
-            {"id":"u1","username":"carol","display_name":"Carol","role_id":"cashier"},
-            {"id":"u1","username":"dave","display_name":"Dave","role_id":"cashier"}]}"#,
+            {"id":"u1","username":"carol","display_name":"Carol","role_id":"cashier","is_active":true},
+            {"id":"u1","username":"dave","display_name":"Dave","role_id":"cashier","is_active":true}]}"#,
     ];
     for json in cases {
         let conn = crate::migrations::fresh_db();
@@ -490,9 +542,9 @@ fn apply_snapshot_blank_barcodes_do_not_occupy_the_unique_slot() {
     let store = Store::new(&conn);
     let snapshot = snapshot_from_json(
         r#"{"version":1,"products":[
-            {"id":"p1","sku":"NB-1","name":"One","price_minor":100,"currency":"USD","barcode":""},
-            {"id":"p2","sku":"NB-2","name":"Two","price_minor":100,"currency":"USD","barcode":"   "},
-            {"id":"p3","sku":"NB-3","name":"Three","price_minor":100,"currency":"USD","barcode":" 8990002 "}],
+            {"id":"p1","sku":"NB-1","name":"One","price_minor":100,"currency":"USD","track_serial":false,"is_active":true,"barcode":""},
+            {"id":"p2","sku":"NB-2","name":"Two","price_minor":100,"currency":"USD","track_serial":false,"is_active":true,"barcode":"   "},
+            {"id":"p3","sku":"NB-3","name":"Three","price_minor":100,"currency":"USD","track_serial":false,"is_active":true,"barcode":" 8990002 "}],
             "tax_rates":[],"users":[]}"#,
     );
     let result = apply_snapshot(&store, &snapshot).unwrap();
@@ -535,7 +587,7 @@ fn apply_snapshot_skips_a_tax_rate_with_a_malformed_or_inverted_window() {
 
     let snapshot = snapshot_from_json(
         r#"{"version":1,
-            "products":[{"id":"p1","sku":"WIN-1","name":"Window Item","price_minor":100,"currency":"USD"}],
+            "products":[{"id":"p1","sku":"WIN-1","name":"Window Item","price_minor":100,"currency":"USD","track_serial":false,"is_active":true}],
             "tax_rates":[
                 {"id":"t-vat","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":false,"effective_from":"2026-13-01"},
                 {"id":"t-inv","name":"Inverted","rate_bps":500,"is_default":false,"is_inclusive":false,"effective_from":"2027-01-01","effective_to":"2026-01-01"},
@@ -573,7 +625,7 @@ fn apply_snapshot_skips_a_tax_rate_with_a_malformed_or_inverted_window() {
 fn money_ceiling_upsert_products_skips_over_ceiling_price_and_keeps_local_copy() {
     let mut conn = crate::migrations::fresh_db();
     let good: Vec<SnapshotProduct> = serde_json::from_str(
-        r#"[{"sku":"PRICE-MAX","name":"Coffee","price_minor":5000,"currency":"USD"}]"#,
+        r#"[{"sku":"PRICE-MAX","name":"Coffee","price_minor":5000,"currency":"USD","track_serial":false,"is_active":true}]"#,
     )
     .unwrap();
     let tx = conn.transaction().unwrap();
@@ -581,8 +633,8 @@ fn money_ceiling_upsert_products_skips_over_ceiling_price_and_keeps_local_copy()
     tx.commit().unwrap();
 
     let poisoned: Vec<SnapshotProduct> = serde_json::from_str(
-        r#"[{"sku":"PRICE-MAX","name":"Coffee","price_minor":1000000000001,"currency":"USD"},
-            {"sku":"PRICE-MAXOK","name":"Tea","price_minor":1000000000000,"currency":"USD"}]"#,
+        r#"[{"sku":"PRICE-MAX","name":"Coffee","price_minor":1000000000001,"currency":"USD","track_serial":false,"is_active":true},
+            {"sku":"PRICE-MAXOK","name":"Tea","price_minor":1000000000000,"currency":"USD","track_serial":false,"is_active":true}]"#,
     )
     .unwrap();
     let tx = conn.transaction().unwrap();
