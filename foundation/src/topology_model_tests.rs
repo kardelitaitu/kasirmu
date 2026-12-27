@@ -37,8 +37,14 @@ fn non_finite_coordinates_serialise_as_zero_not_null() {
             "x must not serialise as null: {json}"
         );
         let back: TopologyNodePayload = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.x, 0.0);
-        assert_eq!(back.y, 12.5, "finite coordinates are preserved verbatim");
+        // Exact bits, not approximate equality: the guard writes literal
+        // 0.0 and a finite coordinate must round-trip verbatim.
+        assert_eq!(back.x.to_bits(), 0.0f64.to_bits());
+        assert_eq!(
+            back.y.to_bits(),
+            12.5f64.to_bits(),
+            "finite coordinates are preserved verbatim"
+        );
     }
 }
 
@@ -80,7 +86,7 @@ fn unknown_node_and_port_spellings_land_in_the_catch_all_and_match_nothing() {
     assert_eq!(NodeType::from("warehouse"), NodeType::Warehouse);
     assert_eq!(NodeType::from("hardware"), NodeType::Hardware);
     assert_eq!(NodeType::from("spaceship"), NodeType::Unknown);
-    assert!(NodeType::Store == "store");
+    assert_eq!(NodeType::Store, "store");
     assert!(NodeType::Store != "workspace");
     // The catch-all equals no spelling — not even its own name — so a
     // comparison against a known kind can never pass for a corrupt node.
@@ -92,11 +98,11 @@ fn unknown_node_and_port_spellings_land_in_the_catch_all_and_match_nothing() {
     assert_eq!(PortName::from("bottom"), PortName::Bottom);
     assert_eq!(PortName::from("left"), PortName::Left);
     assert_eq!(PortName::from("middle"), PortName::Unknown);
-    assert!(PortName::Left == "left");
+    assert_eq!(PortName::Left, "left");
     assert!(PortName::Unknown != "unknown");
 
     assert_eq!(WireDirection::from("one-way"), WireDirection::OneWay);
-    assert!(WireDirection::TwoWay == "two-way");
+    assert_eq!(WireDirection::TwoWay, "two-way");
     assert!(WireDirection::Unknown != "unknown");
 
     // The same catch-all applies on the wire, not just via `From`.
