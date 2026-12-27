@@ -1110,3 +1110,37 @@ fn blob_rebuilders_refuse_shapes_they_cannot_name() {
         );
     }
 }
+
+/// A cleared credential is stored as the empty string, and every reader treats
+/// it as absent (the licence reader filters `!s.is_empty()` before use; the
+/// SMTP, cloud-export, and profile shapes above already skip an empty sealed
+/// field). The whole-value shapes must agree: counting an empty row as sealed
+/// reports a cleared credential as "unreadable under every candidate key", and
+/// for `license.api_key` it is worse — the all-or-nothing licence arm refuses
+/// the whole rotation over a credential that does not exist, so a store whose
+/// licence was cleared could never rotate its install key.
+#[test]
+fn cleared_empty_credentials_are_not_in_scope_and_do_not_refuse_rotation() {
+    let conn = fresh_db();
+    set_setting(&conn, keys::SYNC_API_KEY, "");
+    set_setting(&conn, keys::LICENSE_API_KEY, "");
+    add_gateway(&conn, "gw-cleared", "");
+
+    let tally = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Skip)).expect("the walk runs");
+    assert_eq!(
+        tally.settings_rows, 0,
+        "an empty whole-row value is cleared"
+    );
+    assert_eq!(tally.license_rows, 0, "an empty licence value is cleared");
+    assert_eq!(tally.gateway_rows, 0, "an empty gateway config is cleared");
+    assert_eq!(tally.total_rows(), 0);
+
+    let outcome =
+        rotate_at_rest_rows(&conn).expect("a cleared licence row must not refuse the rotation");
+    assert_eq!(outcome.swept.rewritten, 0);
+    assert_eq!(outcome.swept.unreadable, 0);
+    assert_eq!(outcome.verified.not_under_current, 0);
+    assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "");
+    assert_eq!(read_setting(&conn, keys::LICENSE_API_KEY), "");
+    assert_eq!(read_gateway_config(&conn, "gw-cleared"), "");
+}

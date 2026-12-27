@@ -357,23 +357,31 @@ impl SweepTarget {
     /// The sealed value INSIDE this row's stored form, or `None` when the row
     /// carries nothing sealed.
     ///
-    /// The distinction matters for the SMTP blob: the row exists and its
-    /// `password` field may be absent or empty, in which case there is nothing
-    /// for a rotation to re-encrypt and nothing that can depend on the outgoing
+    /// The distinction matters for every shape: an SMTP `password` field may be
+    /// absent or empty, and a whole-value row may hold the empty string a
+    /// cleared credential is stored as. Either way there is nothing for a
+    /// rotation to re-encrypt and nothing that can depend on the outgoing
     /// key. Both the sweep and the verification go through this one function, so
     /// their notion of "a row with nothing sealed" cannot drift apart — which is
     /// what makes the two counts comparable in [`rotate_at_rest_rows`].
     pub(crate) fn sealed_value<'a>(&self, stored: &'a str) -> Option<Cow<'a, str>> {
         match self {
-            Self::SettingsValue { .. } | Self::ProfileColumn { .. } => Some(Cow::Borrowed(stored)),
+            // An empty whole value is a CLEARED credential, not a sealed one:
+            // every reader treats it as absent (the licence reader filters
+            // `!s.is_empty()`), and the field shapes below skip an empty sealed
+            // field for the same reason. Counting it would report a cleared
+            // row as unreadable under every key — and for `license.api_key`
+            // the all-or-nothing arm would refuse the whole rotation over a
+            // credential that does not exist.
+            Self::SettingsValue { .. }
+            | Self::ProfileColumn { .. }
+            | Self::PaymentGatewayConfig { .. } => {
+                (!stored.is_empty()).then_some(Cow::Borrowed(stored))
+            }
             Self::SmtpPasswordField { .. } => smtp_password_field(stored).map(Cow::Owned),
             Self::CloudExportCredentialField { .. } => {
                 cloud_export_credential_field(stored).map(Cow::Owned)
             }
-            // The whole column is the ciphertext, so there is nothing to extract —
-            // and no "nothing sealed" state either: the column is NOT NULL and the
-            // writer seals whatever it holds.
-            Self::PaymentGatewayConfig { .. } => Some(Cow::Borrowed(stored)),
         }
     }
 }
@@ -466,9 +474,10 @@ impl SweepTally {
     /// Count one in-scope row, hand it to `visit`, and record the outcome.
     ///
     /// A row with nothing sealed is NOT in scope and is not counted: it cannot
-    /// depend on the outgoing key, so retiring that key cannot affect it. Only the
-    /// SMTP shape can be in that state — its `password` member may be absent, null,
-    /// or empty — but the check is written against
+    /// depend on the outgoing key, so retiring that key cannot affect it. Any
+    /// shape can be in that state — an SMTP `password` member absent, null, or
+    /// empty, a cleared whole-value row holding the empty string — and the
+    /// check is written against
     /// [`SweepTarget::sealed_value`] rather than against the shape, so the report
     /// and the sweep cannot disagree about which rows are in scope.
     fn record(
