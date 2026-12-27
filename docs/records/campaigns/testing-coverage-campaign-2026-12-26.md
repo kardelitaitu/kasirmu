@@ -10787,3 +10787,130 @@ clear. They are kept as regression cases rather than dropped for a zero delta.
 Commit this round: bd0a9274b (4 cases, 69 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 202 — RetailPosScreen: serial capture, the picker's stock gate, and four dead ends (2026-12-27, UI)
+
+`RetailPosScreen.tsx` over its seven mounting suites (201 tests, up from 194): **1086 -> 1090 of
+1203 statements** (90.27% -> 90.61%), **117 -> 113 dark**.
+
+The serial-capture pair was the round's real find. The batch flag read
+(`getProductTrackSerialBatchScoped`, :190) is the ONLY thing that turns the cart's serial input
+on: the shared sales mock answers an empty list, so `trackSerialMap` stayed empty in every
+existing case, the box never rendered, and the write behind it (`setSerialNumbers`, :215) never
+ran. A one-line mock override plus the batch row `{ sku: 'SKU-001', track_serial: true }` renders
+`.retail-cart-serial-input` on the injected cart line; typing writes the value straight into the
+settle payload. Covered :194 and :215.
+
+The picker's stock check (:474-:478) is unreachable from the two clamp cases that already exist:
+both NULL out `stock_qty` to prove the ceiling, which also skips the stock gate. SKU-004 (Aqua
+600ml) carries 3 units on hand, so a typed 5 must be refused AT THE COMMIT SITE — the new case
+asserts the warning toast, that `addProduct` was never called, and that the picker stays open so
+the quantity can be corrected. An empty SKU submit (:1007) rounds out the slice.
+
+Four candidates were measured and closed as dead rather than chased:
+
+- **`if (undoStack.length === 0) return;` (:392).** The undo bar is the only caller of
+  `handleUndoRemove`, and it renders only when `undoStack.length > 0` (:405). There is no keyboard
+  undo binding, so the empty-stack arm has no reachable entry point.
+- **`RestaurantPaymentsScreen.tsx`'s two INSERT arms (:633-:648, :696-:711) are dead.** The load
+  seeds EVERY rail code the screen can toggle — `mergeCoreRails` plus explicit midtrans/stripe rows
+  at load (:428-:431) — so `findIndex` is always >= 0 and the "rail not in drafts" push can never
+  run. Its other four dark statements are disabled-button guards (:736 blank custom rail, :796
+  `mdrInvalid`) and the index-from-map arm at :675.
+- **`PosScreen.tsx`'s Escape ladder is modal-dead**, the same shape round 201 documented on the
+  retail twin: the handler returns at :2163 when `isAnyAriaModalOpen()`, so the split-bill, exit
+  confirm, table-number, promotions and discount arms (:2173-:2177) never run — an existing case
+  closes the split-bill panel with Escape while :2173 stays at zero hits. Two attempted cases moved
+  the count by zero and were reverted; the stock-inquiry (:2167) and menu-editor (:2168) arms are
+  reachable in principle but neither was driven by any suite this round.
+- **`PaymentModal.tsx`'s pay-later completion (:1832-:1834) stays dark even though the Kasbon
+  describe has a receivable-row case** (`PaymentModalSaleFlow.test.tsx:4509`). Recorded, not
+  resolved: the case settles through a different tail than the cash-path arm the dark printer
+  names, and pinning down which tail is a round of its own.
+
+A measurement caveat worth keeping: **a single-suite figure is not the metric for a hub-driven
+screen.** `RestaurantMenuEditorScreen.tsx` measures 329/417 (78.9%, 88 dark) over its own suite
+alone, while the full-UI artifact carries 12 dark for the same file — the menu editor is driven
+mostly through the POS hub. Measure a candidate over EVERY suite that mounts it before pricing a
+slice, and check the include path against the real file path (a `screens/` segment produced an
+empty `no record` report earlier in the round).
+
+Commit this round: fdfcb6271 (3 cases, 73 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
+
+## Round 203 — RetailPosScreen: the close-shift refusals and the modifier dialog's other door (2026-12-27, UI)
+
+`RetailPosScreen.tsx` over its seven mounting suites (204 tests, up from 201): **1090 -> 1094 of
+1203 statements** (90.61% -> 90.94%), **113 -> 109 dark**.
+
+The close-shift form has TWO failure surfaces and only the success tail was tested
+(`RetailPosScreen.test.tsx`, which closes a shift and reads the summary). They cannot share a
+path:
+
+- **A REFUSED close never reaches the write.** The Counted field starts empty and the Close
+  button is disabled only while `closingShift` is in flight (RetailModals.tsx:363), so pressing it
+  first is a path a cashier walks. `parseMoneyInput('')` returns null and `handleCloseShift`
+  returns at :1276 — no `closeShiftScoped` call, no error banner (a refused count is not a failed
+  close), and the recon table stays up for the recount.
+- **A REJECTED close is a different surface.** The write ran and core said no, so the reason
+  belongs INSIDE the form the cashier is still looking at: `.retail-shift-error` carries the
+  rejection text (:1293-:1294) and `#retail-closing` stays mounted for a recount instead of
+  dropping back to the till.
+
+The modifier dialog was tested only through Confirm (both the success and the refused-price
+write). Dismiss is the other door and runs `closeModifierModal` (:1484-:1485), which clears the
+product AND the line: a dismiss that forgot one would leave the pane re-openable over a line the
+cart no longer holds. The case opens the dialog from a note-configured product, clicks the header
+X (accessible name lowercase `close`, from the shared key), asserts the dialog unmounts and
+`updateLineModifiers` was never called.
+
+Two dark statements were re-measured and left alone:
+
+- **`:1273 if (!activeShift) return;`** is the close handler's own precondition, and the form it
+  serves only opens from an OPEN-shift row or F9 with a shift mounted. No surface calls the
+  handler without a shift, so the arm is dead rather than untested.
+- **`:1664 if (!full) return;`** (resume a hold that answers null) IS reachable in principle — a
+  tab listed by another terminal and deleted before the tap — and is the next candidate.
+
+Commit this round: 0640c55c3 (3 cases, 61 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
+
+## Round 204 — RetailPosScreen: the money-input refusals and the dead hold tab (2026-12-27, UI)
+
+`RetailPosScreen.tsx` over its seven mounting suites (208 tests, up from 204): **1094 -> 1098 of
+1203 statements** (90.94% -> 91.27%), **105 dark** (was 109).
+
+Three refusal arms, one per money door, all reachable because the modal's Submit is NOT disabled
+by the field it parses:
+
+- **Open shift, blank opening balance (:1242).** The confirm button is disabled only while
+  `openingShift` is in flight (RetailModals.tsx:288), so pressing it with an empty field is a
+  real click. `parseMoneyInput('')` is null, `openShiftScoped` is never called, and the form
+  stays up with the field for the count.
+- **Discount, zero rupiah (:1371).** The Rp Apply button is never disabled; the parse guard is the
+  only thing between a blank amount and a "0% discount" write. The suite now owns the cart's
+  `setDiscount` slot (hoisted `mockSetDiscount`, passed through the stateful hook mock) so the
+  case can assert the writer was not called, not merely that a badge is absent.
+- **Quick return, Enter on an empty field (:229).** The Look Up BUTTON is disabled while blank —
+  and an existing case says so — but Enter is not gated by that attribute
+  (RetailModals.tsx:894), and a hardware keyboard reaches the handler through it. The handler's
+  own `if (!barcode) return;` is the only guard, and it now has a case.
+
+The held-cart resume was the round's defect finding. `handleResumeCart` reads the row and stops at
+`if (!full) return;` (:1664) — the row is listed but its data is gone, which happens when another
+terminal deletes the tab between the list read and the tap. The sibling CORRUPT-data arm was fixed
+long ago to delete the row, close the list and toast; the null arm was not, so the tapped control
+does nothing and the tab stays on offer. `RETAIL-HOLD-NULL-DEAD-CONTROL` is recorded rather than
+asserted as correct: the case pins the SAFETY half (nothing resumed, no delete, so a delivery
+cannot be sold twice) and names the dead control in a comment. The row would need a production
+change to earn a stronger test.
+
+One harness trap cost an iteration: a function-bar `[aria-keyshortcuts="F4"]` click does NOT
+dispatch the keyboard handler — with two holds on the shelf it opens the browse list through
+`showHeldCartList`, so a case that wants the list should click it once, not press F4 twice.
+
+Commit this round: eac9baabe (4 cases, 107 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.

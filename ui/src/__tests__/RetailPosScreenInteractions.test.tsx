@@ -9,7 +9,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act } from 'react';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import { createUsePosStateMock } from '@/__tests__/test-utils/mocks/usePosState';
@@ -1259,6 +1259,57 @@ describe('RetailPosScreen — interactions', () => {
     vi.mocked(salesApi.holdCartScoped).mockResolvedValue({ id: 'held-1' } as never);
   });
 
+  // ── A hold that answers null: listed by another terminal, deleted before the tap ──
+
+  it('leaves the till untouched when the tapped hold has no data', async () => {
+    const salesApi = await import('@/api/sales');
+    const posState = await import('@/features/sales/usePosState');
+    vi.mocked(posState.usePosState).mockReturnValue(
+      createUsePosStateMock({
+        lines: [
+          { id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: 'cat-food', qty: 1, unit_price: { minor_units: 3500, currency: 'IDR' } } as never,
+        ],
+        subtotal: { minor_units: 3500, currency: 'IDR' },
+        total: { minor_units: 3500, currency: 'IDR' },
+      }),
+    );
+    // TWO rows: handleResume auto-resumes a lone hold without ever listing it (:1343).
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValue([
+      { id: 'held-gone', label: 'Hold #900', item_count: 1, total_minor: 3500, currency: 'IDR', created_at: '2026-01-01T00:00:00Z', bill_type: 'hold', customer_name: null },
+      { id: 'held-live', label: 'Hold #901', item_count: 1, total_minor: 7000, currency: 'IDR', created_at: '2026-01-01T00:00:00Z', bill_type: 'hold', customer_name: null },
+    ] as never);
+    vi.mocked(salesApi.holdCartScoped).mockResolvedValue({ id: 'held-gone' } as never);
+    // The row is on the shelf; its DATA is not. This is the deleted-elsewhere shape.
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(null);
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getAllByText('Indomie Goreng').length).toBeGreaterThanOrEqual(1));
+
+    // The function-bar twin of F4 opens the browse list directly (two holds on the
+    // shelf), so the resume below is the operator's tap, not an auto-resume.
+    const holdButton = () => document.querySelector<HTMLElement>('[aria-keyshortcuts="F4"]');
+    await userEvent.click(holdButton()!);
+    await waitFor(() => expect(screen.getByRole('heading', { name: /held carts/i })).toBeInTheDocument());
+
+    await userEvent.click(screen.getAllByRole('button', { name: /resume cart/i })[0]!);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    // Nothing was resumed: no tab was consumed, and the till did not claim one.
+    expect(salesApi.deleteHeldCartScoped, 'a tab with no data was deleted').not.toHaveBeenCalled();
+    // No alert AT ALL is the pass: getByRole('alert') would throw on an empty stack, and
+    // an empty stack is exactly what "nothing was claimed" looks like here.
+    expect(screen.queryAllByRole('alert')).toHaveLength(0);
+    // Recorded, not asserted as correct: :1664 returns silently and leaves the row ON
+    // OFFER, so the control is dead on this arm even though the sibling corrupt-data arm
+    // now cleans up and toasts (RETAIL-HOLD-NULL-DEAD-CONTROL). What this case pins is the
+    // SAFETY half: the tab is not consumed, so the goods cannot be sold twice.
+    expect(screen.getByRole('heading', { name: /held carts/i })).toBeInTheDocument();
+
+    // Restore the module-level implementations this case overrode.
+    vi.mocked(salesApi.listHeldCartsScoped).mockResolvedValue([]);
+    vi.mocked(salesApi.holdCartScoped).mockResolvedValue({ id: 'held-1' } as never);
+  });
+
   // ── P1-4: scroll position preservation ───────────────────────
 
   it('restores product grid scroll position after returning from a sub-view', async () => {
@@ -1987,6 +2038,26 @@ describe('RetailPosScreen — interactions', () => {
       });
       expect(screen.getByRole('dialog', { name: /Customise Indomie Goreng/ })).toBeInTheDocument();
     });
+
+    // The other way out of the dialog. Confirm is covered above; DISMISS is not, and
+    // the two cannot share a path: dismiss runs closeModifierModal, which clears the
+    // product AND the line, so a dismiss that forgot to clear one of them would leave
+    // the pane re-openable over a line the cart no longer holds.
+    it('closes the dialog without writing when the cashier dismisses it', async () => {
+      const updateLineModifiers = vi.fn(() => true);
+      await renderWithNotes(modifierNotes, updateLineModifiers);
+
+      await userEvent.click(document.querySelector('.retail-cart-modifier-btn')!);
+      const dialog = await screen.findByRole('dialog', { name: /Customise Indomie Goreng/ });
+      // The header X is the modal's only dismiss control; its accessible name comes
+      // from the shared 'close' key, so it is lowercase in this bundle.
+      await userEvent.click(within(dialog).getByRole('button', { name: /^close$/i }));
+
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: /Customise Indomie Goreng/ })).toBeNull(),
+      );
+      expect(updateLineModifiers, 'a dismissed dialog must not write the line').not.toHaveBeenCalled();
+    });
   });
 
   // ── Category strip scoping ──────────────────────────────────────
@@ -2017,6 +2088,79 @@ describe('RetailPosScreen — interactions', () => {
     // A category with no products at all stays visible — operators need a tab
     // for a freshly created category before they have filed anything under it.
     expect(screen.getByText('Empty Tab')).toBeInTheDocument();
+  });
+
+  // ── Serial capture and the quantity picker's stock gate ───────────
+  //
+  // The batch flag read is the ONLY thing that turns the cart's serial box on.
+  // Every other case in this file leaves getProductTrackSerialBatchScoped at the
+  // factory default (an empty list), so trackSerialMap stayed empty, the capture
+  // input never rendered, and the write behind it never ran — the box was correct
+  // but unproven.
+  it('captures a serial number for a serial-tracked line in the cart', async () => {
+    const posState = await import('@/features/sales/usePosState');
+    vi.mocked(posState.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [{ id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: '', qty: 1, unit_price: { minor_units: 3500, currency: 'IDR' } }],
+      total: { minor_units: 3500, currency: 'IDR' },
+      subtotal: { minor_units: 3500, currency: 'IDR' },
+      addProduct: mockAddProduct,
+    }));
+    const salesApi = await import('@/api/sales');
+    vi.mocked(salesApi.getProductTrackSerialBatchScoped).mockResolvedValue([
+      { sku: 'SKU-001', track_serial: true },
+    ]);
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+
+    // The batch answers after the first render, so the box appears late.
+    const serial = await waitFor(() => {
+      const el = document.querySelector('.retail-cart-serial-input');
+      expect(el, 'a serial-tracked line must offer the capture box').not.toBeNull();
+      return el as HTMLInputElement;
+    });
+    fireEvent.change(serial, { target: { value: 'SN-778812' } });
+
+    await waitFor(() => {
+      const after = document.querySelector('.retail-cart-serial-input') as HTMLInputElement;
+      expect(after.value, 'typing a serial must write it back for the settle payload').toBe('SN-778812');
+    });
+  });
+
+  // The picker's stock check only fires for a product whose stock_qty is set, so the
+  // clamp cases above (which null it out) cannot reach it. SKU-004 carries 3 units on
+  // hand: a typed 5 must be refused at the COMMIT site, not merely clamped.
+  it('refuses a picker quantity that would overdraw the stock on hand', async () => {
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getAllByText('Aqua 600ml').length).toBeGreaterThan(0));
+
+    const productBtn = screen.getAllByText('Aqua 600ml')[0]!.closest('button')!;
+    fireEvent.pointerDown(productBtn);
+    await act(async () => { await new Promise(r => setTimeout(r, 500)); });
+    fireEvent.pointerUp(productBtn);
+    await waitFor(() => expect(document.querySelector('.retail-qty-modal')).not.toBeNull());
+
+    fireEvent.change(screen.getByDisplayValue('1'), { target: { value: '5' } });
+    await userEvent.click(screen.getByText('Add'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toMatch(/Insufficient stock for Aqua 600ml/);
+    });
+    expect(mockAddProduct, 'the overdrawn quantity reached the cart').not.toHaveBeenCalled();
+    expect(
+      document.querySelector('.retail-qty-modal'),
+      'the picker must stay open so the operator can correct the quantity',
+    ).not.toBeNull();
+  });
+
+  it('ignores an empty SKU submission', async () => {
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    const skuInputs = await screen.findAllByPlaceholderText(/Scan or type barcode/);
+
+    await userEvent.click(screen.getByText('GO'));
+
+    expect(mockAddProduct).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert'), 'an empty submit must not raise a not-found toast').toBeNull();
+    expect((skuInputs[0] as HTMLInputElement).value).toBe('');
   });
 });
 

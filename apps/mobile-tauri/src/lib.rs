@@ -34,6 +34,10 @@ pub mod commands;
 pub mod error;
 /// The LAN client's reconnect ladder, kept out of `setup_lan` so it is testable.
 mod lan_backoff;
+/// The tablet LAN identity loader, kept out of `setup_lan` so it is testable
+/// (same reason as `lan_backoff`: `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_identity;
 
 /// Tablet image download manager daemon (spec 0046b §3.7) — keeps the
 /// local image cache (`$APPCACHE/images/`) in sync with the catalog.

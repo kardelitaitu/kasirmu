@@ -393,6 +393,12 @@ pub fn decide_update(
     let newer = is_version_newer(current_version, &manifest.version);
     let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
 
+    // An asset outside the trust boundary (plain-HTTP url, malformed digest)
+    // is not installable: offering it would let a rewritten manifest verify
+    // its own APK. It reads as release_without_asset, not as up to date.
+    let selected_asset = selected_asset.filter(|(_, asset)| {
+        update_url_is_trusted(&asset.url) && sha256_hex_is_well_formed(&asset.sha256)
+    });
     let (abi_matched, download_url, file_size_bytes, sha256) = match selected_asset {
         Some((platform, asset)) => (
             Some(platform),
@@ -431,6 +437,86 @@ pub fn decide_update(
     }
 }
 
+/// Longest update URL accepted from the renderer or a manifest.
+const MAX_UPDATE_URL_LEN: usize = 2048;
+
+/// Whether `url` may carry an update manifest or APK.
+///
+/// The manifest carries BOTH the APK url and the sha256 the download is
+/// verified against, so the hash only proves the bytes match the manifest:
+/// if either hop rides plain HTTP, a network attacker rewrites both and the
+/// checksum verifies the attacker APK. HTTPS is required, with plain HTTP
+/// allowed only to a loopback host (a dev server on the device itself is not
+/// a network attacker). Credentials embedded in the URL are refused too --
+/// they would be sent to whatever host the URL names and logged with it.
+fn update_url_is_trusted(url: &str) -> bool {
+    if url.trim() != url || url.is_empty() || url.len() > MAX_UPDATE_URL_LEN {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    match parsed.scheme() {
+        "https" => parsed.host().is_some(),
+        "http" => parsed.host_str().is_some_and(|h| {
+            let h = h.trim_start_matches('[').trim_end_matches(']');
+            h == "localhost"
+                || h.parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }),
+        _ => false,
+    }
+}
+
+/// Refuse an update URL outside the trust boundary above, by name.
+fn validate_update_url(url: &str, what: &str) -> Result<(), AppError> {
+    if update_url_is_trusted(url) {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(format!(
+            "Refusing {what} URL that is not HTTPS (loopback HTTP excepted)"
+        )))
+    }
+}
+
+/// Whether `digest` is shaped like a SHA-256 hex digest.
+fn sha256_hex_is_well_formed(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Refuse a caller-supplied digest that cannot be a SHA-256, before any
+/// network or filesystem work: a blank digest used to delete the verified
+/// APK already on disk (it cannot match) and then download 100 MB only to
+/// fail the checksum.
+fn validate_expected_sha256(digest: &str) -> Result<(), AppError> {
+    if sha256_hex_is_well_formed(digest) {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(
+            "Refusing APK download without a SHA-256 hex digest".to_string(),
+        ))
+    }
+}
+
+/// Redirect policy for update fetches: follow at most five hops, and never
+/// to a URL outside the trust boundary -- an HTTPS manifest that redirects
+/// to plain HTTP would hand the manifest (and the digest in it) to the
+/// network exactly as if it had been fetched over HTTP directly.
+fn update_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            attempt.error("too many update redirects")
+        } else if update_url_is_trusted(attempt.url().as_str()) {
+            attempt.follow()
+        } else {
+            attempt.error("update redirect left HTTPS")
+        }
+    })
+}
+
 // ── Tauri Commands ──────────────────────────────────────────────────
 
 /// Query release manifest and check for available Android updates.
@@ -447,9 +533,11 @@ pub async fn check_app_update(
     let manifest_url = custom_manifest_url
         .as_deref()
         .unwrap_or(DEFAULT_MANIFEST_URL);
+    validate_update_url(manifest_url, "update manifest")?;
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
+        .redirect(update_redirect_policy())
         .build()
         .map_err(|e| AppError::Internal(format!("HTTP client build: {e}")))?;
 
@@ -619,6 +707,19 @@ fn download_ended_early(received_bytes: u64, total_bytes: u64) -> bool {
     total_bytes > 0 && received_bytes < total_bytes
 }
 
+/// True when accepting `chunk_len` more bytes would exceed the manifest size.
+///
+/// The storage pre-flight trusts `expected_size_bytes`, but nothing bounded
+/// the stream itself: a server could send bytes forever and fill the cache
+/// volume, because the checksum only runs after the stream ends. A body
+/// longer than the manifest size cannot be the APK the digest names, so the
+/// chunk that crosses the bound refuses the download. `expected == 0` means
+/// the manifest stated no size; there is no bound to enforce then and the
+/// checksum stays the arbiter (the same rule as `download_ended_early`).
+fn download_exceeded_expected(received_bytes: u64, chunk_len: u64, expected_bytes: u64) -> bool {
+    expected_bytes > 0 && received_bytes.saturating_add(chunk_len) > expected_bytes
+}
+
 /// Headroom kept free after an APK download completes (100 MiB).
 ///
 /// The download stages a `.part` file and the verified APK coexists with the
@@ -697,6 +798,7 @@ fn build_download_client(
     reqwest::Client::builder()
         .read_timeout(read_timeout)
         .connect_timeout(connect_timeout)
+        .redirect(update_redirect_policy())
         .build()
         .map_err(|e| AppError::Internal(format!("Download client build: {e}")))
 }
@@ -740,6 +842,8 @@ pub async fn start_apk_download(
 ) -> Result<String, AppError> {
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    validate_update_url(&url, "APK download")?;
+    validate_expected_sha256(&expected_sha256)?;
 
     let cache_dir = app
         .path()
@@ -781,6 +885,12 @@ pub async fn start_apk_download(
         && let Ok(metadata) = tokio::fs::metadata(&part_path).await
     {
         initial_offset = metadata.len();
+    }
+    if download_exceeded_expected(initial_offset, 0, expected_size_bytes) {
+        // A partial already longer than the APK it claims to be a prefix of
+        // can never verify; resuming it only asks for an unsatisfiable range.
+        let _ = tokio::fs::remove_file(&part_path).await;
+        initial_offset = 0;
     }
 
     // Two requests at most: a ranged continuation, and -- when the server
@@ -902,6 +1012,15 @@ pub async fn start_apk_download(
             "Download stalled or failed after {received_bytes} of {total_bytes} bytes: {e}"
         ))
     })? {
+        if download_exceeded_expected(received_bytes, chunk.len() as u64, expected_size_bytes) {
+            // Longer than the manifest size cannot be the named APK. Drop
+            // the partial too: it is not a resumable prefix of anything.
+            drop(file);
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(AppError::Invalid(format!(
+                "Download exceeded the expected {expected_size_bytes} bytes; refusing it"
+            )));
+        }
         file.write_all(&chunk)
             .await
             .map_err(|e| AppError::Internal(format!("Write chunk error: {e}")))?;

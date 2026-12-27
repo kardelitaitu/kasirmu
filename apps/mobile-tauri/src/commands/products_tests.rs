@@ -515,3 +515,253 @@ async fn wave5_product_read_doors_deny_session_without_products_read() {
         Err(AppError::PermissionDenied(_))
     ));
 }
+
+// ── Create/update atomicity vs bridge twin ─────────────────────────
+// Bridge create_scoped/update_scoped pre-validate tax rates, cost and
+// supplier (ensure_tax_rates_resolvable /
+// ensure_product_attributes_resolvable) BEFORE any write. The tablet
+// fork never received that fix: a bad tax id left a half-created
+// product (corrected retry dies on duplicate SKU) or a rename/reprice
+// the operator was told had failed; a negative cost / ghost supplier
+// refused only in update_product_attributes, after rename+tax landed.
+
+fn create_args(sku: &str) -> CreateProductScopedArgs {
+    CreateProductScopedArgs {
+        sku: sku.into(),
+        name: "Widget".into(),
+        price_minor: 500,
+        currency: "USD".into(),
+        category_id: None,
+        barcode: None,
+        initial_stock: 0,
+        tax_rate_ids: vec![],
+        product_type: "retail".into(),
+        cost_minor: 0,
+        brand: None,
+        rack_location: None,
+        notes: None,
+        unit: None,
+        is_active: true,
+        default_supplier_id: None,
+    }
+}
+
+fn update_args(sku: &str, name: &str) -> UpdateProductScopedArgs {
+    UpdateProductScopedArgs {
+        sku: sku.into(),
+        name: name.into(),
+        price_minor: 900,
+        currency: "USD".into(),
+        category_id: None,
+        barcode: None,
+        tax_rate_ids: vec![],
+        product_type: None,
+        cost_minor: None,
+        brand: None,
+        rack_location: None,
+        notes: None,
+        unit: None,
+        is_active: None,
+        default_supplier_id: None,
+    }
+}
+
+fn product_count(conn: &Connection, sku: &str) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM products WHERE sku = ?1", [sku], |r| {
+        r.get(0)
+    })
+    .unwrap()
+}
+
+#[test]
+fn create_with_unknown_tax_rate_leaves_no_product() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let mut args = create_args("TAX-GHOST");
+    args.tax_rate_ids = vec!["no-such-rate".into()];
+    assert!(run_create_product(&store, &args).is_err());
+    assert_eq!(
+        product_count(&conn, "TAX-GHOST"),
+        0,
+        "half-created product left behind"
+    );
+}
+
+#[test]
+fn create_with_ghost_supplier_leaves_no_product() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let mut args = create_args("SUP-GHOST");
+    args.default_supplier_id = Some("no-such-supplier".into());
+    assert!(run_create_product(&store, &args).is_err());
+    assert_eq!(product_count(&conn, "SUP-GHOST"), 0);
+}
+
+#[test]
+fn update_with_unknown_tax_rate_keeps_old_name_and_price() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("UPD-TAX")).unwrap();
+    let mut args = update_args("UPD-TAX", "Renamed");
+    args.tax_rate_ids = vec!["no-such-rate".into()];
+    assert!(run_update_product(&store, &args).is_err());
+    let (name, price): (String, i64) = conn
+        .query_row(
+            "SELECT name, price_minor FROM products WHERE sku = 'UPD-TAX'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (name.as_str(), price),
+        ("Widget", 500),
+        "refused update still landed"
+    );
+}
+
+#[test]
+fn update_with_negative_cost_keeps_old_name_and_price() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("UPD-COST")).unwrap();
+    let mut args = update_args("UPD-COST", "Renamed");
+    args.cost_minor = Some(-1);
+    assert!(run_update_product(&store, &args).is_err());
+    let (name, price): (String, i64) = conn
+        .query_row(
+            "SELECT name, price_minor FROM products WHERE sku = 'UPD-COST'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (name.as_str(), price),
+        ("Widget", 500),
+        "refused update still landed"
+    );
+}
+
+#[test]
+fn update_with_ghost_supplier_keeps_old_name_and_price() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("UPD-SUP")).unwrap();
+    let mut args = update_args("UPD-SUP", "Renamed");
+    args.default_supplier_id = Some(Some("no-such-supplier".into()));
+    assert!(run_update_product(&store, &args).is_err());
+    let (name, price): (String, i64) = conn
+        .query_row(
+            "SELECT name, price_minor FROM products WHERE sku = 'UPD-SUP'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (name.as_str(), price),
+        ("Widget", 500),
+        "refused update still landed"
+    );
+}
+
+#[test]
+fn delete_returns_version_above_the_deleted_row() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("DEL-VER")).unwrap();
+    let row_version: i64 = conn
+        .query_row(
+            "SELECT version FROM products WHERE sku = 'DEL-VER'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let delete_version = run_delete_product(&store, "DEL-VER").unwrap();
+    assert_eq!(delete_version, row_version + 1);
+    assert_eq!(product_count(&conn, "DEL-VER"), 0);
+}
+
+#[test]
+fn delete_unknown_sku_refuses() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    assert!(run_delete_product(&store, "NO-SUCH-SKU").is_err());
+}
+
+#[test]
+fn warehouse_list_excludes_services() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("WH-RETAIL")).unwrap();
+    let mut svc = create_args("WH-SERVICE");
+    svc.product_type = "service".into();
+    run_create_product(&store, &svc).unwrap();
+    let rows = run_list_warehouse_products(&conn).unwrap();
+    assert!(rows.iter().any(|r| r.sku == "WH-RETAIL"));
+    assert!(
+        !rows.iter().any(|r| r.sku == "WH-SERVICE"),
+        "service leaked into warehouse list"
+    );
+}
+
+#[test]
+fn recipe_roundtrip_replace_and_delete() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("BURGER")).unwrap();
+    run_create_product(&store, &create_args("BUN")).unwrap();
+    run_create_product(&store, &create_args("PATTY")).unwrap();
+    let id_of = |sku: &str| -> String {
+        conn.query_row("SELECT id FROM products WHERE sku = ?1", [sku], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let (burger, bun, patty) = (id_of("BURGER"), id_of("BUN"), id_of("PATTY"));
+    assert!(run_get_recipe(&store, &burger).unwrap().is_empty());
+
+    let set = run_set_recipe(
+        &store,
+        &SetRecipeScopedArgs {
+            parent_product_id: burger.clone(),
+            ingredients: vec![
+                RecipeIngredientInputDto {
+                    ingredient_product_id: bun.clone(),
+                    quantity_required: 1,
+                    unit: "pcs".into(),
+                },
+                RecipeIngredientInputDto {
+                    ingredient_product_id: patty.clone(),
+                    quantity_required: 2,
+                    unit: "pcs".into(),
+                },
+            ],
+        },
+    )
+    .unwrap();
+    assert_eq!(set.len(), 2);
+    let bun_row = set.iter().find(|r| r.ingredient_sku == "BUN").unwrap();
+    assert_eq!(
+        (bun_row.quantity_required, bun_row.unit.as_str()),
+        (1, "pcs")
+    );
+    assert_eq!(run_get_recipe(&store, &burger).unwrap().len(), 2);
+
+    // Replace, not append.
+    let replaced = run_set_recipe(
+        &store,
+        &SetRecipeScopedArgs {
+            parent_product_id: burger.clone(),
+            ingredients: vec![RecipeIngredientInputDto {
+                ingredient_product_id: bun,
+                quantity_required: 3,
+                unit: "pcs".into(),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0].quantity_required, 3);
+
+    assert_eq!(run_delete_recipe(&store, &burger).unwrap(), 1);
+    assert!(run_get_recipe(&store, &burger).unwrap().is_empty());
+}

@@ -112,8 +112,11 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # todo at the root.
     "todo.md",
 
-    # Measured exception (§5): not a duplicate of scripts/stats.json —
-    # scripts/dev/stats.ps1 and scripts/check.ps1 read this name.
+    # Measured exception (§5): the live badge copy lives on the
+    # stats-badge branch (.github/workflows/stats.yml) and is not tracked
+    # on main; this name stays allowlisted because the local generators
+    # (scripts/dev/stats.py, stats.ps1, scripts/check.ps1) write
+    # ./stats.json by default for inspection.
     "stats.json",
     # Tracked Tauri updater public key (Pile D: rename pending with its owner).
     "kasirmu-updater.key.pub",

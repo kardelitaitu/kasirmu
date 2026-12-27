@@ -1808,3 +1808,199 @@ fn the_prepare_command_preflights_backup_storage_before_vacuum() {
         "the pre-flight must size the live database through SQLite's page counters"
     );
 }
+
+// ── Update source trust boundary ───────────────────────────────────
+//
+// The manifest carries BOTH the APK url and the sha256 the download is
+// verified against, so the hash only proves the bytes match the manifest.
+// If either hop may ride plain HTTP, a network attacker rewrites both and
+// the checksum happily verifies the attacker APK. decide_update must not
+// offer an asset whose url is not HTTPS (loopback excepted for local dev)
+// or whose digest is not a SHA-256 hex string at all.
+
+#[test]
+fn decide_update_refuses_a_plain_http_asset_url() {
+    let result = decide_update(
+        manifest_at("0.0.42", None, Some("http://example.com/a.apk")),
+        "0.0.41",
+        "android-arm64-v8a",
+    );
+    assert!(
+        !result.update_available,
+        "an http asset must not be offered"
+    );
+    assert!(result.download_url.is_none());
+    assert!(result.sha256.is_none());
+    assert!(
+        result.release_without_asset,
+        "a newer release with no installable asset must not read as up to date"
+    );
+}
+
+#[test]
+fn decide_update_refuses_a_malformed_asset_digest() {
+    let mut manifest = manifest_at("0.0.42", None, Some("https://example.com/a.apk"));
+    manifest
+        .platforms
+        .get_mut("android-arm64-v8a")
+        .expect("asset")
+        .sha256 = "not-a-digest".to_string();
+    let result = decide_update(manifest, "0.0.41", "android-arm64-v8a");
+    assert!(
+        !result.update_available,
+        "a malformed digest must not be offered"
+    );
+    assert!(result.download_url.is_none());
+    assert!(result.release_without_asset);
+}
+
+#[test]
+fn decide_update_refuses_a_blank_asset_url() {
+    let result = decide_update(
+        manifest_at("0.0.42", None, Some("  ")),
+        "0.0.41",
+        "android-arm64-v8a",
+    );
+    assert!(!result.update_available);
+    assert!(result.download_url.is_none());
+}
+
+#[test]
+fn update_urls_must_be_https_outside_loopback() {
+    for trusted in [
+        "https://github.com/kardelitaitu/kasirmu/releases/download/v1/a.apk",
+        "https://example.com/a.apk?token=abc",
+        "http://127.0.0.1:8080/a.apk",
+        "http://localhost:8080/latest-android.json",
+        "http://[::1]:8080/a.apk",
+    ] {
+        assert!(update_url_is_trusted(trusted), "{trusted} must be trusted");
+        assert!(validate_update_url(trusted, "APK download").is_ok());
+    }
+    for refused in [
+        "http://example.com/a.apk",
+        "http://192.168.1.10/a.apk",
+        "ftp://example.com/a.apk",
+        "file:///data/local/tmp/a.apk",
+        "https://user:pass@example.com/a.apk",
+        "https://example.com/a.apk ",
+        " https://example.com/a.apk",
+        "",
+        "not a url",
+        "//example.com/a.apk",
+    ] {
+        assert!(
+            !update_url_is_trusted(refused),
+            "{refused:?} must be refused"
+        );
+        match validate_update_url(refused, "APK download") {
+            Err(AppError::Invalid(_)) => {}
+            other => panic!("expected Invalid for {refused:?}, got {other:?}"),
+        }
+    }
+    let oversized = format!("https://example.com/{}.apk", "a".repeat(MAX_UPDATE_URL_LEN));
+    assert!(
+        !update_url_is_trusted(&oversized),
+        "oversized URL must be refused"
+    );
+}
+
+#[test]
+fn expected_digest_must_be_sha256_hex() {
+    assert!(validate_expected_sha256(&"a".repeat(64)).is_ok());
+    assert!(validate_expected_sha256(&"0123456789ABCDEF".repeat(4)).is_ok());
+    for refused in [
+        "",
+        "abc",
+        &"a".repeat(63),
+        &"a".repeat(65),
+        &"g".repeat(64),
+        &"a".repeat(64).replace('a', " "),
+    ] {
+        match validate_expected_sha256(refused) {
+            Err(AppError::Invalid(_)) => {}
+            other => panic!("expected Invalid for digest {refused:?}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn both_update_commands_validate_their_source_before_fetching() {
+    // Source pin: the pure helpers above prove the rule, this proves the
+    // commands actually call them before any network/filesystem work, and
+    // that both clients carry the redirect policy (an HTTPS fetch that
+    // redirects to HTTP is an HTTP fetch).
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let pos = |needle: &str| {
+        live.iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle}"))
+    };
+    assert!(
+        pos("validate_update_url(manifest_url") < pos(".get(manifest_url)"),
+        "manifest URL must be validated before the fetch"
+    );
+    assert!(
+        pos("validate_update_url(&url") < pos("app_cache_dir()"),
+        "download URL must be validated before filesystem work"
+    );
+    assert!(
+        pos("validate_expected_sha256(&expected_sha256)?;") < pos("app_cache_dir()"),
+        "digest must be validated before it can delete a verified APK"
+    );
+    assert_eq!(
+        live.iter()
+            .filter(|line| line.contains(".redirect(update_redirect_policy())"))
+            .count(),
+        2,
+        "manifest and download clients must both refuse redirect downgrades"
+    );
+}
+
+#[test]
+fn the_download_stream_is_capped_at_the_expected_size() {
+    // The storage pre-flight trusts the manifest size, but nothing bounded
+    // the stream itself: a server (or a rewritten manifest pointing at one)
+    // could send bytes forever and fill the cache volume, because the
+    // checksum only runs after the stream ends. The cap must be checked
+    // per chunk, before the chunk is written.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let cap = live
+        .iter()
+        .position(|line| line.contains("download_exceeded_expected("));
+    let write = live
+        .iter()
+        .position(|line| line.contains("file.write_all(&chunk)"));
+    assert!(
+        cap.is_some(),
+        "the download loop must cap the stream at the expected size"
+    );
+    assert!(write.is_some());
+    assert!(
+        cap.unwrap() < write.unwrap(),
+        "the cap must refuse the chunk before it is written"
+    );
+}
+
+#[test]
+fn a_chunk_crossing_the_expected_size_refuses_the_download() {
+    // Exactly at the bound is the finished APK; one byte past it is not.
+    assert!(!download_exceeded_expected(900, 100, 1000));
+    assert!(download_exceeded_expected(900, 101, 1000));
+    assert!(download_exceeded_expected(1000, 1, 1000));
+    assert!(!download_exceeded_expected(1000, 0, 1000));
+    // A partial already longer than the APK is poisoned before any request.
+    assert!(download_exceeded_expected(1001, 0, 1000));
+    // No stated size: no bound to enforce, checksum stays the arbiter.
+    assert!(!download_exceeded_expected(u64::MAX - 1, 100, 0));
+    // Saturating, never wrapping back under the bound.
+    assert!(download_exceeded_expected(u64::MAX - 1, 100, 1000));
+}
