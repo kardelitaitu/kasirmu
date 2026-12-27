@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, screen, waitFor, fireEvent, within, render } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, fireEvent, within, render } from '@testing-library/react';
 import { renderWithWorkspace, MOCK_SESSION_TOKEN, defaultWorkspaceValue } from '@/test-utils';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import userEvent from '@testing-library/user-event';
@@ -3138,5 +3138,98 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     } finally {
       listenSpy.mockImplementation(() => Promise.resolve(() => {}));
     }
+  });
+
+  // ── Round 170: cheap controls — All badges, arrange steps, modal fields ──
+  it('clears the section filter from the All badge and from the filtered empty state', async () => {
+    mockListTables.mockImplementation((section?: string) =>
+      Promise.resolve(section ? [] : [makeTable({ id: 't-1', name: 'Table 1', section: 'Terrace' })]),
+    );
+    mockListSections.mockResolvedValue(['Terrace']);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByTestId('tables-section-badge-Terrace')).toBeDefined());
+
+    await userEvent.click(screen.getByTestId('tables-section-badge-Terrace'));
+    await waitFor(() => expect(document.querySelector('.tables-empty')).not.toBeNull());
+    await userEvent.click(
+      within(document.querySelector('.tables-empty') as HTMLElement).getByRole('button', { name: 'All' }),
+    );
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+
+    await userEvent.click(screen.getByTestId('tables-section-badge-Terrace'));
+    await waitFor(() => expect(document.querySelector('.tables-empty')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-section-badge-all'));
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+  });
+
+  it('steps the arrange size down and keeps the context menu out of arrange mode', async () => {
+    // A 10x10 circle, so BOTH decrements move the size: width and height are
+    // coupled for a circle, so stepping one twice would sit at the 6% floor.
+    await enterArrange(makeTable({ width: 10, height: 10 }));
+    const inspector = () => screen.getByTestId('tables-arrange-inspector').textContent ?? '';
+    const before = inspector();
+
+    await userEvent.click(screen.getByTestId('tables-arrange-height-dec'));
+    await waitFor(() => expect(inspector()).not.toBe(before));
+
+    const afterHeight = inspector();
+    await userEvent.click(screen.getByTestId('tables-arrange-width-dec'));
+    await waitFor(() => expect(inspector()).not.toBe(afterHeight));
+
+    // Right-click while arranging must not open the detail panel.
+    fireEvent.contextMenu(tableButton());
+    expect(document.querySelector('.tables-detail')).toBeNull();
+
+    // A pointer cancel on the table is a no-op when no drag is in flight.
+    fireEvent.pointerCancel(tableButton());
+    expect(screen.getByTestId('tables-arrange-inspector')).toBeDefined();
+  });
+
+  it('drops the arrange inspector when the selected table disappears', async () => {
+    await enterArrange();
+    const onDeleted = await handlerFor('tables:deleted');
+    act(() => {
+      onDeleted({ payload: { id: 't-1' } });
+    });
+    await waitFor(() => expect(screen.queryByTestId('tables-arrange-inspector')).toBeNull());
+  });
+
+  it('clamps the reserve party size and cancels a merge from its footer', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1', status: 'available' })]);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-open-reserve-btn'));
+    await waitFor(() => expect(document.querySelector('#reserve-modal-party')).not.toBeNull());
+
+    const party = document.querySelector('#reserve-modal-party') as HTMLInputElement;
+    fireEvent.change(party, { target: { value: '6' } });
+    expect(party.value).toBe('6');
+    fireEvent.change(party, { target: { value: '0' } });
+    expect(party.value).toBe('1');
+    await userEvent.click(
+      within(modalDialog()!).getByRole('button', { name: /cancel/i }),
+    );
+    await waitFor(() => expect(document.querySelector('#reserve-modal-party')).toBeNull());
+
+    // The merge footer's Cancel, reachable only with two occupied tables that both carry a tab.
+    cleanup();
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' }),
+      makeTable({ id: 't-2', name: 'Table 2', status: 'occupied' }),
+    ]);
+    mockListOpenBills.mockResolvedValue([
+      { id: 'bill-1', label: 'Table 1', table_name: 'Table 1', item_count: 1, total_minor: 1000, currency: 'IDR', held_at: '2026-10-12T00:00:00Z' },
+      { id: 'bill-2', label: 'Table 2', table_name: 'Table 2', item_count: 1, total_minor: 2000, currency: 'IDR', held_at: '2026-10-12T00:00:00Z' },
+    ]);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    await waitFor(() => expect(document.querySelector('#tables-merge-dest-select')).not.toBeNull());
+    await userEvent.click(within(modalDialog()!).getByRole('button', { name: /cancel/i }));
+    await waitFor(() => expect(document.querySelector('#tables-merge-dest-select')).toBeNull());
   });
 });
