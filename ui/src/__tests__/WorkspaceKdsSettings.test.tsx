@@ -118,6 +118,9 @@ describe('WorkspaceKdsSettings', () => {
     renderCard();
 
     await waitFor(() => expect(screen.getByTestId('kds-density')).toBeInTheDocument());
+    // Let the five-key load land: originalsRef is seeded in its .then, and dirty
+    // tracking has no baseline before that.
+    await new Promise((r) => setTimeout(r, 20));
     expect((screen.getByTestId('kds-density') as HTMLSelectElement).value).toBe(
       String(KDS_DEFAULT_SETTINGS.density),
     );
@@ -336,5 +339,96 @@ describe('WorkspaceKdsSettings', () => {
     const slider = screen.getByLabelText('Red escalation threshold in minutes') as HTMLInputElement;
     expect(Number(slider.min)).toBe(6);
     expect(Number(slider.max)).toBe(15);
+  });
+// ── Round 144: the three writers and the two failure affordances ──────
+//
+// A statement map over this suite left four handlers dark: the sound
+// switch's onChange, both range sliders' onChange (the Number conversion
+// and the update call), the save catch's toast, and the Retry button the
+// load-failure banner renders. The card is the write side of the KDS board,
+// so a dark writer is a setting an operator can see but never change.
+describe('WorkspaceKdsSettings — writers and failure affordances (round 144)', () => {
+  // The F4 case above leaves a PERSISTENT mockRejectedValue on the read mock, which
+  // makes every later render fail its load and pins Save disabled. Reset to the
+  // module factory's defaults so each case here starts from a clean read.
+  beforeEach(() => {
+    vi.mocked(getSettingScoped).mockReset();
+    vi.mocked(getSettingScoped).mockResolvedValue(null);
+    vi.mocked(setSettingsScoped).mockReset();
+    vi.mocked(setSettingsScoped).mockResolvedValue(undefined as unknown as void);
+  });
+
+  it('carries the sound switch and both sliders into the batch', async () => {
+    renderCard();
+    await waitFor(() => expect(screen.getByTestId('kds-density')).toBeInTheDocument());
+    // Let the five-key load land: originalsRef is seeded in its .then, and dirty
+    // tracking has no baseline before that.
+    await new Promise((r) => setTimeout(r, 20));
+    fireEvent.click(document.getElementById('kds-sound') as HTMLInputElement);
+    fireEvent.change(screen.getByLabelText('Yellow escalation threshold in minutes'), {
+      target: { value: '7' },
+    });
+    fireEvent.change(screen.getByLabelText('Red escalation threshold in minutes'), {
+      target: { value: '12' },
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled());
+    vi.mocked(setSettingsScoped).mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(setSettingsScoped).toHaveBeenCalled());
+    const [, entries] = vi.mocked(setSettingsScoped).mock.calls[0]!;
+    // The range inputs hand back strings; Number() is what makes the payload a
+    // minute count rather than '7' concatenated into the threshold math.
+    expect(entries!['kds.sound_enabled']).toBe('false');
+    expect(entries!['kds.yellow_threshold_min']).toBe('7');
+    expect(entries!['kds.red_threshold_min']).toBe('12');
+  });
+
+  it('reports a failed save and leaves Save armed for a retry', async () => {
+    const onSaved = vi.fn();
+    vi.mocked(setSettingsScoped).mockRejectedValueOnce(new Error('ipc down'));
+    renderCard({ onSaved });
+    await waitFor(() => expect(screen.getByTestId('kds-density')).toBeInTheDocument());
+    fireEvent.click(document.getElementById('kds-auto-ack') as HTMLInputElement);
+    await waitFor(() => expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    // The banner text is the localized key; the raw IPC message never reaches the card.
+    await waitFor(() => expect(screen.getByText('Save failed')).toBeInTheDocument());
+    expect(onSaved).not.toHaveBeenCalled();
+    // finally() runs setSaving(false), so the button is usable again.
+    expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled();
+  });
+
+  it('re-reads the five keys from the Retry button and clears the banner', async () => {
+    vi.mocked(getSettingScoped).mockRejectedValueOnce(new Error('ipc down'));
+    renderCard();
+    const banner = await screen.findByTestId('kds-settings-load-error');
+    expect(banner).toBeInTheDocument();
+    const before = vi.mocked(getSettingScoped).mock.calls.length;
+    fireEvent.click(screen.getByTestId('kds-settings-load-retry-btn'));
+    // reloadNonce bypasses the once-per-session latch, so the effect fires again.
+    await waitFor(() =>
+      expect(vi.mocked(getSettingScoped).mock.calls.length).toBeGreaterThanOrEqual(before + 5),
+    );
+    await waitFor(() => expect(screen.queryByTestId('kds-settings-load-error')).toBeNull(), {
+      timeout: 3000,
+    });
+  });
+});
+  it('reads and saves under a null token when the card mounts before a session exists', async () => {
+    // Every read and the write pass the token through `sessionToken ?? null`, so the
+    // card can render on the settings screen before a session is minted. A lapse of
+    // that guard would seed the card from a refused read and paint it as loaded.
+    renderCard({ sessionToken: null });
+    await waitFor(() => expect(vi.mocked(getSettingScoped)).toHaveBeenCalledTimes(5));
+    for (const call of vi.mocked(getSettingScoped).mock.calls) {
+      expect(call[0]).toBeNull();
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    fireEvent.click(document.getElementById('kds-auto-ack') as HTMLInputElement);
+    await waitFor(() => expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled());
+    vi.mocked(setSettingsScoped).mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(setSettingsScoped).toHaveBeenCalled());
+    expect(vi.mocked(setSettingsScoped).mock.calls[0]![0]).toBeNull();
   });
 });
