@@ -12028,3 +12028,66 @@ and take the intersection of the two runs, because a single run will offer you j
 Commits: the suite, this record, the ratchet. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 228 — the branch after a write lands (2026-12-27, UI)
+
+Same lens as round 227, next file up the branch ranking: `useSettingsSave` — the save
+fan-out — at 10 dark arms and 4 dark statements. Four of those statements sat in ONE region:
+everything that happens **after a write resolves**. Every earlier success case in its suite
+edits something that then fails, is refused, or is skipped, so the region had never run, and
+two of the four things in it had never been asserted at all: the sync key mirror and the
+SettingsContext key list for the two brand writers.
+
+**Cases added** (5, in `useSettingsSave.test.tsx`, suite 20 → 25):
+
+- *mirrors a saved sync key onto the shared channel and into the page state* — `setSettingScoped(token,
+  'sync.auth_token', key)` (the only path `useCloudSync` on Retail Options can read the token
+  through), `setSyncApiKey('')`, and the page-state updater's RESULT. The harness hands the hook a
+  `vi.fn()` setter, so the updater is a function nobody ever called — the case now invokes the
+  recorded updater against the previous row and pins the value.
+- *keeps the stored key when the save carried no new one* — disabling sync is an edit, an absent
+  key is not: `hasApiKey` must come from the previous row, never be reset from an absent field.
+- *commits a saved brand colour and store name to the snapshot and the key list* — `brand.primary_colour`
+  and `brand.store_name` reach `markSettingsUpdated`, and both land in the Revert target. Until now
+  the two brand writers had only ever been exercised FAILING (the partial-save case).
+- *records an unconfigured sync as an empty URL, never as null* — `normUrl(null) ?? ''`, so the
+  Revert target stays a string while the sync row keeps its null.
+- *commits a cleared URL once the operator disables sync and blanks it* — the mirror image of the
+  round-52 partial-load guard: a DELIBERATE teardown sends `serverUrl: null` and the snapshot must
+  follow it to `''` / `null`, because Revert now belongs on the retired URL's absence.
+
+Measured on the targeted report (`/Volumes/External/kasirmu-tmp/uss202`): dark arms 10 → 3, dark
+statements 4 → 1. Globally the file went branches **101/123 → 120/123** (+19 arms), statements
+112 → 115 of 116, functions 22 → 23 of 25.
+
+**Recorded dead, with the reason** — the three arms left: `sent && 'serverUrl' in sent ? … : prev.serverUrl`
+(`:315`) and its `enabled` twin (`:317`) — `planSaveTasks` always builds the sync payload with BOTH
+keys (saveDiff.ts:327-330), so the `prev.*` side needs a payload shape the planner cannot produce;
+and `if (p)` at `:344` — `plannedPayload('prefs')` is only null when the prefs task was never planned,
+and this block runs only when it fired.
+
+**Artifact recorded, not chased:** `:300` (`setTimeout(() => setSaved(false), 2000)`) reads 0 while
+`:299` (`setSaved(true)`) reads 3, which is sequentially impossible — the v8 attribution class
+already recorded for VoidOrdersScreen (round 226) and SettingsContext (round 225).
+
+**Harness change kept minimal:** `refreshBrandSettings` was created inline as `vi.fn()` and thrown
+away, so no case could assert the refresh after a successful save; it is now a named spy the harness
+returns, together with `setSyncApiKey`. Nothing else in the fixture moved.
+
+**Pair** — `/Volumes/External/kasirmu-tmp/uicov204/{a,b}`, same archive as round 203 plus this suite:
+1,014 files, 16,656 passed | 3 skipped | 1 todo, both exit 0. Lines 36,695/37,054 = 99.03 both;
+statements 41,468/42,324 = 97.97 both; functions 11,056/11,245 = 98.31 both; branches 26,709 vs
+26,708 of 29,424 = 90.77 / 90.76. One file differs between runs, the usual
+`utils/logged-invoke.ts` (4 vs 3).
+
+**Ratchet — three raises, proposed by BOTH runs:** `features/settings` statements 96.4→96.5,
+functions 96.6→96.7, branches 89.5→90.3. Rejected as jitter (run A only): `utils` branches 91.9.
+
+**Lesson.** A mock setter is a read-only assertion surface: a `vi.fn()` handed to a hook swallows
+the updater function, so the branches INSIDE that updater stay dark while the test looks like it
+covers the write. Either run the recorded updater against a previous value — as here — or give the
+hook a real `useState` setter. The same shape hid the KDS palette reset in round 197.
+
+Commits: the suite, this record, the ratchet. Nothing pushed.
+
+Open objectives: keep improving test coverage.

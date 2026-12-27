@@ -177,6 +177,7 @@ function setup(opts: {
   const setStoreState = vi.fn();
   const setSyncState = vi.fn();
   const setSyncApiKey = vi.fn();
+  const refreshBrandSettings = vi.fn();
   const l10n = { getString: (id: string) => id };
 
   const { result } = renderHook(() => useSettingsSave({
@@ -195,7 +196,7 @@ function setup(opts: {
     setSaving, setSaved, setIsDirty,
     setStore: setStoreState, setSync: setSyncState, setSyncApiKey,
     setCtxCurrency, markSettingsUpdated,
-    refreshBrandSettings: vi.fn(),
+    refreshBrandSettings,
     addToast: addToast as never,
     l10n,
     savedSnapshotRef: snapshotRef,
@@ -208,7 +209,7 @@ function setup(opts: {
     run: () => act(async () => { await result.current(); }),
     raw: () => result.current(),
     snapshotRef, setCtxCurrency, markSettingsUpdated, addToast, setSaving, setSaved,
-    setIsDirty, setStoreState, setSyncState, calledWrites,
+    setIsDirty, setStoreState, setSyncState, setSyncApiKey, refreshBrandSettings, calledWrites,
   };
 }
 
@@ -479,5 +480,118 @@ describe('useSettingsSave with genuine edits', () => {
       { key: 'font-smoothing', value: 'antialiased' },
     ]);
     expect(s.snapshotRef.current!.displayCardSize).toBe(3);
+  });
+});
+// ── 7. THE WRITE THAT LANDED ───────────────────────────────────────────
+// Until this block the suite only ever proved which calls FIRED. The branch
+// that runs after a write RESOLVES was dark in both pair runs: every earlier
+// success case edits something that then fails, is refused, or is skipped.
+// Four things live past that point - the key mirror, the page-state updater,
+// the per-field snapshot refresh and the SettingsContext key list - and none
+// of them had ever run.
+describe('useSettingsSave once a write has landed', () => {
+  it('mirrors a saved sync key onto the shared channel and into the page state', async () => {
+    const s = setup({ draft: { syncApiKey: 'secret-key' } });
+    await s.run();
+    expect(api.setSync).toHaveBeenCalledTimes(1);
+    // The Retail Options screen (useCloudSync) reads the token from the shared
+    // settings channel, not from the sync row, so this mirror is the only path
+    // that lets it load the key the operator just typed.
+    expect(api.setSetting).toHaveBeenCalledWith('tok', 'sync.auth_token', 'secret-key');
+    // Write-only over the wire: the field is cleared, or the next save re-sends
+    // a key the server already holds.
+    expect(s.setSyncApiKey).toHaveBeenCalledWith('');
+    // The page-state updater is a FUNCTION the hook hands to setSync; a real
+    // React state setter runs it, a spy does not, which is exactly how these
+    // arms stayed dark. Run it against the previous row and pin the result.
+    expect(s.setSyncState).toHaveBeenCalledTimes(1);
+    const updater = s.setSyncState.mock.calls[0]![0] as (prev: SyncSettingsDto) => SyncSettingsDto;
+    expect(updater(SYNC_A)).toEqual({
+      ...SYNC_A,
+      serverUrl: 'https://sync.example.com',
+      hasApiKey: true,
+      enabled: true,
+    });
+    // The snapshot is the Revert target: it must hold what the server holds now.
+    expect(s.snapshotRef.current!.sync.hasApiKey).toBe(true);
+    expect(s.snapshotRef.current!.sync.serverUrl).toBe('https://sync.example.com');
+    expect(s.snapshotRef.current!.syncServerUrl).toBe('https://sync.example.com');
+    expect(s.markSettingsUpdated.mock.calls[0]![0]).toEqual(expect.arrayContaining([
+      'sync.serverUrl', 'sync.apiKey', 'sync.enabled',
+    ]));
+    expect(s.refreshBrandSettings).toHaveBeenCalled();
+    expect(s.addToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps the stored key when the save carried no new one', async () => {
+    // Disabling sync is a real edit; typing no key is not. hasApiKey must come
+    // from the previous row, never be reset to false by an absent field.
+    const s = setup({ draft: { sync: { ...SYNC_A, enabled: false } } });
+    await s.run();
+    expect(api.setSync).toHaveBeenCalledTimes(1);
+    expect(api.setSetting).not.toHaveBeenCalled();
+    expect(s.setSyncApiKey).not.toHaveBeenCalled();
+    const updater = s.setSyncState.mock.calls[0]![0] as (prev: SyncSettingsDto) => SyncSettingsDto;
+    const next = updater(SYNC_A);
+    expect(next.enabled).toBe(false);
+    expect(next.hasApiKey).toBe(true);
+    expect(s.snapshotRef.current!.sync.enabled).toBe(false);
+    expect(s.snapshotRef.current!.sync.hasApiKey).toBe(true);
+  });
+
+  it('commits a saved brand colour and store name to the snapshot and the key list', async () => {
+    // The two brand writers had only ever been exercised FAILING (the partial
+    // save case), so neither success arm - the snapshot write, the Revert
+    // target, the two context keys - had run.
+    const s = setup({ draft: { colour: '#00ff00', brandName: 'New Name' } });
+    await s.run();
+    expect(api.setBrandColour).toHaveBeenCalledWith('tok', '#00ff00');
+    expect(api.setBrandName).toHaveBeenCalledWith('tok', 'New Name');
+    expect(s.snapshotRef.current!.brandColour).toBe('#00ff00');
+    expect(s.snapshotRef.current!.brandStoreName).toBe('New Name');
+    expect(s.markSettingsUpdated.mock.calls[0]![0]).toEqual([
+      'brand.primary_colour', 'brand.store_name',
+    ]);
+    expect(s.addToast).not.toHaveBeenCalled();
+  });
+
+  it('records an unconfigured sync as an empty URL, never as null', async () => {
+    // A store that has never configured sync holds serverUrl: null. The Revert
+    // target is a string, so normUrl's null falls back to '' - and the sync row
+    // keeps its null. (A draft placeholder must not become the target either.)
+    const unconfigured: SyncSettingsDto = {
+      serverUrl: null, hasApiKey: false, enabled: false,
+      resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main',
+    };
+    const s = setup({
+      draft: { store: { ...STORE_A, branch: 'A-9' }, sync: unconfigured, syncServerUrl: '' },
+      server: { sync: unconfigured },
+    });
+    await s.run();
+    expect(api.setSync).not.toHaveBeenCalled();
+    expect(s.snapshotRef.current!.syncServerUrl).toBe('');
+    expect(s.snapshotRef.current!.sync.serverUrl).toBeNull();
+  });
+  it('commits a cleared URL once the operator disables sync and blanks it', async () => {
+    // Deliberate teardown, the mirror image of the partial-load guard above: the
+    // operator DISABLES sync and empties the URL, so the send carries null and
+    // the snapshot has to record the cleared state - Revert now belongs here, not
+    // on the URL the tenant just retired.
+    const s = setup({
+      draft: { sync: { ...SYNC_A, serverUrl: null, enabled: false }, syncServerUrl: '' },
+      server: { sync: SYNC_A },
+    });
+    await s.run();
+    expect(api.setSync).toHaveBeenCalledTimes(1);
+    expect(api.setSync.mock.calls[0]![1]).toEqual({ serverUrl: null, enabled: false });
+    expect(s.snapshotRef.current!.syncServerUrl).toBe('');
+    expect(s.snapshotRef.current!.sync.serverUrl).toBeNull();
+    const updater = s.setSyncState.mock.calls[0]![0] as (prev: SyncSettingsDto) => SyncSettingsDto;
+    expect(updater(SYNC_A)).toEqual({
+      ...SYNC_A,
+      serverUrl: null,
+      enabled: false,
+      hasApiKey: true,
+    });
   });
 });
