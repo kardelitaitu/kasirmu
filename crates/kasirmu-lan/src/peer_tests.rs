@@ -784,3 +784,47 @@ async fn peer_phase3_oversized_line_drops_peer_after_ignoring_non_uplink() {
         "the oversized line must never reach the handler"
     );
 }
+
+/// Phase 0 deadline: a peer that connects to a PSK-configured
+/// forwarder and never sends the selector byte is dropped when the
+/// handshake timeout fires, receiving nothing — the slowloris arm
+/// the pre-auth handshake budget exists for. This crate does not
+/// enable tokio's test-util feature, so the 5s deadline runs in
+/// real time.
+#[tokio::test]
+async fn peer_phase0_silent_selector_times_out_and_drops_peer() {
+    let (_tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "silent-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            Some(Arc::new("s3cret".to_string())),
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    // Send nothing: the selector read must time out and end the task.
+    tokio::time::timeout(std::time::Duration::from_secs(20), server)
+        .await
+        .expect("silent peer must be dropped at the handshake deadline")
+        .unwrap();
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    assert!(received.is_empty(), "silent peer must receive nothing");
+}
