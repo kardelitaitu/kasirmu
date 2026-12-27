@@ -943,3 +943,94 @@ fn malformed_smtp_port_refuses_instead_of_silently_defaulting() {
     .expect("blank OZ_SMTP_PORT is absent, not malformed");
     assert_eq!(config.smtp_port, 587);
 }
+
+/// Boolean env values arrive through the same CRLF `.env` / compose
+/// shapes the port and acquirer parsers already trim for. A padded or
+/// mixed-case `OZ_PRODUCTION` must still be production: read as false it
+/// silently drops the API-secret requirement and the implied TLS while
+/// the process reports healthy — the operator wrote the protection and
+/// got none of it.
+#[test]
+fn padded_mixed_case_production_still_requires_secrets_and_tls() {
+    let err = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_PRODUCTION", " True\r"),
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+    ]))
+    .expect_err("padded OZ_PRODUCTION=true must still require OZ_API_SECRET");
+    assert!(
+        err.contains("OZ_PRODUCTION=1 requires OZ_API_SECRET"),
+        "got: {err}"
+    );
+
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_PRODUCTION", " True\r"),
+        ("OZ_API_SECRET", "test-secret"),
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+    ]))
+    .expect("padded production with both secrets boots");
+    assert!(config.production);
+    assert!(config.require_tls, "production still implies TLS");
+}
+
+/// The same normalisation covers the other protective booleans: plan
+/// gating and the Midtrans sandbox switch fail OPEN when a padded value
+/// reads as false (free tenants sync, sandbox charges go live), and
+/// redirect-only silently serves the full API instead of the migration
+/// redirect.
+#[test]
+fn padded_mixed_case_booleans_keep_their_protective_meaning() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_ENFORCE_PLANS", " On "),
+        ("MIDTRANS_SANDBOX", " TRUE\n"),
+        ("OZ_REDIRECT_ONLY", " true "),
+        ("OZ_SYNC_REDIRECT_URL", "https://new.example.com"),
+    ]))
+    .expect("padded booleans boot");
+    assert!(config.enforce_plans, "padded OZ_ENFORCE_PLANS=On enforces");
+    assert!(
+        config.midtrans_sandbox,
+        "padded MIDTRANS_SANDBOX=TRUE is sandbox"
+    );
+    assert!(
+        config.redirect_only,
+        "padded OZ_REDIRECT_ONLY=true redirects"
+    );
+}
+
+/// `OZ_APPLY_SCHEMA` is the inverted boolean (only an explicit off
+/// disables it), so its off spellings need the same treatment: a padded
+/// mixed-case `False` read as "not off" re-applies schema on a
+/// post-cutover deployment that explicitly disabled it.
+#[test]
+fn padded_mixed_case_apply_schema_off_still_disables() {
+    for value in [" False\r", " OFF ", " 0 "] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_APPLY_SCHEMA", value),
+        ]))
+        .unwrap_or_else(|e| panic!("OZ_APPLY_SCHEMA={value:?} must boot: {e}"));
+        assert!(
+            !config.apply_schema,
+            "OZ_APPLY_SCHEMA={value:?} must disable schema application"
+        );
+    }
+}
+
+/// Normalisation trims and case-folds the existing vocabulary only —
+/// it does not widen it. `yes`/`2`/inner-space spellings stay false,
+/// so no new truthy word can enable a waiver or a gate by accident.
+#[test]
+fn boolean_normalisation_does_not_widen_the_vocabulary() {
+    for value in [" yes ", " 2 ", " tru e ", " enabled "] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_ENFORCE_PLANS", value),
+        ]))
+        .unwrap_or_else(|e| panic!("OZ_ENFORCE_PLANS={value:?} must boot: {e}"));
+        assert!(
+            !config.enforce_plans,
+            "OZ_ENFORCE_PLANS={value:?} is not a truthy spelling"
+        );
+    }
+}

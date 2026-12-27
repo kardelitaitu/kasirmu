@@ -531,10 +531,9 @@ impl CloudServerConfig {
         // Schema application is on by default; only an explicit `0`/`false`/
         // `off` disables it (the opposite of `env_bool`, where unset means
         // false). `OZ_APPLY_SCHEMA=0` is the post-cutover deployment shape.
-        let apply_schema = !matches!(
-            lookup("OZ_APPLY_SCHEMA").as_deref().map_or("1", str::trim),
-            "0" | "false" | "FALSE" | "off" | "OFF"
-        );
+        let apply_schema = lookup("OZ_APPLY_SCHEMA")
+            .as_deref()
+            .is_none_or(|v| !is_env_false_spelling(v));
 
         validate_production(production, api_secret.as_deref(), admin_key.as_deref())?;
         // ADR-83: the admin key is mandatory independent of OZ_PRODUCTION.
@@ -692,7 +691,30 @@ fn parse_port_via(
 }
 
 fn env_bool_via(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
-    lookup(name).is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
+    lookup(name).is_some_and(|v| is_env_true_spelling(&v))
+}
+
+/// The truthy boolean vocabulary, normalised the way every other string
+/// setting in this file already is: surrounding whitespace (the CRLF
+/// `.env` / compose shape) is stripped and case is folded, so
+/// `OZ_PRODUCTION=" True\r"` is still production. Without this the
+/// protective booleans fail OPEN on a padded value — production drops
+/// its secret/TLS requirements, plan gating opens, the Midtrans
+/// sandbox switch goes live — while the process reports healthy. The
+/// vocabulary itself is unchanged (`1`/`true`/`on` only): normalising
+/// the spelling the operator wrote is not widening what counts.
+fn is_env_true_spelling(raw: &str) -> bool {
+    let v = raw.trim();
+    v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on")
+}
+
+/// The falsy counterpart for the one inverted boolean
+/// (`OZ_APPLY_SCHEMA`, where only an explicit off disables): same
+/// trim/case normalisation, so a padded `False` still disables schema
+/// application on a post-cutover deployment instead of re-applying it.
+fn is_env_false_spelling(raw: &str) -> bool {
+    let v = raw.trim();
+    v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off")
 }
 
 /// Normalise the raw `MIDTRANS_QRIS_ACQUIRER` value into an acquirer override.
