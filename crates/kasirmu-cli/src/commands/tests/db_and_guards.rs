@@ -46,6 +46,50 @@ fn open_db_creates_a_missing_parent_directory() {
     // failed, and could not succeed at all under the machine-level Windows TEMP.
 }
 
+/// A db path naming an existing directory, or sitting under a parent
+/// that is a regular file, must refuse naming the step that failed --
+/// not a raw rusqlite/OS error with no path -- and create nothing.
+/// These are the two provisioning-lane path shapes an operator hits by
+/// pointing the db flag at a folder or at a path through a file.
+#[test]
+fn open_db_refuses_a_directory_and_a_parent_that_is_a_file() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-opendb-refusals");
+
+    let as_dir = dir.path().join("store-dir");
+    std::fs::create_dir(&as_dir).unwrap();
+    let err = match open_db(as_dir.to_str().unwrap()) {
+        Ok(_) => panic!("a directory must not open as a database"),
+        Err(e) => e,
+    };
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("opening database at") && rendered.contains("store-dir"),
+        "the refusal must name the open step and the path: {rendered}"
+    );
+    assert!(
+        std::fs::read_dir(&as_dir).unwrap().next().is_none(),
+        "nothing may be created inside the named directory"
+    );
+
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let under_file = blocker.join("kasir.db");
+    let err = match open_db(under_file.to_str().unwrap()) {
+        Ok(_) => panic!("a parent that is a file must refuse"),
+        Err(e) => e,
+    };
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("creating database directory") && rendered.contains("blocker"),
+        "the refusal must name the directory step and the parent: {rendered}"
+    );
+    assert_eq!(
+        std::fs::read(&blocker).unwrap(),
+        b"not a directory",
+        "the blocking file is untouched"
+    );
+}
+
 // ── List commands on empty DB ──────────────────────────────────────
 
 #[test]
