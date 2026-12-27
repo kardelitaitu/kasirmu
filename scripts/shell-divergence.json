@@ -25,10 +25,6 @@
       "shell": "desktop",
       "reason": "Topology authoring is a desktop-only management surface; the tablet renders a notice instead of the editor (TopologyScreen.tsx returns before mounting it)."
     },
-    "check_license_status_scoped": {
-      "shell": "desktop",
-      "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
-    },
     "create_backup": {
       "shell": "desktop",
       "reason": "Backup and restore were designed for the desktop's data-management screen. The tablet has its own twin where it needs one: create_backup_to writes to a picked content:// URI."
