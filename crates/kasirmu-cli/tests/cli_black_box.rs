@@ -468,6 +468,172 @@ fn credential_deltas_reports_counts_as_json() {
     assert_eq!(document["ledger"]["exact_total"], 0);
 }
 
+/// Seed one exact credential in each population, one near-name in each, and
+/// one excluded settings row. Sentinel values/suffixes must never print.
+fn seed_credential_deltas(store: &Store) {
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO setting_updated (key, value, version) VALUES
+            ('stripe.api_key', 'ledger-sentinel-one', 1),
+            ('stripe.api_key', 'ledger-sentinel-two', 2),
+            ('stripe.api_key:tenant-sentinel', 'ledger-near-sentinel', 1),
+            ('store.name', 'Corner Shop', 1);
+         INSERT INTO settings (key, value) VALUES
+            ('stripe.api_key', 'settings-sentinel-value'),
+            ('sync_api_key', 'legacy-plain-sentinel'),
+            ('smtp_config', '{\"password\":\"smtp-sentinel\"}'),
+            ('stripe.api_key:tenant-sentinel', 'settings-near-sentinel');",
+    )
+    .expect("seed credential populations");
+}
+
+#[test]
+fn credential_deltas_text_format_reports_both_populations_without_leaking() {
+    // The JSON arm is pinned above; the default text report an operator
+    // actually reads before deciding on --confirm was not.
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    seed_credential_deltas(&store);
+
+    let out = store.run(&["credential-deltas"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("1 of 2: LEDGER [setting_updated]"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("Ledger rows for deny-listed keys: 2 across 1 key(s):")
+            && text.contains("key = stripe.api_key"),
+        "exact ledger rows are counted under the canonical key, got:\n{text}"
+    );
+    assert!(
+        text.contains("NEAR-NAMES (reported, NOT deleted)")
+            && text.contains("base = stripe.api_key")
+            && text.contains("stripe.api_key+resembles"),
+        "near-names are reported by base plus marker, got:\n{text}"
+    );
+    assert!(
+        text.contains("LEDGER TOTAL: 2 row(s) EXACT + 1 row(s) NEAR-NAME"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("2 of 2: LIVE SETTINGS [settings]"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("CLEARTEXT HEADLINE: 2 of 3 live settings row(s)"),
+        "stripe (unsealable) + sync (legacy) are cleartext, smtp is excluded, got:\n{text}"
+    );
+    assert!(
+        text.contains("SETTINGS TOTAL: 3 row(s)") && text.contains("1 EXCLUDED from that headline"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("An EXCLUDED row is listed and NOT asserted"),
+        "a non-zero excluded count must carry its explanation, got:\n{text}"
+    );
+    assert!(
+        text.contains("NOTHING DELETED"),
+        "a bare invocation must say it deleted nothing, got:\n{text}"
+    );
+    for sentinel in [
+        "ledger-sentinel-one",
+        "ledger-near-sentinel",
+        "settings-sentinel-value",
+        "legacy-plain-sentinel",
+        "smtp-sentinel",
+        "settings-near-sentinel",
+        "tenant-sentinel",
+    ] {
+        assert!(
+            !text.contains(sentinel) && !stderr(&out).contains(sentinel),
+            "values and near-name suffixes must never print: {sentinel} leaked"
+        );
+    }
+}
+
+#[test]
+fn credential_deltas_text_confirm_deletes_ledger_only_and_then_reports_zero() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    seed_credential_deltas(&store);
+
+    let out = store.run(&["credential-deltas", "--confirm"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("Deleted 2 LEDGER row(s) across 1 key(s)"),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("Deleted 0 row(s) from [settings]"),
+        "the settings census is report-only even under --confirm, got:\n{text}"
+    );
+
+    let conn = rusqlite::Connection::open(store.db_path()).expect("reopen scratch store");
+    let count = |sql: &str| -> i64 {
+        conn.query_row(sql, [], |row| row.get(0))
+            .expect("count rows")
+    };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM setting_updated WHERE key = 'stripe.api_key'"),
+        0,
+        "exact ledger rows are gone"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM setting_updated WHERE key LIKE 'stripe.api_key:%'"),
+        1,
+        "the near-name ledger row survives: reports wide, deletes narrow"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM setting_updated WHERE key = 'store.name'"),
+        1,
+        "non-credential ledger rows are untouched"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM settings"),
+        4,
+        "no settings row is ever deleted by this command"
+    );
+    drop(conn);
+
+    let again = store.run(&["credential-deltas", "--confirm"]);
+    assert_eq!(code(&again), 0, "stderr: {}", stderr(&again));
+    assert!(
+        stdout(&again).contains("Deleted 0 LEDGER rows (nothing matched at delete time)."),
+        "a second confirm must report the zero arm, got:\n{}",
+        stdout(&again)
+    );
+}
+
+#[test]
+fn credential_deltas_text_format_on_a_clean_store_reports_zeroes() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["credential-deltas"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("Ledger rows for deny-listed keys: 0 — nothing to delete."),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("Settings rows for deny-listed keys: 0."),
+        "got:\n{text}"
+    );
+    assert!(
+        text.contains("LEDGER TOTAL: 0 row(s) EXACT + 0 row(s) NEAR-NAME"),
+        "got:\n{text}"
+    );
+    assert!(text.contains("NOTHING DELETED"), "got:\n{text}");
+    assert!(
+        !text.contains("NEAR-NAMES"),
+        "no near-name block on a clean store, got:\n{text}"
+    );
+}
+
 #[test]
 fn package_export_and_dry_run_import_report_json() {
     let store = Store::new();
