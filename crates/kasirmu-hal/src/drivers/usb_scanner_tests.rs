@@ -435,3 +435,98 @@ fn usb_scanner_poll_serves_a_queued_code_even_when_disconnected() {
         .expect("queued code must be served, not refused as not-connected");
     assert_eq!(out.expect("queued barcode").code, "b");
 }
+
+// ── poll_loop seam: scripted interrupt reads, no hardware ─────
+
+#[test]
+fn poll_loop_returns_the_code_when_the_terminator_report_arrives() {
+    let mut scan = HidScanAccumulator::new();
+    let mut reports = VecDeque::from([
+        report(0, &[0x04]), // a
+        report(0, &[]),     // release
+        report(0, &[0x05]), // b
+        report(0, &[]),
+        report(0, &[0x28]), // Enter
+    ]);
+    let mut reads = 0;
+    let (outcome, drop_handle) = poll_loop(&mut scan, Duration::from_secs(5), |buf, _| {
+        reads += 1;
+        *buf = reports.pop_front().expect("scripted report");
+        Ok(8)
+    });
+    assert_eq!(outcome.expect("poll ok").expect("barcode").code, "ab");
+    assert!(!drop_handle);
+    assert_eq!(reads, 5, "loop stops at the terminator, not the deadline");
+}
+
+#[test]
+fn poll_loop_inter_key_timeout_returns_the_partial_code() {
+    // Scanner without a terminator: keys arrive, then reads time out.
+    let mut scan = HidScanAccumulator::new();
+    tap(&mut scan, 0, 0x04);
+    let (outcome, drop_handle) = poll_loop(&mut scan, Duration::from_secs(5), |_, _| {
+        Err(rusb::Error::Timeout)
+    });
+    assert_eq!(outcome.expect("poll ok").expect("partial").code, "a");
+    assert!(!drop_handle);
+}
+
+#[test]
+fn poll_loop_slices_reads_and_stops_at_the_deadline_with_nothing() {
+    let mut scan = HidScanAccumulator::new();
+    let mut timeouts = Vec::new();
+    let started = std::time::Instant::now();
+    let (outcome, drop_handle) = poll_loop(&mut scan, Duration::from_millis(120), |_, timeout| {
+        timeouts.push(timeout);
+        std::thread::sleep(timeout);
+        Err(rusb::Error::Timeout)
+    });
+    assert!(outcome.expect("poll ok").is_none(), "nothing scanned");
+    assert!(!drop_handle);
+    assert!(
+        timeouts.len() >= 2,
+        "120ms must be sliced, not one long read: {timeouts:?}"
+    );
+    assert!(
+        timeouts.iter().all(|t| *t <= Duration::from_millis(50)),
+        "no single read may block past the 50ms slice: {timeouts:?}"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(110),
+        "loop must honour the full poll window before giving up"
+    );
+}
+
+#[test]
+fn poll_loop_zero_deadline_returns_partial_without_reading() {
+    let mut scan = HidScanAccumulator::new();
+    tap(&mut scan, 0, 0x04);
+    let (outcome, drop_handle) = poll_loop(&mut scan, Duration::ZERO, |_, _| {
+        panic!("an expired deadline must not touch the device")
+    });
+    assert_eq!(outcome.expect("poll ok").expect("partial").code, "a");
+    assert!(!drop_handle);
+}
+
+#[test]
+fn poll_loop_device_vanishing_mid_scan_disconnects_and_drops_handle() {
+    let mut scan = HidScanAccumulator::new();
+    tap(&mut scan, 0, 0x04);
+    let (outcome, drop_handle) = poll_loop(&mut scan, Duration::from_secs(5), |_, _| {
+        Err(rusb::Error::NoDevice)
+    });
+    assert!(matches!(outcome, Err(HalError::Disconnected)));
+    assert!(drop_handle, "caller must drop the dead handle");
+    // The partial code survives for inspection/recovery, not silently eaten.
+    assert_eq!(scan.finish_partial().expect("partial retained").code, "a");
+}
+
+#[test]
+fn poll_loop_transport_error_keeps_the_handle() {
+    let mut scan = HidScanAccumulator::new();
+    let (outcome, drop_handle) = poll_loop(&mut scan, Duration::from_secs(5), |_, _| {
+        Err(rusb::Error::Busy)
+    });
+    assert!(matches!(outcome, Err(HalError::Usb(_))));
+    assert!(!drop_handle, "a busy device may still be present");
+}
