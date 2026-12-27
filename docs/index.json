@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 6974,
+   "lines": 7006,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16567,7 +16567,8 @@
     "Round 121 - the impersonation revoke contract (19/19 statements)",
     "Round 122 - the connection hook's manual retry (58/58 statements)",
     "Round 123 - the toast's error-detail affordance (50/50 statements)",
-    "Round 124 - Settings -> Data Management's row flash (24/24 statements)"
+    "Round 124 - Settings -> Data Management's row flash (24/24 statements)",
+    "Round 125 - Settings -> General's draft wiring (9/9 statements); fresh board"
    ],
    "keywords": "amplop bindings both cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing quota refund report resume retur run sinkronisasi specta src stok struk toko v1 v8"
   },

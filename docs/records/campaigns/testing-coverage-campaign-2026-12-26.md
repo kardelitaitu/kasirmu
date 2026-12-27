@@ -6971,3 +6971,35 @@ survives); and unmount clears exactly one timer per pending key, leaving the
 clock safe to pass the window.
 Verification: 5/5 new; 19/19 with DataManagementScreen and errorPolicyCompliance;
 UI typecheck at the standing 26 production errors; ESLint exit 0.
+
+## Round 125 - Settings -> General's draft wiring (9/9 statements); fresh board
+
+First, a FRESH full-UI board at HEAD (git archive snapshot + git init inside so
+build-id stamps a sha, node_modules symlinked): 973 files, 15,762 passed | 3
+skipped | 1 todo, exit 0, 140.1s (/tmp/board106). TOTALS: lines 36099/37047 =
+97.44%, statements 40472/42314 = 95.64%, functions 10751/11244 = 95.61%,
+branches 25874/29415 = 87.96%. Against the round-113 floors (95.1 / 93.3 / 93.1 /
+85.6) that is +0.2 statements measured, so no ratchet is owed yet - and the
+protocol still wants a second identical run.
+
+Target: ui/src/features/settings/screens/GeneralScreen.tsx (111 lines, 9
+statements). It had NO suite of its own: over SettingsToggleButtons.test.tsx the
+file measured 0/9 (/tmp/gs1), so the 33.3% on the board was a union with page
+suites that never mounted it. The screen is only a seam - the presentational
+GeneralSection on one side, useStoreDraft on the other - so both are mocked and
+the assertions are about what the screen DOES with them.
+
+New suite: ui/src/__tests__/generalScreenWiring.test.tsx, 6 cases, commit
+2ef527fd1. RESULT (/tmp/gs5): statements 9/9, functions 5/5, lines 8/8, branches
+4/4 = 100% everywhere.
+
+Cases: the draft's currency reaches the form and Save stays shut while clean; the
+setStore diff routes ONLY the changed field (an identical object writes nothing);
+the value is forced through String(); the currency picker goes through the same
+draft setter; the section's markDirty callback is a no-op; and Save is enabled
+only when dirty and disabled while saving.
+
+Traps: a raw rerender after renderWithFluentSync drops the Fluent provider (the
+saving-state assertion got its own mount instead), and only a run with the json
+reporter writes coverage-final.json - the summary reporter alone left the dark-
+statement script with nothing to read.
