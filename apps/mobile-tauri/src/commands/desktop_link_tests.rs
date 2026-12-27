@@ -2,7 +2,7 @@
 //! foreign tenant's credential overwrite a bound install's sync credential,
 //! and the device secret must never cross IPC back to the renderer.
 
-use super::{link_store_refused, redact_terminal_secret};
+use kasirmu_bridge::desktop_link_guard::{link_store_refused, redact_terminal_secret};
 use kasirmu_core::desktop_link::TerminalCredential;
 
 #[test]

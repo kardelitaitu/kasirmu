@@ -57,6 +57,10 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // desktop_link gates nothing yet, both without a census update.
     ("avatars", 1, &["STAFF_UPDATE"]),
     ("desktop_link", 0, &[]),
+    // The shared foreign-tenant guard extracted from both shells' link
+    // doors: it judges the recorded tenant binding, not a staff session,
+    // so it gates no permission key by construction.
+    ("desktop_link_guard", 0, &[]),
     ("branding", 5, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 0 -> 1 in 428694f9c "fix(browser): gate open_product_images_scoped with
     // PRODUCTS_READ (BR-S4)" -- the image browser is no longer ungated.

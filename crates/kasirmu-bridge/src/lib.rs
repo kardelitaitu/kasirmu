@@ -44,6 +44,8 @@ pub mod categories;
 pub mod currency;
 /// Loopback listener for the desktop device link (ADR #54 §2.5).
 pub mod desktop_link;
+/// Foreign-tenant credential guard shared by both shells' link doors.
+pub mod desktop_link_guard;
 /// Fiscalization command bodies (Wave A / S6).
 pub mod fiscal;
 /// Product-variant command bodies (Wave A / S7).
