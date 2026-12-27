@@ -1659,3 +1659,67 @@ async fn pg_product_stock_summary_wins_over_divergent_inventory_aggregate() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// Image-spine edges the lifecycle test does not reach: a NEGATIVE grace
+/// sweeps every zero-refcount row however fresh (matching the SQLite
+/// path) while still never touching an active row, a repeat `ref_image`
+/// re-stamps `bytes` so quota follows the latest record rather than
+/// summing uploads, and the GC sweep list of an empty spine is empty,
+/// not an error.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_image_gc_negative_grace_and_ref_bytes_restamp() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_gc_edges").await else {
+        return;
+    };
+    assert_eq!(
+        image_ref_tenants(&pool).await.expect("empty sweep list"),
+        Vec::<String>::new(),
+        "no rows, no tenants to sweep"
+    );
+
+    let hash_a = "aaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbb";
+    // First record 100 bytes, repeat upload re-stamps to 40: quota is
+    // the stored record once, never 100 + 40 and never the stale 100.
+    ref_image(&pool, "tenant-a", hash_a, 100).await.unwrap();
+    ref_image(&pool, "tenant-a", hash_a, 40).await.unwrap();
+    assert_eq!(
+        image_bytes_used(&pool, "tenant-a").await.unwrap(),
+        40,
+        "a repeat ref re-stamps bytes instead of accumulating them"
+    );
+
+    // A FRESH zero-refcount row: positive grace keeps it, negative
+    // grace sweeps it, and the active row survives both.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO image_refs (tenant_id, hash, refcount, bytes) \
+                 VALUES ('tenant-a', $1, 0, 999)",
+                &[&hash_b],
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        gc_images(&pool, "tenant-a", 86_400)
+            .await
+            .unwrap()
+            .is_empty(),
+        "positive grace keeps a fresh zero-refcount row"
+    );
+    assert_eq!(
+        gc_images(&pool, "tenant-a", -1).await.unwrap(),
+        vec![hash_b.to_string()],
+        "negative grace sweeps every zero-refcount row, however fresh"
+    );
+    assert!(
+        image_ref_exists(&pool, "tenant-a", hash_a).await.unwrap(),
+        "the active row survives a negative-grace sweep"
+    );
+    assert_eq!(image_bytes_used(&pool, "tenant-a").await.unwrap(), 40);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
