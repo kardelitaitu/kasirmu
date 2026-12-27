@@ -8197,3 +8197,56 @@ controls are disabled by the same predicates.
 Verification: 59/59 across the three suites and 41/41 across the terminals suites; UI typecheck
 at the standing 26 production errors (the COUNT is the gate - it caught one TS4111 index
 signature read in the orientation case); ESLint exit 0.
+
+## Round 120 (inventory surfaces) - the count-history failed read and the inventory card's writers
+
+Two files measured on their OWN suites first (the board figure is a union, and it hid the
+gap in both directions this round):
+
+| file | statements | functions | branches |
+| --- | --- | --- | --- |
+| ui/src/features/inventory/StockCountHistory.tsx | 49/55 -> 54/55 (98.18%) | 13/13 | 31/39 -> 34/39 |
+| ui/src/features/settings/workspace-cards/WorkspaceInventorySettings.tsx | 44/50 -> 50/50 (100%) | 9/12 -> 12/12 | 36/46 -> 41/46 |
+| ui/src/features/settings/workspace-cards/WorkspaceKdsSettings.tsx | 57/57 (confirmed) | 18/18 | 43/44 |
+| ui/src/features/settings/screens/RegionalSettingsCard.tsx | 88/88 (confirmed) | 15/16 | 39/39 |
+| ui/src/features/settings/components/EdcTerminalsCard.tsx | 136/136 (confirmed) | 25/25 | 80/81 |
+
+The last three were re-measured rather than trusted: the round-114 board showed 7-15 dark
+statements each, and all three are already at 100% on their own suites - the union figure was
+counting statements another suite covers. Re-measuring before writing cases saved three rounds
+of duplicated work.
+
+Commit 7d81978b9 creates ui/src/__tests__/stockCountHistoryGuards.test.tsx and adds four cases to
+ui/src/__tests__/WorkspaceInventorySettings.test.tsx.
+
+### StockCountHistory
+
+The sibling suite renders against the REAL workspace provider, so the token was never null and
+the load's own throw (:65) could not fire; nothing refused a read either, so the error render
+(:142) had never painted. The new file owns the token through a useSyncExternalStore store. Two
+cases: a refused list read paints the error PANEL with the localized fallback (and never the
+backend text), and a null-token mount issues neither read and lands on the same panel.
+
+Two harness facts: the toast and the error panel BOTH carry role=alert, so the panel is addressed
+as .sc-load-error; and the error copy is the generic 'Failed to load history' - the FTL line is
+shorter than the key name suggests, so asserting the key's words fails.
+
+CEILING: handleSelectCount's no-session throw (:86) is unreachable from a mounted row. `load`
+depends on sessionToken, so lapsing the token re-runs the effect, paints the error branch and
+unmounts the list before any row can dispatch the tap (measured: SC-001 is gone and the panel is
+up).
+
+### WorkspaceInventorySettings
+
+Four writers/rungs that the suite's null-only settings mock could not reach:
+
+- ADOPTION: a stored threshold of 5 and a stored 'true' arrive untouched and become the visible
+  values AND the baseline (Save stays disabled).
+- a refused write toasts the localized 'Save failed', keeps the backend text out, and leaves the
+  card dirty so the retry is armed.
+- the deduction switch writes through touchedRef and arms Save (the toggle had only ever been
+  counted, never clicked).
+- Retry after a failed read clears the banner once the second answer lands.
+
+Verification: 28/28 across the three stock-count and inventory-card suites; UI typecheck at the
+standing 26 production errors (it caught one unused import before ESLint did); ESLint exit 0.
