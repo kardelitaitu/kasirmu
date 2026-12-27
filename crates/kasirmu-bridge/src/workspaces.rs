@@ -183,6 +183,46 @@ fn repair_store_db_from_global_rows(
     }
 }
 
+/// Refuse a named store outside the caller's `user_location_access` set.
+///
+/// The canonical multi-store rule (`verify_instance_access` on the session
+/// path): when the account carries access rows at all, the named store must
+/// be among them; no rows means unrestricted (single-store installs).
+/// Gate-debt batch 2: `list_workspace_screens` enforced this while its
+/// instance-listing siblings only assignment-filtered, so a caller with
+/// access rows for one store and no assignment could enumerate another
+/// store's workspaces — and trigger the read-repair write into it.
+fn require_store_access(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    store_id: &str,
+) -> Result<(), BridgeError> {
+    let has_access_rows: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM user_location_access WHERE user_id = ?1",
+        rusqlite::params![user_id],
+        |row| row.get(0),
+    )?;
+    if has_access_rows {
+        let allowed: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM user_location_access \
+             WHERE user_id = ?1 AND location_id = ?2",
+            rusqlite::params![user_id, store_id],
+            |row| row.get(0),
+        )?;
+        if !allowed {
+            tracing::warn!(
+                user_id = %user_id,
+                store_id = %store_id,
+                "workspace listing denied — store outside the caller access"
+            );
+            return Err(BridgeError::PermissionDenied(
+                "store is outside the caller access".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// List workspace instances for the pre-session workspace picker.
 ///
 /// The caller presents the picker ticket minted by `staff_login`; the REAL
@@ -220,6 +260,7 @@ pub async fn list_workspaces(
         let role = store
             .get_role(&user.role_id)?
             .ok_or_else(|| BridgeError::Internal(format!("role {} not found", user.role_id)))?;
+        require_store_access(&db, &user.id, &store_id)?;
         let assignment = store.assignment_for_user(&user.id)?;
         (role.id, user.id, assignment)
     };
@@ -331,29 +372,7 @@ pub async fn list_workspace_screens(
                 "picker session user is inactive".into(),
             ));
         }
-        let has_access_rows: bool = db.query_row(
-            "SELECT COUNT(*) > 0 FROM user_location_access WHERE user_id = ?1",
-            rusqlite::params![user.id],
-            |row| row.get(0),
-        )?;
-        if has_access_rows {
-            let allowed: bool = db.query_row(
-                "SELECT COUNT(*) > 0 FROM user_location_access \
-                 WHERE user_id = ?1 AND location_id = ?2",
-                rusqlite::params![user.id, store_id],
-                |row| row.get(0),
-            )?;
-            if !allowed {
-                tracing::warn!(
-                    user_id = %user.id,
-                    store_id = %store_id,
-                    "pre-session screen listing denied — store outside the caller access"
-                );
-                return Err(BridgeError::PermissionDenied(
-                    "store is outside the caller access".into(),
-                ));
-            }
-        }
+        require_store_access(&db, &user.id, &store_id)?;
     }
 
     let conn = ctx
@@ -892,8 +911,10 @@ pub async fn get_user_workspace_instances_scoped(
 /// Authenticated replacement for the terminal-management screen's use of the
 /// pre-session picker command (which hardcoded `role-owner`). The session
 /// token binds the caller; the requested store is opened through
-/// `StoreDatabaseManager` and `list_workspaces` still enforces the caller's
-/// store access, so a session can only enumerate stores it may see.
+/// `StoreDatabaseManager` and the caller's `user_location_access` set is
+/// enforced before any row is read, so a session can only enumerate
+/// stores it may see (gate-debt batch 2 — previously only the assignment
+/// filter ran, despite this doc claiming otherwise).
 pub async fn list_workspaces_for_store_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
@@ -929,6 +950,7 @@ pub async fn list_workspaces_for_store_scoped(
         // closed, matching create_session (round 6) and the other 13
         // subscription-trusting call sites.
         sub.verify_signature()?;
+        require_store_access(&global_db, &session.user_id, &store_id)?;
         let assignment = Store::new(&global_db).assignment_for_user(&session.user_id)?;
         // The read-repair's source rows, fetched while the global db is already
         // locked. Cheap: it is one indexed listing, and it is only USED when the
