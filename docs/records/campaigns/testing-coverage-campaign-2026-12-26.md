@@ -8957,3 +8957,66 @@ UI typecheck exactly 26 production errors (the count is the gate — it caught a
 `act` import and two unused state setters before the commit); ESLint 0.
 
 Commit: 226b7a093.
+
+## Round 164 — the inventory report to 100%, AnalyticsScreen to 362/365
+
+Both targets came off the round-136 board and were measured against their OWN suites
+first: the board's percentages are unions across every suite that mounts a file.
+
+### InventoryReportScreen.tsx
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 50/56 | 56/56 |
+| functions | 13/14 | 14/14 |
+| branches | 31/41 | 40/41 |
+
+Five cases went into its only suite. The §B subscription lock, which the suite could
+not reach because the global harness gate always answers `locked: false`, now mounts
+once with `{ locked: true, state: 'expired' }` and pins that the locked render spends no
+IPC. The stale-read guards were the other find: a pre-existing case named 'ignores a slow
+response for an earlier threshold' could never reach them — its second resolver had
+already settled, so both answers landed in order and the assertions passed vacuously
+(the statement map showed all three `return`s at zero while the case was green). The
+replacement keeps every read pending and settles a stale success, a stale failure and
+the current read separately. Also closed: the print failure tail (a rejected
+`printSalesReceipt` used to escape the promise chain and reach the cashier as
+"Unexpected error" — now it warns, toasts the localized printer copy and keeps the raw
+plugin text out), printing an EMPTY report in the house currency, a row whose currency is
+null falling back to the sheet currency, and a zero-priced row exporting 0.0% rather
+than NaN%.
+
+Ceiling (1 branch): `const sessionToken = rawToken || ''` — a falsy raw token needs a
+mount outside the authenticated shell.
+
+### AnalyticsScreen.tsx
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 343/365 | 362/365 |
+| functions | 91/95 | 95/95 |
+| branches | 156/180 | 172/180 |
+
+Six cases in the file's keyboard/palette describe: the `reset-layout` palette action
+(the one switch arm the round 10 close-out left behind), the palette's own onClose via
+its backdrop (a different path from the screen's Escape handler, and it must clear the
+query so a reopen starts empty), the scroll-frame coalescer plus its unmount cancel
+(a second scroll inside one frame must not schedule another; a pending frame must be
+cancelled), the no-session render (view status hidden, workspace prompt up), an open card
+menu repositioning when its trigger moves (including the same-geometry guard that skips
+the repaint), and the drag arms (a repeated dragover must not re-set the marker, a
+drag-leave on a card that is not the target must keep it, and a drop with nothing
+dragged settles the marks).
+
+Ceilings (3 statements, 8 branch arms, all argued in the suite): `:739` the expanded-body
+guard (an expanded card always renders both nodes), `:788` the reposition trigger guard
+(listeners exist only while a menu with a recorded trigger is open), `:817` a pointerdown
+without a target, `:272` the bundle-less locale fallback, `:456`/`:928` the `?? ''` on a
+session token the screen already normalises, `:1012` the session-expired banner (owned by
+that component's own suite), and `:1112` a backdrop press whose target is a child (the
+backdrop has none).
+
+Verification: 29/29 and 124/124; 488/488 together with the three guard suites; UI
+typecheck exactly 26 production errors; ESLint 0.
+
+Commit: 7e5ffa4aa.
