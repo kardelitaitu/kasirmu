@@ -1856,3 +1856,35 @@ fn poisoned_manager_locks_degrade_without_panicking_the_till() {
         "bridge refusal must name the poisoned lock, got: {err}"
     );
 }
+
+#[test]
+fn fire_event_skips_hook_whose_owner_is_not_loaded() {
+    // A hook registration naming a plugin that is no longer loaded
+    // (stale registry entry) must be skipped with a warning, not
+    // abort dispatch: the real plugin's hook for the same event
+    // still fires. The ghost entry is inserted first so an
+    // abort-on-ghost implementation would starve the real hook.
+    let lua = "function h(sale)\n    oz.apply_discount(\"cart\", 7)\nend\noz.register_hook(\"sale.before_complete\", \"h\")\n";
+    let (_dir, root) = create_plugin_dir("real-hook", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    mgr.hook_names
+        .lock()
+        .unwrap()
+        .get_mut("sale.before_complete")
+        .expect("real hook registered")
+        .insert(
+            0,
+            HookRef {
+                plugin_id: "ghost-plugin".to_string(),
+                func_name: "h".to_string(),
+            },
+        );
+
+    mgr.fire_event("sale.before_complete", mlua::Value::Nil)
+        .expect("ghost owner must be skipped, not abort dispatch");
+    let discounts = mgr.drain_pending_discounts();
+    assert_eq!(discounts.len(), 1, "real hook must still fire");
+    assert_eq!(discounts[0].plugin_id, "real-hook");
+    assert_eq!(discounts[0].percent, 7);
+}
