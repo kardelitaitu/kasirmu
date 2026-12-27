@@ -585,6 +585,27 @@ describe('TaxConfigurationScreen', () => {
     expect(exclusive).toHaveAttribute('aria-checked', 'true');
     expect(inclusive).toHaveAttribute('aria-checked', 'false');
     expect(exclusive).toHaveFocus();
+
+    // The up/down twins are the RIGHT operand of both short-circuit tests in
+    // the handler, so pressing only the horizontal arrows never evaluates them.
+    // userEvent.keyboard dispatches arrow keys to the document rather than the
+    // focused button here, so drive the handler on the node itself.
+    // Up selects the PREVIOUS option (Exclusive), Down the next (Inclusive).
+    fireEvent.keyDown(inclusive, { key: 'ArrowUp' });
+    expect(exclusive).toHaveAttribute('aria-checked', 'true');
+    expect(inclusive).toHaveAttribute('aria-checked', 'false');
+    expect(exclusive).toHaveFocus();
+    fireEvent.keyDown(exclusive, { key: 'ArrowDown' });
+    expect(inclusive).toHaveAttribute('aria-checked', 'true');
+    expect(inclusive).toHaveFocus();
+
+    // A key in neither arm falls through BOTH guards: Tab leaves the group, so
+    // the handler must neither preventDefault it nor move the selection. That
+    // is the else arm of the whole chain, never taken by an arrow press.
+    const tab = fireEvent.keyDown(inclusive, { key: 'Tab' });
+    expect(tab).toBe(true);
+    expect(inclusive).toHaveAttribute('aria-checked', 'true');
+    expect(inclusive).toHaveFocus();
   });
 
   it('trims the name and keeps the rate an integer when saving', async () => {
@@ -1065,5 +1086,252 @@ describe('TaxConfigurationScreen — modal controls and dialog cancels (round 65
     const refusal = await screen.findByRole('dialog', { name: /cannot delete sales tax/i });
     await userEvent.click(within(refusal).getByRole('button', { name: /cancel/i }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /cannot delete sales tax/i })).toBeNull());
+  });
+});
+
+
+// ── Round 211: the scope seeds, the empty-map reset and the stale counts ──
+
+describe('TaxConfigurationScreen — scope seeds, map reset and stale counts (round 211)', () => {
+  it('seeds the legal-entity arm and sends it back, and still opens a scoped row with a null id', async () => {
+    // :265/:266 and :274/:275 are the four scope seeds. The suite only ever
+    // opened the LOCATION row with its id present, so the legal-entity arm and
+    // both null-id fallbacks had never run — and the save then sent no scope at
+    // all, leaving the tenant-global spread arm at :344 dark.
+    const rates = [
+      {
+        ...SAMPLE_TAX_RATES[0],
+        id: 'tax-le',
+        name: 'Entity Tax',
+        scope: { scope: 'legal_entity', legalEntityId: 'le-7', locationId: null },
+      },
+      {
+        ...SAMPLE_TAX_RATES[1],
+        id: 'tax-null-loc',
+        name: 'Null Loc Tax',
+        scope: { scope: 'location', legalEntityId: null, locationId: null },
+      },
+      {
+        ...SAMPLE_TAX_RATES[1],
+        id: 'tax-null-le',
+        name: 'Null Entity Tax',
+        scope: { scope: 'legal_entity', legalEntityId: null, locationId: null },
+      },
+    ];
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, ...rest: unknown[]) => {
+      if (cmd === 'list_tax_rates_scoped') return Promise.resolve(rates);
+      if (cmd === 'update_tax_rate_scoped') return Promise.resolve(rates[0]);
+      return base(cmd, ...rest);
+    });
+
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const entityRow = screen.getByText('Entity Tax').closest('tr')!;
+    await userEvent.click(within(entityRow).getByRole('button', { name: /edit/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText('Legal entity id')).toHaveValue('le-7');
+    expect(within(dialog).getByLabelText('Location id')).toHaveValue('');
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /save/i }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('update_tax_rate_scoped', expect.objectContaining({
+        args: expect.objectContaining({ id: 'tax-le', legalEntityId: 'le-7' }),
+      }));
+    });
+    // The tier is exclusive: the location arm must not ride along.
+    const update = invokeMock.mock.calls.find((c: unknown[]) => c[0] === 'update_tax_rate_scoped')!;
+    const wireArgs = (update[1] as { args: Record<string, unknown> }).args;
+    expect(wireArgs).not.toHaveProperty('locationId');
+
+    // A scoped row whose tier id is null must still open — the seed falls back
+    // to '' rather than printing "undefined" into the field.
+    const nullRow = screen.getByText('Null Loc Tax').closest('tr')!;
+    await userEvent.click(within(nullRow).getByRole('button', { name: /edit/i }));
+    const nullDialog = await screen.findByRole('dialog');
+    expect(within(nullDialog).getByLabelText('Location id')).toHaveValue('');
+    expect(within(nullDialog).getByLabelText('Legal entity id')).toHaveValue('');
+    await userEvent.click(within(nullDialog).getByRole('button', { name: /cancel/i }));
+
+    // The mirror case: a legal-entity row whose tier id is null. Its badge
+    // must read "Legal entity · " with no invented id, not "· undefined".
+    const nullEntityRow = screen.getByText('Null Entity Tax').closest('tr')!;
+    const badge = within(nullEntityRow).getByText(/^Legal entity/);
+    expect(badge.textContent).toMatch(/^Legal entity · ?$/);
+    await userEvent.click(within(nullEntityRow).getByRole('button', { name: /edit/i }));
+    const nullEntityDialog = await screen.findByRole('dialog');
+    expect(within(nullEntityDialog).getByLabelText('Legal entity id')).toHaveValue('');
+    expect(within(nullEntityDialog).getByLabelText('Location id')).toHaveValue('');
+  });
+
+  it('resets the rounding map when the last rate is deleted', async () => {
+    // :228 keeps the empty case a no-op while the map is already empty. The
+    // reset only runs on the OTHER arm: a map that still answers for rows that
+    // no longer exist. Deleting the last rate is the only route there.
+    let db = [...SAMPLE_TAX_RATES];
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, ...rest: unknown[]) => {
+      if (cmd === 'list_tax_rates_scoped') return Promise.resolve(db);
+      if (cmd === 'delete_tax_rate_scoped') {
+        const args = rest[0] as { id: string };
+        db = db.filter((r) => r.id !== args.id);
+        return Promise.resolve(undefined);
+      }
+      return base(cmd, ...rest);
+    });
+    setRoundingModesMock({ 'tax-1': 'truncate', 'tax-2': null });
+
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+    await screen.findByText(/Rounding: truncate \(statutory\)/);
+
+    for (const name of ['VAT', 'Sales Tax']) {
+      const row = screen.getAllByText(name)[0]!.closest('tr')!;
+      await userEvent.click(within(row).getByRole('button', { name: /delete/i }));
+      const confirm = await screen.findByRole('dialog', { name: new RegExp('delete ' + name, 'i') });
+      await userEvent.click(within(confirm).getByRole('button', { name: /delete/i }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: new RegExp('delete ' + name, 'i') })).toBeNull());
+    }
+
+    expect(await screen.findByText(/no tax rates configured/i)).toBeInTheDocument();
+  });
+
+  it('treats a null rounding payload as an empty map instead of crashing the badge', async () => {
+    // :236 coerces the batch reply. The suite only ever answered with an
+    // object, so an absent payload (a hub that omits the field) had never
+    // reached the render — an undefined map would throw on Object.keys.
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, ...rest: unknown[]) => {
+      if (cmd === 'list_tax_rate_rounding_modes_scoped') return Promise.resolve(null);
+      return base(cmd, ...rest);
+    });
+
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+    // Both rows fall back to the preference label — nothing invents a directive.
+    expect((await screen.findAllByText(/store preference/i)).length).toBe(2);
+    expect(screen.queryByText(/statutory/i)).not.toBeInTheDocument();
+  });
+
+  it('drops dependency counts that answer for a rate the operator has moved past', async () => {
+    // :409/:414/:421 are the three stale-response guards around the counts
+    // read. Every existing case answered for the rate still pending, so no
+    // guard had ever refused an answer.
+    const pending: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, ...rest: unknown[]) => {
+      if (cmd === 'get_tax_rate_dependency_counts_scoped') {
+        return new Promise((resolve, reject) => { pending.push({ resolve, reject }); });
+      }
+      return base(cmd, ...rest);
+    });
+
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const rowFor = (name: string) => screen.getAllByText(name)[0]!.closest('tr')!;
+    await userEvent.click(within(rowFor('Sales Tax')).getByRole('button', { name: /delete/i }));
+    await userEvent.click(within(rowFor('VAT')).getByRole('button', { name: /delete/i }));
+    expect(pending.length).toBe(2);
+
+    // The first answer lands after the second request became the current one.
+    await act(async () => { pending[0]!.resolve({ products: 0, categories: 0, sale_lines: 0 }); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Move the current selection back, then let the superseded request fail.
+    await userEvent.click(within(rowFor('Sales Tax')).getByRole('button', { name: /delete/i }));
+    await act(async () => { pending[1]!.reject(new Error('counts timed out')); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // The answer for the rate that is still pending opens its dialog.
+    await act(async () => { pending[2]!.resolve({ products: 0, categories: 0, sale_lines: 0 }); });
+    expect(await screen.findByRole('dialog', { name: /delete sales tax/i })).toBeInTheDocument();
+  });
+
+  it('opens the category editor for a category that has no assignment row yet', async () => {
+    // :474 and :520 fall back to [] when the batch map has no entry for the
+    // category. Drinks is the unassigned category, and no existing case ever
+    // opened its editor — the fallback and its "nothing changed yet" Save were
+    // both unrun.
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const drinksRow = screen.getByText('Drinks').closest('tr')!;
+    await userEvent.click(within(drinksRow).getByRole('button', { name: /edit/i }));
+    const dialog = await screen.findByRole('dialog');
+    const save = within(dialog).getByTestId('settings-popup-save');
+    expect(save).toBeDisabled();
+
+    // Assigning the first rate is a change against the empty original set.
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /Sales Tax/ }));
+    expect(save).toBeEnabled();
+  });
+});
+
+describe('TaxConfigurationScreen — the cancels and the unmounting read (round 211b)', () => {
+  it('cancels the tier-move consent without writing', async () => {
+    // :1060 is the consent dialog's own cancel. The suite only ever CONFIRMED
+    // the move, so the abort path (and the state it clears) was unrun.
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const salesTaxRow = screen.getAllByText('Sales Tax')[0]!.closest('tr')!;
+    await userEvent.click(within(salesTaxRow).getByRole('button', { name: /edit/i }));
+    const modal = await screen.findByRole('dialog');
+    await userEvent.clear(within(modal).getByLabelText('Location id'));
+    const saveBtn = within(modal).getByTestId('settings-popup-save');
+    await waitFor(() => expect((saveBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(saveBtn);
+
+    const consent = await waitFor(() => {
+      const el = document.querySelector('[data-testid="confirm-dialog-cancel"]') as HTMLElement | null;
+      expect(el, 'no tier-move consent dialog opened').not.toBeNull();
+      return el as HTMLElement;
+    });
+    fireEvent.click(consent);
+
+    await waitFor(() => expect(document.querySelector('[data-testid="confirm-dialog-cancel"]')).toBeNull());
+    expect(invokeMock).not.toHaveBeenCalledWith('update_tax_rate_scoped', expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith('create_tax_rate_scoped', expect.anything());
+  });
+
+  it('closes the category editor with its own close control', async () => {
+    // :1073 is the popup's onClose. Opening the editor and SAVING was covered;
+    // dismissing it (the arm a keyboard or a stray click takes) was not.
+    renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+    await waitForTable();
+
+    const drinksRow = screen.getByText('Drinks').closest('tr')!;
+    await userEvent.click(within(drinksRow).getByRole('button', { name: /edit/i }));
+    await screen.findByRole('dialog');
+    await userEvent.click(screen.getByTestId('settings-popup-close'));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(invokeMock).not.toHaveBeenCalledWith('set_category_tax_rates_scoped', expect.anything());
+  });
+
+  it('ignores a rounding map that answers after the screen has gone', async () => {
+    // The other arm of :236: the read is still in flight when the operator
+    // leaves the screen, so the late answer must not write state.
+    let settle: (v: unknown) => void = () => undefined;
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, ...rest: unknown[]) => {
+      if (cmd === 'list_tax_rate_rounding_modes_scoped') {
+        return new Promise((resolve) => { settle = resolve; });
+      }
+      return base(cmd, ...rest);
+    });
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { unmount } = renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
+      await waitForTable();
+      unmount();
+      await act(async () => { settle({ 'tax-1': 'truncate', 'tax-2': null }); });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

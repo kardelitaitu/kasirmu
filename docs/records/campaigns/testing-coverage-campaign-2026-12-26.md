@@ -12466,3 +12466,89 @@ Lessons:
 4. **A `data:` logo is the switch that unlocks the second render tree.** The header-title fallback and both header-line guards exist twice — once beside a logo, once without — so a case without a logo proves only half of them.
 
 Open objectives: keep improving test coverage.
+
+## Round 235 — the tax screen's stale answers, and a key that falls through (2026-12-28, UI)
+
+Ranked by **dark branch arms** on the round-210 pair, `ui/src/features/tax/TaxConfigurationScreen.tsx`
+was the densest target in the tree: 29 dark arms across only 5 dark statements in a 262-statement
+file. That signature — statements all run, arms half dark — means the screen had been exercised in
+exactly ONE configuration: one tier, one payload shape, one request order. Every axis the file exists
+to handle was unmeasured.
+
+The new describes live in `ui/src/__tests__/TaxConfigurationScreen.test.tsx` (`round 211` appended to
+the main file, `round 211b` at EOF); the suite went 49 → 52 cases, the file 257/262 → 259/262
+statements and **174/203 → 197/203 arms** (global pair; a single-suite run reads 194 because the three
+untrusted-payload coercions at :189-193 are exercised by other suites).
+
+| Arm | What it is | How it is now reached |
+|---|---|---|
+| :265, :274 | legal-entity tier seed, including a null tier id | a `scope: legal_entity` row, both with an id and with `legalEntityId: null` |
+| :266, :275 | location tier seed with a null tier id | a `scope: location` row whose `locationId` is null |
+| :344 | the `legalEntityId` spread in the save payload | save the legal-entity row; the wire must carry the tier and NOT the location |
+| :634 | the legal-entity provenance badge with no id | the null-tier row prints `Legal entity · `, never `· undefined` |
+| :228 | the rounding map RESET (the other arm is the no-op) | delete the last rate while the map still answers for it |
+| :236 | `modes ?? {}` | the hub answers `null` instead of a map |
+| :409, :414, :421 | the three stale dependency-count guards | two delete requests in flight, answered out of order — resolve the superseded one, then reject the next, then answer the current |
+| :474, :520 | a category with no assignment row | open the Drinks editor: Save starts disabled, the first tick enables it |
+| :147 | the fall-through arm of the arrow-key chain | Tab on a focused radio: no `preventDefault`, no selection move |
+| :160/:165 | `ArrowUp` / `ArrowDown` (the right operands of both `\|\|` tests) | up selects Exclusive, down selects Inclusive |
+| :1060 | the tier-move consent's cancel | move a tier, then refuse the consent: no write, dialog gone |
+| :1073 | the category popup's own close | open Drinks' editor, close it, no assignment write |
+| :236 (else) | a rounding read that answers after the screen went | unmount with the read in flight, then resolve it |
+
+Three statements are **dead by construction**, not gaps:
+
+- `:379` `if (!pendingTierMove) return;` — the only caller is the consent dialog's `onConfirm`, and
+  that dialog renders only while `pendingTierMove !== null`.
+- `:428` `if (!pendingDelete) return;` — same shape: the delete dialog's `onConfirm` exists only while
+  a rate is pending.
+- `:479` `if (!editingCatId) return;` — the category popup's `onSave` is only reachable after
+  `openCatEdit` set the id.
+
+Two arms are recorded and **deliberately not chased**:
+
+- `:91` `rawToken || ''` — the tokenless workspace. The shared render harness always supplies a
+  session token; reaching this arm means installing the workspace-context mock factory across all 52
+  cases of this suite, which is a bigger change than the single arm is worth. Recorded here so the
+  next round does not rediscover it as a gap.
+- `:1005`/`:1011` read `[n, 0]` while the blocked-delete case at the top of the file asserts the very
+  string only that arm can print (`cannot delete V.A.T.`). v8 misattributes the multi-line ternary in
+  the JSX; the behaviour is tested. Same artifact class as rounds 197/211/219.
+
+Line numbers are the ones in the **archived** tree the pair built, which is why every one was
+re-checked against `git show HEAD:<path>` before being written here — the working file had already
+drifted two lines by the time the report was read.
+
+### The confirming pair
+
+| Run | Window | Files | Tests | Lines | Statements | Functions | Branches |
+|---|---|---|---|---|---|---|---|
+| A | 00:55:48 → 00:58:12 | 1,016 | 16,717 passed \| 3 skipped \| 1 todo | 36,700/37,054 = 99.04 | 41,481/42,324 = 98.01 | 11,058/11,245 = 98.34 | 26,796/29,424 = 91.07 |
+| B | 00:58:13 → 01:00:43 | 1,016 | 16,717 passed \| 3 skipped \| 1 todo | 36,700/37,054 = 99.04 | 41,481/42,324 = 98.01 | 11,058/11,245 = 98.34 | 26,797/29,424 = 91.07 |
+
+Both exits 0; `verify-ui-coverage-floors.py` prints OK on both reports (34 areas graded).
+
+### The ratchet — five raises, identical on both runs
+
+| Kind | Area | Metric | From | To | Measured |
+|---|---|---|---|---|---|
+| aggregate | ui | branches | 88.9 | 89.0 | 91.07 |
+| area | features/tax | lines | 97.1 | 98.0 | 100.00 |
+| area | features/tax | statements | 96.1 | 96.8 | 98.87 |
+| area | features/tax | functions | 95.1 | 98.0 | 100.00 |
+| area | features/tax | branches | 83.7 | 95.0 | 97.04 |
+
+`--suggest` is silent on both reports afterwards. No floor was lowered.
+
+### Lessons
+
+1. **A `||` or `??` right-hand operand is an arm, and it is the cheapest dark arm on a statement-saturated
+   file.** Pressing only the horizontal arrows left both vertical twins unrun; one Tab covers the
+   fall-through arm that neither arrow can reach.
+2. **A saved report's line numbers belong to the tree it was built from.** This round's pair archived
+   HEAD; by the time the arms were read, HEAD had moved and the same expressions sat two lines earlier.
+   `git show HEAD:<path> | grep -n` before quoting a line number.
+3. **Two delete requests in flight is the only way to reach a stale-response guard**, and the three
+   guards need three different outcomes: a stale resolve, a stale reject, and a current resolve.
+4. **A dark arm can be a state the render harness never produces.** Say so and move on; do not reshape
+   a 52-case suite's module graph for one branch.
