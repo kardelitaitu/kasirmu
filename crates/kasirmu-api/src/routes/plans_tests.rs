@@ -303,3 +303,63 @@ async fn set_plan_handler_refuses_without_admin_key_even_unmounted() {
     let store = kasirmu_core::db::Store::new(&db);
     assert!(store.get_tenant_plan("tenant-a").unwrap().is_none());
 }
+
+/// A lazily-built pool pointed at an unreachable port: nothing connects
+/// until `get()`, which then fails — the storage-error shape.
+fn unreachable_pg_pool() -> deadpool_postgres::Pool {
+    use deadpool_postgres::Manager;
+    use std::str::FromStr;
+    let config = tokio_postgres::Config::from_str("postgres://nobody@127.0.0.1:1/none")
+        .expect("valid postgres URL");
+    let manager = Manager::new(config, tokio_postgres::NoTls);
+    deadpool_postgres::Pool::builder(manager)
+        .max_size(1)
+        .build()
+        .expect("pool build")
+}
+
+fn dead_pg_app() -> axum::Router {
+    let mut state = AppState::test(kasirmu_core::migrations::fresh_db());
+    state.pg = Some(unreachable_pg_pool());
+    router(state)
+}
+
+/// A PG storage failure on the plan read must surface as a retryable
+/// 500, never as the missing-row answer: `get_my_plan` defaults a
+/// missing row to Free, so a swallowed error would silently tell a
+/// paying tenant (and the panel rendering its upgrade prompt) that
+/// the tenant is on Free while sync gating reads the same store.
+#[tokio::test]
+async fn get_my_plan_pg_storage_failure_is_500_not_free() {
+    let resp = dead_pg_app()
+        .oneshot(authed_get("/api/v1/tenants/me/plan", Some("tenant-a")))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a dead PG pool is not a missing plan row"
+    );
+    assert_eq!(body_json(resp).await["error"], "plan_read_failed");
+}
+
+/// The write door mirrors the read: assigning Pro over a dead pool
+/// must not answer 200 with the stored plan, or the admin believes
+/// the upgrade landed while gating still reads the old row.
+#[tokio::test]
+async fn set_plan_pg_storage_failure_is_500_not_stored() {
+    let resp = dead_pg_app()
+        .oneshot(put_plan(
+            "/api/v1/tenants/tenant-a/plan",
+            r#"{"plan":"pro"}"#,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a dead PG pool cannot store a plan assignment"
+    );
+    assert_eq!(body_json(resp).await["error"], "plan_update_failed");
+}
