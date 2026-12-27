@@ -44,5 +44,5 @@ fn daily_series_carries_day_and_shift_totals() {
         shift_sales_minor: 0,
     };
     assert_eq!(daily.day, "2026-07-10");
-    assert!(daily.sale_totals_by_currency.is_empty());
+    assert_eq!(daily.sale_totals_by_currency.len(), 0);
 }

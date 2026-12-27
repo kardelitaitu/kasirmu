@@ -437,7 +437,8 @@ def _self_test_suggest(floors: dict[str, float], above: dict[str, float]) -> int
               f" {suggestions(_summary(above), floors)}", file=sys.stderr)
         failures += 1
     # A metric that genuinely rose proposes its own raise and only that one.
-    risen = dict(above); risen["lines"] = 90.0
+    risen = dict(above)
+    risen["lines"] = 90.0
     got_s = suggestions(_summary(risen), floors)
     if got_s != [("aggregate", "ui", "lines", 85.7, 88.0)]:
         print(f"FAIL self-test: a risen aggregate metric was not proposed alone: {got_s}",
