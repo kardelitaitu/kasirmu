@@ -11608,3 +11608,91 @@ and take the lower proposal. A single-report `--suggest` is a candidate list, ne
 Commits: the two test files, this record, and the ratchet. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 222 — the walk-in tail, and three gaps that were dead on arrival (2026-12-27, UI)
+
+Last round's notes left one target standing and this round retired five more arms — one of
+them earned, three of them refuted on evidence.
+
+**The earned slice — the quick-seat and quick-clean tails (`TableManagementScreen.tsx`).**
+The only quick-seat case (`TableManagementScreen.test.tsx:2461`) stopped at the two IPC calls.
+Six statement lines stayed dark, and with them the whole operator-visible contract: the
+**TBL-01 fallback** (:1520), the **hand-off to the till** (:1532), a **failed hold** (:1536), the
+quick-clean **token guard** (:1474-1475) and its **failure report** (:1488). Five cases now pin
+them, all in the existing suite, rendered with the real `ToastProvider` — `renderScreen`'s
+default `addToast` is a no-op, which would make every one of these arms indistinguishable from
+doing nothing:
+
+- *hands the walk-in table to the till*: `onSelectTable('Table 1')` fires after the bill is
+  held; the held `cart_data` parses to `{tableNumber:'Table 1', partySize:4,
+  customerName:'Walk-in [4p]', lines:[]}` and the label names the table; the floor plan is
+  patched to occupied and the detail panel closes. The party size is in the PAYLOAD, not just in
+  the chip that was tapped — a reopened tab prices itself the same way.
+- *keeps the walk-in seated when the status flip is refused* (TBL-01): the open bill exists, so
+  the seating stands — the table stays available WITH the bill attached, the success toast still
+  appears, and NO error toast fires. A fallback that happened is not a failure to report.
+- *a failed hold never marks the table occupied*: error toast, zero status writes, card unchanged.
+- *refuses the quick clean once the token is gone*: the third detail action the sibling
+  token-loss case never reached (it covers quick seat, edit and delete); the button stays mounted
+  across the loss, so the click must be refused rather than dispatch a write with no token.
+- *keeps a cleaning table in cleaning when the write fails*: the catch reports AND leaves the
+  status alone — a card that flips to available on a refused write sends the next party to a
+  table nobody cleared.
+
+**Dead on arrival — and one correction to last round.** Round 221 filed
+`PaymentModal.tsx:1260-1263` (loyalty redemption on the gateway tail) as "a real gap for a
+future round". It is not a gap; it is unreachable by construction. `pointsTenderBlock`
+(`pointsTenderPolicy.ts:41-51`) returns `'gateway'` for card and QRIS and `'split'` for split
+tender whenever `loyaltyDiscount > 0`; `canComplete` refuses while that predicate holds
+(`PaymentModal.tsx:1453-1455`) and both rail dispatchers refuse early (:3039-3059). The only
+remaining route would be a redemption landing while the QR dialog is already open — and
+`QrisQrDisplay.tsx:323-324` is `role="dialog"` `aria-modal="true"` behind `useFocusTrap`
+(:315), so nothing behind it can be operated. The block stays as defence for the day the sale
+contract carries points; it cannot be covered from the UI today. Its `console.error` +
+warning twin at :1278-1279 shares the same fate.
+
+Also confirmed dead, and already documented where it lives:
+
+- `WarehouseConsole.tsx:239-271` — the entire `completeSend` body. The destination dialog
+  (:836-846) is still a Phase-1 shell whose confirm only closes itself, so
+  `session.destinationLocationId` can never be set and the Complete Send button is permanently
+  disabled. Verified by reading the dialog, not the suite's comment.
+- `LocalApiSection.tsx:173/:203/:231/:254/:280` — each is `isTabletShell()`'s early return, and
+  the component returns a notice INSTEAD of the toggles on the tablet, so no test can click them.
+  The in-file comments say exactly this; `verify-ipc-parity` grades the call, not reachability.
+
+**Pair.** 1,010 files / 16,613 tests (five new), both runs exit 0, and — for the first time in
+three pairs — the totals agree to the last digit, not just the denominators:
+
+| run | lines | statements | functions | branches |
+|---|---|---|---|---|
+| A | 36,671/37,055 = 98.96 | 41,441/42,325 = 97.91 | 11,044/11,246 = 98.20 | 26,656/29,424 = 90.59 |
+| B | 36,671/37,055 = 98.96 | 41,441/42,325 = 97.91 | 11,044/11,246 = 98.20 | 26,656/29,424 = 90.59 |
+
+Per-AREA branch numbers still wobble by one file's worth (kds 93.26 vs 93.34, utils 93.91 vs
+93.73); the aggregate is immune, the area floors are not, which is why every raise below was
+taken from the LOWER of the two runs.
+
+**Ratchet — four raises, confirmed by both runs:**
+
+| scope | metric | floor was | floor now | measured |
+|---|---|---|---|---|
+| aggregate | statements | 95.8 | 95.9 | 97.91 |
+| features/tables | lines | 97.3 | 98.0 | 100.00 |
+| features/tables | statements | 95.7 | 96.3 | 98.33 |
+| features/tables | branches | 81.5 | 81.7 | 83.76 |
+
+`features/tables functions` stays at 98.0 — the area is measured at 100.00, so measured−2 is
+already the floor; there is nothing to raise. Two single-report proposals were REJECTED as
+jitter: `features/kds branches` 91.2 → 91.3 (run B only) and `utils branches` 91.7 → 91.9
+(run A only). This is the third pair in a row to show that pattern, and the min-of-pair rule is
+now the standard, not a caution.
+
+**Lesson.** Before hunting a dark line in a tail, grep the POLICY predicate that guards the
+path: `pointsTenderPolicy` here, the Phase-1 destination shell there, the tablet split in a
+third case. A refusal designed BEFORE money moves makes everything behind it unreachable — and
+an unreachable "real gap" left on the list costs the next round the same discovery.
+
+Commits: the suite, this record, the ratchet. Nothing pushed.
+
+Open objectives: keep improving test coverage.

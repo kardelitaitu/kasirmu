@@ -1606,7 +1606,7 @@
   },
   "ui_floors": {
     "lines": 96.9,
-    "statements": 95.8,
+    "statements": 95.9,
     "functions": 96.2,
     "branches": 88.5
   },
@@ -1635,7 +1635,7 @@
     "features/shifts": { "prefixes": ["features/shifts"], "lines": 96.1, "statements": 94.6, "functions": 98.0, "branches": 83.2 },
     "features/staff": { "prefixes": ["features/staff"], "lines": 96.7, "statements": 96.4, "functions": 97.5, "branches": 94.7 },
     "features/stock-transfers": { "prefixes": ["features/stock-transfers"], "lines": 98.0, "statements": 96.2, "functions": 98.0, "branches": 87.3 },
-    "features/tables": { "prefixes": ["features/tables"], "lines": 97.3, "statements": 95.7, "functions": 98.0, "branches": 81.5 },
+    "features/tables": { "prefixes": ["features/tables"], "lines": 98.0, "statements": 96.3, "functions": 98.0, "branches": 81.7 },
     "features/tax": { "prefixes": ["features/tax"], "lines": 97.1, "statements": 96.1, "functions": 95.1, "branches": 83.7 },
     "features/terminals": { "prefixes": ["features/terminals"], "lines": 96.4, "statements": 94.2, "functions": 98.0, "branches": 80.5 },
     "features/warehouse": { "prefixes": ["features/warehouse"], "lines": 95.4, "statements": 94.9, "functions": 94.8, "branches": 89.3 },
