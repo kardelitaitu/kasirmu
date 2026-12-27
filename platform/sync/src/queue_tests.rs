@@ -8081,3 +8081,80 @@ fn malformed_pull_payloads_quarantine_instead_of_receipting() {
         "no malformed payload may mutate local stock"
     );
 }
+
+/// A `crdt_delta` envelope whose sides are both null and whose
+/// `extra` is empty carries no fact: it applies as a no-op and names
+/// NO effect, so a second empty envelope under a fresh id is not
+/// suppressed as a redelivery of the first — an invented shared key
+/// for emptiness would receipt-skip distinct deliveries.
+#[test]
+fn empty_crdt_envelope_applies_as_noop_and_names_no_effect() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let empty = r#"{"merge_type":"crdt_delta","local":null,"remote":null,"extra":[]}"#;
+
+    let first = OfflineQueueItem::new("stock.adjusted", empty);
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    let second = OfflineQueueItem::new("stock.adjusted", empty);
+    assert_ne!(second.id, first.id);
+    assert!(
+        queue.apply_remote_atomic(&store, &second).unwrap(),
+        "an empty envelope names no effect, so the next one is not its redelivery"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "no delta, no stock move"
+    );
+    let keyed: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM sync_applied_items WHERE effect_key IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(keyed, 0, "empty envelopes must record no effect key");
+}
+
+/// The merged-payload effect key canonicalises object key order but
+/// NOT array order: the same union redelivered with keys reordered
+/// dedupes, while a delta whose array field is reordered is a
+/// different payload identity and applies. Collapsing arrays in the
+/// canonical form would silently swallow the second union.
+#[test]
+fn merged_stock_effect_key_canonicalises_keys_not_array_order() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let first = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":5,"tags":["a","b"]},"remote":{"sku":"COFFEE","delta":1}}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 56, "50 + 5 + 1");
+
+    let rekeyed = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"remote":{"delta":1,"sku":"COFFEE"},"local":{"tags":["a","b"],"delta":5,"sku":"COFFEE"},"merge_type":"crdt_delta"}"#,
+    );
+    assert!(
+        !queue.apply_remote_atomic(&store, &rekeyed).unwrap(),
+        "key order is serialisation, not identity: same union must dedupe"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 56);
+
+    let reordered_array = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":5,"tags":["b","a"]},"remote":{"sku":"COFFEE","delta":1}}"#,
+    );
+    assert!(
+        queue.apply_remote_atomic(&store, &reordered_array).unwrap(),
+        "array order is payload meaning: a reordered array is a different union"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 62, "56 + 5 + 1");
+}
