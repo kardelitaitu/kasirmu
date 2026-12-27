@@ -182,6 +182,33 @@ fn approve_after_expiry_is_refused_and_prunes_the_entry() {
 }
 
 #[test]
+fn future_dated_pending_entry_is_outside_the_enrolment_window() {
+    // The window is [first_seen, first_seen + TTL): an entry dated
+    // in the future (clock stepped back after the sighting, or a
+    // hand-edited setting) is not inside it. Treating it as fresh
+    // would let stale evidence be approved at any later date, which
+    // is exactly what the expiry window exists to prevent.
+    let mut peers = vec![PendingLanPeer {
+        key: key_hex(15),
+        first_seen: NOW + PENDING_LAN_PEER_TTL_SECS,
+        last_seen: NOW + PENDING_LAN_PEER_TTL_SECS,
+        addr: "a".into(),
+    }];
+    let mut pinned = Vec::new();
+    let err = approve_pending_peer(&mut peers, &mut pinned, &key_hex(15), NOW)
+        .expect_err("a future-dated entry must not be approvable");
+    assert_eq!(err, EnrolmentError::Expired);
+    assert!(peers.is_empty(), "the future-dated entry is pruned");
+    assert!(pinned.is_empty(), "nothing was pinned");
+
+    // The device returning now starts a real window at the real
+    // first sighting.
+    let outcome = record_pending_peer(&mut peers, &pinned, &key_hex(15), "back", NOW).unwrap();
+    assert_eq!(outcome, PendingRecordOutcome::Added);
+    assert_eq!(peers[0].first_seen, NOW);
+}
+
+#[test]
 fn approve_unknown_key_is_refused() {
     let mut peers = Vec::new();
     let mut pinned = Vec::new();

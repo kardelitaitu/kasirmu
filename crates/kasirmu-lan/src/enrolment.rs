@@ -15,8 +15,9 @@
 //!   FIRST sighting, however often it reconnects. The window is the
 //!   operator's decision deadline, not a liveness signal; approving
 //!   after it is refused and the entry pruned, so a key captured long
-//!   ago cannot be waved through on stale evidence. The device can
-//!   always re-enrol by reconnecting.
+//!   ago cannot be waved through on stale evidence. An entry dated
+//!   in the future is outside the window the same way. The device
+//!   can always re-enrol by reconnecting.
 //! - Both the in-memory first-seen set and the persisted pending list
 //!   are capped at 256. The set evicts oldest-first (a re-report is
 //!   deduped by persistence); the list refuses new keys when full
@@ -116,9 +117,14 @@ fn normalise_key(key_hex: &str) -> Result<String, EnrolmentError> {
     Ok(hex::encode(bytes))
 }
 
-/// Whether `peer`'s enrolment window has closed at `now` (unix secs).
+/// Whether `peer` is outside its enrolment window at `now` (unix
+/// secs): the window is `[first_seen, first_seen + TTL)`, so an
+/// entry dated in the future (the clock stepped back after the
+/// sighting, or a hand-edited setting) is outside it too. Reading
+/// a future `first_seen` as fresh would keep the entry approvable
+/// until TTL after that future date, defeating the window.
 fn is_expired(peer: &PendingLanPeer, now: i64) -> bool {
-    now.saturating_sub(peer.first_seen) >= PENDING_LAN_PEER_TTL_SECS
+    peer.first_seen > now || now.saturating_sub(peer.first_seen) >= PENDING_LAN_PEER_TTL_SECS
 }
 
 /// Truncate a peer addr to the persisted cap, in bytes on a char
