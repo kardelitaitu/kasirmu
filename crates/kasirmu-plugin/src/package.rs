@@ -277,7 +277,10 @@ impl KasirpkArchive {
 
             // Reject traversal / absolute / drive-prefixed entry names at parse
             // time so a malicious archive fails closed (PLG-01).
-            let name = sanitise_entry_name(file.name())?;
+            let raw_name = file
+                .name()
+                .map_err(|e| PluginError::Archive(e.to_string()))?;
+            let name = sanitise_entry_name(&raw_name)?;
 
             // Resource limits (PLG-06): compressed size, uncompressed size, and
             // compression ratio are all checked BEFORE buffering, so a zip-bomb

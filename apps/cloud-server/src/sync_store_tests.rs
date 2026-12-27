@@ -3335,7 +3335,8 @@ fn sqlite_only_a_constraint_violation_is_a_row_verdict() {
         rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code,
-                extended_code,
+                extended_code: std::num::NonZero::new(extended_code)
+                    .expect("test extended code is non-zero"),
             },
             None,
         )
