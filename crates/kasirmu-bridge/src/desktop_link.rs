@@ -176,13 +176,26 @@ const CALLBACK_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_CALLBACK_CONNECTIONS: usize = 16;
 
 /// A bound loopback listener waiting for one device-link redirect.
-#[derive(Debug)]
 pub struct LoopbackListener {
     listener: TcpListener,
     port: u16,
     handoff: BrowserHandoff,
     /// This flow's state; a callback must echo it to be accepted.
     expected_state: Arc<str>,
+}
+
+impl std::fmt::Debug for LoopbackListener {
+    /// The expected state is the secret separating the licence
+    /// server's redirect from any local process that finds the port,
+    /// so it is redacted here: a derived `Debug` printed it into any
+    /// log line that formatted the listener.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoopbackListener")
+            .field("port", &self.port)
+            .field("handoff", &self.handoff)
+            .field("expected_state", &"<redacted>")
+            .finish()
+    }
 }
 
 impl LoopbackListener {
@@ -206,12 +219,37 @@ impl LoopbackListener {
         // An empty expected state is no state at all: a callback carrying
         // `state=` would match it, and any local process that finds the
         // port could inject a code. Refuse to bind an open door.
+        Self::bind_at(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            handoff,
+            expected_state,
+        )
+    }
+
+    /// Binds `addr`, refusing anything that is not loopback.
+    ///
+    /// The address is a parameter so the bind-failure arm is
+    /// reachable in tests (a second bind of a taken loopback port),
+    /// but the loopback invariant is enforced here rather than
+    /// trusted to the caller: this listener accepts a credential
+    /// over plain HTTP, so it must never be reachable off-host,
+    /// whatever a future caller passes.
+    fn bind_at(
+        addr: std::net::SocketAddr,
+        handoff: BrowserHandoff,
+        expected_state: &str,
+    ) -> Result<Self, BridgeError> {
         if expected_state.is_empty() {
             return Err(BridgeError::Invalid(
                 "the device-link state must not be empty".to_string(),
             ));
         }
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
+        if !addr.ip().is_loopback() {
+            return Err(BridgeError::Invalid(
+                "the device-link listener must bind loopback only".to_string(),
+            ));
+        }
+        let listener = TcpListener::bind(addr).map_err(|e| {
             BridgeError::Internal(format!("could not bind the loopback listener: {e}"))
         })?;
         let port = listener
@@ -245,7 +283,7 @@ impl LoopbackListener {
     /// asks for `/favicon.ico` immediately after the redirect and consuming the one-shot
     /// accept on that request would hang the user's sign-in.
     pub fn wait_for_callback(self, timeout: Duration) -> Result<LinkCallback, BridgeError> {
-        let deadline = Instant::now() + timeout;
+        let deadline = callback_deadline(timeout);
         // Non-blocking so the deadline is honoured without a second thread.
         self.listener
             .set_nonblocking(true)
@@ -259,14 +297,12 @@ impl LoopbackListener {
         let (tx, rx) = mpsc::channel::<LinkCallback>();
         let active = Arc::new(AtomicUsize::new(0));
         loop {
-            match rx.try_recv() {
-                Ok(outcome) => return Ok(outcome),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err(BridgeError::Internal(
-                        "loopback listener stopped before the browser returned".to_string(),
-                    ));
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
+            // No Disconnected arm: the original sender is held by
+            // this loop for its whole life, so the channel cannot
+            // disconnect under it — that arm was dead code claiming
+            // a failure mode that cannot occur.
+            if let Ok(outcome) = rx.try_recv() {
+                return Ok(outcome);
             }
             if Instant::now() >= deadline {
                 return Err(BridgeError::Internal(
@@ -294,7 +330,7 @@ impl LoopbackListener {
                         active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(e) if is_transient_accept_error(e.kind()) => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(e) => {
@@ -305,6 +341,34 @@ impl LoopbackListener {
             }
         }
     }
+}
+
+/// The wait's deadline, saturated instead of panicking:
+/// `Instant::now() + timeout` overflows (and panics) for an absurd
+/// caller-supplied duration, which through `spawn_blocking` would
+/// kill the whole link flow. A year is effectively forever for a
+/// sign-in redirect, and the per-connection io timeout still bounds
+/// every served socket.
+fn callback_deadline(timeout: Duration) -> Instant {
+    Instant::now()
+        .checked_add(timeout)
+        .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 24 * 60 * 60))
+}
+
+/// Whether an `accept` failure is a per-connection event rather than
+/// a listener failure. A client that resets before its connection is
+/// accepted (`ConnectionAborted`) or a signal interrupting the call
+/// (`Interrupted`) says nothing about the listener's health, and
+/// aborting the wait for either lets one junk connection kill a
+/// sign-in the browser is about to complete. `WouldBlock` is the
+/// non-blocking listener's ordinary no-connection-yet signal.
+fn is_transient_accept_error(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionAborted
+    )
 }
 
 /// Answers one request; `Some` when it carried the code or the reason.

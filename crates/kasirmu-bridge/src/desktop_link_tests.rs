@@ -1815,3 +1815,122 @@ async fn slice27a_consume_validation_after_a_transient_stops_retrying() {
         other => panic!("the terminal validation must surface, got {other:?}"),
     }
 }
+
+// ── Slice 29a: desktop-link fault arms ──────────────────────────────
+
+#[test]
+fn slice29a_listener_debug_never_prints_the_expected_state() {
+    // The expected state is the secret that separates the licence
+    // server's redirect from any local process that finds the port.
+    // A derived Debug would print it into any log line that formats
+    // the listener, handing the secret to whoever reads the log.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let shown = format!("{listener:?}");
+    assert!(
+        !shown.contains(EXPECTED_STATE),
+        "the state must not appear in Debug output: {shown}"
+    );
+    assert!(
+        shown.contains(&listener.port().to_string()),
+        "the port is still diagnosable: {shown}"
+    );
+}
+
+#[test]
+fn slice29a_wait_with_an_absurd_timeout_still_takes_the_callback() {
+    // `Instant::now() + timeout` panics on overflow, so a caller
+    // passing an absurd duration would crash the wait (and, through
+    // spawn_blocking, the whole link flow) instead of simply waiting.
+    // The deadline saturates; the genuine callback still lands.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let client =
+        std::thread::spawn(move || send(port, "/?link_code=abc&state=expected-state-value"));
+    let outcome = listener
+        .wait_for_callback(Duration::MAX)
+        .expect("callback under a saturated deadline");
+    assert_eq!(outcome, LinkCallback::Code("abc".into()));
+    let _ = client.join();
+}
+
+#[test]
+fn slice29a_bind_at_refuses_non_loopback_and_taken_ports() {
+    // The bind seam enforces loopback itself: a future caller
+    // passing an off-host address gets a refusal, not a credential
+    // listener reachable from the network.
+    for addr in ["192.0.2.1:0", "0.0.0.0:0", "[::]:0"] {
+        let addr: std::net::SocketAddr = addr.parse().expect("addr");
+        assert!(
+            matches!(
+                LoopbackListener::bind_at(addr, BrowserHandoff::CloseWindow, EXPECTED_STATE),
+                Err(BridgeError::Invalid(_))
+            ),
+            "non-loopback {addr} must refuse"
+        );
+    }
+    // IPv6 loopback is loopback and binds.
+    let v6: std::net::SocketAddr = "[::1]:0".parse().expect("addr");
+    let listener = LoopbackListener::bind_at(v6, BrowserHandoff::CloseWindow, EXPECTED_STATE)
+        .expect("::1 is loopback");
+    assert!(listener.port() > 0);
+    drop(listener);
+
+    // A taken loopback port faults as Internal naming the bind —
+    // never as a listener on some other port the redirect URI does
+    // not name.
+    let first = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let taken = std::net::SocketAddr::from(([127, 0, 0, 1], first.port()));
+    match LoopbackListener::bind_at(taken, BrowserHandoff::CloseWindow, EXPECTED_STATE) {
+        Err(BridgeError::Internal(msg)) => {
+            assert!(msg.contains("could not bind"), "{msg}")
+        }
+        other => panic!("a taken port must fault Internal, got {other:?}"),
+    }
+    // Empty state refuses at the seam too, before any bind.
+    assert!(matches!(
+        LoopbackListener::bind_at(taken, BrowserHandoff::CloseWindow, ""),
+        Err(BridgeError::Invalid(_))
+    ));
+}
+
+#[test]
+fn slice29a_transient_accept_errors_do_not_end_the_wait() {
+    // Per-connection accept events continue the wait; listener
+    // failures still abort it. A reset-before-accept from one junk
+    // connection must not kill the sign-in.
+    use std::io::ErrorKind;
+    for kind in [
+        ErrorKind::WouldBlock,
+        ErrorKind::Interrupted,
+        ErrorKind::ConnectionAborted,
+    ] {
+        assert!(is_transient_accept_error(kind), "{kind:?} is transient");
+    }
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::AddrInUse,
+        ErrorKind::AddrNotAvailable,
+        ErrorKind::InvalidInput,
+        ErrorKind::Other,
+    ] {
+        assert!(!is_transient_accept_error(kind), "{kind:?} is fatal");
+    }
+}
+
+#[test]
+fn slice29a_callback_deadline_saturates_and_clone_debug_shapes() {
+    let now = Instant::now();
+    assert!(callback_deadline(Duration::MAX) > now);
+    assert!(callback_deadline(Duration::ZERO) <= Instant::now());
+    let soon = callback_deadline(Duration::from_secs(5));
+    assert!(soon > now && soon <= now + Duration::from_secs(6));
+
+    // The outcome/handoff value shapes the shells match on.
+    let code = LinkCallback::Code("abc".into());
+    assert_eq!(code.clone(), code);
+    assert!(format!("{code:?}").contains("Code"));
+    let handoff = BrowserHandoff::DeepLink("kasirmu://return");
+    assert_eq!(handoff, BrowserHandoff::DeepLink("kasirmu://return"));
+    assert!(format!("{handoff:?}").contains("DeepLink"));
+    assert_ne!(BrowserHandoff::CloseWindow, handoff);
+}

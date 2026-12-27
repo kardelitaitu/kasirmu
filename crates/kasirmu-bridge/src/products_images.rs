@@ -118,45 +118,17 @@ pub async fn ingest_to_store(
     // metadata check and the read still cannot be buffered whole.
     let metadata = tokio::fs::metadata(source_path)
         .await
-        .map_err(|e| BridgeError::Invalid(format!("reading source file: {e}")))?;
-    if !metadata.is_file() {
-        return Err(BridgeError::Invalid(format!(
-            "source file is not a regular file: {source_path}"
-        )));
-    }
-    if metadata.len() > MAX_INPUT_BYTES {
-        return Err(BridgeError::Invalid(format!(
-            "input exceeds {} bytes (got {})",
-            MAX_INPUT_BYTES,
-            metadata.len()
-        )));
-    }
-    let mut file = tokio::fs::File::open(source_path)
+        .map_err(reading_source_error)?;
+    validate_source_metadata(metadata.is_file(), metadata.len(), source_path)?;
+    let file = tokio::fs::File::open(source_path)
         .await
-        .map_err(|e| BridgeError::Invalid(format!("reading source file: {e}")))?;
+        .map_err(reading_source_error)?;
     // Re-check the opened handle: the path could have been swapped
-    // for a non-regular file between the metadata check and the open.
-    let opened = file
-        .metadata()
-        .await
-        .map_err(|e| BridgeError::Invalid(format!("reading source file: {e}")))?;
-    if !opened.is_file() {
-        return Err(BridgeError::Invalid(format!(
-            "source file is not a regular file: {source_path}"
-        )));
-    }
-    let mut raw_bytes = Vec::with_capacity(opened.len().min(MAX_INPUT_BYTES) as usize);
-    let mut limited = tokio::io::AsyncReadExt::take(&mut file, MAX_INPUT_BYTES + 1);
-    tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut raw_bytes)
-        .await
-        .map_err(|e| BridgeError::Invalid(format!("reading source file: {e}")))?;
-    if raw_bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(BridgeError::Invalid(format!(
-            "input exceeds {} bytes (got {})",
-            MAX_INPUT_BYTES,
-            raw_bytes.len()
-        )));
-    }
+    // for a non-regular (or oversize) file between the metadata
+    // check and the open, and the handle is the thing actually read.
+    let opened = file.metadata().await.map_err(reading_source_error)?;
+    validate_source_metadata(opened.is_file(), opened.len(), source_path)?;
+    let raw_bytes = read_bounded_source(file, opened.len()).await?;
 
     // --- Sniff magic bytes (extension is ignored) ---
     let _input_format = sniff_format(&raw_bytes)
@@ -207,7 +179,7 @@ pub async fn ingest_to_store(
                 std::process::id(),
                 TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));
-            let mut tmp = match tokio::fs::OpenOptions::new()
+            let tmp = match tokio::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&temp_path)
@@ -218,28 +190,14 @@ pub async fn ingest_to_store(
                     return Err(BridgeError::Internal(format!("creating temp file: {e}")));
                 }
             };
-            if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut tmp, &webp_bytes).await {
-                drop(tmp);
-                let _ = tokio::fs::remove_file(&temp_path).await;
-                return Err(BridgeError::Internal(format!("writing temp file: {e}")));
-            }
-            // Flush + sync before the rename: dropping the handle alone
-            // left a renamed-but-empty store file under CI load.
-            if let Err(e) = tokio::io::AsyncWriteExt::flush(&mut tmp).await {
-                drop(tmp);
-                let _ = tokio::fs::remove_file(&temp_path).await;
-                return Err(BridgeError::Internal(format!("flushing temp file: {e}")));
-            }
-            if let Err(e) = tmp.sync_all().await {
-                drop(tmp);
-                let _ = tokio::fs::remove_file(&temp_path).await;
-                return Err(BridgeError::Internal(format!("syncing temp file: {e}")));
-            }
-            drop(tmp);
-            if let Err(e) = tokio::fs::rename(&temp_path, &store_path).await {
-                let _ = tokio::fs::remove_file(&temp_path).await;
-                return Err(BridgeError::Internal(format!("renaming image file: {e}")));
-            }
+            commit_temp_image(
+                tmp,
+                &temp_path,
+                &store_path,
+                &webp_bytes,
+                |file| async move { file.sync_all().await },
+            )
+            .await?;
         }
         Err(e) => {
             return Err(BridgeError::Internal(format!(
@@ -252,6 +210,102 @@ pub async fn ingest_to_store(
         hash16,
         byte_len: webp_bytes.len(),
     })
+}
+
+/// The one phrasing for a source read failure, whichever stage
+/// (metadata, open, opened-handle metadata, bounded read) faulted.
+fn reading_source_error(e: std::io::Error) -> BridgeError {
+    BridgeError::Invalid(format!("reading source file: {e}"))
+}
+
+/// The source gate, applied to the path metadata before opening and
+/// again to the opened handle: only a regular file at or under the
+/// input cap may be read. Extracted as a pure decision because the
+/// post-open application is a race arm (the path swapped between
+/// check and open) that no deterministic filesystem fixture can
+/// reach — the decision itself is what must be pinned.
+fn validate_source_metadata(is_file: bool, len: u64, source_path: &str) -> Result<(), BridgeError> {
+    if !is_file {
+        return Err(BridgeError::Invalid(format!(
+            "source file is not a regular file: {source_path}"
+        )));
+    }
+    if len > MAX_INPUT_BYTES {
+        return Err(BridgeError::Invalid(format!(
+            "input exceeds {MAX_INPUT_BYTES} bytes (got {len})"
+        )));
+    }
+    Ok(())
+}
+
+/// Read at most the input cap (plus the one proof byte) from
+/// `reader`, refusing a source that grew past the cap after its
+/// metadata was checked. Generic over the reader so the grown-file
+/// and read-fault arms are reachable in tests: both are races
+/// against a real file, and the cap is a memory-safety invariant
+/// that must not rest on the metadata check alone.
+async fn read_bounded_source<R>(reader: R, declared_len: u64) -> Result<Vec<u8>, BridgeError>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut raw_bytes = Vec::with_capacity(declared_len.min(MAX_INPUT_BYTES) as usize);
+    let mut limited = tokio::io::AsyncReadExt::take(reader, MAX_INPUT_BYTES + 1);
+    tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut raw_bytes)
+        .await
+        .map_err(reading_source_error)?;
+    if raw_bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(BridgeError::Invalid(format!(
+            "input exceeds {} bytes (got {})",
+            MAX_INPUT_BYTES,
+            raw_bytes.len()
+        )));
+    }
+    Ok(raw_bytes)
+}
+
+/// Write `webp_bytes` to the temp sink, flush and sync it, then
+/// rename it onto `store_path`; any stage failure removes the temp
+/// file and faults as `Internal` naming the stage, so a refused
+/// ingest never strands debris or claims the image is stored.
+///
+/// Generic over the sink (and its sync step, which consumes it so
+/// the handle is dropped before the rename) so each stage failure
+/// is reachable in tests with a scripted writer: a real file
+/// cannot be made to fail flush or sync on demand. Production
+/// passes the `create_new` temp `File` and its `sync_all` — flush
+/// plus sync before the rename, because dropping the handle alone
+/// left a renamed-but-empty store file under CI load.
+async fn commit_temp_image<W, S, Fut>(
+    mut tmp: W,
+    temp_path: &Path,
+    store_path: &Path,
+    webp_bytes: &[u8],
+    sync: S,
+) -> Result<(), BridgeError>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    S: FnOnce(W) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<()>>,
+{
+    if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut tmp, webp_bytes).await {
+        drop(tmp);
+        let _ = tokio::fs::remove_file(temp_path).await;
+        return Err(BridgeError::Internal(format!("writing temp file: {e}")));
+    }
+    if let Err(e) = tokio::io::AsyncWriteExt::flush(&mut tmp).await {
+        drop(tmp);
+        let _ = tokio::fs::remove_file(temp_path).await;
+        return Err(BridgeError::Internal(format!("flushing temp file: {e}")));
+    }
+    if let Err(e) = sync(tmp).await {
+        let _ = tokio::fs::remove_file(temp_path).await;
+        return Err(BridgeError::Internal(format!("syncing temp file: {e}")));
+    }
+    if let Err(e) = tokio::fs::rename(temp_path, store_path).await {
+        let _ = tokio::fs::remove_file(temp_path).await;
+        return Err(BridgeError::Internal(format!("renaming image file: {e}")));
+    }
+    Ok(())
 }
 
 // ── Command body: set image ────────────────────────────────────────────
@@ -485,10 +539,22 @@ pub fn transcode_to_webp(input_bytes: &[u8]) -> Result<Vec<u8>, BridgeError> {
         other => image::DynamicImage::ImageRgba8(other.to_rgba8()),
     };
 
-    // Adaptive quality encoding via libwebp
+    encode_webp_adaptive(&img)
+}
+
+/// Encode `img` as lossy WebP, stepping quality down
+/// (q40 → q30 → q24) until the result fits the size cap.
+///
+/// Split from [`transcode_to_webp`] so the encoder-refusal arm is
+/// reachable in tests: the transcode pipeline converts every
+/// non-RGB/RGBA decode before encoding, so through the door the
+/// encoder can never refuse — but the arm must still fault as
+/// `Invalid` rather than panic if a future colour type slips past
+/// the conversion.
+fn encode_webp_adaptive(img: &image::DynamicImage) -> Result<Vec<u8>, BridgeError> {
     let qualities = [QUALITY_PRIMARY, QUALITY_FALLBACK, QUALITY_FLOOR];
     for &quality in &qualities {
-        let encoder = webp::Encoder::from_image(&img)
+        let encoder = webp::Encoder::from_image(img)
             .map_err(|e| BridgeError::Invalid(format!("creating webp encoder: {e}")))?;
         let encoded = encoder.encode(quality);
         let bytes = encoded.to_vec();

@@ -1636,3 +1636,270 @@ async fn s27a_unsafe_store_id_is_internal_for_every_image_door() {
         );
     }
 }
+
+// ── Slice 29a: ingest fault arms behind the seams ───────────────────
+//
+// The remaining ingest arms are races or OS faults a real file
+// cannot be made to produce on demand: the source growing past the
+// cap between metadata and read, a read fault mid-stream, the temp
+// write/flush/sync stages failing, the rename landing on a
+// directory that appeared after the destination check, and the
+// WebP encoder refusing a colour type the pipeline converts away.
+// Each seam is the production code path with the fault injected at
+// the boundary, and every refusal must clean up after itself.
+
+#[test]
+fn slice29a_validate_source_metadata_decision() {
+    // The gate applied before open and again to the opened handle.
+    assert!(validate_source_metadata(true, 0, "a.png").is_ok());
+    assert!(validate_source_metadata(true, MAX_INPUT_BYTES, "a.png").is_ok());
+    let err = validate_source_metadata(true, MAX_INPUT_BYTES + 1, "a.png").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("exceeds")),
+        "{err:?}"
+    );
+    let err = validate_source_metadata(false, 10, "/dev/null").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("regular file")),
+        "{err:?}"
+    );
+    // Regular-file refusal wins over size: a device is refused for
+    // what it is, never measured.
+    let err = validate_source_metadata(false, MAX_INPUT_BYTES + 1, "/dev/zero").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("regular file")),
+        "{err:?}"
+    );
+    // The shared read-failure phrasing.
+    let err = reading_source_error(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("reading source file")),
+        "{err:?}"
+    );
+}
+
+/// A reader that yields `prefix` once, then faults.
+struct S29aFaultyReader {
+    prefix: Option<Vec<u8>>,
+}
+
+impl tokio::io::AsyncRead for S29aFaultyReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.prefix.take() {
+            Some(bytes) => {
+                let n = bytes.len().min(buf.remaining());
+                buf.put_slice(&bytes[..n]);
+                std::task::Poll::Ready(Ok(()))
+            }
+            None => {
+                std::task::Poll::Ready(Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)))
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn slice29a_read_bounded_source_grown_and_faulty() {
+    // A source that grew past the cap after its metadata check is
+    // refused from the bounded read, with the grown size named —
+    // never buffered whole and never handed to the sniffer.
+    let grown = std::io::Cursor::new(vec![0x89u8; (MAX_INPUT_BYTES as usize) + 1]);
+    let err = read_bounded_source(grown, 10)
+        .await
+        .expect_err("a grown source must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("exceeds") && m.contains(&(MAX_INPUT_BYTES + 1).to_string())),
+        "{err:?}"
+    );
+    // Exactly at the cap reads whole; empty reads empty (the
+    // sniffer owns that refusal, not the reader).
+    let at_cap = std::io::Cursor::new(vec![7u8; MAX_INPUT_BYTES as usize]);
+    assert_eq!(
+        read_bounded_source(at_cap, MAX_INPUT_BYTES)
+            .await
+            .unwrap()
+            .len(),
+        MAX_INPUT_BYTES as usize
+    );
+    assert!(
+        read_bounded_source(std::io::Cursor::new(Vec::new()), 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A fault after a partial read refuses as a read failure; the
+    // partial bytes are never treated as the image.
+    let err = read_bounded_source(
+        S29aFaultyReader {
+            prefix: Some(vec![0x89u8; 8]),
+        },
+        10,
+    )
+    .await
+    .expect_err("a mid-read fault must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("reading source file")),
+        "{err:?}"
+    );
+    // A fault on the first read refuses the same way.
+    let err = read_bounded_source(S29aFaultyReader { prefix: None }, 0)
+        .await
+        .expect_err("an immediate read fault must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+}
+
+/// A sink scripted to fail at one stage.
+struct S29aScriptedWriter {
+    fail_at: &'static str,
+    written: Vec<u8>,
+}
+
+impl tokio::io::AsyncWrite for S29aScriptedWriter {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        if self.fail_at == "write" {
+            return std::task::Poll::Ready(Err(std::io::Error::from(
+                std::io::ErrorKind::StorageFull,
+            )));
+        }
+        self.written.extend_from_slice(buf);
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.fail_at == "flush" {
+            return std::task::Poll::Ready(Err(std::io::Error::from(
+                std::io::ErrorKind::StorageFull,
+            )));
+        }
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn slice29a_commit_temp_image_stage_failures_clean_up() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-s29a-commit");
+    let bytes = b"webp-bytes";
+    for (stage, sync_fails, named) in [
+        ("write", false, "writing temp file"),
+        ("flush", false, "flushing temp file"),
+        ("none", true, "syncing temp file"),
+    ] {
+        let temp = scratch.path().join(format!(".tmp-{stage}"));
+        std::fs::write(&temp, b"debris").unwrap();
+        let dest = scratch.path().join(format!("dest-{stage}.webp"));
+        let writer = S29aScriptedWriter {
+            fail_at: stage,
+            written: Vec::new(),
+        };
+        let err = commit_temp_image(writer, &temp, &dest, bytes, move |_w| async move {
+            if sync_fails {
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .expect_err("a stage failure must refuse the commit");
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains(named)),
+            "{stage}: {err:?}"
+        );
+        assert!(!temp.exists(), "{stage}: the temp file is removed");
+        assert!(!dest.exists(), "{stage}: nothing is claimed stored");
+    }
+
+    // The rename stage: a directory appeared at the destination
+    // after the destination check (or squats there in this direct
+    // call) — the commit refuses, removes the temp, and leaves the
+    // directory standing for the operator.
+    let temp = scratch.path().join(".tmp-rename");
+    std::fs::write(&temp, b"debris").unwrap();
+    let dest_dir = scratch.path().join("dest-dir.webp");
+    std::fs::create_dir_all(&dest_dir).unwrap();
+    let err = commit_temp_image(
+        S29aScriptedWriter {
+            fail_at: "none",
+            written: Vec::new(),
+        },
+        &temp,
+        &dest_dir,
+        bytes,
+        |_w| async { Ok(()) },
+    )
+    .await
+    .expect_err("renaming onto a directory must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("renaming image file")),
+        "{err:?}"
+    );
+    assert!(!temp.exists(), "the temp file is removed");
+    assert!(dest_dir.is_dir(), "the squatting directory is left alone");
+
+    // The production shape: a real temp file and its sync_all land
+    // the exact bytes at the destination and strand no temp.
+    let temp = scratch.path().join(".tmp-real");
+    let dest = scratch.path().join("dest-real.webp");
+    let file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .await
+        .unwrap();
+    commit_temp_image(file, &temp, &dest, bytes, |file| async move {
+        file.sync_all().await
+    })
+    .await
+    .expect("the real commit lands");
+    assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    assert!(!temp.exists());
+
+    // The ingest result value shape the avatar door consumes.
+    let ingested = IngestedImage {
+        hash16: "0123456789abcdef".into(),
+        byte_len: bytes.len(),
+    };
+    assert_eq!(ingested.clone().hash16, ingested.hash16);
+    assert!(format!("{ingested:?}").contains("IngestedImage"));
+}
+
+#[test]
+fn slice29a_encode_webp_adaptive_encoder_refusal_and_cap() {
+    // A colour type the transcode pipeline converts away: through
+    // the seam the encoder refusal faults as Invalid naming the
+    // encoder, never a panic, if a future type slips past.
+    let gray =
+        image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(64, 64, image::Luma([128])));
+    let err = encode_webp_adaptive(&gray).expect_err("the encoder refuses luma");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("creating webp encoder")),
+        "{err:?}"
+    );
+    // A plain RGB image encodes under the cap.
+    let rgb = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        64,
+        64,
+        image::Rgb([200, 50, 50]),
+    ));
+    let webp = encode_webp_adaptive(&rgb).expect("rgb encodes");
+    assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
+    assert!(webp.len() <= SIZE_HARD_REJECT);
+}
