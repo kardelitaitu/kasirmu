@@ -7996,3 +7996,45 @@ CEILINGS, measured rather than assumed (five statements, all defensive duplicate
 ### Lesson
 
 A suite that reads a control (options.length, a label) has not driven it; a suite whose context mock is a frozen literal cannot reach that context's guards. Both transactions above were found by asking which statements the suite's own shape forbade, not by reading the board's percentages.
+
+## Round 116 — the cart-resize input shapes and the hardware updater arms
+
+Date: 2026-12-27. Basis: the two cheap mid-size hooks the round-114 board named (8 and 8 dark statements).
+Both committed pathspec-only (27e32f732); nothing pushed.
+
+| file | statements | functions | branches |
+|---|---|---|---|
+| features/sales/hooks/useCartResize.ts | 74/82 -> 81/82 (98.78%) | 13/14 -> 14/14 | 28/36 -> 34/36 |
+| hooks/useTerminalHardware.ts | 76/88 -> 88/88 (100%) | 16/18 -> 18/18 | 48/60 -> 55/60 |
+
+Cases (4 + 3):
+- cart resize: a cancelable start event prevents the default (the suite only ever built
+  `{ cancelable: false }`); a touch drag reads `touches[0].clientX` and persists on touchend;
+  an event carrying neither a touch nor a clientX writes nothing; and a burst of two moves
+  schedules exactly ONE animation frame whose callback writes the LAST position.
+- terminal hardware: all five updaters called before the load settles leave the null profile
+  alone (the `if (!prev) return prev` arms); `updateKitchenPrinter` had never been called at all
+  and now merges without disturbing the main printer slot; a no-session save reports
+  `terminal-hardware-error-save-profile`, never calls the write, and releases its latch so a
+  second save reports again instead of being swallowed.
+
+CEILING (one statement, measured): useCartResize.ts:72 `if (lastClientXRef.current === null ||
+!posScreenRef.current) return;`. applyWidthFromPointer is reached only from stopResize when a
+frame is pending (which requires a move that already stored a clientX at :106) or from that
+frame. The no-ref operand is refused earlier, at onPointerMove's own `!posScreenRef.current`
+guard (:103), so neither operand can be true at the call site.
+
+HARNESS FACT worth keeping: `const { current } = renderHook(...)` pins the INITIAL render's
+result object, so reading `current.cartWidth` after an act() reads a value that never changes.
+Keep the result and read `result.current` after the flush.
+
+### Verification
+
+32 tests green across the two suites; UI typecheck at the standing 26 production errors;
+ESLint exit 0 on both files; no production file touched, so no guard group was owed.
+
+### Floor note
+
+The aggregate gain since the round-128 pair (measured basis 97.47 / 95.68 / 95.69 / 88.01) is
+still under one point, so the next UI ratchet stays batched rather than paying two full runs
+for a sub-point move.
