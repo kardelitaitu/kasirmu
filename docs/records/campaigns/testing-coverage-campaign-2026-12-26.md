@@ -13873,3 +13873,26 @@ when the top-up validation moved into `validate_card_for_top_up`. The comment wa
    diagram staged; the new case reuses that seed rather than inventing one.
 3. **A core refactor that shrinks a file breaks every citation into it.** After money or ledger code
    moves, the comment-path guard catches past-EOF numbers -- and only the full run sees it.
+
+### Round 231 — where `:615` actually stands (a diagnosis, not coverage)
+
+`:615` is the editor's `getCanvas` callback body, `() => canvasRef.current`, handed to the
+relationship picker at `:2302`. It runs only when the picker's own position effect calls it, so the
+statement can only be reached by OPENING THE PICKER inside the editor.
+
+Measured this round, two attempts, both failed and both reverted:
+
+* **Two-click `connectRows`** (the harness's only wire helper) commits the single plausible
+  relationship straight away -- no picker, so `:615` cannot run through that path.
+* **A hand-rolled mousedown/mousemove/mouseup drag** from a store's right port row to the
+  warehouse's left port row also produced no picker. The port rows are click targets; the drop's
+  option list is computed in the wire-commit reducer, and the suite has no helper that drives it to
+  the multi-option branch.
+
+So the honest classification for `:615` is **reachable in production, unstageable with the current
+harness**: the picker opens when a drop yields MORE THAN ONE relationship type, and nothing in the
+suite produces that state. The fix is a harness helper (a drag-drop wire between two ports whose
+option list has two entries), not another assertion -- recorded here so the next round starts from
+the helper rather than from another failing case.
+
+Every other dark statement in the file was classified in round 229; `:1253` was paid in round 230.
