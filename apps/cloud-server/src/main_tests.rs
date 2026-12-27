@@ -1647,17 +1647,24 @@ async fn serve_refuses_a_port_that_is_already_bound() {
     // RUST-07: a bind failure is a recoverable operational error that
     // propagates naming the port -- never a panic, and never a silent
     // exit that looks like a clean shutdown to the supervisor.
-    // Hold the wildcard address serve() binds: holding only 127.0.0.1
-    // would let the 0.0.0.0 bind succeed under SO_REUSEADDR and the
-    // server would simply run.
-    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap(); // skipcq: RS-S1002 -- test holds the wildcard bind serve() uses, on an ephemeral port
+    // Hold a loopback port and ask serve_on to bind that same loopback
+    // address: the refusal path is identical to production's, but the
+    // test never binds every interface. (Holding only 127.0.0.1 while
+    // serve() bound the wildcard would NOT refuse under SO_REUSEADDR —
+    // hence the explicit bind address seam.)
+    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = held.local_addr().unwrap().port();
     let mut config = test_config();
     config.port = port;
 
-    let err = serve(Router::new(), config)
-        .await
-        .expect_err("binding a held port must refuse");
+    let err = serve_on(
+        Router::new(),
+        config,
+        std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
+        std::future::pending(),
+    )
+    .await
+    .expect_err("binding a held port must refuse");
     assert!(
         err.to_string()
             .contains(&format!("failed to bind port {port}")),
