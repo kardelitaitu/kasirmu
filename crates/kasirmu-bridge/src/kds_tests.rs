@@ -2707,3 +2707,166 @@ async fn s22b_recall_to_preparing_and_backward_refusals() {
     assert_eq!(still.status, "served", "the refused move changed nothing");
     assert!(still.served_at.is_some());
 }
+
+// ── Slice 29d: kds_device fault doors ──────────────────────────────
+//
+// The device doors in `kds_device.rs` each resolve the session, gate,
+// then open the session store and lock it. Slice22b pinned those two
+// fault arms for the `kds.rs` doors only; the six device doors were
+// not in its matrix, so neither `opening store db` nor `store db
+// lock` had a pin here.
+
+async fn s29d_all_device_doors(
+    app: &TestBridge,
+    token: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = app.ctx();
+    vec![
+        (
+            "register",
+            crate::kds_device::register_kds_device(
+                &ctx,
+                token,
+                RegisterKdsDeviceInput {
+                    name: "Kitchen Screen".into(),
+                    restaurant_pos_id: "resto-1".into(),
+                    station_ids: vec!["grill".into()],
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "list",
+            crate::kds_device::list_kds_devices(&ctx, token)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get",
+            crate::kds_device::get_kds_device(&ctx, token, "dev-1")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update_status",
+            crate::kds_device::update_kds_device_status(
+                &ctx,
+                token,
+                "dev-1",
+                kasirmu_core::kds::KdsConnectionStatus::Connected,
+            )
+            .await,
+        ),
+        (
+            "deactivate",
+            crate::kds_device::deactivate_kds_device(&ctx, token, "dev-1").await,
+        ),
+        (
+            "ack",
+            crate::kds_device::ack_kds_order(&ctx, token, "order-1", "dev-1")
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s29d_unsafe_store_id_is_internal_for_every_device_door() {
+    // A session store id that would escape the data directory refuses
+    // as Internal at every device door — never a file created outside
+    // it, never an empty device list a kitchen would read as "no
+    // screens registered", and never an ack reported as lost.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(
+        conn,
+        "tok",
+        "user-owner",
+        "role-owner",
+        "../s29d-escape",
+        "kds-main",
+    );
+    for (door, result) in s29d_all_device_doors(&app, "tok").await {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29d_poisoned_store_lock_is_internal_for_every_device_door() {
+    // A poisoned store connection is a fault (Internal naming the
+    // lock), never a permission or session refusal, on every device
+    // door. Control first: the same setup lists (empty) cleanly.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    assert!(
+        crate::kds_device::list_kds_devices(&app.ctx(), "tok")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let store_conn = app.db_manager().open_store("s1").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    for (door, result) in s29d_all_device_doors(&app, "tok").await {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+/// The device doors slice12c did not deny-pin: register/get/
+/// update-status/ack ride `kds:update` / `kds:view`, and a
+/// sales-only session passes neither gate — the refusal lands
+/// before any store is opened, so it cannot probe device ids.
+#[tokio::test]
+async fn s29d_device_doors_denied_without_kds_permissions() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let lite = app.token_granting("sales:view").await;
+    let ctx = app.ctx();
+
+    assert!(matches!(
+        crate::kds_device::register_kds_device(
+            &ctx,
+            &lite,
+            RegisterKdsDeviceInput {
+                name: "Kitchen Screen".into(),
+                restaurant_pos_id: "resto-1".into(),
+                station_ids: vec![],
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        crate::kds_device::get_kds_device(&ctx, &lite, "dev-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        crate::kds_device::update_kds_device_status(
+            &ctx,
+            &lite,
+            "dev-1",
+            kasirmu_core::kds::KdsConnectionStatus::Connected,
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        crate::kds_device::ack_kds_order(&ctx, &lite, "order-1", "dev-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}

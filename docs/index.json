@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 6469,
+   "lines": 6535,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16557,7 +16557,8 @@
     "Round 111 - the completed KDS pane's load loop (2026-12-27)",
     "Round 112 - the modifier modal's seeds, fade and batched cap (2026-12-27)",
     "Round 113 - the UI floor ratchet, paid at last (2026-12-27)",
-    "Round 114 - AppearanceSettings: 112/128 -> 126/128 statements, and the Rust gate attempted"
+    "Round 114 - AppearanceSettings: 112/128 -> 126/128 statements, and the Rust gate attempted",
+    "Round 115 - the Rust coverage gate is green for the first time, and the crate floors are re-based (2026-12-27)"
    ],
    "keywords": "bindings both cabang case cashier error file harga jeda karyawan kasir kuota lanjutkan lines lokasi opname outlet pause pelanggan pembayaran printing quota refund resume retur row run sinkronisasi specta src stok struk toko v1 v8"
   },
@@ -16714,7 +16715,7 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 18320,
+   "lines": 18334,
    "headings": [
     "Audit Open Findings — Consolidated",
     "LAN-PIN-ENROLMENT-01 — PARTIAL (2026-12-26, Waves 6-7; UI + events landed, operator pinning only)",
@@ -17359,6 +17360,7 @@
     "INVENTORY-STAMPS-DEVICE-ZONE-01 — six inventory stamps read the till's clock instead of the store's day (FIXED 2026-12-25 round 124, UI lane)",
     "RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the retail till asked for counted cash without showing what it would be compared against (FIXED 2026-12-25 round 125, UI lane)",
     "WS-SUITE-RED-RLS-NEGATIVE-CONTROL-01 - a hardcoded table count turned the workspace suite red for a day (FIXED 2026-12-27 round 114, testing lane, 97347dc64)",
+    "DESKTOP-GATE-CENSUS-PIN-DRIFT-01 - a scoped-read gate landed without its census pin, turning the shell suite red (FIXED 2026-12-27 round 115, testing lane, da2335c7d)",
     "PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)"
    ],
    "keywords": "amplop cabang cadangan call cancel cargo case dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur sinkronisasi src stok struk tauri toko tsx v1 v2 v4 v7 verify",

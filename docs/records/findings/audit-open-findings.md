@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 16 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=16 h2-partial=25 h2-closed=566 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 16 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=16 h2-partial=25 h2-closed=567 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -18303,6 +18303,20 @@ difference, i.e. the same clock, and the zone replay caught it as vacuous.
 **Why it was not caught.** The control lives in a `pg-tests`-gated integration test whose failure the local agents only see when they run the workspace suite, and `dev-ci.yml` has no job that runs the cloud binary's integration tests on a fresh Postgres with `--all-features` (the coverage-floors job is the one that does, and it had never produced a report). The unit-level `db_rls_tests.rs` was already correct because it derives from `EXPECTED_RLS_TABLES.len()` - the two files disagreed and only one was exercised.
 
 **Follow-up (owner: whoever next adds a table).** Adding a table to `EXPECTED_RLS_TABLES` now needs no fixture edit; adding a POLICY variant still does, because the strict-count query pins exactly one policy per table.
+
+## DESKTOP-GATE-CENSUS-PIN-DRIFT-01 - a scoped-read gate landed without its census pin, turning the shell suite red (FIXED 2026-12-27 round 115, testing lane, da2335c7d)
+
+**Defect.** `apps/desktop-tauri/tests/gate_audit.rs` pins a per-module census of gate calls. `desktop_command_census_matches_pin` merges the shell's `src/commands` directory with `crates/kasirmu-bridge/src`, so a gate call added in the BRIDGE moves the desktop row. Commit 239aac782 ("fix(categories,images): close scope and temp-link side entrances", 2026-12-27 01:52) added a second `require_session_permission` call at `crates/kasirmu-bridge/src/categories.rs:158` and did not update the row, which still read 4. The census then reported:
+
+    gate-census drift: 1 of 72 pinned rows disagree.
+      module               drift
+      categories           count    pin 4, source 5
+
+**Blast radius.** `kasirmu-app` is the desktop shell crate. Its suite has been red since 01:52 on 2026-12-27, which is a third, independent reason the workspace coverage probe could not exist: each of the three defects either fails a test (llvm-cov aborts) or leaves the report partial. Locally the shell suite is almost never run, because the habit every lane has inherited is `cargo llvm-cov nextest --workspace --exclude kasirmu-app --exclude kasirmu-mobile` - and `.github/workflows/dev-ci.yml` has not run that exclusion since 2026-12-26, when both shells gained floors and were folded into the canonical report.
+
+**Repair.** The desktop row is re-pinned 4 -> 5 with the reason recorded in the pin table, and the TABLET row was left at 4 (its own module did not change; a first pass at this repair bumped the wrong constant because the two rows carried near-identical comment blocks, which is exactly the kind of drift the pin exists to make visible). `cargo nextest run -p kasirmu-app --all-features census` is 16/16 green.
+
+**Why it was not caught.** Two layers of habit: local runs exclude the shells, and the census only runs when the shell crate is compiled. Nothing in the gate set grades `apps/*-tauri/tests` outside the crate's own suite, so a pin left stale by a bridge edit is invisible until somebody runs the shell tests - which, until this round, nobody did.
 
 ## PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)
 

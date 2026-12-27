@@ -285,3 +285,297 @@ async fn content_write_fails_closed_without_a_linked_entity() {
 
     assert!(result.is_err());
 }
+
+// ── Slice 29d: fault doors, entity resolution, content validation ──
+
+fn s29d_owner_bridge() -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = flow_state(conn);
+    owner_session(&bridge, "owner-tok");
+    bridge
+}
+
+fn s29d_layout_args() -> ReceiptLayoutArgs {
+    ReceiptLayoutArgs {
+        paper_width_mm: Some(80),
+        margin_top_mm: None,
+        margin_bottom_mm: None,
+        margin_left_mm: None,
+        margin_right_mm: None,
+        show_logo: None,
+        print_copies: None,
+        show_table_number: None,
+        footer_note: None,
+    }
+}
+
+fn s29d_content_args() -> ReceiptContentArgs {
+    ReceiptContentArgs {
+        required_fields: vec!["store_name".into(), "total".into()],
+        footer_text: "statutory footer".into(),
+        show_tax: true,
+        show_currency: true,
+        decimal_separator: "dot".into(),
+        tax_id_label: None,
+        tax_regime: None,
+    }
+}
+
+fn s29d_make_primary(bridge: &TestBridge, detach_entity: bool) {
+    let store_conn = bridge.db_manager().open_store("default").unwrap();
+    let guard = store_conn.lock().unwrap();
+    if detach_entity {
+        guard
+            .execute(
+                "UPDATE locations SET is_primary = 1, legal_entity_id = NULL WHERE id = 'default'",
+                [],
+            )
+            .unwrap();
+    } else {
+        guard
+            .execute(
+                "UPDATE locations SET is_primary = 1 WHERE id = 'default'",
+                [],
+            )
+            .unwrap();
+    }
+}
+
+/// A poisoned store lock faults Internal on all three doors — the
+/// read must not fall back to a default format, and neither write
+/// may report success. The content door reaches the lock through
+/// `primary_location_id`, before its resource gate.
+#[tokio::test]
+async fn s29d_poisoned_store_lock_is_internal_for_every_door() {
+    let bridge = s29d_owner_bridge();
+    s29d_make_primary(&bridge, false);
+    // Control: the same setup answers before the poison.
+    get_receipt_format_scoped(&bridge.ctx(), None, None, "owner-tok")
+        .await
+        .unwrap();
+    let store_conn = bridge.db_manager().open_store("default").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    let ctx = bridge.ctx();
+    let results: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "get",
+            get_receipt_format_scoped(&ctx, None, None, "owner-tok")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "set_layout",
+            set_receipt_layout_scoped(&ctx, &s29d_layout_args(), "loc-1", "owner-tok")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "set_content",
+            set_receipt_content_scoped(&ctx, &s29d_content_args(), "owner-tok")
+                .await
+                .map(|_| ()),
+        ),
+    ];
+    for (door, result) in results {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+/// A dead token refuses all three doors, and a sales-only session
+/// refuses the read and the content write (the layout denial is
+/// pinned above) — before any format is read or written.
+#[tokio::test]
+async fn s29d_invalid_session_and_denied_read_and_content() {
+    let bridge = s29d_owner_bridge();
+    let ctx = bridge.ctx();
+    assert!(matches!(
+        get_receipt_format_scoped(&ctx, None, None, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        set_receipt_layout_scoped(&ctx, &s29d_layout_args(), "loc-1", "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        set_receipt_content_scoped(&ctx, &s29d_content_args(), "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    let lite = bridge.token_granting("sales:view").await;
+    assert!(matches!(
+        get_receipt_format_scoped(&ctx, None, None, &lite).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        set_receipt_content_scoped(&ctx, &s29d_content_args(), &lite).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+/// Primary location present but no legal entity linked: the content
+/// write fails closed naming the missing entity (the case above
+/// removes the primary flag too, so it stops one step earlier), and
+/// writes nothing the read could mistake for statutory content.
+#[tokio::test]
+async fn s29d_content_write_names_missing_linked_entity() {
+    let bridge = s29d_owner_bridge();
+    s29d_make_primary(&bridge, true);
+
+    match set_receipt_content_scoped(&bridge.ctx(), &s29d_content_args(), "owner-tok").await {
+        Err(BridgeError::Invalid(msg)) => assert!(
+            msg.contains("no legal entity linked to the primary location"),
+            "refusal must name the missing entity; got: {msg}"
+        ),
+        other => panic!("expected Invalid(missing entity), got {other:?}"),
+    }
+    let eff = get_receipt_format_scoped(&bridge.ctx(), None, None, "owner-tok")
+        .await
+        .unwrap();
+    assert_ne!(
+        eff.content_source,
+        ReceiptSource::Entity,
+        "a refused content write must not mint entity content"
+    );
+}
+
+/// Tax label/regime ride the content write and read back verbatim;
+/// an unknown or duplicate element code, a bad decimal separator,
+/// or an over-cap footer then refuse as typed Validation and leave
+/// the stored statutory record exactly as it was.
+#[tokio::test]
+async fn s29d_content_tax_fields_round_trip_and_invalid_content_refuses() {
+    let bridge = s29d_owner_bridge();
+    s29d_make_primary(&bridge, false);
+
+    let mut args = s29d_content_args();
+    args.tax_id_label = Some("NPWP".into());
+    args.tax_regime = Some("PB1".into());
+    let eff = set_receipt_content_scoped(&bridge.ctx(), &args, "owner-tok")
+        .await
+        .unwrap();
+    let content = eff.content.expect("entity content after write");
+    assert_eq!(content.tax_id_label.as_deref(), Some("NPWP"));
+    assert_eq!(content.tax_regime.as_deref(), Some("PB1"));
+    assert!(content.show_currency);
+
+    let mut bad = s29d_content_args();
+    bad.required_fields = vec!["store_name".into(), "loyalty_points".into()];
+    let unknown = set_receipt_content_scoped(&bridge.ctx(), &bad, "owner-tok").await;
+    bad.required_fields = vec!["total".into(), "total".into()];
+    let duplicate = set_receipt_content_scoped(&bridge.ctx(), &bad, "owner-tok").await;
+    bad.required_fields = vec!["total".into()];
+    bad.decimal_separator = "semicolon".into();
+    let separator = set_receipt_content_scoped(&bridge.ctx(), &bad, "owner-tok").await;
+    bad.decimal_separator = "dot".into();
+    bad.footer_text = "x".repeat(501);
+    let footer = set_receipt_content_scoped(&bridge.ctx(), &bad, "owner-tok").await;
+    for (case, result) in [
+        ("unknown code", unknown),
+        ("duplicate code", duplicate),
+        ("bad separator", separator),
+        ("over-cap footer", footer),
+    ] {
+        match result {
+            Err(BridgeError::Core { sub_kind, .. }) => assert!(
+                matches!(sub_kind, kasirmu_core::CoreErrorKind::Validation),
+                "{case}: expected typed Validation, got {sub_kind:?}"
+            ),
+            other => panic!("{case}: expected typed Validation rejection, got {other:?}"),
+        }
+    }
+
+    let again = get_receipt_format_scoped(&bridge.ctx(), None, None, "owner-tok")
+        .await
+        .unwrap();
+    let content = again.content.expect("stored content survives refusals");
+    assert_eq!(content.footer_text, "statutory footer");
+    assert_eq!(content.tax_id_label.as_deref(), Some("NPWP"));
+    assert_eq!(content.required_fields, vec!["store_name", "total"]);
+}
+
+/// An all-`None` layout is a whole-record write of "inherit
+/// everything": it succeeds, sources from the workspace layer, and
+/// leaves every field unset for the layers below. A negative margin
+/// or copy count and an over-cap footer note refuse as Validation.
+#[tokio::test]
+async fn s29d_layout_all_none_inherits_and_invalid_layout_refuses() {
+    let bridge = s29d_owner_bridge();
+    let empty = ReceiptLayoutArgs {
+        paper_width_mm: None,
+        margin_top_mm: None,
+        margin_bottom_mm: None,
+        margin_left_mm: None,
+        margin_right_mm: None,
+        show_logo: None,
+        print_copies: None,
+        show_table_number: None,
+        footer_note: None,
+    };
+    let eff = set_receipt_layout_scoped(&bridge.ctx(), &empty, "loc-1", "owner-tok")
+        .await
+        .unwrap();
+    assert_eq!(eff.layout_source, ReceiptSource::Workspace);
+    // Unset fields inherit: paper width falls through to the
+    // legacy/default 80mm rather than reporting no width at all.
+    assert_eq!(eff.layout.paper_width_mm, Some(80));
+    assert_eq!(eff.layout.footer_note, None);
+
+    let mut bad = s29d_layout_args();
+    bad.margin_left_mm = Some(-1);
+    let margin = set_receipt_layout_scoped(&bridge.ctx(), &bad, "loc-1", "owner-tok").await;
+    bad.margin_left_mm = None;
+    bad.print_copies = Some(-2);
+    let copies = set_receipt_layout_scoped(&bridge.ctx(), &bad, "loc-1", "owner-tok").await;
+    bad.print_copies = None;
+    bad.footer_note = Some("y".repeat(501));
+    let note = set_receipt_layout_scoped(&bridge.ctx(), &bad, "loc-1", "owner-tok").await;
+    for (case, result) in [
+        ("negative margin", margin),
+        ("negative copies", copies),
+        ("over-cap footer note", note),
+    ] {
+        match result {
+            Err(BridgeError::Core { sub_kind, .. }) => assert!(
+                matches!(sub_kind, kasirmu_core::CoreErrorKind::Validation),
+                "{case}: expected typed Validation, got {sub_kind:?}"
+            ),
+            other => panic!("{case}: expected typed Validation rejection, got {other:?}"),
+        }
+    }
+}
+
+/// Wire shape: layout/content args are camelCase, the tax fields
+/// default when absent, and a legacy `statutoryRounding` key from an
+/// old client is accepted and dropped rather than refusing the
+/// whole content submission.
+#[test]
+fn s29d_args_deserialize_camel_case_and_drop_legacy_key() {
+    let layout: ReceiptLayoutArgs =
+        serde_json::from_str(r#"{"paperWidthMm":58,"showLogo":true,"footerNote":"counter"}"#)
+            .unwrap();
+    assert_eq!(layout.paper_width_mm, Some(58));
+    assert_eq!(layout.show_logo, Some(true));
+    assert_eq!(layout.footer_note.as_deref(), Some("counter"));
+    assert_eq!(layout.print_copies, None);
+
+    let content: ReceiptContentArgs = serde_json::from_str(
+        r#"{"requiredFields":["total"],"footerText":"","showTax":true,
+            "showCurrency":false,"decimalSeparator":"comma",
+            "statutoryRounding":"half_up"}"#,
+    )
+    .unwrap();
+    assert_eq!(content.required_fields, vec!["total"]);
+    assert_eq!(content.decimal_separator, "comma");
+    assert_eq!(content.tax_id_label, None);
+    assert_eq!(content.tax_regime, None);
+}

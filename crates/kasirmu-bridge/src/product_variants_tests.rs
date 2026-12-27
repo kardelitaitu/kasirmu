@@ -387,3 +387,233 @@ async fn slice7_variant_refusals() {
         Err(BridgeError::InvalidSession)
     ));
 }
+
+// ── Slice 29d: fault doors, dropped fields, partial price ──────────
+
+fn s29d_update_args(sku: &str) -> UpdateProductVariantArgs {
+    UpdateProductVariantArgs {
+        sku: sku.into(),
+        name: None,
+        price_minor: None,
+        currency: None,
+        barcode: None,
+        sort_order: None,
+        is_active: None,
+    }
+}
+
+/// A poisoned store lock faults Internal on every variant door —
+/// never an empty list a catalog screen would read as "no variants",
+/// and never a write reported as done.
+#[tokio::test]
+async fn s29d_poisoned_store_lock_is_internal_for_every_door() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_parent(&bridge);
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let delete = bridge.token_granting(permissions::PRODUCTS_DELETE).await;
+    // Control: the same setup answers before the poison.
+    assert!(
+        list_scoped(&bridge.ctx(), "TEA", &read)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    let ctx = bridge.ctx();
+    let results: Vec<(&str, Result<(), BridgeError>)> = vec![
+        ("list", list_scoped(&ctx, "TEA", &read).await.map(|_| ())),
+        (
+            "get",
+            get_scoped(&ctx, "TEA-GREEN", &read).await.map(|_| ()),
+        ),
+        (
+            "create",
+            create_scoped(&ctx, &create, &slice7_create_args())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_scoped(&ctx, &update, &s29d_update_args("TEA-GREEN"))
+                .await
+                .map(|_| ()),
+        ),
+        ("delete", delete_scoped(&ctx, "TEA-GREEN", &delete).await),
+    ];
+    for (door, result) in results {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+/// `is_active: Some(false)` on create must land: a variant created
+/// inactive (seasonal, not yet sellable) must not silently come back
+/// active because the create door dropped the field the update door
+/// honours. Omitted optionals default: no price, no barcode, sort 0,
+/// active.
+#[tokio::test]
+async fn s29d_create_honours_is_active_and_defaults_omitted_optionals() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_parent(&bridge);
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+
+    let mut inactive = slice7_create_args();
+    inactive.is_active = Some(false);
+    create_scoped(&ctx, &create, &inactive).await.unwrap();
+    let got = get_scoped(&ctx, "TEA-GREEN", &read).await.unwrap().unwrap();
+    assert!(
+        !got.is_active,
+        "created-inactive variant must stay inactive"
+    );
+
+    let bare = CreateProductVariantArgs {
+        parent_sku: "TEA".into(),
+        name: "Plain".into(),
+        sku: "TEA-PLAIN".into(),
+        price_minor: None,
+        currency: None,
+        barcode: None,
+        sort_order: None,
+        is_active: None,
+    };
+    create_scoped(&ctx, &create, &bare).await.unwrap();
+    let got = get_scoped(&ctx, "TEA-PLAIN", &read).await.unwrap().unwrap();
+    assert!(got.price.is_none());
+    assert!(got.barcode.is_none());
+    assert_eq!(got.sort_order, 0);
+    assert!(got.is_active, "omitted is_active defaults to active");
+}
+
+/// Half a price is not no price: `price_minor` without a currency
+/// (or a currency without an amount) must refuse instead of silently
+/// creating/updating a variant with the price dropped or the old
+/// price kept, which the caller would read as the price they sent.
+#[tokio::test]
+async fn s29d_partial_price_refuses_on_create_and_update() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_parent(&bridge);
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let ctx = bridge.ctx();
+
+    for (minor, currency) in [(Some(1500), None), (None, Some("IDR".to_string()))] {
+        let mut args = slice7_create_args();
+        args.price_minor = minor;
+        args.currency = currency;
+        match create_scoped(&ctx, &create, &args).await {
+            Err(BridgeError::Invalid(msg)) => assert!(
+                msg.contains("price_minor and currency"),
+                "refusal must name the pair; got: {msg}"
+            ),
+            other => panic!("partial price must refuse Invalid, got {other:?}"),
+        }
+    }
+    assert!(
+        get_scoped(&ctx, "TEA-GREEN", &read)
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused partial-price create must write nothing"
+    );
+
+    create_scoped(&ctx, &create, &slice7_create_args())
+        .await
+        .unwrap();
+    for (minor, currency) in [(Some(9999), None), (None, Some("USD".to_string()))] {
+        let mut args = s29d_update_args("TEA-GREEN");
+        args.price_minor = minor;
+        args.currency = currency;
+        match update_scoped(&ctx, &update, &args).await {
+            Err(BridgeError::Invalid(msg)) => assert!(
+                msg.contains("price_minor and currency"),
+                "refusal must name the pair; got: {msg}"
+            ),
+            other => panic!("partial price must refuse Invalid, got {other:?}"),
+        }
+    }
+    let got = get_scoped(&ctx, "TEA-GREEN", &read).await.unwrap().unwrap();
+    let price = got.price.expect("original price must survive refusals");
+    assert_eq!(price.minor_units, 1500);
+    assert_eq!(price.currency, "IDR");
+}
+
+/// The doors slice7 did not pin: a dead token refuses get/create/
+/// update/delete (not just list), a sales-only token refuses the
+/// reads, deleting an unknown variant faults instead of pretending,
+/// a duplicate SKU refuses leaving the original intact, and a
+/// barcode can be replaced (not only cleared) by update.
+#[tokio::test]
+async fn s29d_remaining_session_gate_and_write_arms() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_parent(&bridge);
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let delete = bridge.token_granting(permissions::PRODUCTS_DELETE).await;
+    let lite = bridge.token_granting("sales:view").await;
+    let ctx = bridge.ctx();
+
+    assert!(matches!(
+        get_scoped(&ctx, "TEA-GREEN", "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_scoped(&ctx, "bogus", &slice7_create_args()).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_scoped(&ctx, "bogus", &s29d_update_args("TEA-GREEN")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_scoped(&ctx, "TEA-GREEN", "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_scoped(&ctx, "TEA", &lite).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_scoped(&ctx, "TEA-GREEN", &lite).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    // Deleting a variant that does not exist is a fault, not a no-op.
+    assert!(
+        delete_scoped(&ctx, "NOPE", &delete).await.is_err(),
+        "unknown-variant delete must not pretend success"
+    );
+
+    create_scoped(&ctx, &create, &slice7_create_args())
+        .await
+        .unwrap();
+    let mut dupe = slice7_create_args();
+    dupe.name = "Impostor".into();
+    assert!(
+        create_scoped(&ctx, &create, &dupe).await.is_err(),
+        "duplicate variant SKU must refuse"
+    );
+    let got = get_scoped(&ctx, "TEA-GREEN", &read).await.unwrap().unwrap();
+    assert_eq!(got.name, "Green", "original survives the duplicate attempt");
+
+    let mut rebarcode = s29d_update_args("TEA-GREEN");
+    rebarcode.barcode = Some("012345678905".into());
+    update_scoped(&ctx, &update, &rebarcode).await.unwrap();
+    let got = get_scoped(&ctx, "TEA-GREEN", &read).await.unwrap().unwrap();
+    assert_eq!(got.barcode.as_deref(), Some("012345678905"));
+    assert_eq!(got.name, "Green", "untouched fields ride the update");
+    assert_eq!(got.sort_order, 2);
+}

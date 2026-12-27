@@ -77,6 +77,33 @@ impl From<ProductVariant> for ProductVariantDto {
     }
 }
 
+/// Build the optional variant price from its two wire halves.
+///
+/// Both absent means no price override; both present parses the
+/// currency. Exactly one present refuses: silently dropping half a
+/// price would create (or keep) a variant priced differently from
+/// what the caller sent, with no signal to correct it.
+fn variant_price(
+    price_minor: Option<i64>,
+    currency: Option<&str>,
+) -> Result<Option<Money>, BridgeError> {
+    match (price_minor, currency) {
+        (Some(minor), Some(cur_str)) => {
+            let currency: kasirmu_core::Currency = cur_str
+                .parse()
+                .map_err(|_| BridgeError::Invalid(format!("invalid currency '{cur_str}'")))?;
+            Ok(Some(Money {
+                minor_units: minor,
+                currency,
+            }))
+        }
+        (None, None) => Ok(None),
+        _ => Err(BridgeError::Invalid(
+            "price_minor and currency must be provided together".into(),
+        )),
+    }
+}
+
 // ── Create ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -266,18 +293,7 @@ pub async fn create_scoped(
     validate_not_empty("name", &args.name).map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_not_empty("sku", &args.sku).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let price = match (args.price_minor, args.currency.as_deref()) {
-        (Some(minor), Some(cur_str)) => {
-            let currency: kasirmu_core::Currency = cur_str
-                .parse()
-                .map_err(|_| BridgeError::Invalid(format!("invalid currency '{cur_str}'")))?;
-            Some(Money {
-                minor_units: minor,
-                currency,
-            })
-        }
-        _ => None,
-    };
+    let price = variant_price(args.price_minor, args.currency.as_deref())?;
 
     let mut variant =
         ProductVariant::new(args.parent_sku.clone(), args.name.clone(), args.sku.clone());
@@ -291,6 +307,9 @@ pub async fn create_scoped(
     }
     if let Some(order) = args.sort_order {
         variant = variant.with_sort_order(order);
+    }
+    if let Some(active) = args.is_active {
+        variant.is_active = active;
     }
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
@@ -347,14 +366,8 @@ pub async fn update_scoped(
         validate_not_empty("name", name).map_err(|e| BridgeError::Invalid(e.to_string()))?;
         variant.name = name.clone();
     }
-    if let (Some(minor), Some(cur_str)) = (args.price_minor, args.currency.as_deref()) {
-        let currency: kasirmu_core::Currency = cur_str
-            .parse()
-            .map_err(|_| BridgeError::Invalid(format!("invalid currency '{cur_str}'")))?;
-        variant.price = Some(Money {
-            minor_units: minor,
-            currency,
-        });
+    if let Some(price) = variant_price(args.price_minor, args.currency.as_deref())? {
+        variant.price = Some(price);
     }
     if let Some(barcode) = &args.barcode {
         if barcode.is_empty() {

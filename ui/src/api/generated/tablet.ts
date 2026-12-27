@@ -1416,7 +1416,7 @@ export const commands = {
 	 *  store call. The single delta is the log text: this shell logs
 	 *  `"product variant created"` (`:133`) where the bridge logs
 	 *  `"product variant created (scoped)"`
-	 *  (`crates/kasirmu-bridge/src/product_variants.rs:316`). §4 pins log text
+	 *  (`crates/kasirmu-bridge/src/product_variants.rs:328`). §4 pins log text
 	 *  byte-identical, and the `resolve_boot_store` refusal set that precedent.
 	 * 
 	 *  This is a **decision rather than work** — reconcile the `(scoped)` suffix on
@@ -1433,7 +1433,7 @@ export const commands = {
 	 *  body is otherwise statement-identical, and the one delta is the log text —
 	 *  `"product variant updated"` here (`:237`) against
 	 *  `"product variant updated (scoped)"` in the twin
-	 *  (`crates/kasirmu-bridge/src/product_variants.rs:379`). §4 pins log text
+	 *  (`crates/kasirmu-bridge/src/product_variants.rs:392`). §4 pins log text
 	 *  byte-identical.
 	 */
 	updateProductVariantScoped: (sessionToken: string, args: UpdateProductVariantArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateProductVariantResult>("update_product_variant_scoped", { sessionToken, args }, options),

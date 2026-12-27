@@ -104,45 +104,321 @@
       }
     }
   },
+  "_measured_workspace_2026_12_27": {
+    "date": "2026-12-27",
+    "command": "git archive HEAD | tar -x -> /tmp/kasirmu-head-rust114; OZ_TEST_PG_URL=.../oz_cov_head; CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-headcov; cargo llvm-cov clean --profraw-only; cargo llvm-cov nextest --workspace --all-features --json --output-path coverage-probe-full.json",
+    "result": "16198 tests run, 16198 passed, 17 skipped, exit 0 (the first complete canonical probe this repo has produced: it includes both Tauri shells, which the local habit of --exclude kasirmu-app --exclude kasirmu-mobile had always left out)",
+    "report": "coverage-probe.json at the checkout root (55,168,562 bytes), copied from the snapshot run",
+    "note": "ONE run, not the two-identical-denominator pair _measurement_protocol asks for, because a full instrumented workspace build costs ~8 minutes and the suite ~8.5 more; the floors below were therefore set at measured-2 (the floor formula) rather than pushed toward the measurement, so 0.1-0.2 points of run-to-run jitter cannot flip the gate. A confirming pair is owed before the next crate ratchet.",
+    "workspace_total": "118647/142002 lines = 83.6% (informational; the two shells carry 15,702 mostly-uncovered lines between them)",
+    "crates": {
+      "foundation": {
+        "lines": "3216/3304",
+        "line_pct": 97.34,
+        "floor": 97.0
+      },
+      "kasirmu-api": {
+        "lines": "7688/8578",
+        "line_pct": 89.62,
+        "floor": 89.2
+      },
+      "kasirmu-app": {
+        "lines": "1241/7502",
+        "line_pct": 16.54,
+        "floor": 13.2
+      },
+      "kasirmu-bridge": {
+        "lines": "23754/24325",
+        "line_pct": 97.65,
+        "floor": 96.0
+      },
+      "kasirmu-cli": {
+        "lines": "4368/4991",
+        "line_pct": 87.52,
+        "floor": 84.5
+      },
+      "kasirmu-cloud": {
+        "lines": "10552/11557",
+        "line_pct": 91.3,
+        "floor": 88.1
+      },
+      "kasirmu-core": {
+        "lines": "33361/36165",
+        "line_pct": 92.25,
+        "floor": 88.3
+      },
+      "kasirmu-crypto": {
+        "lines": "659/700",
+        "line_pct": 94.14,
+        "floor": 92.8
+      },
+      "kasirmu-export": {
+        "lines": "1650/1819",
+        "line_pct": 90.71,
+        "floor": 89.1
+      },
+      "kasirmu-hal": {
+        "lines": "3396/3681",
+        "line_pct": 92.26,
+        "floor": 88.2
+      },
+      "kasirmu-lan": {
+        "lines": "2096/2321",
+        "line_pct": 90.31,
+        "floor": 85.9
+      },
+      "kasirmu-license": {
+        "lines": "903/948",
+        "line_pct": 95.25,
+        "floor": 92.9
+      },
+      "kasirmu-local-api": {
+        "lines": "579/636",
+        "line_pct": 91.04,
+        "floor": 88.7
+      },
+      "kasirmu-logging": {
+        "lines": "576/620",
+        "line_pct": 92.9,
+        "floor": 90.9
+      },
+      "kasirmu-lua": {
+        "lines": "595/651",
+        "line_pct": 91.4,
+        "floor": 91.1
+      },
+      "kasirmu-media": {
+        "lines": "444/451",
+        "line_pct": 98.45,
+        "floor": 96.4
+      },
+      "kasirmu-mobile": {
+        "lines": "3568/8200",
+        "line_pct": 43.51,
+        "floor": 41.4
+      },
+      "kasirmu-notification": {
+        "lines": "999/1042",
+        "line_pct": 95.87,
+        "floor": 94.6
+      },
+      "kasirmu-payment": {
+        "lines": "1443/1525",
+        "line_pct": 94.62,
+        "floor": 92.6
+      },
+      "kasirmu-plugin": {
+        "lines": "1677/1847",
+        "line_pct": 90.8,
+        "floor": 90.1
+      },
+      "kasirmu-reporting": {
+        "lines": "264/269",
+        "line_pct": 98.14,
+        "floor": 94.7
+      },
+      "kasirmu-security": {
+        "lines": "649/685",
+        "line_pct": 94.74,
+        "floor": 90.0
+      },
+      "modules-crm": {
+        "lines": "90/95",
+        "line_pct": 94.74,
+        "floor": 92.7
+      },
+      "modules-currency": {
+        "lines": "402/414",
+        "line_pct": 97.1,
+        "floor": 94.3
+      },
+      "modules-inventory": {
+        "lines": "198/214",
+        "line_pct": 92.52,
+        "floor": 90.5
+      },
+      "modules-loyalty": {
+        "lines": "95/100",
+        "line_pct": 95.0,
+        "floor": 93.0
+      },
+      "modules-reporting": {
+        "lines": "21/24",
+        "line_pct": 87.5,
+        "floor": 85.5
+      },
+      "modules-sales": {
+        "lines": "284/299",
+        "line_pct": 94.98,
+        "floor": 92.9
+      },
+      "modules-settings": {
+        "lines": "96/106",
+        "line_pct": 90.57,
+        "floor": 88.5
+      },
+      "modules-staff": {
+        "lines": "73/78",
+        "line_pct": 93.59,
+        "floor": 91.5
+      },
+      "modules-tax": {
+        "lines": "73/78",
+        "line_pct": 93.59,
+        "floor": 91.5
+      },
+      "modules-terminal": {
+        "lines": "55/59",
+        "line_pct": 93.22,
+        "floor": 91.2
+      },
+      "platform-core": {
+        "lines": "3437/3635",
+        "line_pct": 94.55,
+        "floor": 89.7
+      },
+      "platform-instance-guard": {
+        "lines": "93/101",
+        "line_pct": 92.08,
+        "floor": 86.4
+      },
+      "platform-kernel": {
+        "lines": "730/762",
+        "line_pct": 95.8,
+        "floor": 93.8
+      },
+      "platform-startup": {
+        "lines": "1024/1062",
+        "line_pct": 96.42,
+        "floor": 93.9
+      },
+      "platform-sync": {
+        "lines": "6234/6798",
+        "line_pct": 91.7,
+        "floor": 88.5
+      },
+      "qris-core": {
+        "lines": "1621/1740",
+        "line_pct": 93.16,
+        "floor": 91.0
+      }
+    }
+  },
+  "_ratchet_crates_2026_12_27": {
+    "date": "2026-12-27",
+    "why": "The workspace floors had never been graded: no coverage-probe.json had ever existed. Two defects blocked it (PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01, open, worked around with a fresh database; WS-SUITE-RED-RLS-NEGATIVE-CONTROL-01, fixed in 97347dc64) and a third made the shell suite red (a stale gate-census pin, fixed in da2335c7d). With those cleared the canonical probe is green and every crate reads above its floor, so the floors are re-based to measured-2.",
+    "raises": {
+      "kasirmu-app": {
+        "from": 13.2,
+        "to": 14.5
+      },
+      "kasirmu-cli": {
+        "from": 84.5,
+        "to": 85.5
+      },
+      "kasirmu-cloud": {
+        "from": 88.1,
+        "to": 89.3
+      },
+      "kasirmu-core": {
+        "from": 88.3,
+        "to": 90.2
+      },
+      "kasirmu-hal": {
+        "from": 88.2,
+        "to": 90.2
+      },
+      "kasirmu-lan": {
+        "from": 85.9,
+        "to": 88.3
+      },
+      "kasirmu-license": {
+        "from": 92.9,
+        "to": 93.2
+      },
+      "kasirmu-local-api": {
+        "from": 88.7,
+        "to": 89.0
+      },
+      "kasirmu-mobile": {
+        "from": 41.4,
+        "to": 41.5
+      },
+      "kasirmu-reporting": {
+        "from": 94.7,
+        "to": 96.1
+      },
+      "kasirmu-security": {
+        "from": 90.0,
+        "to": 92.7
+      },
+      "modules-currency": {
+        "from": 94.3,
+        "to": 95.1
+      },
+      "platform-core": {
+        "from": 89.7,
+        "to": 92.5
+      },
+      "platform-instance-guard": {
+        "from": 86.4,
+        "to": 90.0
+      },
+      "platform-startup": {
+        "from": 93.9,
+        "to": 94.4
+      },
+      "platform-sync": {
+        "from": 88.5,
+        "to": 89.7
+      },
+      "qris-core": {
+        "from": 91.0,
+        "to": 91.1
+      }
+    },
+    "not_raised": "21 crates already sit at or above measured-2 (foundation, kasirmu-api, kasirmu-bridge, kasirmu-crypto, kasirmu-export, kasirmu-logging, kasirmu-lua, kasirmu-media, kasirmu-notification, kasirmu-payment, kasirmu-plugin, modules-crm, modules-inventory, modules-loyalty, modules-reporting, modules-sales, modules-settings, modules-staff, modules-tax, modules-terminal, platform-kernel).",
+    "direction": "every moved floor is a RAISE; none was lowered. Per _moving_a_floor a raise needs only the measurement."
+  },
   "floors": {
     "foundation": 97.0,
-    "kasirmu-core": 88.3,
+    "kasirmu-core": 90.2,
     "modules-inventory": 90.5,
-    "platform-sync": 88.5,
+    "platform-sync": 89.7,
     "kasirmu-payment": 92.6,
-    "qris-core": 91.0,
+    "qris-core": 91.1,
     "kasirmu-crypto": 92.8,
     "modules-sales": 92.9,
     "modules-tax": 91.5,
-    "modules-currency": 94.3,
+    "modules-currency": 95.1,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
     "kasirmu-bridge": 96.0,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
-    "kasirmu-security": 90.0,
+    "kasirmu-security": 92.7,
     "kasirmu-export": 89.1,
-    "kasirmu-cli": 84.5,
-    "kasirmu-local-api": 88.7,
+    "kasirmu-cli": 85.5,
+    "kasirmu-local-api": 89.0,
     "platform-kernel": 93.8,
-    "platform-core": 89.7,
+    "platform-core": 92.5,
     "modules-crm": 92.7,
     "modules-loyalty": 93.0,
     "modules-reporting": 85.5,
     "modules-staff": 91.5,
     "modules-terminal": 91.2,
     "modules-settings": 88.5,
-    "kasirmu-license": 92.9,
+    "kasirmu-license": 93.2,
     "kasirmu-media": 96.4,
     "kasirmu-logging": 90.9,
-    "kasirmu-reporting": 94.7,
-    "platform-instance-guard": 86.4,
-    "kasirmu-lan": 85.9,
-    "kasirmu-hal": 88.2,
-    "platform-startup": 93.9,
-    "kasirmu-cloud": 88.1,
-    "kasirmu-app": 13.2,
-    "kasirmu-mobile": 41.4
+    "kasirmu-reporting": 96.1,
+    "platform-instance-guard": 90.0,
+    "kasirmu-lan": 88.3,
+    "kasirmu-hal": 90.2,
+    "platform-startup": 94.4,
+    "kasirmu-cloud": 89.3,
+    "kasirmu-app": 14.5,
+    "kasirmu-mobile": 41.5
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
