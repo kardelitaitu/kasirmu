@@ -926,3 +926,63 @@ async fn slice22d_security_broken_global_table_and_inverted_range() {
         }
     }
 }
+
+/// The security export's handoff row lives in the STORE log while the
+/// read lives in the global DB, so the two can fail independently:
+/// when recording the handoff fails, the export refuses rather than
+/// hand over a security trail whose export was never audited. A
+/// trigger aborting only the store's `system.export` insert stands
+/// in for the write fault; the global read demonstrably succeeded
+/// first (the same export lands once before the trigger exists).
+#[tokio::test]
+async fn s33b_security_export_handoff_write_fault_refuses_the_export() {
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    let ctx = bridge.ctx();
+    let first = export_security_events_scoped(&ctx, "tok", export_args(None, None, None)).await;
+    let (_session, store_conn) = ctx.resolve_scope("tok").unwrap();
+    {
+        let store_db = store_conn.lock().unwrap();
+        store_db
+            .execute_batch(
+                "CREATE TRIGGER s33b_block_security_handoff
+                 BEFORE INSERT ON audit_log
+                 WHEN NEW.action = 'system.export'
+                 BEGIN SELECT RAISE(ABORT, 's33b security handoff blocked'); END;",
+            )
+            .unwrap();
+    }
+    let second = export_security_events_scoped(&ctx, "tok", export_args(None, None, None)).await;
+    let store_db = store_conn.lock().unwrap();
+    let handoffs: i64 = store_db
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'system.export'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    if seeded_row_reaches_a_paid_tier() {
+        let first = first.expect("the first security export lands its handoff");
+        assert_eq!(first.row_count, 1, "only the seeded security row exports");
+        match second {
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                message,
+            }) => assert!(
+                message.contains("s33b security handoff blocked"),
+                "the refusal names the write fault: {message}"
+            ),
+            other => {
+                panic!("an unrecordable handoff must refuse the security export, got {other:?}")
+            }
+        }
+        assert_eq!(handoffs, 1, "the refused export added no handoff row");
+    } else {
+        for res in [first.map(|_| ()), second.map(|_| ())] {
+            assert!(
+                matches!(res, Err(BridgeError::PermissionDenied(_))),
+                "release denies at the tier gate: {res:?}"
+            );
+        }
+        assert_eq!(handoffs, 0, "a denied export records no handoff");
+    }
+}
