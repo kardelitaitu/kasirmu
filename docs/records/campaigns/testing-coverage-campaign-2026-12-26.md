@@ -9644,3 +9644,49 @@ Thirteen cases appended to ui/src/__tests__/tableManagementFlows.test.tsx in a d
 ### Verification
 
 146/146 across the three suites; errorPolicyCompliance + screenExtraction + featureCommentPaths + mockFactorySurface 363/363; UI typecheck at the standing 26 production errors (the COUNT is the gate); ESLint exit 0. Nothing pushed.
+## Round 176 — hook guards: connection probe, canvas scheduler, scanner cooldown, installer re-entry
+
+DATE: 2026-12-27. TARGETS: four hooks whose remaining dark statements are all guards rather than handlers.
+Commit: cd45270dd (three existing suites extended, plus new ui/src/__tests__/useUpdaterInstallGuards.test.ts, 406 insertions).
+
+### Measurement (own suites, before -> after)
+
+| file | statements | functions | branches |
+| --- | --- | --- | --- |
+| src/hooks/useSyncConnection.ts | 49/53 -> 53/53 = 100% | 6/6 | 20/24 -> 23/24 |
+| src/hooks/useCanvasChart.ts | 45/56 -> 56/56 = 100% | 6/8 -> 8/8 | 14/24 -> 23/24 |
+| src/hooks/useUpdaterInstall.ts | 50/54 -> 54/54 = 100% | 11/11 | 15/20 -> 19/20 |
+| src/features/sales/useBarcodeScanner.ts | 56/60 -> 58/60 | 11/13 | 29/35 -> 33/35 |
+
+26 dark statements became 2. Reports /tmp/hooks152 (before), /tmp/hooks152d (after); the updater was measured across all SEVEN suites that mount it (the new hook suite plus appUpdateBanner, desktopUpdateCard, StatusBarServices), because its catch tail is only reached from the component journeys.
+
+### What each guard protects
+
+useSyncConnection:
+- the unauthorized answer. The reachability ping is unauthenticated, so a rejected credential comes back ok: true; the probe must report unauthorized rather than a green socket, or every push 401s behind a healthy dot.
+- retryNow after unmount (a pill outside the torn-down tree can still fire it),
+- a failure that belongs to a probe a manual retry superseded (it must not paint disconnected over the newer answer).
+
+useCanvasChart:
+- the three schedule guards: no canvas, a null 2d context, a parentless canvas. All three were dark because every existing case flushed frames only after attaching a live canvas.
+- the ResizeObserver lifecycle: construction, observe(parent), the callback forcing a redraw, and disconnect on unmount. The suite stubs a recording class because jsdom has no ResizeObserver, which is exactly why the whole effect had never run.
+- the CSS-variable fallback on an ATTACHED canvas (the earlier fallback cases only exercised the null-ref early return).
+- the runtime with no ResizeObserver at all.
+
+useUpdaterInstall — new suite:
+- no update handle; below the manifest floor (blocked); a second tap while the first install is in flight (one backup, one installer — the synchronous flag is what makes the second tap a no-op before React re-renders the disabled button).
+- the download callback's non-Progress arm and the pre-Started chunk dropped because the total is unknown.
+- no session: the install stops before the backup, error 'Update failed' — plainErrorMessage collapses a plain Error onto the caller fallback (ERR-05), so the banner never echoes the transport text. My first draft asserted the thrown sentence and the suite corrected it.
+- a failed download: state error, handle KEPT for the retry, and the re-entry guard released so the retry button works.
+
+useBarcodeScanner:
+- the cooldown dedupe: the same code twice inside the window is one intent, and a third read after the window is accepted again.
+- a disabled mount subscribes to nothing (no scan/error listener, no scanner start).
+
+### Ceilings (measured, argued in the suite)
+
+useBarcodeScanner.ts:94 and :141, the return inside if (!enabled) in handleScan and handleError. Neither can run: the only caller of either handler is the subscription the effect installs WHILE enabled, and the closure it captured holds the enabled value of the render that created it, so a delivered scan cannot observe a disabled hook. The guards stay as defence for a shell that keeps an old handler alive; there is no test-shaped path to them.
+
+### Verification
+
+113/113 across the seven suites (60/60 across the four hook suites alone); errorPolicyCompliance + screenExtraction + featureCommentPaths + mockFactorySurface 363/363; UI typecheck at the standing 26 production errors (one TS2339 and one TS2345 from the new suite were fixed before commit — the COUNT is the gate); ESLint exit 0. Nothing pushed.
