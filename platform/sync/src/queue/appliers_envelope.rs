@@ -217,13 +217,16 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
     // An EMPTY identity field names no effect: keying the receipt on it
     // would make every such item share one effect key (`stock_movement:`,
     // `refund:`), suppressing later distinct effects as redeliveries.
-    // The arms refuse empty identities themselves; this keeps the receipt
-    // honest even for an arm that does not.
+    // A whitespace-PADDED identity names no real effect either: the
+    // arms refuse it as payload drift, so keying a receipt on the
+    // padded spelling would name an effect that can never legitimately
+    // apply. The arms refuse both shapes themselves; this keeps the
+    // receipt honest even for an arm that does not.
     let field = |name: &str| -> Option<&str> {
         value
             .get(name)
             .and_then(|v| v.as_str())
-            .filter(|v| !v.trim().is_empty())
+            .filter(|v| !v.trim().is_empty() && v.trim() == *v)
     };
     match action {
         "complete_sale" => Some(format!("sale:{}:deduct", field("sale_id")?)),

@@ -7,6 +7,8 @@
 
 use serde::Deserialize;
 
+use super::appliers_validation::refuse_empty_identity;
+
 /// `sale_id` is read by two callers, both of which must name the effect
 /// WITHOUT applying it: `remote_effect_key` (which keys the receipt) and the
 /// `complete_sale` arm's secondary origin guard (C3, slice S4), which asks
@@ -240,18 +242,17 @@ pub(super) struct LocationPayload {
 impl LocationPayload {
     /// The profile this payload names. An empty (or whitespace-only)
     /// id names no location: upserting it would mint a row no delete
-    /// or quota count could ever address, so it refuses as permanent
-    /// Validation before any write, like the other arms' empty
-    /// identity gates.
+    /// or quota count could ever address. A whitespace-PADDED id is
+    /// the same drift one step on: it lands verbatim as a distinct
+    /// location no delete, quota count, or stock row naming the real
+    /// id can match, while the real location never arrives and the
+    /// delivery receipts as applied. Both refuse as permanent
+    /// Validation before any write, through the shared identity gate
+    /// the other pull arms use.
     pub(super) fn into_profile(
         self,
     ) -> Result<kasirmu_core::LocationProfile, kasirmu_core::error::CoreError> {
-        if self.id.trim().is_empty() {
-            return Err(kasirmu_core::error::CoreError::Validation {
-                field: "payload",
-                message: "invalid pull payload: location id must not be empty".to_string(),
-            });
-        }
+        refuse_empty_identity("id", &self.id)?;
         Ok(kasirmu_core::LocationProfile {
             id: self.id,
             name: self.name,
@@ -278,12 +279,11 @@ pub(super) struct LocationDeletedPayload {
 
 impl LocationDeletedPayload {
     pub(super) fn into_id(self) -> Result<String, kasirmu_core::error::CoreError> {
-        if self.id.trim().is_empty() {
-            return Err(kasirmu_core::error::CoreError::Validation {
-                field: "payload",
-                message: "invalid pull payload: location id must not be empty".to_string(),
-            });
-        }
+        // Padded refuses too, not just empty: a padded id matches
+        // zero rows, and the arm reads that as "already satisfied",
+        // receipting a deletion that never happened while the real
+        // row (and its quota count) stays.
+        refuse_empty_identity("id", &self.id)?;
         Ok(self.id)
     }
 }
