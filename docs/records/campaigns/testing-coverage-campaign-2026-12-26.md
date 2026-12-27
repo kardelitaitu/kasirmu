@@ -9591,3 +9591,56 @@ isTabletShell read behind the wrapper (:1375), the no-branch history handler
   featureCommentPaths, screenExtraction and mockFactorySurface
 - UI typecheck at the standing 26 production errors, ESLint clean
 - commit 32da4227a (one test file, +115/-21)
+
+## Round 175 — table management: the arrange shape contract, section chips and the pointer-cancel twins
+
+DATE: 2026-12-27. TARGET: ui/src/features/tables/TableManagementScreen.tsx (2,300+ lines, 989 statements).
+Commit: 40af27c20 (ui/src/__tests__/tableManagementFlows.test.tsx, +275 lines).
+
+### Measurement
+
+Own-suite basis over the three suites that mount the screen (TableManagementScreen.test.tsx, tableManagementFlows.test.tsx, tableManagementSessionGuards.test.tsx), measured with --coverage.include for the file:
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 936/989 = 94.64% | 950/989 = 96.06% |
+| functions | 245/250 | 247/250 |
+| branches | 685/844 = 81.16% | 687/844 = 81.40% |
+| tests | 142 | 146 |
+
+Reports: /tmp/tbl151full (before, after the first nine cases) and /tmp/tbl151c (after the last four).
+
+### Why these arms were dark
+
+The existing 133 cases drive the arrange inspector's size STEPPERS only. The shape picker had never been pressed, so the whole of handleUpdateArrangeShape's clamping (rectangle floors the width at 16 and caps the height at 12, booth floors 18x14, circle/square take the average clamped to 10..18 on BOTH axes) was unexecuted, along with both catch toasts. Each arm is a distinct persistence contract, not a rendering detail.
+
+Thirteen cases appended to ui/src/__tests__/tableManagementFlows.test.tsx in a describe named 'arrange shapes and section chips (round 151)' (it nests inside the file's last describe, so the file's reset block applies):
+
+1. circle 8x8 -> rectangle 16x8, then booth 18x14, asserted through the two updateTableScoped payloads.
+2. a 34x24 rectangle -> circle 18x18 (the average 29 clamped by the ceiling).
+3. a circle stepped by width-inc -> 10x10, proving the single-axis step still squares off.
+4. a refused shape write reports 'Could not update this table.' and never echoes 'database is locked' (ERR-05).
+5. a refused size step reports the same localized copy.
+6. renaming the section the operator is STANDING ON moves the active chip (section === oldName -> setSection(trimmed)), carries its table in the updateTableScoped payload, and writes the new list to restaurant.table_sections.
+7. the All chip returns the board to every table (proof the filter is client-side: the mock answers the same two rows for both reads).
+8. a right-click while arranging does not open the detail panel.
+9. a cancelled drag (pointerCancel) settles the table at the position it already held, exactly one write.
+10. a cancelled RESIZE (the handle's own pointerCancel twin) settles at the size it already held.
+11. both section reads failing (listSectionsScoped AND the table_sections setting) leaves the floor plan working with no error banner (TBL-09).
+12. a load failure belonging to a SUPERSEDED read is dropped: the first read is held, a section switch resolves first, then the held one rejects — no banner, list intact.
+13. a reserved table whose held cart carries no cart_data still opens (hydrate guard returns, the Seat Guests control is there).
+
+### Ceilings (measured, not assumed)
+
+- :540 and :554 (save-table guards) sit behind SettingsPopup's Save button, whose disabled predicate is the same expression.
+- :711 the print-bill no-bill return: the button only renders when activeBill is set.
+- :801/:803/:805 the move guards: the dialog preselects a free destination, so 'no destination' is unreachable through the DOM.
+- :1058 the reserve blank-guest return sits behind a disabled submit.
+- :1136/:1474/:1500 the no-session toasts: renderWithWorkspace always supplies a token, and load() clears the rows when it is absent.
+- :1424/:1426/:1451 the arrange guards: the inspector only renders with a selection.
+- :1701 the 'Main' delete guard: the Main row renders no Delete control at all (the JSX gates s !== 'Main'), so the silent return is defence in depth.
+- The resize/move percentage guards (:1288/:1368/:1371/:1394) need a zero-size floorplan box, which the drag cases deliberately stub away.
+
+### Verification
+
+146/146 across the three suites; errorPolicyCompliance + screenExtraction + featureCommentPaths + mockFactorySurface 363/363; UI typecheck at the standing 26 production errors (the COUNT is the gate); ESLint exit 0. Nothing pushed.
