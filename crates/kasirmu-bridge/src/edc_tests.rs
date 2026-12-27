@@ -237,49 +237,87 @@ async fn loopback_terminal_dynamic_sync_and_payment_simulation() {
     .await
     .unwrap();
 
-    // Check status via scoped endpoint
-    let status = edc_terminal_status_scoped(&ctx, &token_cashier, Some(&term.id))
+    // The simulator registers only in debug builds (`sync_terminal_driver`
+    // passes `cfg!(debug_assertions)`): it approves card sales with no
+    // acquirer behind it, so a release build must refuse the row and fail
+    // closed. Fork at runtime on the same predicate -- asserting only the
+    // debug arm is what turned the release-profile CI job red, and
+    // weakening the production gate to satisfy this test would ship the
+    // simulator. The release arm pins the refusal instead.
+    if cfg!(debug_assertions) {
+        // Check status via scoped endpoint
+        let status = edc_terminal_status_scoped(&ctx, &token_cashier, Some(&term.id))
+            .await
+            .unwrap();
+        assert_eq!(status.status, TerminalStatus::Ready);
+
+        // Perform sale on loopback terminal
+        let sale_res = edc_sale(&ctx, &token_cashier, 25000, "IDR", Some(&term.id), None)
+            .await
+            .unwrap();
+        assert!(sale_res.success);
+        assert!(sale_res.transaction_id.is_some());
+        assert_eq!(sale_res.message, "approved");
+
+        // 2. Create a declining loopback terminal
+        let decline_term = create_edc_terminal_scoped(
+            &ctx,
+            &token_settings,
+            CreateEdcTerminalArgs {
+                name: "Declining Simulator".into(),
+                connection_type: "wired".into(),
+                transport: "serial".into(),
+                address: "loopback://decline?reason=lost_card".into(),
+                vendor: Some("loopback".into()),
+                model: Some("Sim02".into()),
+                is_active: Some(true),
+            },
+        )
         .await
         .unwrap();
-    assert_eq!(status.status, TerminalStatus::Ready);
 
-    // Perform sale on loopback terminal
-    let sale_res = edc_sale(&ctx, &token_cashier, 25000, "IDR", Some(&term.id), None)
+        let dec_res = edc_sale(
+            &ctx,
+            &token_cashier,
+            15000,
+            "IDR",
+            Some(&decline_term.id),
+            None,
+        )
         .await
         .unwrap();
-    assert!(sale_res.success);
-    assert!(sale_res.transaction_id.is_some());
-    assert_eq!(sale_res.message, "approved");
-
-    // 2. Create a declining loopback terminal
-    let decline_term = create_edc_terminal_scoped(
-        &ctx,
-        &token_settings,
-        CreateEdcTerminalArgs {
-            name: "Declining Simulator".into(),
-            connection_type: "wired".into(),
-            transport: "serial".into(),
-            address: "loopback://decline?reason=lost_card".into(),
-            vendor: Some("loopback".into()),
-            model: Some("Sim02".into()),
-            is_active: Some(true),
-        },
-    )
-    .await
-    .unwrap();
-
-    let dec_res = edc_sale(
-        &ctx,
-        &token_cashier,
-        15000,
-        "IDR",
-        Some(&decline_term.id),
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(!dec_res.success);
-    assert_eq!(dec_res.message, "lost card");
+        assert!(!dec_res.success);
+        assert_eq!(dec_res.message, "lost card");
+    } else {
+        assert!(
+            ctx.registry.terminal(&term.id).await.is_none(),
+            "a simulator row must not register a driver in a release build"
+        );
+        assert!(
+            ctx.registry.terminal("default").await.is_none(),
+            "a refused simulator row must not become the default terminal"
+        );
+        let status_err = edc_terminal_status_scoped(&ctx, &token_cashier, Some(&term.id))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            status_err,
+            BridgeError::Hardware {
+                sub_kind: HalErrorKind::NotFound,
+                ..
+            }
+        ));
+        let sale_err = edc_sale(&ctx, &token_cashier, 25000, "IDR", Some(&term.id), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            sale_err,
+            BridgeError::Hardware {
+                sub_kind: HalErrorKind::NotFound,
+                ..
+            }
+        ));
+    }
 }
 
 #[tokio::test]
