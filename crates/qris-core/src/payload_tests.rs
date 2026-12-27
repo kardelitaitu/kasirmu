@@ -562,3 +562,88 @@ fn oversize_payload_is_refused_before_parse() {
     assert!(!is_valid_qris(&forged));
     assert!(!QrisPayload::is_valid_crc(&forged));
 }
+
+#[test]
+fn unknown_tags_survive_round_trip_at_every_level() {
+    // Forward compatibility: tags this version does not understand (a
+    // future EMVCo field top-level, inside the merchant slot, or inside
+    // additional data) must be preserved verbatim, not dropped -- dropping
+    // one re-issues a sticker that no longer says what the acquirer sent.
+    let slot = tlv::encode_nested(
+        26,
+        &[
+            (SUB_TAG_GUID, "ID.CO.QRIS.WWW"),
+            (SUB_TAG_NMID, "ID1020001234567"),
+            (9, "slot-extra"),
+        ],
+    )
+    .unwrap();
+    let additional =
+        tlv::encode_nested(62, &[(SUB_TAG_BILL_NUMBER, "INV-1"), (9, "ad-extra")]).unwrap();
+    let partial = format!(
+        "000201010211{slot}5204581253033605802ID5913Test Merchant6007Jakarta{additional}6407top-ext"
+    );
+    let parsed = QrisPayload::parse(&reforge(&partial)).unwrap();
+    assert_eq!(parsed.extra, vec![(64, "top-ext".to_string())]);
+    assert_eq!(
+        parsed.merchant_accounts[0].extra_sub_tags,
+        vec![(9, "slot-extra".to_string())]
+    );
+    let ad = parsed.additional_data.as_ref().unwrap();
+    assert_eq!(ad.bill_number.as_deref(), Some("INV-1"));
+    assert_eq!(ad.extra, vec![(9, "ad-extra".to_string())]);
+
+    let reserialised = parsed.to_qris_string().unwrap();
+    let reparsed = QrisPayload::parse(&reserialised).unwrap();
+    assert_eq!(reparsed.extra, parsed.extra);
+    assert_eq!(
+        reparsed.merchant_accounts[0].extra_sub_tags,
+        parsed.merchant_accounts[0].extra_sub_tags
+    );
+    assert_eq!(reparsed.additional_data.unwrap().extra, ad.extra);
+}
+
+#[test]
+fn duplicate_additional_data_field_is_refused_not_last_wins() {
+    // Two bill numbers in tag 62: last-wins here while a first-wins reader
+    // reconciles against the other invoice. Same rule as the merchant slot.
+    let additional = tlv::encode_nested(
+        62,
+        &[
+            (SUB_TAG_BILL_NUMBER, "INV-1"),
+            (SUB_TAG_BILL_NUMBER, "INV-2"),
+        ],
+    )
+    .unwrap();
+    let forged = reforge(&format!("{}{additional}", minimal_partial()));
+    let err = QrisPayload::parse(&forged).expect_err("duplicate bill number must refuse");
+    assert!(
+        matches!(err, QrisError::DuplicateTag(SUB_TAG_BILL_NUMBER)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn out_of_range_extra_tag_refuses_at_serialisation() {
+    // Public `extra` vecs can hold tags the two-digit wire format cannot
+    // express; serialising one must refuse rather than emit a three-digit
+    // tag that shifts every following field for the payer app.
+    let mut parsed = QrisPayload::parse(&minimal_payload()).unwrap();
+    parsed.extra.push((100, "XY".to_string()));
+    let err = parsed
+        .to_qris_string()
+        .expect_err("tag 100 cannot be serialised");
+    assert!(
+        matches!(err, QrisError::InvalidTagValue { tag: 100, .. }),
+        "got {err:?}"
+    );
+
+    let mut parsed = QrisPayload::parse(&minimal_payload()).unwrap();
+    parsed.merchant_accounts[0]
+        .extra_sub_tags
+        .push((100, "XY".to_string()));
+    assert!(
+        parsed.to_qris_string().is_err(),
+        "out-of-range merchant sub-tag must refuse"
+    );
+}
