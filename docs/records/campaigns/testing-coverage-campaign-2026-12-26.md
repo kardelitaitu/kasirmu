@@ -10103,3 +10103,45 @@ Commits this round: d716c795f (2 cases, 1 file, 82 insertions) and this record. 
 pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 184 — the pay-later customer door and the gift-card tender cancel (2026-12-27, UI)
+
+`PaymentModal.tsx` is the second-largest dark file on the UI board (691 statements).
+Measured with the thirteen suites that mount it (the twelve `PaymentModal*` files plus
+`PayLaterTender.test.tsx`): **636 -> 639 of 691 statements**, 51 -> 48 dark statements,
+276 tests green, zero regressions across those files.
+
+- **The pay-later panel's one door** (`PaymentModal.tsx:3068`). `onOpenCustomerSearch`
+  sets `showCustomerSearch`, and nothing had ever clicked the button. The case selects the
+  Pay Later tender on a retail mount, clicks `pay-later-select-customer-btn`, asserts the
+  nested `Select Customer` dialog, then closes it through the backdrop's own click target
+  (`:3175`, the second statement the case covers).
+- **The gift-card tender's Cancel** (`:3089`). With gift cards licensed, the case checks a
+  balance, then cancels: the modal must return to the Cash panel, keep the cash radio
+  checked, and drop the `.gift-card-payment` panel — cancelling the TENDER, not the sale.
+
+**Two arms in the same neighbourhood are unreachable and were recorded, not tested:**
+
+- The invoice handler's `!sessionToken` arm (`:2178-2183`) cannot run. The receipt is given
+  `onIssueTaxInvoice` only when `sessionToken && completedSaleId` (`:2481`), so with no
+  token the button is not rendered at all — measured by flipping the token prop off
+  mid-receipt: the button disappears. A receipt cannot even be BUILT without a token
+  (`:1089-1091` rejects with 'sales read unavailable: no session token').
+- `GiftCardPayment`'s `onError` wiring (`:3088`) is dead from this modal. The redeemed
+  branch needs a `saleId` and `PaymentModal` passes none (`:3077-3091`), so `handleApply`
+  only ever reaches `onApplied`; the other `onError` call site is the insufficient-balance
+  guard, and the Apply button is `disabled={cardBalance.minor <= 0}` (`GiftCardPayment.tsx:204`).
+
+**Lessons.** (1) `rendered.rerender()` with a second `withFluent(...)` wrapper REMOUNTS the
+modal — the wrapper is a fresh provider element type, so receipt state is lost; flip the
+prop inside a small harness component instead. (2) `Cancel` is ambiguous in this modal;
+scope it with `within(panel)` rather than a bare role query. (3) The remaining dark in the
+file is clustered in failure arms that need a rejecting backend mid-checkout (KDS create
+`:1219`/`:1993`/`:2011`, loyalty redeem `:1260`-`:1279`, shortfall resolve `:2383-2384`) and
+the stale-offer method fallbacks (`:393`-`:491`), which need a rail to disappear after the
+method was already chosen.
+
+Commits this round: 2756f6730 (2 cases, 2 files, 107 insertions) and this record. Nothing
+pushed.
+
+Open objectives: keep improving test coverage.
