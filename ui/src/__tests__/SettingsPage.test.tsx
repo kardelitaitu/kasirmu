@@ -1130,3 +1130,34 @@ describe('SettingsPage shell seams (round 61)', () => {
     });
   });
 });
+describe('SettingsPage shell seams (round 162)', () => {
+  it('re-applies the saved accent palette when the always-rendered Revert control is clicked', async () => {
+    await openShell();
+    const root = document.documentElement;
+    expect(root.style.getPropertyValue('--color-accent')).toBe('#4f46e5');
+
+    // Simulate drift away from the saved snapshot: the Revert path must put the
+    // derived palette back (:281-282), not just clear the dirty flag (:283).
+    root.style.setProperty('--color-accent', 'rgb(1, 2, 3)');
+    fireEvent.click(document.querySelector('.settings-btn-revert') as HTMLElement);
+
+    await waitFor(() => expect(root.style.getPropertyValue('--color-accent')).toBe('#4f46e5'));
+    // With no unsaved change the confirm guard stays shut.
+    expect(screen.queryByTestId('unsaved-changes-dialog')).toBeNull();
+  });
+
+  it('retries the token mint, not the workspace list, when the tablet session token errored', async () => {
+    setShellKind('tablet');
+    workspaceState.sessionToken = null;
+    workspaceState.sessionError = 'mint failed';
+    renderPage();
+
+    const alert = await screen.findByRole('alert');
+    // The token-mint failure, not the empty-home one.
+    expect(alert).toHaveTextContent(/Could not start the session for this workspace/i);
+    fireEvent.click(within(alert).getByRole('button', { name: /retry/i }));
+
+    expect(workspaceState.retrySessionToken).toHaveBeenCalledTimes(1);
+    expect(workspaceState.retry).not.toHaveBeenCalled();
+  });
+});
