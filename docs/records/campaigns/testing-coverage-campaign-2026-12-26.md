@@ -11382,3 +11382,39 @@ the one prop the real component owns — not to chase the number through another
 Commit: 4e41fc3ed (2 cases + the stub seam, 89 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 218 — the tender a terminal move stops offering (2026-12-27, UI)
+
+Three state guards in `ui/src/features/sales/PaymentModal.tsx` exist for the cashier who
+**changes the situation under a chosen tender**. Every existing case mounts straight into the
+final situation, so none of them ran.
+
+- **:409 — an open bill chosen on a Restaurant POS must not survive a move to a store terminal.**
+  The open bill is the restaurant's own concept and `hold_cart_scoped` refuses that bill type
+  everywhere else; the effect resets the method to cash. The case clicks the open-bill radio, flips
+  `useWorkspaceScope` to `store-pos`, then lets a held-credit-settings read land — the read is
+  only the *render trigger*, because the scope is read during render.
+- **:414 — the mirror: Kasbon is store-only.** Mounted on `store-pos` with a `pay_later` rail and
+  a selected customer, the case selects Kasbon and then moves the modal onto a restaurant terminal
+  while the receivables read is still in flight; resolving it re-renders and the tender resets.
+- **:448 — a credit-settings read that lands after unmount.** The promise still resolves (unmount
+  does not cancel it), so the `cancelled` guard, not the unmount, is what keeps the state off a
+  dead tree. The case unmounts, resolves, and asserts nothing was logged.
+
+Hits confirmed per statement: (409, consequent) → 1, (414, consequent) → 1, (448, consequent) → 1.
+
+**Attribution artifact proved, again, with hits on one line.** The receivable block shows
+`1832 setCompletedSaleId` and `1834 if (sessionToken && method === 'pay_later' && selectedCustomer)`
+at **0** while its try body `1835/1836` reads **2** and its catch `1844-1848` reads **1** in the
+same report. Sequential statements cannot run out of order, so the two zeroes are a v8 counter
+artifact, not a gap — the same class as the shortfall retry (round 211) and SettingsContext
+(round 197). Do not spend a round on a "dark" line whose body demonstrably ran.
+
+**Dead, re-confirmed:** `397 if (!giftCardsLicensed && method === 'gift_card') setMethod('cash')`.
+To be standing on the gift-card tender the licence must have been ON at mount, and `useFeatures`
+reads the flag **once** (`ui/src/hooks/useFeatures.ts:96-113`, `[]` deps, no reload seam), so the
+licence cannot flip while the method persists. The arm is unreachable, not untested.
+
+Commit: 04effed29 (3 cases, 146 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.

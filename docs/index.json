@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 11385,
+   "lines": 11421,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16674,7 +16674,8 @@
     "Round 214 — the open-bills shelf plumbing, and the reports gate (2026-12-27, UI)",
     "Round 215 — the second full-UI pair, and the floors it moved (2026-12-27, UI)",
     "Round 216 — the gateway discount write and the one-tab gift card (2026-12-27, UI)",
-    "Round 217 — serials at the gateway, and the manual-QR close hand (2026-12-27, UI)"
+    "Round 217 — serials at the gateway, and the manual-QR close hand (2026-12-27, UI)",
+    "Round 218 — the tender a terminal move stops offering (2026-12-27, UI)"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi must opname outlet pause pelanggan pembayaran printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
