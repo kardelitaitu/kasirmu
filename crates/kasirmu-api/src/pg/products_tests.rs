@@ -725,3 +725,84 @@ async fn image_refs_globally_visible_tracks_bypass_and_force() {
     drop(pool);
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// The batched presence probe answers POSITIONALLY: one bool per input
+/// hash, in input order, duplicates included, and only for THIS tenant's
+/// ACTIVE refs. A refcount-0 row and another tenant's row both answer
+/// false, and a present hash past the 10k chunk boundary is still found
+/// (the second chunk's placeholders start after the tenant parameter).
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_image_refs_present_is_positional_tenant_scoped_and_refcount_aware() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_refs_present").await else {
+        return;
+    };
+    {
+        let client = pool.get().await.unwrap();
+        for (tenant, hash, refcount) in [
+            ("tenant-a", "hash-a", 2i64),
+            ("tenant-a", "hash-zero", 0),
+            ("tenant-a", "hash-c", 1),
+            ("tenant-b", "hash-b-only", 5),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO image_refs (tenant_id, hash, refcount) VALUES ($1, $2, $3)",
+                    &[&tenant, &hash, &refcount],
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let probe = [
+        "hash-c",
+        "hash-zero",
+        "hash-a",
+        "hash-c",
+        "hash-b-only",
+        "hash-absent",
+    ];
+    assert_eq!(
+        image_refs_present(&pool, "tenant-a", &probe)
+            .await
+            .expect("image_refs_present tenant-a"),
+        vec![true, false, true, true, false, false],
+        "order and duplicates preserved; refcount-0 and other-tenant refs are absent"
+    );
+    assert_eq!(
+        image_refs_present(&pool, "tenant-b", &["hash-b-only", "hash-a"])
+            .await
+            .expect("image_refs_present tenant-b"),
+        vec![true, false],
+        "the mirror tenant sees its own ref and not tenant-a's"
+    );
+    assert_eq!(
+        image_refs_present(&pool, "tenant-a", &[])
+            .await
+            .expect("empty probe"),
+        Vec::<bool>::new(),
+        "no hashes, no answers"
+    );
+
+    // Past the chunk boundary: 10_000 absent hashes fill the first chunk,
+    // so the one present hash is only reachable if the second chunk is
+    // actually queried with correctly offset placeholders.
+    let mut long_probe: Vec<String> = (0..10_000).map(|i| format!("absent-{i:05}")).collect();
+    long_probe.push("hash-a".to_string());
+    let long_refs: Vec<&str> = long_probe.iter().map(String::as_str).collect();
+    let answers = image_refs_present(&pool, "tenant-a", &long_refs)
+        .await
+        .expect("image_refs_present past the chunk boundary");
+    assert_eq!(answers.len(), long_probe.len());
+    assert!(
+        answers[..10_000].iter().all(|present| !present),
+        "every absent hash before the boundary answers false"
+    );
+    assert_eq!(
+        answers.last(),
+        Some(&true),
+        "the present hash in the second chunk is found"
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
