@@ -41,11 +41,6 @@
       "note": "single-statement autocommit, measured 2026-12-23: 2 uncovered write(s) in this fn and shape multi, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 5 call site(s) run it with no transaction open (apps/cloud-server/src/webhooks.rs:376, apps/cloud-server/src/webhooks.rs:394, apps/cloud-server/src/webhooks.rs:426, apps/cloud-server/src/webhooks.rs:613 and 1 more), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT OR IGNORE INTO processed_webhooks (event_id, provider, event_ty"
     },
-    "apps/desktop-tauri/src/state.rs:334:.execute": {
-      "fn": "fn new",
-      "note": "Single INSERT OR IGNORE INTO tenant_subscription at boot - the default-tenant reconcile, guarded by a has_default check and an && let Ok(written) chain at the call site :343. Idempotent by the OR IGNORE, so a retry is the repair. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
-      "sql": "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status"
-    },
     "crates/kasirmu-api/src/pg/exchange_rates.rs:212:.execute": {
       "fn": "fn create_exchange_rate_pg",
       "note": "PG single INSERT INTO exchange_rates. One statement, one implicit transaction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
