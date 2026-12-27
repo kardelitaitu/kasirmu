@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 10790,
+   "lines": 10841,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16658,9 +16658,10 @@
     "Round 198 — The move/merge refusal arms, and a reading of the dark count (2026-12-27, UI)",
     "Round 199 — AppShell reaches 262 of 263 statements (2026-12-27, UI)",
     "Round 200 — PaymentModal: the kitchen-ticket catches and the rail-downgrade fallbacks (2026-12-27, UI)",
-    "Round 201 — RetailPosScreen: the keyboard GUARDS, and what the Escape ladder cannot reach (2026-12-27, UI)"
+    "Round 201 — RetailPosScreen: the keyboard GUARDS, and what the Escape ladder cannot reach (2026-12-27, UI)",
+    "Round 202 — RetailPosScreen: serial capture, the picker's stock gate, and four dead ends (2026-12-27, UI)"
    ],
-   "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota langganan lanjutkan lokasi opname outlet pause pelanggan pembayaran printing rather retur return sinkronisasi specta src still stok struk target tmp toko v1 v8 void"
+   "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota langganan lanjutkan lokasi must opname outlet pause pelanggan pembayaran printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 v8 void"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

@@ -10787,3 +10787,54 @@ clear. They are kept as regression cases rather than dropped for a zero delta.
 Commit this round: bd0a9274b (4 cases, 69 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 202 — RetailPosScreen: serial capture, the picker's stock gate, and four dead ends (2026-12-27, UI)
+
+`RetailPosScreen.tsx` over its seven mounting suites (201 tests, up from 194): **1086 -> 1090 of
+1203 statements** (90.27% -> 90.61%), **117 -> 113 dark**.
+
+The serial-capture pair was the round's real find. The batch flag read
+(`getProductTrackSerialBatchScoped`, :190) is the ONLY thing that turns the cart's serial input
+on: the shared sales mock answers an empty list, so `trackSerialMap` stayed empty in every
+existing case, the box never rendered, and the write behind it (`setSerialNumbers`, :215) never
+ran. A one-line mock override plus the batch row `{ sku: 'SKU-001', track_serial: true }` renders
+`.retail-cart-serial-input` on the injected cart line; typing writes the value straight into the
+settle payload. Covered :194 and :215.
+
+The picker's stock check (:474-:478) is unreachable from the two clamp cases that already exist:
+both NULL out `stock_qty` to prove the ceiling, which also skips the stock gate. SKU-004 (Aqua
+600ml) carries 3 units on hand, so a typed 5 must be refused AT THE COMMIT SITE — the new case
+asserts the warning toast, that `addProduct` was never called, and that the picker stays open so
+the quantity can be corrected. An empty SKU submit (:1007) rounds out the slice.
+
+Four candidates were measured and closed as dead rather than chased:
+
+- **`if (undoStack.length === 0) return;` (:392).** The undo bar is the only caller of
+  `handleUndoRemove`, and it renders only when `undoStack.length > 0` (:405). There is no keyboard
+  undo binding, so the empty-stack arm has no reachable entry point.
+- **`RestaurantPaymentsScreen.tsx`'s two INSERT arms (:633-:648, :696-:711) are dead.** The load
+  seeds EVERY rail code the screen can toggle — `mergeCoreRails` plus explicit midtrans/stripe rows
+  at load (:428-:431) — so `findIndex` is always >= 0 and the "rail not in drafts" push can never
+  run. Its other four dark statements are disabled-button guards (:736 blank custom rail, :796
+  `mdrInvalid`) and the index-from-map arm at :675.
+- **`PosScreen.tsx`'s Escape ladder is modal-dead**, the same shape round 201 documented on the
+  retail twin: the handler returns at :2163 when `isAnyAriaModalOpen()`, so the split-bill, exit
+  confirm, table-number, promotions and discount arms (:2173-:2177) never run — an existing case
+  closes the split-bill panel with Escape while :2173 stays at zero hits. Two attempted cases moved
+  the count by zero and were reverted; the stock-inquiry (:2167) and menu-editor (:2168) arms are
+  reachable in principle but neither was driven by any suite this round.
+- **`PaymentModal.tsx`'s pay-later completion (:1832-:1834) stays dark even though the Kasbon
+  describe has a receivable-row case** (`PaymentModalSaleFlow.test.tsx:4509`). Recorded, not
+  resolved: the case settles through a different tail than the cash-path arm the dark printer
+  names, and pinning down which tail is a round of its own.
+
+A measurement caveat worth keeping: **a single-suite figure is not the metric for a hub-driven
+screen.** `RestaurantMenuEditorScreen.tsx` measures 329/417 (78.9%, 88 dark) over its own suite
+alone, while the full-UI artifact carries 12 dark for the same file — the menu editor is driven
+mostly through the POS hub. Measure a candidate over EVERY suite that mounts it before pricing a
+slice, and check the include path against the real file path (a `screens/` segment produced an
+empty `no record` report earlier in the round).
+
+Commit this round: fdfcb6271 (3 cases, 73 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
