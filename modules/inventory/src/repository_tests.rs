@@ -284,3 +284,28 @@ fn get_product_refuses_an_invalid_sku() {
         "the refusal must name the sku field, got: {err:?}"
     );
 }
+
+/// An unreadable (non-text) `product_type` is distinct from both a
+/// stored 'retail' and a NULL: the mapper warns and treats it as
+/// NULL, so the product still reads back with the default type
+/// rather than failing the whole lookup or inventing a type. The
+/// CHECK on the column must be bypassed to forge the row.
+#[test]
+fn get_product_warns_and_defaults_when_product_type_is_unreadable() {
+    let conn = fresh();
+    seed_product(&conn, "p-blob", "BLOB-1", "Widget", 1500, "USD");
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE products SET product_type = x'00ff' WHERE id = 'p-blob'",
+        [],
+    )
+    .unwrap();
+    let repo = InventoryRepository::new(&conn);
+    let p = repo
+        .get_product("p-blob")
+        .expect("an unreadable product_type must not fail the lookup")
+        .expect("the product row exists");
+    assert_eq!(p.product_type, ProductType::Retail);
+    assert_eq!(p.sku.as_str(), "BLOB-1");
+}
