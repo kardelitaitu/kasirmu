@@ -1685,3 +1685,46 @@ async fn stop_async_aborts_a_serve_task_that_ignores_shutdown() {
         "the stuck serve task must be aborted, not abandoned"
     );
 }
+
+/// A database fault while loading or rotating the signing secret must
+/// surface as an error naming the step that failed -- never as a fresh
+/// secret the caller believes is persisted, and never as a silent
+/// rotation. Renaming the settings table away fails every read and
+/// write while leaving the connection itself healthy.
+#[test]
+fn secret_load_and_rotate_surface_database_faults() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("ALTER TABLE settings RENAME TO settings_hidden;")
+        .unwrap();
+
+    let err = load_or_create_secret(&conn).expect_err("a failed secret read must not be answered");
+    assert!(
+        err.contains("reading"),
+        "the load error must name the read step, got: {err}"
+    );
+    let err = rotate_secret(&conn).expect_err("a failed rotation must not report success");
+    assert!(
+        err.contains("persisting"),
+        "the rotate error must name the persist step, got: {err}"
+    );
+}
+
+/// The mirror fault: reads answer "no secret yet" but the write that
+/// would persist the generated one fails. Returning the generated
+/// secret anyway would hand the caller a key that validates nothing
+/// after the next boot re-reads the (still empty) settings table.
+#[test]
+fn a_generated_secret_that_cannot_persist_is_not_returned() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_settings_insert BEFORE INSERT ON settings          BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+
+    let err = load_or_create_secret(&conn)
+        .expect_err("an unpersisted generated secret must not be returned");
+    assert!(
+        err.contains("persisting"),
+        "the error must name the persist step, got: {err}"
+    );
+}
