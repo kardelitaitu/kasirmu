@@ -123,3 +123,7 @@ pub struct CustomerHistoryDto {
     /// Total number of sales across all pages.
     pub sales_total: u64,
 }
+
+#[cfg(test)]
+#[path = "customers_dto_tests.rs"]
+mod tests;

@@ -403,3 +403,239 @@ async fn slice9_loyalty_refusals() {
             .is_err()
     );
 }
+
+// ── Slice 30e: loyalty fault doors ──────────────────────────────────
+//
+// Slice 9 pinned gates and earn/redeem refusals, but no fault ever
+// reached a loyalty door: the `store db lock` arm of all eight scoped
+// doors and the query-error closing lines were unexercised. A fault
+// swallowed as an empty account list (or a zero balance) would present
+// a broken store as a store whose customers have no points; a fault
+// misreported as a denial would send an operator to fix permissions
+// when the database is broken.
+
+fn s30e_poison_store_lock(bridge: &TestBridge, store_id: &str) {
+    let conn = bridge.db_manager().open_store(store_id).unwrap();
+    let clone = std::sync::Arc::clone(&conn);
+    let _ = std::thread::spawn(move || {
+        let _guard = clone.lock().unwrap();
+        panic!("poison the store lock for the test");
+    })
+    .join();
+    assert!(conn.lock().is_err(), "the store lock must be poisoned");
+}
+
+/// Every scoped loyalty door with valid arguments, normalised to
+/// `Result<(), BridgeError>` so one assertion shape covers all eight.
+async fn s30e_all_loyalty_doors(
+    bridge: &TestBridge,
+    view: &str,
+    earn: &str,
+    redeem: &str,
+    manage: &str,
+    tier: &LoyaltyTier,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = bridge.ctx();
+    vec![
+        (
+            "get_account",
+            get_loyalty_account_scoped(&ctx, view, "cust-9")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_accounts",
+            list_loyalty_accounts_scoped(&ctx, view).await.map(|_| ()),
+        ),
+        (
+            "earn",
+            earn_loyalty_points_scoped(&ctx, earn, "cust-9", "sale-9l", 100_000)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "redeem",
+            redeem_loyalty_points_scoped(&ctx, redeem, "cust-9", 1, "sale-9l")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_tiers",
+            list_loyalty_tiers_scoped(&ctx, view).await.map(|_| ()),
+        ),
+        (
+            "update_tier",
+            update_loyalty_tier_scoped(&ctx, manage, tier)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "points_value",
+            get_points_value_scoped(&ctx, view, 100).await.map(|_| ()),
+        ),
+        (
+            "get_or_create",
+            get_or_create_loyalty_account_scoped(&ctx, view, "cust-9")
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s30e_poisoned_store_lock_is_internal_for_every_loyalty_door() {
+    let bridge = TestBridge::new();
+    slice9_seed_loyalty(&bridge);
+    let view = bridge.token_granting(permissions::LOYALTY_VIEW).await;
+    let earn = bridge.token_granting(permissions::LOYALTY_EARN).await;
+    let redeem = bridge.token_granting(permissions::LOYALTY_REDEEM).await;
+    let manage = bridge.token_granting(permissions::LOYALTY_MANAGE).await;
+    let tiers = list_loyalty_tiers_scoped(&bridge.ctx(), &view)
+        .await
+        .unwrap();
+    // Control: the same setup answers before the poison.
+    assert!(
+        list_loyalty_accounts_scoped(&bridge.ctx(), &view)
+            .await
+            .is_ok()
+    );
+    s30e_poison_store_lock(&bridge, "store-pin");
+
+    let doors = s30e_all_loyalty_doors(&bridge, &view, &earn, &redeem, &manage, &tiers[0]).await;
+    assert_eq!(doors.len(), 8, "every scoped loyalty door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s30e_broken_store_tables_refuse_not_empty_for_loyalty_doors() {
+    // With the loyalty tables gone, every store-reading door faults as
+    // a Core (Db) error. `points_value` is the one pure conversion: it
+    // reads no table, so it is excluded here and pinned by the poison
+    // sweep above (its lock arm) instead.
+    let bridge = TestBridge::new();
+    slice9_seed_loyalty(&bridge);
+    let view = bridge.token_granting(permissions::LOYALTY_VIEW).await;
+    let earn = bridge.token_granting(permissions::LOYALTY_EARN).await;
+    let redeem = bridge.token_granting(permissions::LOYALTY_REDEEM).await;
+    let manage = bridge.token_granting(permissions::LOYALTY_MANAGE).await;
+    let tiers = list_loyalty_tiers_scoped(&bridge.ctx(), &view)
+        .await
+        .unwrap();
+    get_or_create_loyalty_account_scoped(&bridge.ctx(), &view, "cust-9")
+        .await
+        .unwrap();
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS loyalty_transactions;
+             DROP TABLE IF EXISTS loyalty_accounts;
+             DROP TABLE IF EXISTS loyalty_tiers;
+             DROP TABLE IF EXISTS customers;
+             DROP TABLE IF EXISTS sales;",
+        )
+        .unwrap();
+    }
+    let doors = s30e_all_loyalty_doors(&bridge, &view, &earn, &redeem, &manage, &tiers[0]).await;
+    assert_eq!(doors.len(), 8, "every scoped loyalty door is swept");
+    for (door, result) in doors {
+        if door == "points_value" {
+            assert!(
+                result.is_ok(),
+                "points_value is a pure conversion and reads no table: {result:?}"
+            );
+            continue;
+        }
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken store tables must fault as Core: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s30e_broken_identity_db_is_core_not_a_denial_at_the_loyalty_gate() {
+    // The gate distinguishes "no grant" (PermissionDenied) from "the
+    // identity DB cannot answer" (Core): collapsing the second into
+    // the first would tell an operator to fix permissions when the
+    // database is broken.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")
+        .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    let result =
+        require_loyalty_permission(&bridge.ctx(), "user-x", permissions::LOYALTY_VIEW).await;
+    assert!(
+        matches!(result, Err(BridgeError::Core { .. })),
+        "a broken identity DB must fault as Core, not deny: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30e_redeem_and_update_tier_refuse_invalid_session_and_cross_walls() {
+    // Slice 9 pinned InvalidSession on five doors; redeem and
+    // update-tier are the two it missed. The earn grant alone must
+    // also not read accounts or tiers (the mirror of the view-token
+    // write walls slice 9 pinned).
+    let bridge = TestBridge::new();
+    slice9_seed_loyalty(&bridge);
+    let view = bridge.token_granting(permissions::LOYALTY_VIEW).await;
+    let earn = bridge.token_granting(permissions::LOYALTY_EARN).await;
+    let ctx = bridge.ctx();
+    let tiers = list_loyalty_tiers_scoped(&ctx, &view).await.unwrap();
+
+    assert!(matches!(
+        redeem_loyalty_points_scoped(&ctx, "bogus", "cust-9", 1, "sale-9l").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_loyalty_tier_scoped(&ctx, "bogus", &tiers[0]).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    for (door, result) in [
+        (
+            "get_account",
+            get_loyalty_account_scoped(&ctx, &earn, "cust-9")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_accounts",
+            list_loyalty_accounts_scoped(&ctx, &earn).await.map(|_| ()),
+        ),
+        (
+            "list_tiers",
+            list_loyalty_tiers_scoped(&ctx, &earn).await.map(|_| ()),
+        ),
+        (
+            "points_value",
+            get_points_value_scoped(&ctx, &earn, 100).await.map(|_| ()),
+        ),
+        (
+            "get_or_create",
+            get_or_create_loyalty_account_scoped(&ctx, &earn, "cust-9")
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(&result, Err(BridgeError::PermissionDenied(_))),
+            "loyalty:earn must not pass the {door} view wall: {result:?}"
+        );
+    }
+    // The refused get_or_create must not have created the account.
+    assert!(
+        get_loyalty_account_scoped(&ctx, &view, "cust-9")
+            .await
+            .unwrap()
+            .is_none(),
+        "a denied get_or_create must write nothing"
+    );
+}

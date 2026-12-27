@@ -25,8 +25,8 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 use super::{
-    CreateSessionResult, SessionContextDto, insert_session, insert_session_at,
-    record_security_event,
+    Argon2PinVerifier, CreateSessionResult, PinVerifier, SessionContextDto, insert_session,
+    insert_session_at, record_security_event,
 };
 
 /// Bounded lifetime of an impersonation session, in seconds.
@@ -363,27 +363,38 @@ pub(super) fn session_keepalive_with_clock(
         .write()
         .map_err(|e| BridgeError::Internal(format!("session store lock poisoned: {e}")))?;
 
-    let expired = match store.get(session_token) {
-        Some(session) => session.is_expired(),
+    // One lookup under the write lock: the entry checked for
+    // expiry is the entry refreshed, so there is no second
+    // lookup whose missing arm would have to guess. The clock
+    // read stays after the unknown/expired refusals and before
+    // the mutation, so an unreadable clock leaves the stored
+    // expiry untouched.
+    let mut expired = false;
+    let expires_at = match store.get_mut(session_token) {
         None => return Err(BridgeError::InvalidSession),
+        Some(entry) if entry.is_expired() => {
+            expired = true;
+            None
+        }
+        Some(entry) => {
+            let Some(now_ts) = now_ts() else {
+                return Err(BridgeError::Internal(
+                    "system clock is before the UNIX epoch; refusing to refresh a session expiry"
+                        .into(),
+                ));
+            };
+            let expires_at = if ctx.session_ttl_seconds > 0 {
+                Some(now_ts + ctx.session_ttl_seconds)
+            } else {
+                None
+            };
+            entry.expires_at = expires_at;
+            expires_at
+        }
     };
     if expired {
         store.remove(session_token);
         return Err(BridgeError::InvalidSession);
-    }
-
-    let Some(now_ts) = now_ts() else {
-        return Err(BridgeError::Internal(
-            "system clock is before the UNIX epoch; refusing to refresh a session expiry".into(),
-        ));
-    };
-    let expires_at = if ctx.session_ttl_seconds > 0 {
-        Some(now_ts + ctx.session_ttl_seconds)
-    } else {
-        None
-    };
-    if let Some(entry) = store.get_mut(session_token) {
-        entry.expires_at = expires_at;
     }
 
     tracing::debug!(ttl_seconds = %ctx.session_ttl_seconds, "session keepalive");
@@ -442,6 +453,32 @@ pub(super) async fn switch_organization_with_clock(
     pin: &str,
     now_ts: impl FnOnce() -> Option<i64>,
 ) -> Result<CreateSessionResult, BridgeError> {
+    switch_organization_with_clock_and_verifier(
+        ctx,
+        session_token,
+        org_id,
+        pin,
+        now_ts,
+        &Argon2PinVerifier,
+    )
+    .await
+}
+
+/// [`switch_organization_with_clock`] with the PIN verifier
+/// injected, mirroring `staff_login_with`: the production
+/// verifier answers `Ok(false)` for every malformed hash, so
+/// its library-fault arm cannot be driven through a stored row,
+/// and a faulting verifier must refuse the switch as `Internal`
+/// with the old token live — never as a wrong PIN, never as a
+/// pass.
+pub(super) async fn switch_organization_with_clock_and_verifier(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    org_id: &str,
+    pin: &str,
+    now_ts: impl FnOnce() -> Option<i64>,
+    verifier: &dyn PinVerifier,
+) -> Result<CreateSessionResult, BridgeError> {
     // 1. Resolve + authenticate the current session.
     let current = ctx.resolve_session(session_token)?;
     let user_id = current.user_id.clone();
@@ -484,8 +521,7 @@ pub(super) async fn switch_organization_with_clock(
         let user = store
             .get_user(&user_id)?
             .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
-        let valid = kasirmu_core::auth::verify_pin(pin, &user.pin_hash)
-            .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))?;
+        let valid = verifier.verify(pin, &user.pin_hash)?;
         if !valid {
             tracing::warn!(
                 user_id = %user_id,

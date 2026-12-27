@@ -8739,3 +8739,92 @@ WHAT WAS DARK:
 HARNESS FACTS: the host's localStorage is a plain object with its methods as OWN properties, so the write-failure cases spy on the instance and refuse only keys starting with the target prefix while everything else still lands — the earlier OFF-08 idiom of failing every write would make every case green for the wrong reason. exactOptionalPropertyTypes refuses both storeId: undefined and nextAttemptAt: undefined inside a Partial, so the three legacy fixtures build the object and delete the optional key instead (the first version moved the repo typecheck 26 -> 30; the COUNT is the gate).
 
 VERIFICATION: 58/58 in the suite; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 153 — analytics-cache: hydration cap and the sessionStorage adapter
+
+TARGET ui/src/features/analytics/analytics-cache.ts (498 lines), measured against its own suite only (ui/src/__tests__/analytics-cache.test.ts, /tmp/ac1): 151/160 statements, 25/26 functions, 68/79 branches.
+
+RESULT (/tmp/ac3): 157/160 statements = 98.1, 26/26 functions, 75/79 branches; 38 tests (6 new). Commit 55ade3ecd.
+
+Closed arms:
+
+- the hydration cap — a snapshot carrying more rows than maxEntries stops restoring at the cap instead of overfilling the cache (the break arm had never run because every fixture snapshot was smaller than the default 200);
+- the REAL sessionStorage adapter's key(i)/length enumeration, including a null slot being dropped instead of hydrating an empty key, and the module-level console.info that reports a warm restore;
+- a defined-but-empty sessionStorage binding (typeof defined, value undefined) taking the no-persistence route;
+- a storage whose length getter throws, which must degrade to the base key with no restore and no log;
+- a storage property whose ACCESS throws, leaving the singleton usable in memory.
+
+CEILINGS (3 statements, proven and recorded in the suite): :168 snapshotKeys' no-persistence return (hydrate is its only caller and the constructor guards on persistence), :196 the matching hydrateFrom return inside an empty loop, and :335 evictIfNeeded's oldest === undefined break (the while condition guarantees a key, so Map iteration cannot yield undefined).
+
+HARNESS: these adapter cases must re-import the module against a swapped global, so each does vi.resetModules(), defines or deletes globalThis.sessionStorage (restoring the original descriptor in finally, then resetting modules again), and spies console.info where the warm-restore log matters. Statements are the honest metric here; the three dark ones are defensive returns no caller can reach.
+
+VERIFICATION: 38/38 suite; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 154 — LocationPicker: the session guard, stale answers and the auto-pick
+
+TARGET ui/src/features/inventory/LocationPicker.tsx (457 lines) measured against its own suite (ui/src/__tests__/LocationPicker.test.tsx, 25 cases, /tmp/lp1): 152/161 statements, 30/31 functions, 90/106 branches. RESULT with the new sibling suite (32 cases, /tmp/lp4): 161/161 statements = 100%, 31/31 functions, 100/106 branches; 6 residual branch arms, all Localized/localized-copy optionals.
+
+NEW ui/src/__tests__/locationPickerStaleAndAutoPick.test.tsx (7 cases, 242 lines), commit 3bca2736e. It owns the mocks rather than editing the 826-line sibling: a REACTIVE '@/contexts/WorkspaceContext' whose useWorkspace reads a hoisted token box through useSyncExternalStore, because the sibling pins sessionToken to a literal and that makes the whole no-session half of load() unreachable by construction.
+
+Arms closed:
+
+- the no-session half of load() (:100-101) — nothing is read, nothing renders, and the picker comes alive when a token arrives later (the load then carries the NEW token);
+- the staleness re-check AFTER the workspace-binding fetch (:119) — the bindings read is held open, refreshKey bumps and a second load paints the renamed location, then the old binding answer is released and must be dropped; without that guard the stale filter would repaint the pre-rename list;
+- the stale FAILURE re-check (:148) — a first read rejected after a newer read already painted the list must not raise the error banner;
+- the auto-select when no value exists: the primary arm (:142 col 24) and the no-primary fallback to the first returned row (:142 col 45, :143, :144) — the fallback was the only untested half and is what a fresh workspace with an unset is_primary hits;
+- the trigger's close path (:334) re-seeding the highlight: open, arrow down to the second option, close through the trigger, reopen and the active descendant is back on the SELECTED location, not the arrow target.
+
+VERIFICATION: 32/32 across both LocationPicker suites; guard group errorPolicyCompliance + screenExtraction + featureCommentPaths 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 155 — StockCountDetail: six lapsed-session guards, the read-only table and a late catalogue failure
+
+TARGET ui/src/features/inventory/StockCountDetail.tsx (472 lines), own suite (ui/src/__tests__/StockCountDetail.test.tsx, 27 cases, /tmp/scd1): 132/141 statements, 25/25 functions, 93/113 branches. RESULT (35 tests across both suites, /tmp/scd4): 140/141 statements = 99.29%, 25/25 functions, 106/113 branches; the single dark statement is a proven ceiling.
+
+WHY DARK: the screen has six `if (!sessionToken) throw new Error('session unavailable')` guards — load (:75), add line (:138), record counted (:159), remove line (:169), start counting (:179), complete (:206) — and the sibling suite inherits the global frozen WorkspaceContext from ui/src/test-setup.ts, so none of them could run. A terminal that loses its session mid-count is a real state and the contract is: refuse locally, write NOTHING, and report it in the operator's language.
+
+NEW ui/src/__tests__/stockCountDetailSessionGuards.test.tsx (8 cases, 287 lines), commit db43a4663: a REACTIVE token store read through useSyncExternalStore, so each case loads the count with a session and then lapses it inside act() — the rendered screen keeps its rows, and every control is a live path into a handler that must refuse.
+
+Cases:
+
+- no session at all — no count read, no catalogue read, and the durable 'Failed to load stock counts.' panel (the throw lands in the same catch the genuine read failure uses);
+- add a line after the lapse — search, pick a product, lapse, press Add: 'Failed to add line' in the screen's alert and addCountLine never called (the selection survives so the operator can retry once signed in);
+- record a counted quantity — typing into .sc-counted-input after the lapse reports 'Failed to update line' with no write;
+- remove a line — 'Failed to remove line' with no write;
+- start counting — 'Failed to start count' and the count stays in draft;
+- complete — 'Failed to complete count', completeStockCount never called, and a SECOND press is still refused on the session, proving the re-entry latch was released rather than swallowing the retry;
+- a catalogue rejection that lands AFTER unmount is dropped (:101): no durable alert, no toast into a dead tree;
+- a completed count renders read-only (:433) — no counted inputs, no remove buttons, no Start/Complete actions, the counted 98 printed and an em dash for the line nobody counted.
+
+CEILING (1 statement, recorded in the suite): StockCountDetail.tsx:129 `if (!selectedSku || !expectedQty) return;` — the Add button only renders once selectedSku is set (:370) and is disabled while expectedQty is empty (:383), so neither operand can be observed false. The other 6 residual branch arms are the Fluent bundle-locale fallback (:62) and JSX optional-chaining twins.
+
+VERIFICATION: 35/35 across both suites; guard group errorPolicyCompliance + screenExtraction + featureCommentPaths 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 156 — AuditLogScreen: the lapsed-session guards, plus a stale citation another lane left red
+
+TARGET ui/src/features/audit/AuditLogScreen.tsx (692 lines), own suite (ui/src/__tests__/AuditLogScreen.test.tsx, 46 cases, /tmp/aud1): 167/177 statements, 32/32 functions, 125/141 branches. RESULT (52 tests, /tmp/aud3): 175/177 statements = 98.87%, 32/32 functions, 133/141 branches; both remaining statements are proven ceilings.
+
+WHY DARK: the sibling suite pins sessionToken to a literal, so six guards could never run — load (:162), load's stale-failure re-check (:195), loadReviewStatus (:230), handleMarkReviewed (:263), handleExport (:292) and handleSecurityExport (:340). The audit log is exactly the screen an operator leaves open, so a token that lapses under it is ordinary.
+
+NEW ui/src/__tests__/auditLogSessionGuards.test.tsx (6 cases), commit e09285c9a (with the citation fix below): a REACTIVE token store read through useSyncExternalStore, the real LocalizationProvider with shared.ftl, and an open §B gate.
+
+Cases: no session at all — neither the page read nor the review-status read is issued, and no write path is reachable; Mark Reviewed after the lapse writes no checkpoint; both exports (audit CSV and security CSV) are refused after the lapse; a REFUSED checkpoint write re-reads the review status (the server is authoritative — the screen must not keep a stale unreviewed count); a stale load failure landing after a newer filtered page succeeded paints no error; and a double tap on Export security CSV sends exactly ONE export (the screen's own ref, not the state flag).
+
+CEILINGS (2 statements, recorded in the suite): AuditLogScreen.tsx:44 activeLocale's `return 'en'` needs a ReactLocalization with no locale — the provider always carries one; :62 formatDate's catch cannot fire, because `new Date(<garbage>` yields an Invalid Date rather than throwing (`toLocaleDateString` then returns 'Invalid Date').
+
+SIDE REPAIR: the guard group went red on ui/src/features/settings/hooks/useRestore.ts:135, which cited crates/kasirmu-bridge/src/data/restore.rs:260 for the UNCONDITIONAL request write — that line now reads '}' because the file was rewritten under it. Re-pointed to :277 (`std::fs::write(&request_path, bytes)`), the actual write the comment is about. Committed in the same pathspec line; guard group back to 335/335 and useRestore's own suite 3/3.
+
+VERIFICATION: 52/52 across both audit suites; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 157 — the topology canvas keyboard controller: 178/178 statements
+
+TARGET ui/src/features/locations/nodeTopologyEditorKeyboard.ts (591 lines), union basis over the six editor suites that mount it (/tmp/kbd1): 158/178 statements, 8/9 functions, 180/210 branches. RESULT with a new seam suite (/tmp/kbd4, 495 tests): 178/178 statements = 100%, 9/9 functions, 203/210 branches.
+
+WHY DARK: the hook's arms are keyed to STATE the editor suites never present — an open relationship picker, an open legacy-migration dialog, a finder overlay, a Branch-Location-only selection, a two-node batch delete. Driving the component cannot stage them cheaply; the hook takes every one of them as a dep, so the DEP OBJECT is the seam.
+
+NEW ui/src/__tests__/topologyEditorKeyboard.test.tsx (9 cases, 248 lines), commit fa56fcde0: renderHook over a mutable deps object, re-rendered through h.rerenderWith(over) (the hook's dep array re-arms, exactly as the editor does), plus a canvas element with real clientWidth/clientHeight so the nudge clamp is a no-op rather than an off-screen wall.
+
+Cases: the relationship picker owns the keyboard (Escape cancels it; Delete and arrows are swallowed — nothing is deleted and no history entry is pushed); the migration dialog dismisses on Escape by setting BOTH migrationDismissedRef and setMigrationOpen(false), and swallows Delete; Escape closes the finder overlay BEFORE clearSelection/clearAll can run; Delete with a Branch-Location-only selection is a no-op (the anchors are never deletable, so nothing opens); two wired targets go to the BATCH dialog (setConfirmDeleteMany(['a','b'])) rather than the single dialog or an immediate delete; Ctrl+Shift+Z is redo while plain Ctrl+Z is undo; Ctrl+I focuses the first .inspector-content input when a node is selected; and a nudge BURST shares one undo entry — two presses on the same selection push history once and refresh lastNudgeAt, while a press on a DIFFERENT selection pushes its own entry.
+
+ALIGNMENT-SNAP CASE (worth reading in the suite): with 240px nodes, a fine Shift+ArrowDown from y=3 puts A's bottom edge 7px above B's top (outside the 6px band) before the press and 6px away after it — an ENTRY. The case asserts the published guide ({ x: 0, y: 250 }) and that the committed y is 10, i.e. flush against B, not the raw 4. That entry-only correction is the rule that stops a snap eating every later nudge, and no existing suite reached it.
+
+REMAINING 7 branch arms are optional-chaining twins inside the guard expressions. VERIFICATION: 495 tests green across the seven suites; guard group 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.

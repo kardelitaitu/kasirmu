@@ -98,7 +98,7 @@ pub(crate) fn validate_overwrite_output_path(path: &str) -> Result<(), BridgeErr
 /// Absolute form for comparison: canonical parent (resolving symlinked
 /// directories) plus the final name, falling back to the lexical absolute
 /// path when the parent does not exist yet.
-fn resolve_lexical(path: &Path) -> PathBuf {
+pub(super) fn resolve_lexical(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {

@@ -9,6 +9,9 @@
 
 use std::time::Duration;
 
+#[cfg(test)]
+use std::net::SocketAddr;
+
 use crate::error::BridgeError;
 
 pub use platform_core::desktop_link::{
@@ -17,10 +20,25 @@ pub use platform_core::desktop_link::{
 
 #[cfg(test)]
 pub(crate) use platform_core::desktop_link::{
-    MAX_CONCURRENT_CALLBACK_CONNECTIONS, MAX_REQUEST_LINE_BYTES, callback_deadline,
-    constant_time_eq, decode_component, failure_page, failure_sentences, is_transient_accept_error,
-    parse_callback_target, serve, success_page, write_response,
+    AcceptStep, MAX_CONCURRENT_CALLBACK_CONNECTIONS, MAX_REQUEST_LINE_BYTES, accept_step,
+    bound_port, callback_deadline, constant_time_eq, decode_component, failure_page,
+    failure_sentences, is_transient_accept_error, listener_setup, parse_callback_target, serve,
+    serve_with, success_page, write_response,
 };
+
+/// Awaits the blocking callback wait, mapping a panicked or
+/// cancelled wait task to the flow's `Internal` fault. Split out
+/// so the join-failure arm is reachable in a test: the wait
+/// itself does not panic on a healthy listener, and a dead wait
+/// task must refuse the flow rather than hang or fabricate a
+/// callback.
+async fn await_callback(
+    handle: tokio::task::JoinHandle<Result<LinkCallback, BridgeError>>,
+) -> Result<LinkCallback, BridgeError> {
+    handle
+        .await
+        .map_err(|e| BridgeError::Internal(format!("loopback task failed: {e}")))?
+}
 
 /// Runs one device link from bind to linked account.
 ///
@@ -51,12 +69,39 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<(), BridgeError>>,
 {
-    use kasirmu_core::desktop_link::{
-        consume_desktop_link, generate_link_state, generate_pkce, start_desktop_link,
-    };
+    use kasirmu_core::desktop_link::generate_link_state;
 
     let state = generate_link_state();
-    let listener = LoopbackListener::bind_with_handoff(handoff, &state)?;
+    let listener = LoopbackListener::bind_with_handoff(handoff, &state).map_err(BridgeError::from);
+    link_device_with_listener(
+        base_url, api_key, machine_id, timeout, open, state, listener,
+    )
+    .await
+}
+
+/// [`link_device`] with the bind result supplied, so the
+/// bind-failure arm is reachable in a test: the generated state
+/// is never empty and an ephemeral loopback bind does not fail
+/// on demand, and a failed bind must refuse before the flow is
+/// recorded server-side or a browser is opened onto a redirect
+/// URI nothing is listening on.
+#[allow(clippy::too_many_arguments)]
+async fn link_device_with_listener<F, Fut>(
+    base_url: &str,
+    api_key: &str,
+    machine_id: &str,
+    timeout: std::time::Duration,
+    open: F,
+    state: String,
+    listener: Result<LoopbackListener, BridgeError>,
+) -> Result<kasirmu_core::desktop_link::LinkedAccount, BridgeError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), BridgeError>>,
+{
+    use kasirmu_core::desktop_link::{consume_desktop_link, generate_pkce, start_desktop_link};
+
+    let listener = listener?;
     let redirect_uri = listener.redirect_uri();
     let pkce = generate_pkce();
 
@@ -75,9 +120,12 @@ where
     open(authorize_url).await?;
 
     // The wait blocks; parking it keeps the caller's runtime free.
-    let outcome = tokio::task::spawn_blocking(move || listener.wait_for_callback(timeout))
-        .await
-        .map_err(|e| BridgeError::Internal(format!("loopback task failed: {e}")))??;
+    let outcome = await_callback(tokio::task::spawn_blocking(move || {
+        listener
+            .wait_for_callback(timeout)
+            .map_err(BridgeError::from)
+    }))
+    .await?;
 
     let code = match outcome {
         LinkCallback::Code(code) => code,
@@ -136,7 +184,6 @@ where
         "the 0..4 loop always assigns last_err before falling through",
     )))
 }
-
 #[cfg(test)]
 #[path = "desktop_link_tests.rs"]
 mod tests;

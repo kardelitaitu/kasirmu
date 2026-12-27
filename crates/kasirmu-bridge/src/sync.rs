@@ -68,10 +68,18 @@ pub async fn store_linked_terminal(
     }
     let server_url = {
         let conn = ctx.lock_global().await;
-        Settings::set_sync_terminal_id(&conn, terminal_id)?;
-        Settings::set_sync_terminal_secret(&conn, device_secret)?;
-        Settings::set_sync_enabled(&conn, true)?;
-        Settings::get_sync_server_url(&conn)?.unwrap_or_default()
+        // One transaction for the whole credential: a fault on the
+        // secret or enabled write must not strand a terminal id with
+        // no secret (or a secret with sync still off) — a half-linked
+        // install the daemon can never authenticate, earned by a link
+        // reply that no longer exists to retry from.
+        let tx = conn.unchecked_transaction()?;
+        Settings::set_sync_terminal_id(&tx, terminal_id)?;
+        Settings::set_sync_terminal_secret(&tx, device_secret)?;
+        Settings::set_sync_enabled(&tx, true)?;
+        let server_url = Settings::get_sync_server_url(&tx)?.unwrap_or_default();
+        tx.commit()?;
+        server_url
     };
 
     if !server_url.is_empty() {

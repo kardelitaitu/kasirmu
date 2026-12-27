@@ -23,7 +23,7 @@
 //! or missing state is refused and the wait continues.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -279,10 +279,7 @@ impl LoopbackListener {
         let listener = TcpListener::bind(addr).map_err(|e| {
             LoopbackError::Internal(format!("could not bind the loopback listener: {e}"))
         })?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| LoopbackError::Internal(format!("loopback address: {e}")))?
-            .port();
+        let port = bound_port(listener.local_addr())?;
         Ok(Self {
             listener,
             port,
@@ -312,9 +309,7 @@ impl LoopbackListener {
     pub fn wait_for_callback(self, timeout: Duration) -> Result<LinkCallback, LoopbackError> {
         let deadline = callback_deadline(timeout);
         // Non-blocking so the deadline is honoured without a second thread.
-        self.listener
-            .set_nonblocking(true)
-            .map_err(|e| LoopbackError::Internal(format!("loopback listener setup: {e}")))?;
+        listener_setup(self.listener.set_nonblocking(true))?;
         // Each accepted connection is served on its own thread: serving
         // serially let one local connection that sent half a request line
         // and went silent (slowloris) hold the whole wait past its deadline
@@ -336,8 +331,8 @@ impl LoopbackListener {
                     "timed out waiting for the browser to return".to_string(),
                 ));
             }
-            match self.listener.accept() {
-                Ok((stream, _)) => {
+            match accept_step(self.listener.accept()) {
+                AcceptStep::Serve(stream) => {
                     if active.load(Ordering::SeqCst) >= MAX_CONCURRENT_CALLBACK_CONNECTIONS {
                         // At capacity: close unserved rather than queue
                         // behind connections that may never speak.
@@ -357,14 +352,10 @@ impl LoopbackListener {
                         active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
-                Err(e) if is_transient_accept_error(e.kind()) => {
+                AcceptStep::Retry => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                Err(e) => {
-                    return Err(LoopbackError::Internal(format!(
-                        "loopback accept failed: {e}"
-                    )));
-                }
+                AcceptStep::Fatal(e) => return Err(e),
             }
         }
     }
@@ -381,6 +372,55 @@ pub fn callback_deadline(timeout: Duration) -> Instant {
     Instant::now()
         .checked_add(timeout)
         .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 24 * 60 * 60))
+}
+
+/// The bound port, or the bind door's `Internal` fault naming the
+/// address read. Split over the `io::Result` so the fault arm is
+/// reachable in a test: a successfully bound listener's
+/// `local_addr` does not fail on a healthy socket, so no live
+/// listener can drive it.
+#[doc(hidden)]
+pub fn bound_port(local_addr: std::io::Result<SocketAddr>) -> Result<u16, LoopbackError> {
+    local_addr
+        .map(|addr| addr.port())
+        .map_err(|e| LoopbackError::Internal(format!("loopback address: {e}")))
+}
+
+/// The wait's listener setup, or its `Internal` fault. Split over
+/// the `io::Result` for the same reason as [`bound_port`]: setting
+/// a healthy listener non-blocking does not fail, and the arm that
+/// refuses the wait rather than blocking past the deadline must
+/// still be pinned.
+#[doc(hidden)]
+pub fn listener_setup(result: std::io::Result<()>) -> Result<(), LoopbackError> {
+    result.map_err(|e| LoopbackError::Internal(format!("loopback listener setup: {e}")))
+}
+
+/// What one `accept` result means for the wait.
+#[doc(hidden)]
+pub enum AcceptStep {
+    /// A connection to serve on its own thread.
+    Serve(TcpStream),
+    /// A per-connection event; keep waiting.
+    Retry,
+    /// A listener failure; the wait cannot continue.
+    Fatal(LoopbackError),
+}
+
+/// Classifies one `accept` result. Split out so the fatal arm is
+/// reachable in a test: a healthy loopback listener does not
+/// produce a fatal accept error on demand, and the distinction
+/// between retrying a junk connection's reset and aborting on a
+/// dead listener is the wait's whole posture.
+#[doc(hidden)]
+pub fn accept_step(result: std::io::Result<(TcpStream, SocketAddr)>) -> AcceptStep {
+    match result {
+        Ok((stream, _)) => AcceptStep::Serve(stream),
+        Err(e) if is_transient_accept_error(e.kind()) => AcceptStep::Retry,
+        Err(e) => AcceptStep::Fatal(LoopbackError::Internal(format!(
+            "loopback accept failed: {e}"
+        ))),
+    }
 }
 
 /// Whether an `accept` failure is a per-connection event rather than
@@ -408,15 +448,44 @@ pub fn is_transient_accept_error(kind: std::io::ErrorKind) -> bool {
 /// sign-in the browser is about to complete.
 #[doc(hidden)]
 pub fn serve(
-    mut stream: TcpStream,
+    stream: TcpStream,
     handoff: BrowserHandoff,
     remaining: Duration,
     expected_state: &str,
 ) -> Option<LinkCallback> {
+    serve_with(
+        stream,
+        handoff,
+        remaining,
+        expected_state,
+        |s| s.set_nonblocking(false),
+        |s| s.try_clone(),
+    )
+}
+
+/// [`serve`] with the two socket-preparation steps injected, so
+/// their failure arms are reachable in a test: neither
+/// `set_nonblocking(false)` nor `try_clone` fails on a healthy
+/// accepted socket, and both must answer `None` — a junk
+/// connection that cannot even be prepared never ends the wait
+/// and never receives a page claiming an outcome.
+#[doc(hidden)]
+pub fn serve_with<F, G>(
+    mut stream: TcpStream,
+    handoff: BrowserHandoff,
+    remaining: Duration,
+    expected_state: &str,
+    set_blocking: F,
+    clone_stream: G,
+) -> Option<LinkCallback>
+where
+    F: FnOnce(&TcpStream) -> std::io::Result<()>,
+    G: FnOnce(&TcpStream) -> std::io::Result<TcpStream>,
+{
     // The listener is non-blocking so the deadline is honoured; whether an accepted socket
     // inherits that is platform-defined, so say it explicitly — otherwise `read_line` can
     // return early on a request that has not arrived yet and the callback is lost.
-    if stream.set_nonblocking(false).is_err() {
+    if set_blocking(&stream).is_err() {
         return None;
     }
     // Socket timeouts, not just the wait deadline: a peer that connects and
@@ -429,7 +498,7 @@ pub fn serve(
     let _ = stream.set_write_timeout(Some(io_timeout));
     let mut request_line = String::new();
     {
-        let clone = stream.try_clone().ok()?;
+        let clone = clone_stream(&stream).ok()?;
         // Only the request line is needed, and it is length-capped: an
         // unbounded `read_line` let a local peer grow this buffer without
         // limit by streaming bytes with no newline.

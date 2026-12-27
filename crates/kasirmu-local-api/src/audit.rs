@@ -288,14 +288,21 @@ impl StoreAuditSink {
             .shutdown
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire));
-        if self.tx.is_closed() && !drained_and_exited {
-            return Err("audit writer is gone".to_string());
+        if self.tx.is_closed() {
+            // Drained-and-exited is honestly already durable; gone without
+            // draining is a short trail and must say so.
+            return if drained_and_exited {
+                Ok(())
+            } else {
+                Err("audit writer is gone".to_string())
+            };
         }
-        // An idle sink is already durable: do not enqueue a barrier behind
-        // events nobody is going to send.
-        if self.tx.max_capacity() == self.tx.capacity() {
-            return Ok(());
-        }
+        // NO idle shortcut: an empty queue is not a durable trail. The
+        // writer may have taken the last row off the queue and still be
+        // inside its INSERT, and reading that state as idle reported Ok
+        // for a row that was not committed yet. The barrier below queues
+        // behind any in-flight row, so its reply means every accepted row
+        // has been through the writer.
         let (reply_tx, reply_rx) = oneshot::channel();
         tokio::time::timeout_at(deadline, self.tx.send(AuditMsg::Flush(reply_tx)))
             .await

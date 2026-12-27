@@ -19,7 +19,7 @@
 //! settings redaction on both arms and every error string are unchanged.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -314,6 +314,28 @@ async fn revoked_state_proof(ctx: &BridgeCtx<'_>) -> Result<Option<&'static str>
     Ok(None)
 }
 
+/// Every protected file of every attached database, from the
+/// `PRAGMA database_list` file column.
+///
+/// A row that faults refuses the whole collection: skipping it (the
+/// old `rows.flatten()`) shrinks the protected set silently, and a
+/// shrunken set is how an export lands on a database sidecar. An
+/// empty file name is an in-memory or temporary database, which has
+/// no file to protect.
+fn collect_protected_db_paths(
+    rows: impl IntoIterator<Item = Result<String, rusqlite::Error>>,
+) -> Result<Vec<PathBuf>, BridgeError> {
+    let mut protected = Vec::new();
+    for file in rows {
+        let file = file
+            .map_err(|e| BridgeError::Internal(format!("reading attached database list: {e}")))?;
+        if !file.is_empty() {
+            protected.extend(protected_db_paths(Path::new(&file)));
+        }
+    }
+    Ok(protected)
+}
+
 /// The body of `export_data`, without the gate. Private for the same reason as
 /// `create_backup_direct`: only the gated twin can reach the ungated path without emitting the
 /// warning, so the two cannot drift into two different exports.
@@ -328,16 +350,23 @@ async fn export_data_direct(
     // The live database paths come from SQLite itself (every attached
     // file), so the protected set cannot drift from what is open.
     {
-        let mut protected = Vec::new();
-        if let Ok(mut stmt) = conn.prepare("PRAGMA database_list")
-            && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(2))
-        {
-            for file in rows.flatten() {
-                if !file.is_empty() {
-                    protected.extend(protected_db_paths(Path::new(&file)));
-                }
-            }
-        }
+        // Fail closed: the protected set is what stops the export
+        // writing over the live database or a sidecar that does not
+        // exist yet. A scan fault used to shrink it to whatever rows
+        // happened to decode — possibly nothing — and the export
+        // proceeded unprotected. An unreadable attached-database
+        // list refuses the export instead.
+        let protected = {
+            let mut stmt = conn.prepare("PRAGMA database_list").map_err(|e| {
+                BridgeError::Internal(format!("reading attached database list: {e}"))
+            })?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(2))
+                .map_err(|e| {
+                    BridgeError::Internal(format!("reading attached database list: {e}"))
+                })?;
+            collect_protected_db_paths(rows)?
+        };
         validate_new_output_path(&args.output_path, &protected)?;
     }
     let store = Store::new(&conn);
@@ -544,8 +573,6 @@ async fn export_data_direct(
 /// import doors (preview and import) go through this one helper so
 /// they cannot drift apart.
 fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
-    use std::io::Read;
-
     let metadata = std::fs::metadata(path)
         .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
     if !metadata.is_file() {
@@ -557,6 +584,17 @@ fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
 
     let file = std::fs::File::open(path)
         .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    read_opened_package_file(path, file)
+}
+
+/// The opened-handle half of [`read_package_file`]: re-stat the handle
+/// itself (a path swapped for a directory between the first stat and
+/// the open is refused by name, not read), then the bounded read.
+/// Split out so the re-stat refusal is reachable in a test — the swap
+/// it guards against is a race no fixture can schedule.
+fn read_opened_package_file(path: &str, file: std::fs::File) -> Result<Vec<u8>, BridgeError> {
+    use std::io::Read;
+
     let metadata = file
         .metadata()
         .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;

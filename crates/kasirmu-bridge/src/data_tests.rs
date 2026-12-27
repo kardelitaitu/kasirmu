@@ -6782,14 +6782,14 @@ async fn s20b_backup_doors_refuse_missing_parent_without_creating_it() {
 #[tokio::test]
 async fn s21c_backup_refuses_when_the_disk_cannot_hold_it() {
     use crate::testing::TestBridge;
-    // A sparse live file larger than the volume's free space: the
+    // A sparse live file larger than the whole volume: the
     // preflight must refuse by name before any snapshot is attempted,
     // and must not leave a partial backup beside it.
     let (db, _scratch) = temp_store_path("s21c-disk");
     let space = platform_instance_guard::get_disk_space(&db)
         .expect("the scratch volume must be measurable");
     let file = std::fs::File::create(&db).unwrap();
-    file.set_len(space.available_bytes + 64 * 1024 * 1024)
+    file.set_len(space.total_bytes.saturating_add(64 * 1024 * 1024))
         .unwrap();
     drop(file);
 
@@ -8414,4 +8414,186 @@ async fn s25b_queue_and_prepare_refuse_an_unreadable_store_name() {
         "{err:?}"
     );
     assert!(!restore_request_file(&live).exists());
+}
+
+// ── Slice 30c: data uncovered doors ──────────────────────────────────
+//
+// The slice-30 measurement left thirteen uncovered lines in the data
+// module: the disk-preflight measurement-failure arm on all three
+// doors that carry one, the restore door's insufficient-disk
+// refusal, the export protected-path scan fault (which used to
+// shrink the protected set silently — fixed to fail closed), the
+// opened-package re-stat refusal, the candidate metadata fallback
+// (restore_tests.rs), and the lexical resolver's root arm.
+
+#[tokio::test]
+async fn s30c_backup_preflight_unmeasurable_volume_does_not_block_the_attempt() {
+    use crate::testing::TestBridge;
+    // A NUL in the path makes the disk measurement itself fail. The
+    // preflight is advisory — the snapshot is the operation that
+    // must answer — so an unmeasurable volume must not be reported
+    // as "insufficient disk space" on either backup door; the
+    // attempt proceeds and fails on the path itself.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::DATA_EXPORT).await;
+
+    let nul_db = std::path::PathBuf::from("s30c-store\0.db");
+    let err = create_backup_scoped(&bridge.ctx(), &token, &nul_db)
+        .await
+        .expect_err("a backup to an unusable path must refuse");
+    assert!(
+        !matches!(&err, BridgeError::Invalid(m) if m.contains("insufficient disk space")),
+        "an unmeasurable volume is not a full volume: {err:?}"
+    );
+
+    let err = create_backup_to(&bridge.ctx(), &token, "s30c-backup\0.db")
+        .await
+        .expect_err("a backup to an unusable target must refuse");
+    assert!(
+        !matches!(&err, BridgeError::Invalid(m) if m.contains("insufficient disk space")),
+        "an unmeasurable volume is not a full volume: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30c_restore_prepare_refuses_when_the_disk_cannot_hold_it() {
+    // The restore preflight (candidate + live + margin) had no drive:
+    // a sparse live file larger than the whole volume must
+    // refuse by name before any request file is written, exactly as
+    // the backup doors refuse (s21c).
+    let scratch = RestoreScratch::new("s30c-disk");
+    let live = scratch.live();
+    scratch.write_db(&live, "Live Store");
+    scratch.write_db(&scratch.generation0(), "Kopi Senja");
+    let space = platform_instance_guard::get_disk_space(&live)
+        .expect("the scratch volume must be measurable");
+    let file = std::fs::OpenOptions::new().write(true).open(&live).unwrap();
+    file.set_len(space.total_bytes.saturating_add(64 * 1024 * 1024))
+        .unwrap();
+    drop(file);
+
+    let (bridge, token) = settings_editor().await;
+    let err = restore_prepare(
+        &bridge.ctx(),
+        &token,
+        &live,
+        RestorePrepareArgs {
+            candidate_path: scratch.generation0().display().to_string(),
+            confirm_store_name: "Kopi Senja".into(),
+        },
+    )
+    .await
+    .expect_err("a restore the disk cannot hold must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("insufficient disk space for restore")),
+        "{err:?}"
+    );
+    assert!(
+        !restore_request_file(&live).exists(),
+        "the refused restore must write no request"
+    );
+}
+
+#[tokio::test]
+async fn s30c_restore_prepare_unmeasurable_volume_does_not_block_the_attempt() {
+    // The measurement-failure arm of the same preflight: a NUL in
+    // the live path makes the measurement fail, which must not be
+    // reported as a full disk — the attempt proceeds and fails
+    // writing the request beside an unusable path.
+    let scratch = RestoreScratch::new("s30c-unmeasurable");
+    scratch.write_db(&scratch.generation0(), "Kopi Senja");
+    let nul_live = scratch.path().join("s30c-live\0.db");
+
+    let (bridge, token) = settings_editor().await;
+    let err = restore_prepare(
+        &bridge.ctx(),
+        &token,
+        &nul_live,
+        RestorePrepareArgs {
+            candidate_path: scratch.generation0().display().to_string(),
+            confirm_store_name: "Kopi Senja".into(),
+        },
+    )
+    .await
+    .expect_err("a request beside an unusable path must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("writing the restore request")),
+        "the failure is the request write, not the disk preflight: {err:?}"
+    );
+}
+
+#[test]
+fn s30c_protected_path_scan_fault_refuses_instead_of_shrinking_the_set() {
+    // The export's protected set comes from PRAGMA database_list. A
+    // row that faults used to be skipped (`rows.flatten()`), so the
+    // export proceeded with a silently shrunken set and could land
+    // on a database sidecar. The collection now refuses whole.
+    let err = collect_protected_db_paths(vec![
+        Ok("/tmp/s30c/store.db".to_string()),
+        Err(rusqlite::Error::InvalidColumnType(
+            2,
+            "file".into(),
+            rusqlite::types::Type::Blob,
+        )),
+    ])
+    .expect_err("a faulting database-list row must refuse the collection");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("attached database list")),
+        "{err:?}"
+    );
+
+    // Control: an in-memory database (empty file name) protects
+    // nothing, and a file database protects itself, its sidecars
+    // and its backup generations.
+    let protected = collect_protected_db_paths(vec![
+        Ok(String::new()),
+        Ok("/tmp/s30c/store.db".to_string()),
+    ])
+    .unwrap();
+    assert!(
+        protected.contains(&std::path::PathBuf::from("/tmp/s30c/store.db")),
+        "the database itself is protected: {protected:?}"
+    );
+    assert!(
+        protected.contains(&std::path::PathBuf::from("/tmp/s30c/store.db-wal")),
+        "the wal sidecar is protected: {protected:?}"
+    );
+    assert!(
+        protected.len() > 4,
+        "sidecars and backup generations ride along: {protected:?}"
+    );
+}
+
+#[test]
+fn s30c_opened_package_handle_refuses_a_directory() {
+    // The re-stat of the OPENED handle: a path swapped for a
+    // directory between the first stat and the open is refused by
+    // name, never read as a package. Driven through the opened-
+    // handle seam because the swap is a race no fixture can
+    // schedule; a directory handle is exactly what the swap leaves.
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s30c-dir-package");
+    let file = std::fs::File::open(dir.path()).expect("a directory opens on this platform");
+    let err = read_opened_package_file(&dir.path().display().to_string(), file)
+        .expect_err("a directory handle must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("not a regular file")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn s30c_resolve_lexical_keeps_the_root_and_relative_forms() {
+    // The root has no parent and no file name: the lexical form is
+    // the root itself, so a protected-path comparison against it
+    // cannot collapse to some other directory. A relative path
+    // resolves against the working directory.
+    assert_eq!(
+        helpers::resolve_lexical(std::path::Path::new("/")),
+        std::path::PathBuf::from("/")
+    );
+    let relative = helpers::resolve_lexical(std::path::Path::new("s30c-relative.db"));
+    assert!(
+        relative.is_absolute() && relative.ends_with("s30c-relative.db"),
+        "a relative path resolves absolute: {relative:?}"
+    );
 }

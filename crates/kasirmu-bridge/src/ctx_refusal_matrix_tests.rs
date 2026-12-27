@@ -908,3 +908,263 @@ async fn store_terminal_and_lock_helpers_carry_identity() {
         .unwrap();
     assert_eq!(v, 7);
 }
+
+// ── Slice 30d: ctx doors the matrices do not reach ──────────────────
+//
+// publish_event's fire-and-forget contract under a failing and a
+// panicking handler, the revalidation cache's pruning of stale/dead
+// entries on a live re-read, the expired-session eviction clearing
+// the revalidation stamp, and an empty restaurant-POS id degrading
+// to the session store like every other unresolvable binding.
+
+struct S30dFailingHandler {
+    calls: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl foundation::contracts::EventHandler<kasirmu_core::events::SettingsUpdated>
+    for S30dFailingHandler
+{
+    fn handle(
+        &self,
+        event: &kasirmu_core::events::SettingsUpdated,
+    ) -> foundation::contracts::ModuleResult {
+        self.calls.lock().unwrap().push(event.terminal_id.clone());
+        Err(std::io::Error::other("s30d handler failure").into())
+    }
+}
+
+struct S30dPanickingHandler;
+
+impl foundation::contracts::EventHandler<kasirmu_core::events::SettingsUpdated>
+    for S30dPanickingHandler
+{
+    fn handle(
+        &self,
+        _event: &kasirmu_core::events::SettingsUpdated,
+    ) -> foundation::contracts::ModuleResult {
+        panic!("s30d handler panic");
+    }
+}
+
+struct S30dRecordingHandler {
+    calls: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+}
+
+impl foundation::contracts::EventHandler<kasirmu_core::events::SettingsUpdated>
+    for S30dRecordingHandler
+{
+    fn handle(
+        &self,
+        event: &kasirmu_core::events::SettingsUpdated,
+    ) -> foundation::contracts::ModuleResult {
+        self.calls.lock().unwrap().push(event.changed_keys.clone());
+        Ok(())
+    }
+}
+
+/// Publishing is fire-and-forget for the command: a handler that
+/// errors and a handler that panics must neither fail the publish
+/// nor starve the handlers registered after them, and the event
+/// reaches every handler intact.
+#[tokio::test]
+async fn s30d_publish_event_swallows_handler_failure_and_panic() {
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    let failing_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recording_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let kernel = ctx.kernel.lock().await;
+        let bus = kernel.event_bus();
+        bus.subscribe(
+            "settings.updated",
+            Box::new(S30dFailingHandler {
+                calls: failing_calls.clone(),
+            }),
+        );
+        bus.subscribe("settings.updated", Box::new(S30dPanickingHandler));
+        bus.subscribe(
+            "settings.updated",
+            Box::new(S30dRecordingHandler {
+                calls: recording_calls.clone(),
+            }),
+        );
+    }
+
+    // Returns () — there is no error channel for a handler fault to
+    // turn a committed write into a failed response through.
+    ctx.publish_event(&kasirmu_core::events::SettingsUpdated {
+        changed_keys: vec!["store.name".into()],
+        terminal_id: "term-s30d".into(),
+    })
+    .await;
+
+    assert_eq!(*failing_calls.lock().unwrap(), ["term-s30d"]);
+    assert_eq!(
+        *recording_calls.lock().unwrap(),
+        [vec!["store.name".to_string()]],
+        "handlers after a failing/panicking one still run, payload intact"
+    );
+
+    // A second publish still works: the panic did not poison the bus.
+    ctx.publish_event(&kasirmu_core::events::SettingsUpdated {
+        changed_keys: vec!["store.branch".into()],
+        terminal_id: "term-s30d".into(),
+    })
+    .await;
+    assert_eq!(recording_calls.lock().unwrap().len(), 2);
+}
+
+/// On a live re-read the revalidation cache prunes entries that are
+/// stale or whose identity DB is gone, and keeps fresh ones — the
+/// map is bounded by tokens actually being resolved, not by every
+/// token ever seen. The window is set huge so this test's pruning
+/// cannot evict a parallel test's fresh stamp (only entries older
+/// than a day, or dead, are prunable under it).
+#[test]
+fn s30d_revalidation_prunes_stale_and_dead_entries_keeps_fresh() {
+    let bridge = bridge_with_users(&[
+        ("user-owner", "role-owner", 1),
+        ("user-staff", "role-staff", 1),
+    ]);
+    let ctx = bridge.ctx();
+    let _guard = WindowGuard16(set_revalidation_window_for_test(Some(Duration::from_secs(
+        86_400,
+    ))));
+    bridge.sessions().write().unwrap().insert(
+        "s30d-prune-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    assert!(ctx.resolve_session("s30d-prune-token").is_ok());
+
+    let now = Instant::now();
+    let stale_at = now
+        .checked_sub(Duration::from_secs(90_000))
+        .expect("monotonic clock is at least a day old in any test run");
+    let dead_db: Arc<Mutex<Connection>> = Arc::new(Mutex::new(crate::testing::temp_conn()));
+    let dead_weak = Arc::downgrade(&dead_db);
+    let dead_id = Arc::as_ptr(&dead_db) as usize;
+    drop(dead_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let stale_key = (usize::MAX - 30, "s30d-stale".to_string());
+    let dead_key = (dead_id, "s30d-dead".to_string());
+    let fresh_key = (usize::MAX - 31, "s30d-fresh".to_string());
+    {
+        let mut cache = ACCOUNT_REVALIDATION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.insert(
+            stale_key.clone(),
+            ("user-owner".into(), stale_at, Arc::downgrade(ctx.db)),
+        );
+        cache.insert(dead_key.clone(), ("user-owner".into(), now, dead_weak));
+        cache.insert(
+            fresh_key.clone(),
+            ("user-owner".into(), now, Arc::downgrade(ctx.db)),
+        );
+    }
+
+    // Re-pointing the token at another live user forces the re-read
+    // (and therefore the prune) despite the huge window.
+    bridge.sessions().write().unwrap().insert(
+        "s30d-prune-token".into(),
+        session("user-staff", "role-staff", "store-a", "pos", None),
+    );
+    assert_eq!(
+        ctx.resolve_session("s30d-prune-token").unwrap().user_id,
+        "user-staff"
+    );
+
+    let mut cache = ACCOUNT_REVALIDATION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert!(
+        !cache.contains_key(&stale_key),
+        "an entry not refreshed within the window is pruned"
+    );
+    assert!(
+        !cache.contains_key(&dead_key),
+        "an entry whose identity DB is gone is pruned"
+    );
+    assert!(
+        cache.contains_key(&fresh_key),
+        "a fresh entry for a live DB survives the prune"
+    );
+    // Do not leave the synthetic fresh entry behind for other tests.
+    cache.remove(&fresh_key);
+}
+
+/// Expiring a session evicts its revalidation stamp with it: a later
+/// session minted under the same token string must start a fresh
+/// window, not inherit the dead session's stamp (which would let a
+/// re-pointed token skip its first re-read).
+#[test]
+fn s30d_expired_session_eviction_clears_the_revalidation_stamp() {
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    let ctx = bridge.ctx();
+    bridge.sessions().write().unwrap().insert(
+        "s30d-expiry-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    assert!(ctx.resolve_session("s30d-expiry-token").is_ok());
+    let key = (ctx.db_identity(), "s30d-expiry-token".to_string());
+    assert!(
+        ACCOUNT_REVALIDATION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&key),
+        "the first resolve stamps the window"
+    );
+
+    // Expire the session in place; the next resolve evicts it.
+    {
+        let sessions_arc = bridge.sessions();
+        let mut sessions = sessions_arc.write().unwrap();
+        sessions.get_mut("s30d-expiry-token").unwrap().expires_at = Some(1);
+    }
+    assert!(matches!(
+        ctx.resolve_session("s30d-expiry-token"),
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(
+        !bridge
+            .sessions()
+            .read()
+            .unwrap()
+            .contains_key("s30d-expiry-token"),
+        "the expired session is evicted"
+    );
+    assert!(
+        !ACCOUNT_REVALIDATION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&key),
+        "the revalidation stamp is evicted with the session"
+    );
+}
+
+/// An empty restaurant-POS id is an unresolvable binding like any
+/// other: routing degrades to the session's own store instead of
+/// failing the command or opening a store named "".
+#[test]
+fn s30d_empty_restaurant_pos_id_falls_back_to_session_store() {
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    bridge.sessions().write().unwrap().insert(
+        "s30d-empty-resto".into(),
+        SessionContext::new_with_restaurant_pos(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+            Some(String::new()),
+        ),
+    );
+    let (session, conn) = bridge
+        .ctx()
+        .resolve_scope("s30d-empty-resto")
+        .expect("empty restaurant POS id must fall back, not fail");
+    assert_eq!(session.store_id, "store-a");
+    assert_conn_is_store(&bridge, &conn, "store-a", "empty restaurant POS id");
+}

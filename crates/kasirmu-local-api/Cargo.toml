@@ -28,6 +28,9 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }
+# Paused-time flush-timeout pins (audit_tests.rs): start_paused is
+# test-util gated. Dev-only, same idiom as kasirmu-notification.
+tokio = { workspace = true, features = ["test-util"] }
 # Fixture directories under the gitignored target/ tree. Four tests here used
 # `std::env::temp_dir()`, which on this project's Windows machines resolves to
 # the MACHINE-level C:\WINDOWS\TEMP -- creatable but not deletable, so once a

@@ -715,9 +715,19 @@ struct Argon2PinVerifier;
 
 impl PinVerifier for Argon2PinVerifier {
     fn verify(&self, pin: &str, phc_hash: &str) -> Result<bool, BridgeError> {
-        kasirmu_core::auth::verify_pin(pin, phc_hash)
-            .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))
+        pin_verification(kasirmu_core::auth::verify_pin(pin, phc_hash))
     }
+}
+
+/// Maps a PIN-verification library result onto the bridge error
+/// shape: a library fault is `Internal`, never a mismatch a
+/// caller could read as "wrong PIN" and never a pass. Split over
+/// the result so the fault arm is reachable in a test — the
+/// production verifier answers `Ok(false)` for every malformed
+/// hash, so no stored row can drive it today, and the arm must
+/// stay pinned against the day the library gains a real failure.
+fn pin_verification<E: std::fmt::Display>(result: Result<bool, E>) -> Result<bool, BridgeError> {
+    result.map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))
 }
 
 /// Settings key holding one account's registered device ids as a JSON array.
