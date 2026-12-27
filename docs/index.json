@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 10277,
+   "lines": 10312,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16645,7 +16645,8 @@
     "Round 185 — the table dialogs' own exit controls (2026-12-27, UI)",
     "Round 186 — Revert restores the palette; the tablet token retry picks the right seam (2026-12-27, UI)",
     "Round 187 — the menu's quiet re-poll arms, the controlled sidebar, and the grid retry (2026-12-27, UI)",
-    "Round 188 — the attribute-only getString scan and the parser's malformed-input arms (2026-12-27, UI)"
+    "Round 188 — the attribute-only getString scan and the parser's malformed-input arms (2026-12-27, UI)",
+    "Round 189 — the arrange canvas's gestures and the section delete (2026-12-27, UI)"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota lanjutkan lokasi opname outlet pause pelanggan pembayaran printing rather retur return sinkronisasi specta src still stok struk target tmp toko v1 v8 void"
   },

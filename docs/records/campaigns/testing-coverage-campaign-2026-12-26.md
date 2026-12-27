@@ -10274,3 +10274,38 @@ unbalanced brace keeps `scanOpeningTagEnd` from ever finding the tag's `>`).
 Commit this round: tests + this record. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+## Round 189 — the arrange canvas's gestures and the section delete (2026-12-27, UI)
+
+`TableManagementScreen.tsx`, same one-suite measurement as rounds 185/161:
+**782 -> 856 of 989 statements** (79.1% -> 86.6%), **180 -> 120 dark lines**, 97 tests
+green (91 before), zero regressions. The biggest single-round gain of the current UI
+campaign.
+
+Six cases:
+- **Drag-resize** (`:1356-:1420`). Select a table in arrange mode (its inspector mounts the
+  `.tables-table-resize-handle` span), then `pointerDown` -> `pointerMove` ->
+  `pointerUp` on the handle with the floor plan's `getBoundingClientRect` stubbed to
+  800x600 (jsdom reports zeros, and both move handlers bail on `rect.width <= 0`). The
+  drag grows an 8x8 table to the 40% cap and persists it.
+- **Refused resize write** (`:1404-:1419`): the size must go BACK to the saved 8x10 —
+  the same optimistic-write contract the move drag already had a test for.
+- **Circle-square coupling** in `handleAdjustArrangeSize` (`:1435-:1445`): a width step
+  on a circle moves height with it.
+- **Shape clamps** (`:1424-:1450`): rectangle floors the width at 16 and caps the height
+  at 12; booth floors both at 18x14.
+- **Refused shape change and refused size step** (`:1446`, `:1467`): each must surface a
+  localized error toast rather than swallow the failure — the assertions count
+  `.toast--error` nodes, because the message is the FTL `tables-action-error` text, not
+  the raw Error.
+- **Section delete** (`:3052-:3060`): confirming the dialog persists the list WITHOUT the
+  deleted name.
+
+**Still dark in that cluster:** the no-token guards (`:1424`, `:1451`) and the
+"table vanished" guards (`:1426`, `:1453`) need a session that lists tables and then has
+none; the quick-action no-token toasts (`:1474-:1475`, `:1500-:1501`) need the detail
+panel open with `sessionToken` nulled after load. The 120 remaining dark lines overall are
+now the edit-table form, the reservation flow, and those token-less guards.
+
+Commits this round: a4dd20bdf (6 cases, 106 insertions) and this record. Nothing pushed.
+
+Open objectives: keep improving test coverage.
