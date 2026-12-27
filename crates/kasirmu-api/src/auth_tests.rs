@@ -598,21 +598,26 @@ fn jwt_cache_evicts_expired_entries_on_insert() {
     assert!(cache.get("fresh-token").is_some());
 }
 
-/// Re-validating a token refreshes its entry; the OLD queue slot
-/// expiring must not evict the refreshed entry. The sweep compares
-/// the queued timestamp against the stored one precisely so a
-/// just-revalidated token is not dropped by its own stale slot.
+/// A stale queue slot must not evict a refreshed entry. Slot and
+/// entry timestamps diverge when a token is re-validated inside the
+/// TTL (new entry, old slot still queued) and the slot later crosses
+/// the TTL: the sweep compares timestamps precisely so the refreshed
+/// entry survives its own stale slot. Seeded directly, as the
+/// divergence otherwise needs a real 60 s wait to construct.
 #[test]
 fn jwt_cache_stale_queue_slot_does_not_evict_refreshed_entry() {
     let mut cache = SecretCache::default();
     let stale_at = std::time::Instant::now() - std::time::Duration::from_secs(61);
-    cache.insert("token", cache_claims("first"), stale_at);
     cache.insert(
         "token",
         cache_claims("refreshed"),
         std::time::Instant::now(),
     );
-    // This insert runs the sweep over the stale first slot.
+    // Replace the fresh queue slot with the stale one a re-validation
+    // inside the TTL would have left behind.
+    cache.order.clear();
+    cache.order.push_back((Arc::from("token"), stale_at));
+    // This insert runs the sweep over the stale slot.
     cache.insert("other", cache_claims("other"), std::time::Instant::now());
 
     let entry = cache
