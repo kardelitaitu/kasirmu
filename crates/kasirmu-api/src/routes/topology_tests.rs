@@ -1727,3 +1727,97 @@ async fn publish_diff_summary_and_malformed_previous_diagram() {
     assert_eq!(json["revision"], 2);
     assert_eq!(json["summary"]["created"], 1);
 }
+
+// ── Secret redaction in Debug (check-secret-debug gate) ───────────────
+//
+// The step-up PIN and the revision signature are credentials: a stray
+// `{:?}` in a log line must never print them. These pins fail if any of
+// the three hand-written Debug impls is replaced by a derive or the
+// redacted field is wired to the real value.
+
+#[test]
+fn publish_request_debug_redacts_the_step_up_pin() {
+    let request = TopologyPublishRequest {
+        branch_id: "branch-redact".into(),
+        org_id: Some("org-redact".into()),
+        base_revision: Some(7),
+        change_note: Some("note-redact".into()),
+        nodes: vec![serde_json::json!({"id": "node-redact"})],
+        wires: vec![],
+        envelope: None,
+        step_up_pin: Some("pin-sentinel-918273".into()),
+    };
+    let rendered = format!("{request:?}");
+    assert!(
+        !rendered.contains("pin-sentinel-918273"),
+        "step-up PIN leaked into Debug output: {rendered}"
+    );
+    assert!(
+        rendered.contains("step_up_pin: \"<redacted>\""),
+        "{rendered}"
+    );
+    // Non-secret fields stay visible so logs remain diagnosable.
+    assert!(rendered.contains("branch-redact"), "{rendered}");
+    assert!(rendered.contains("org-redact"), "{rendered}");
+    assert!(rendered.contains("note-redact"), "{rendered}");
+}
+
+#[test]
+fn publish_response_debug_redacts_the_signature() {
+    let response = TopologyPublishResponse {
+        id: "rev-redact".into(),
+        branch_id: "branch-redact".into(),
+        revision: 8,
+        base_revision: Some(7),
+        published_at: "2026-12-27T00:00:00Z".into(),
+        published_by: "publisher-redact".into(),
+        key_id: "key-redact".into(),
+        signature: "sig-sentinel-564738".into(),
+        change_note: "note-redact".into(),
+        summary: TopologyDiffSummary::default(),
+    };
+    let rendered = format!("{response:?}");
+    assert!(
+        !rendered.contains("sig-sentinel-564738"),
+        "signature leaked into Debug output: {rendered}"
+    );
+    assert!(rendered.contains("signature: \"<redacted>\""), "{rendered}");
+    assert!(rendered.contains("rev-redact"), "{rendered}");
+    assert!(rendered.contains("key-redact"), "{rendered}");
+    assert!(rendered.contains("publisher-redact"), "{rendered}");
+}
+
+#[test]
+fn revision_item_debug_redacts_the_signature() {
+    let item = TopologyRevisionItem {
+        id: "rev-redact".into(),
+        branch_id: "branch-redact".into(),
+        revision: 8,
+        base_revision: Some(7),
+        change_note: "note-redact".into(),
+        diagram: Some("diagram-redact".into()),
+        workspace_creations: 1,
+        workspace_updates: 2,
+        workspace_archives: 3,
+        node_count: 4,
+        wire_count: 5,
+        contract_schema_version: 1,
+        pinned: true,
+        published_at: "2026-12-27T00:00:00Z".into(),
+        published_by: "publisher-redact".into(),
+        tenant_id: "tenant-redact".into(),
+        org_id: "org-redact".into(),
+        actor: "actor-redact".into(),
+        key_id: Some("key-redact".into()),
+        signature: Some("sig-sentinel-102938".into()),
+    };
+    let rendered = format!("{item:?}");
+    assert!(
+        !rendered.contains("sig-sentinel-102938"),
+        "signature leaked into Debug output: {rendered}"
+    );
+    assert!(rendered.contains("signature: \"<redacted>\""), "{rendered}");
+    assert!(rendered.contains("tenant-redact"), "{rendered}");
+    assert!(rendered.contains("actor-redact"), "{rendered}");
+    assert!(rendered.contains("diagram-redact"), "{rendered}");
+}
