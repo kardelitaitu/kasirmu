@@ -8670,3 +8670,32 @@ with the state it tests). The 21 residual branch arms are Fluent Localized terna
 optional aliases.
 
 COMMIT: cd4fb5ac5 (suite, create mode).
+
+## Round 150 — ProvisioningFlow: the submit gate, the pairing notice and the email resets
+
+TARGET ui/src/features/setup/ProvisioningFlow.tsx (1,384 lines, 204 statements). Measured on its own suite plus the two shells that mount it (ProvisioningFlow.test.tsx + TabletAppShell.test.tsx + LicenseActivationScreen.test.tsx, /tmp/pf2): statements 190/204 = 93.1, functions 53/56, branches 204/226 = 90.3.
+
+RESULT (/tmp/pf5): statements 202/204 = 99.02, functions 55/56 = 98.2, branches 212/226 = 93.8; 137 tests green over the three suites (57 in the provisioning suite).
+
+| metric | before | after |
+|---|---|---|
+| statements | 190/204 (93.1%) | 202/204 (99.0%) |
+| functions | 53/56 | 55/56 |
+| branches | 204/226 | 212/226 |
+
+Seven cases appended to ui/src/__tests__/ProvisioningFlow.test.tsx (commit c8ea1246d, +123 lines). The wizard's own suite was already 1,685 lines and drove almost every visible control, so every remaining arm was a path the DISABLED submit button or the effect ordering hides:
+
+- a pairing code that cannot be split into two groups (formatCrockford returns the input unchanged for anything that is not eight characters) plus a poll that throws, which must warn and leave the code on screen;
+- the offline warning driven by the WINDOW EVENT rather than the mount value (navigator.onLine alone leaves the offline listener body dark);
+- a FORM submit made while the linked mode has no account: Enter in a field submits the form directly and never consults the disabled button, which is exactly why the handler carries the account guard itself;
+- a form submit while the gate is incomplete (offline mode, no shop type): no write, no error banner;
+- the QR tab re-minted after the first start failed (the tab's own onClick loads a session when none exists);
+- a failed send and a failed verify each cleared by the next keystroke in the field that produced them;
+- a gate item scrolled into view before focus, with Element.prototype.scrollIntoView stubbed because jsdom has no implementation.
+
+CEILINGS (2 statements, recorded in the suite):
+
+- ProvisioningFlow.tsx:486 -- focusField's if (!el) return. A gate item always names a control mounted on the step it belongs to; the one requirement whose control lives on another step (the shop type) cannot reach the last step, because the step gate blocks Next on it first.
+- ProvisioningFlow.tsx:909 -- the expired notice's own Refresh button. The effect that sets pairingExpired(true) calls loadPairingSession() in the same body, and that function clears pairingExpired before it awaits, so the notice never survives a commit a merchant could press. The manual escape IS real but it is the error banner's Refresh button, covered by the existing case.
+
+VERIFICATION: 57/57 in the provisioning suite, 137/137 across the three; UI typecheck at the standing 26 production errors; ESLint exit 0.
