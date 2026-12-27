@@ -67,6 +67,7 @@ live work.
 //! - [`errors`] — shared error types
 //! - [`topology`] — semantic validation for the topology graph
 //! - [`workspace_type`] — workspace vertical keys
+//! - [`updater`] — Android update manifest contract and pure update decision
 
 #![deny(unsafe_code)]
 
@@ -110,6 +111,7 @@ pub mod terminal;
 pub mod timezone;
 pub mod topology;
 pub mod topology_model;
+pub mod updater;
 pub mod validation;
 pub mod webp;
 pub mod workspace_type;
