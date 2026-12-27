@@ -199,6 +199,7 @@ impl AppState {
         let conn = open_store_db(&db_path)?;
         // Read settings-backed fields before `conn` moves into the mutex.
         let session_ttl_seconds = read_session_ttl_seconds(&conn);
+        let terminal_id = Arc::new(Mutex::new(read_terminal_id(&conn)));
 
         let data_dir = db_path
             .parent()
@@ -223,7 +224,7 @@ impl AppState {
             kernel: Mutex::new(Kernel::new()),
             session_store: Arc::new(RwLock::new(HashMap::new())),
             session_ttl_seconds,
-            terminal_id: Arc::new(Mutex::new(None)),
+            terminal_id,
             cache: create_cache("", 300),
             plugins,
             topology_apply_lock: Mutex::new(()),
@@ -304,6 +305,30 @@ impl AppState {
         self.resolve_scope(token).map(|(_, conn)| conn)
     }
 
+    /// Write guard for session REMOVAL paths, recovering from lock poison.
+    ///
+    /// Removal cannot grant access, so it must not fail open: the previous
+    /// shape returned `0`/`false` on poison, which left old-PIN sessions
+    /// live after a PIN rotation and broke org-switch's
+    /// invalidate-then-mint ordering, silently. Recovering the guard and
+    /// proceeding is strictly safer — the map is a plain `HashMap`, and a
+    /// panic mid-`retain`/`remove` leaves it structurally valid.
+    ///
+    /// Resolution deliberately does NOT recover: `resolve_session` keeps
+    /// failing closed with `Internal` on a poisoned store, so after a
+    /// panic every token is refused while removals still drain the store.
+    fn session_store_write_for_removal(
+        &self,
+    ) -> std::sync::RwLockWriteGuard<'_, HashMap<String, SessionContext>> {
+        match self.session_store.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                tracing::warn!("session store lock poisoned; recovering guard to remove sessions");
+                poisoned.into_inner()
+            }
+        }
+    }
+
     /// Remove every session bound to `user_id` except the token in
     /// `keep_token` (STAFF-03 PIN rotation).
     ///
@@ -311,13 +336,7 @@ impl AppState {
     /// ago and the UI follows up with a reload using the same token — while
     /// stale terminal sessions issued under the old PIN are invalidated.
     pub fn invalidate_user_sessions_except(&self, user_id: &str, keep_token: &str) -> usize {
-        let mut store = match self.session_store.write() {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("session store lock poisoned during invalidation: {e}");
-                return 0;
-            }
-        };
+        let mut store = self.session_store_write_for_removal();
         let before = store.len();
         store.retain(|token, ctx| {
             ctx.user_id != user_id || (!keep_token.is_empty() && token == keep_token)
@@ -343,26 +362,14 @@ impl AppState {
     /// from invalidate_user_sessions_except, which sweeps every token for a
     /// user.
     pub fn invalidate_session(&self, token: &str) -> bool {
-        let mut store = match self.session_store.write() {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("session store lock poisoned during single invalidation: {e}");
-                return false;
-            }
-        };
+        let mut store = self.session_store_write_for_removal();
         store.remove(token).is_some()
     }
 
     /// Remove all expired sessions from the store in a single sweep.
     /// Called periodically by the background session-cleanup daemon.
     pub fn prune_expired_sessions(&self) -> usize {
-        let mut store = match self.session_store.write() {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("session store lock poisoned during prune: {e}");
-                return 0;
-            }
-        };
+        let mut store = self.session_store_write_for_removal();
         let before = store.len();
         store.retain(|_, ctx| !ctx.is_expired());
         let pruned = before - store.len();
@@ -425,6 +432,19 @@ fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
                  its directory."
             ))
         })?;
+
+    // Repair owner-only permissions on the db, its -wal/-shm/-journal
+    // sidecars, and the data dir, every boot — the desktop shell's
+    // `open_store_connection` does the same. The tablet previously
+    // hardened only the dir, and only when it already existed before
+    // `create_dir_all`, so `kasir.db` itself (plaintext: SQLCipher is
+    // retired) sat at umask defaults for the life of the install and a
+    // first boot left even the dir loose until the second. Warn-only,
+    // like desktop: a permission repair failure must not brick a till
+    // whose database just proved writable.
+    if let Err(e) = platform_core::file_hardening::harden_db_family(db_path) {
+        tracing::warn!(path = %db_path.display(), error = %e, "could not harden db permissions");
+    }
 
     migrations::run(&mut conn)
         .map_err(|e| AppError::Internal(format!("running migrations: {e}")))?;
@@ -502,14 +522,35 @@ fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
 
 /// Session TTL from the `session.ttl_seconds` setting; default 24h when
 /// missing or unparseable. `0` is the documented development-mode value
-/// that disables session expiry (the mint sites treat `<= 0` as no
-/// expiry, so the value is passed through as read).
+/// that disables session expiry. A negative value also reaches the mint
+/// sites as `<= 0` ("no expiry"), so it must NOT pass through: only the
+/// deliberate `0` may disable expiry, and a typo'd or badly-synced
+/// negative falls back to the 24h default instead of silently making
+/// every session immortal.
 fn read_session_ttl_seconds(conn: &Connection) -> i64 {
     kasirmu_core::Settings::get(conn, "session.ttl_seconds")
         .ok()
         .flatten()
         .and_then(|s| s.parse::<i64>().ok())
+        .filter(|ttl| *ttl >= 0)
         .unwrap_or(86400)
+}
+
+/// The persisted terminal identity (`device.terminal_id`, written by the
+/// provisioning/health flow), or `None` when this tablet has not been
+/// provisioned yet. Blank is `None`: an empty identity is worse than an
+/// absent one, because consumers key replication and LAN presence on it.
+///
+/// `AppState::new` seeds the `terminal_id` field from here. Nothing else
+/// on the tablet ever wrote that field, so it was `None` for the life of
+/// every install despite its doc promising "set once at startup" —
+/// products and the LAN client read an absent identity forever.
+fn read_terminal_id(conn: &Connection) -> Option<String> {
+    kasirmu_core::Settings::get(conn, "device.terminal_id")
+        .ok()
+        .flatten()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
 }
 
 /// Per-process picker-ticket HMAC secret: 16 bytes (122 bits) from a

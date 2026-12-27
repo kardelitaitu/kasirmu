@@ -640,3 +640,137 @@ fn read_session_ttl_defaults_and_parses() {
         "padded value does not parse; default, never a guessed TTL"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn open_store_db_hardens_db_family_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    // Pre-existing loose install: dir 0755, db 0644 (the state every
+    // tablet boot before this fix left behind, since only the dir was
+    // ever hardened and only when it already existed).
+    let dir = scratch_dir("open-harden");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let db_path = dir.join("kasir.db");
+    std::fs::write(&db_path, b"").unwrap();
+    std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let conn = super::open_store_db(&db_path).expect("open succeeds");
+    assert_eq!(mode(&dir), 0o700, "data dir owner-only");
+    assert_eq!(mode(&db_path), 0o600, "db file owner-only");
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = dir.join(format!("kasir.db{suffix}"));
+        if sidecar.exists() {
+            assert_eq!(mode(&sidecar), 0o600, "{suffix} sidecar owner-only");
+        }
+    }
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+
+    // First boot: dir and db created by open_store_db itself must not
+    // sit at umask defaults until some later boot repairs them.
+    let base = scratch_dir("open-harden-fresh");
+    let fresh_dir = base.join("data");
+    let fresh_db = fresh_dir.join("kasir.db");
+    let conn = super::open_store_db(&fresh_db).expect("fresh open succeeds");
+    assert_eq!(mode(&fresh_dir), 0o700, "fresh data dir owner-only");
+    assert_eq!(mode(&fresh_db), 0o600, "fresh db file owner-only");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+fn poison_session_store(state: &AppState) {
+    let store = state.session_store.clone();
+    let _ = std::panic::catch_unwind(move || {
+        let _guard = store.write().unwrap();
+        panic!("poison the session store");
+    });
+    assert!(
+        state.session_store.read().is_err(),
+        "precondition: store lock is poisoned"
+    );
+}
+
+#[test]
+fn poisoned_store_resolve_session_fails_closed() {
+    let state = AppState::for_test();
+    insert_session(&state, "tok", ctx_for("user-1", None));
+    poison_session_store(&state);
+    // Never Ok, never a plain InvalidSession that a caller might treat
+    // as "just log in again": a poisoned store is an internal fault.
+    assert!(matches!(
+        state.resolve_session("tok"),
+        Err(AppError::Internal(_))
+    ));
+}
+
+#[test]
+fn poisoned_store_invalidate_user_sessions_still_removes() {
+    let state = AppState::for_test();
+    insert_session(&state, "keep", ctx_for("user-1", None));
+    insert_session(&state, "stale", ctx_for("user-1", None));
+    insert_session(&state, "other", ctx_for("user-2", None));
+    poison_session_store(&state);
+    // PIN rotation must not silently leave old-PIN sessions live just
+    // because an earlier panic poisoned the lock: removal cannot grant
+    // access, so it recovers the guard and proceeds.
+    assert_eq!(state.invalidate_user_sessions_except("user-1", "keep"), 1);
+    assert_eq!(state.invalidate_user_sessions_except("user-1", "keep"), 0);
+}
+
+#[test]
+fn poisoned_store_invalidate_session_still_removes() {
+    let state = AppState::for_test();
+    insert_session(&state, "tok", ctx_for("user-1", None));
+    poison_session_store(&state);
+    // Org-switch invalidate-then-mint ordering depends on this removal
+    // actually happening; reporting false while the token stays live
+    // breaks the guarantee silently.
+    assert!(state.invalidate_session("tok"));
+    assert!(!state.invalidate_session("tok"));
+}
+
+#[test]
+fn poisoned_store_prune_still_removes_expired() {
+    let state = AppState::for_test();
+    insert_session(&state, "expired", ctx_for("user-1", Some(1)));
+    insert_session(&state, "live", ctx_for("user-1", None));
+    poison_session_store(&state);
+    assert_eq!(state.prune_expired_sessions(), 1);
+    assert_eq!(state.prune_expired_sessions(), 0);
+}
+
+#[test]
+fn read_session_ttl_negative_falls_back_to_default() {
+    let conn = migrated_conn();
+    // The mint sites treat ttl <= 0 as "no expiry", so a negative
+    // setting (typo, bad sync payload) would silently disable session
+    // expiry forever. Only the documented 0 may do that.
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "-5").unwrap();
+    assert_eq!(super::read_session_ttl_seconds(&conn), 86400);
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "-86400").unwrap();
+    assert_eq!(super::read_session_ttl_seconds(&conn), 86400);
+}
+
+#[test]
+fn read_terminal_id_reads_persisted_identity_and_rejects_blank() {
+    let conn = migrated_conn();
+    assert_eq!(super::read_terminal_id(&conn), None, "unprovisioned");
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "android-abc123").unwrap();
+    assert_eq!(
+        super::read_terminal_id(&conn).as_deref(),
+        Some("android-abc123")
+    );
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "  android-abc123  ").unwrap();
+    assert_eq!(
+        super::read_terminal_id(&conn).as_deref(),
+        Some("android-abc123"),
+        "identity is trimmed, never keyed with padding"
+    );
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "   ").unwrap();
+    assert_eq!(super::read_terminal_id(&conn), None, "blank is absent");
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "").unwrap();
+    assert_eq!(super::read_terminal_id(&conn), None, "empty is absent");
+}
