@@ -1944,3 +1944,161 @@ async fn publish_tolerates_null_and_blob_previous_diagram() {
         assert_eq!(json["summary"]["created"], 1, "diagram={diagram_sql}");
     }
 }
+
+// ── DB-error arms: publish transaction lifecycle ─────────────────────
+//
+// Publish writes the revision and its audit record in one transaction.
+// If the transaction cannot start or cannot commit, the handler must
+// answer 500 and leave neither row behind — a 201 whose revision
+// rolled back would tell the caller a signed revision exists when
+// terminals can never pull it.
+
+#[tokio::test]
+async fn publish_transaction_start_failure_is_500_and_writes_nothing() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-tx-start", "pro", 2);
+        // Leave the shared connection inside an open transaction: the
+        // handler's own BEGIN then fails, as it would if a previous
+        // borrower leaked transaction state onto the connection.
+        conn.execute_batch("BEGIN").unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-tx-start");
+    let body = serde_json::json!({
+        "branch_id": "loc-tx-start", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-tx-start"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "transaction_start_failed");
+    assert!(
+        json.get("message").is_none(),
+        "DB error body must not leak internals: {json}"
+    );
+
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("ROLLBACK").unwrap();
+        let revisions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        let audits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'topology.publish'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(revisions, 0, "a refused publish writes no revision");
+        assert_eq!(audits, 0, "a refused publish writes no audit record");
+    }
+
+    // Once the leaked transaction is gone the same publish succeeds:
+    // the refusal left no wedged state behind.
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-tx-start"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(body_json(resp).await["revision"], 1);
+}
+
+#[tokio::test]
+async fn publish_commit_failure_is_500_and_revision_rolls_back() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-tx-commit", "pro", 2);
+        // A deferred foreign key planted by trigger: the revision and
+        // audit inserts succeed inside the transaction, and only the
+        // COMMIT discovers the violation — the one publish failure
+        // that cannot be seen until the very end.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE commit_trap_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE commit_trap_child (
+                 parent_id INTEGER REFERENCES commit_trap_parent(id)
+                     DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER commit_trap AFTER INSERT ON topology_revisions
+             BEGIN
+                 INSERT INTO commit_trap_child VALUES (424242);
+             END;",
+        )
+        .unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-tx-commit");
+    let body = serde_json::json!({
+        "branch_id": "loc-tx-commit", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-tx-commit"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "transaction_commit_failed");
+    assert!(
+        json.get("message").is_none(),
+        "DB error body must not leak internals: {json}"
+    );
+
+    {
+        let conn = db.lock().await;
+        let revisions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        let audits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'topology.publish'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(revisions, 0, "a failed commit rolls the revision back");
+        assert_eq!(audits, 0, "a failed commit rolls the audit record back");
+        conn.execute_batch(
+            "DROP TRIGGER commit_trap;
+             DROP TABLE commit_trap_child;
+             DROP TABLE commit_trap_parent;",
+        )
+        .unwrap();
+    }
+
+    // The branch is still at base: the retry publishes revision 1,
+    // not a phantom revision 2 over a rolled-back row.
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-tx-commit"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(body_json(resp).await["revision"], 1);
+}
