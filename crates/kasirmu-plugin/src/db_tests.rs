@@ -1161,3 +1161,48 @@ fn validate_sql_still_accepts_prefixed_references() {
         );
     }
 }
+
+// ── ANALYZE: a maintenance verb names tables too ────────────────────
+
+/// ANALYZE sat outside BLOCKED_KEYWORDS while its maintenance siblings
+/// VACUUM and REINDEX were blocked, and it names its table in no
+/// FROM/JOIN/INTO position: `ANALYZE sales` passed validation and
+/// wrote host-owned sqlite_stat1 rows for a core table, and bare
+/// `ANALYZE` gathered statistics over the whole schema. A plugin has
+/// no legitimate statistics maintenance to run, so the verb refuses
+/// outright like VACUUM, in bare, named, prefixed and
+/// comment-separated shapes alike.
+#[test]
+fn validate_sql_rejects_analyze_maintenance_verb() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "ANALYZE",
+        "ANALYZE sales",
+        "ANALYZE plugin_test_items",
+        "ANALYZE/**/sales",
+        "analyze main.sales",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            err.to_string().contains("ANALYZE"),
+            "ANALYZE must refuse as a blocked keyword: {sql} -> {err}"
+        );
+    }
+}
+
+/// End-to-end: ANALYZE must not reach the engine through the execute
+/// path, while a column merely containing the word stays legitimate
+/// (word-boundary matching, not substring).
+#[test]
+fn analyze_does_not_reach_the_engine_through_execute() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE sales (id INTEGER PRIMARY KEY);")
+        .unwrap();
+    let db = PluginDb::new(conn, "test");
+    assert!(db.execute("ANALYZE sales").is_err());
+    assert!(db.execute("ANALYZE").is_err());
+    db.execute("CREATE TABLE plugin_test_items (analyze_notes TEXT)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_test_items (analyze_notes) VALUES ('x')")
+        .unwrap();
+}

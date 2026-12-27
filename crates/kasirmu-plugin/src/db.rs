@@ -252,6 +252,7 @@ const BLOCKED_KEYWORDS: &[&str] = &[
     "DETACH",
     "VACUUM",
     "REINDEX",
+    "ANALYZE",
     "GRANT",
     "REVOKE",
     "ALTER SYSTEM",
