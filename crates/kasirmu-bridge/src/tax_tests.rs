@@ -307,13 +307,15 @@ async fn slice13_tax_exact_permission_gates() {
 
     // READ-only: every read door answers, every write door denies.
     assert!(list_rates_scoped(&ctx, &read).await.unwrap().is_empty());
-    let counts = dependency_counts_scoped(&ctx, &read, "ghost")
-        .await
-        .unwrap();
-    assert_eq!(
-        (counts.products, counts.categories, counts.sale_lines),
-        (0, 0, 0)
-    );
+    // 516ec660b routed this door through modules_tax, which REFUSES an unknown
+    // id with a typed NotFound instead of answering zeros for a rate that does
+    // not exist (the pre-refactor bridge-local helper answered zeros). The gate
+    // is what this test pins: a READ-only session reaches the door and gets the
+    // module's answer -- here, the honest NotFound.
+    assert!(matches!(
+        dependency_counts_scoped(&ctx, &read, "ghost").await,
+        Err(BridgeError::Core { .. })
+    ));
     assert!(
         list_category_rates_scoped(&ctx, &read)
             .await
@@ -567,11 +569,14 @@ async fn slice13_tax_validation_refusals_preserve_state() {
     }
     for id in ["ghost", "", "  "] {
         assert!(delete_rate_scoped(&ctx, &edit, id).await.is_err());
-        // Dependency counts are a read miss (zeros), never an error.
-        let counts = dependency_counts_scoped(&ctx, &read, id).await.unwrap();
-        assert_eq!(
-            (counts.products, counts.categories, counts.sale_lines),
-            (0, 0, 0)
+        // 516ec660b: dependency counts are a REFUSAL for an unknown id, not a
+        // zero read -- the door now routes through modules_tax, which answers a
+        // typed NotFound rather than zeros for a rate that does not exist. A
+        // blank or padded id is a Validation refusal; both are errors, and the
+        // point of the row is that the READ door does not fabricate a count.
+        assert!(
+            dependency_counts_scoped(&ctx, &read, id).await.is_err(),
+            "dependency counts must refuse {id:?} rather than answer zeros"
         );
     }
     for ids in [
