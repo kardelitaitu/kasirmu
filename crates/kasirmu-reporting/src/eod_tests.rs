@@ -1,0 +1,648 @@
+//! Unit tests for the EOD sheet types and builder.
+//!
+//! Moved from `kasirmu_bridge::history_tests` with the builder (bridge
+//! ceiling bank slice B, 2026-12-28); the bridge keeps only the wrapper
+//! error-mapping pins. `temp_conn` mirrors the bridge harness fixture:
+//! a fully migrated store DB with the provisioned baseline seeded.
+
+use super::*;
+use kasirmu_core::db::Store;
+use kasirmu_core::migrations;
+use kasirmu_core::refund::Refund;
+use kasirmu_core::{Currency, Money};
+
+fn temp_conn() -> rusqlite::Connection {
+    let conn = migrations::fresh_db();
+    migrations::seed_provisioned_baseline(&conn);
+    conn
+}
+
+fn usd() -> Currency {
+    "USD".parse().unwrap()
+}
+
+fn unique_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!("{prefix}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+// ── PaymentBreakdown ────────────────────────────────────────────────
+
+#[test]
+fn payment_breakdown_debug() {
+    let pb = PaymentBreakdown {
+        method: "cash".into(),
+        count: 15,
+        total: 50000,
+    };
+    let d = format!("{pb:?}");
+    assert!(d.contains("cash"));
+    assert!(d.contains("15"));
+}
+
+#[test]
+fn payment_breakdown_serialize() {
+    let pb = PaymentBreakdown {
+        method: "card".into(),
+        count: 42,
+        total: 120000,
+    };
+    let json = serde_json::to_value(&pb).unwrap();
+    assert_eq!(json["method"], "card");
+    assert_eq!(json["count"], 42);
+    assert_eq!(json["total"], 120000);
+}
+
+// ── EodReport ───────────────────────────────────────────────────────
+
+#[test]
+fn eod_report_debug() {
+    let report = EodReport {
+        total_sales: 100,
+        total_revenue: 500000,
+        currency: "IDR".into(),
+        payment_breakdown: vec![],
+        void_count: 3,
+        void_total: 15000,
+        discount_count: 10,
+        discount_total: 25000,
+        hourly_breakdown: vec![],
+        receivable_collections_count: 2,
+        receivable_collections_total: 100000,
+        receivable_breakdown: vec![],
+        totals_by_currency: vec![],
+        mixed_currency: false,
+    };
+    let d = format!("{report:?}");
+    assert!(d.contains("100"));
+    assert!(d.contains("IDR"));
+}
+
+#[test]
+fn eod_report_serialize() {
+    let report = EodReport {
+        total_sales: 50,
+        total_revenue: 250000,
+        currency: "USD".into(),
+        payment_breakdown: vec![PaymentBreakdown {
+            method: "cash".into(),
+            count: 30,
+            total: 150000,
+        }],
+        void_count: 1,
+        void_total: 5000,
+        discount_count: 5,
+        discount_total: 10000,
+        hourly_breakdown: vec![],
+        receivable_collections_count: 1,
+        receivable_collections_total: 50000,
+        receivable_breakdown: vec![PaymentBreakdown {
+            method: "cash".into(),
+            count: 1,
+            total: 50000,
+        }],
+        totals_by_currency: vec![EodCurrencyTotal {
+            currency: "USD".into(),
+            sale_count: 50,
+            total_minor: 250000,
+            discount_count: 5,
+            discount_total_minor: 10000,
+            void_count: 0,
+            void_total_minor: 0,
+        }],
+        mixed_currency: false,
+    };
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["total_sales"], 50);
+    assert_eq!(json["currency"], "USD");
+    assert_eq!(json["receivable_collections_count"], 1);
+    assert_eq!(json["receivable_collections_total"], 50000);
+    assert!(!json["payment_breakdown"].as_array().unwrap().is_empty());
+    assert_eq!(json["mixed_currency"].as_bool(), Some(false));
+    assert_eq!(json["totals_by_currency"][0]["currency"], "USD");
+}
+
+// ── C5: the EOD sheet's header and body share one day definition ───
+
+/// C5. `build_eod_report` used to derive the header from the store-local
+/// daily summary (REP-03: `DATE(created_at, tz) = DATE(now, tz)`) while every
+/// money sub-query underneath it used bare `date(created_at) = date('now')`
+/// — the UTC day. On a fixture carrying a refund AND a void, the two halves
+/// must now agree, and the void must stay out of revenue while remaining
+/// reported.
+#[test]
+fn eod_report_reconciles_on_a_refund_and_void_fixture() {
+    let conn = temp_conn();
+    let store = Store::new(&conn);
+
+    let sale = |total: i64, status: &str, method: &str, discount: i64| {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, discount_percent, created_at, updated_at)
+             VALUES (?1, ?2, 'USD', 1, ?3, ?4, ?5, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![unique_id("eod"), total, status, method, discount],
+        )
+        .expect("seed sale");
+    };
+
+    // Revenue: one discounted cash sale (later partly refunded) and one card sale.
+    sale(5_000, "completed", "cash", 10);
+    sale(2_000, "completed", "card", 0);
+    // Not revenue: a voided sale (it keeps its total_minor) and a pending one.
+    sale(9_000, "voided", "cash", 0);
+    sale(7_000, "pending", "cash", 0);
+
+    // The refund itself goes through the real path, so this fixture is not a
+    // hand-written status the product could never produce.
+    let completed_cash_id: String = conn
+        .query_row(
+            "SELECT id FROM sales WHERE status = 'completed' AND payment_method = 'cash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store
+        .create_refund(&Refund::new(
+            &completed_cash_id,
+            Money {
+                minor_units: 1_000,
+                currency: usd(),
+            },
+            "C5 fixture",
+            "",
+            "user-1",
+            vec![],
+        ))
+        .expect("a refund against a completed sale must succeed");
+
+    let report = build_eod_report(&conn).expect("EOD report");
+
+    // Header: completed sales only — not the void, not the pending row.
+    assert_eq!(
+        report.total_sales, 2,
+        "header counts the two completed sales"
+    );
+    assert_eq!(
+        report.total_revenue, 7_000,
+        "a voided sale must not change total_revenue"
+    );
+
+    // Body: the payment breakdown sums to exactly the header. This is the
+    // reconciliation that failed while the two halves used different days.
+    let paid: i64 = report.payment_breakdown.iter().map(|p| p.total).sum();
+    assert_eq!(
+        paid, report.total_revenue,
+        "header and payment breakdown must agree on one sheet"
+    );
+    let paid_count: i64 = report.payment_breakdown.iter().map(|p| p.count).sum();
+    assert_eq!(paid_count, report.total_sales);
+
+    // The void is excluded from revenue but still on the sheet, exactly once.
+    assert_eq!(report.void_count, 1);
+    assert_eq!(report.void_total, 9_000);
+    assert!(
+        report.void_total > 0 && !report.payment_breakdown.iter().any(|p| p.total == 9_000),
+        "the void's money must appear as a void, never inside the breakdown"
+    );
+
+    // Discount is a slice of revenue, not a fourth number.
+    assert_eq!(report.discount_count, 1);
+    assert!(
+        report.discount_total > 0 && report.discount_total <= report.total_revenue,
+        "discount {} must sit inside revenue {}",
+        report.discount_total,
+        report.total_revenue
+    );
+}
+
+/// EOD-MIXED-CURRENCY-SUM-01. A business day can hold sales in more than one
+/// currency (the hourly export grew a currency column precisely because it can),
+/// and `build_eod_report` used to add every completed sale's `total_minor`
+/// together and label the sum with whichever currency came first — a number
+/// true in no currency (measured: USD 5 000 + IDR 500 000 reported as
+/// `currency: "USD", total_revenue: 505 000`). The headline figures must
+/// describe ONE currency, with every currency's own slice exposed beside them.
+#[test]
+fn eod_report_does_not_sum_across_currencies() {
+    let conn = temp_conn();
+
+    let sale = |currency: &str, total: i64, method: &str| {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 'completed', ?4, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![unique_id("eod"), total, currency, method],
+        )
+        .expect("seed sale");
+    };
+    let void = |currency: &str, total: i64| {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 'voided', 'cash', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![unique_id("eod"), total, currency],
+        )
+        .expect("seed voided sale");
+    };
+    // 5 000 minor in USD is $50.00; 500 000 minor in IDR is Rp 500 000.
+    sale("USD", 5_000, "cash");
+    sale("IDR", 500_000, "cash");
+    // Voids are money on the sheet too, and they get the same treatment.
+    void("USD", 7_000);
+    void("IDR", 900_000);
+
+    let report = build_eod_report(&conn).expect("EOD report");
+
+    assert!(
+        report.mixed_currency,
+        "a two-currency day must announce itself"
+    );
+    let mut codes: Vec<&str> = report
+        .totals_by_currency
+        .iter()
+        .map(|t| t.currency.as_str())
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(codes, vec!["IDR", "USD"], "both slices are exposed");
+
+    // The headline is the currency that carries the day's money, and its total
+    // is that currency's alone — never 505 000 of nothing.
+    assert_eq!(report.currency, "IDR");
+    assert_eq!(
+        report.total_revenue, 500_000,
+        "the IDR slice, not USD + IDR minor units"
+    );
+    assert_eq!(report.total_sales, 1, "one IDR sale, not both");
+    let paid: i64 = report.payment_breakdown.iter().map(|p| p.total).sum();
+    assert_eq!(
+        paid, report.total_revenue,
+        "breakdown agrees with the headline"
+    );
+    assert!(
+        report.payment_breakdown.iter().all(|p| p.total != 5_000),
+        "the USD slice must not leak into the IDR breakdown"
+    );
+
+    // And the USD money is still on the sheet, in its own slice.
+    let usd = report
+        .totals_by_currency
+        .iter()
+        .find(|t| t.currency == "USD")
+        .expect("USD slice");
+    assert_eq!((usd.sale_count, usd.total_minor), (1, 5_000));
+
+    // Voids follow the same rule: the sheet's void line is the IDR void alone,
+    // and each slice carries its own.
+    assert_eq!(report.void_count, 1, "one IDR void");
+    assert_eq!(report.void_total, 900_000, "the IDR void, not 907 000");
+    assert_eq!(usd.void_count, 1);
+    assert_eq!(usd.void_total_minor, 7_000);
+}
+
+/// A day that only settled piutang (no sales) must still show its collections:
+/// the headline falls back to the collections' own currency rather than a
+/// hardcoded one that would then filter them out.
+#[test]
+fn eod_report_shows_collections_on_a_sales_free_day() {
+    let conn = temp_conn();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute_batch(&format!(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES ('c1', 'A', '{now}', '{now}');
+         INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('r1', 'default', 'c1', 'pos', 'INV', 60000, 60000, 'IDR', 'paid', '', '{now}', '{now}');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+         VALUES ('p1', 'default', 'r1', 60000, 'IDR', 'cash', '{now}', 'settled');"
+    ))
+    .unwrap();
+
+    let report = build_eod_report(&conn).expect("EOD report");
+    assert_eq!(report.total_sales, 0);
+    assert_eq!(report.total_revenue, 0);
+    assert_eq!(
+        report.currency, "IDR",
+        "the collections keep the sheet honest"
+    );
+    assert_eq!(report.receivable_collections_count, 1);
+    assert_eq!(report.receivable_collections_total, 60000);
+    assert!(!report.mixed_currency);
+}
+
+/// The same mixed-currency rule for piutang collections: the sheet's
+/// receivable block is denominated in the headline currency, so a USD
+/// collection must not be added to an IDR one.
+#[test]
+fn eod_report_receivable_collections_stay_in_the_headline_currency() {
+    let conn = temp_conn();
+    let store = Store::new(&conn);
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    // An IDR sale carries the day, so IDR is the headline.
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+         VALUES ('s-idr', 500000, 'IDR', 1, 'completed', 'cash', ?1, ?1)",
+        rusqlite::params![now],
+    )
+    .unwrap();
+    store.export_eod_breakdown().expect("breakdown query");
+    conn.execute_batch(&format!(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES ('c1', 'A', '{now}', '{now}');
+         INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('r1', 'default', 'c1', 'pos', 'INV', 100000, 100000, 'IDR', 'paid', '', '{now}', '{now}');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+         VALUES ('p1', 'default', 'r1', 60000, 'IDR', 'cash', '{now}', 'idr'),
+                ('p2', 'default', 'r1', 999, 'USD', 'cash', '{now}', 'usd');"
+    ))
+    .unwrap();
+
+    let report = build_eod_report(&conn).expect("EOD report");
+    assert_eq!(report.currency, "IDR");
+    assert_eq!(
+        report.receivable_collections_total, 60000,
+        "an IDR collection block must not absorb USD minor units"
+    );
+    assert_eq!(report.receivable_collections_count, 1);
+    let paid: i64 = report.receivable_breakdown.iter().map(|p| p.total).sum();
+    assert_eq!(paid, report.receivable_collections_total);
+}
+
+#[test]
+fn eod_report_includes_receivable_collections() {
+    let conn = temp_conn();
+
+    // Seed a completed cash sale
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+         VALUES ('sale-1', 10000, 'USD', 1, 'completed', 'cash', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        [],
+    )
+    .expect("seed sale");
+
+    // Seed customer, receivable, and receivable payment collected today
+    let rec_id = unique_id("eod");
+    conn.execute(
+        "INSERT INTO customers (id, name, created_at, updated_at)
+         VALUES ('cust-1', 'Alice', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        [],
+    )
+    .expect("seed customer");
+
+    conn.execute(
+        "INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES (?1, 'default', 'cust-1', 'pos', 'INV-001', 5000, 5000, 'USD', 'paid', '', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        rusqlite::params![rec_id],
+    )
+    .expect("seed receivable");
+
+    conn.execute(
+        "INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+         VALUES ('pay-rec-1', 'default', ?1, 5000, 'USD', 'cash', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'Kasbon settlement')",
+        rusqlite::params![rec_id],
+    )
+    .expect("seed receivable payment");
+
+    let report = build_eod_report(&conn).expect("EOD report");
+    assert_eq!(report.total_sales, 1);
+    assert_eq!(report.total_revenue, 10000);
+    assert_eq!(report.receivable_collections_count, 1);
+    assert_eq!(report.receivable_collections_total, 5000);
+    assert_eq!(report.receivable_breakdown.len(), 1);
+    assert_eq!(report.receivable_breakdown[0].method, "cash");
+    assert_eq!(report.receivable_breakdown[0].total, 5000);
+}
+
+#[test]
+fn money_bounds_eod_report_overflow_refused_not_wrapped() {
+    // Two payment methods each totalling i64::MAX in one currency: folding
+    // them into the currency slice must refuse, not wrap total_revenue.
+    let conn = temp_conn();
+    for method in ["cash", "card"] {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+             VALUES (?1, ?2, 'USD', 1, 'completed', ?3, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![unique_id("eod"), i64::MAX, method],
+        )
+        .expect("seed sale");
+    }
+    assert!(build_eod_report(&conn).is_err());
+}
+
+fn seed_eod_sale(
+    conn: &rusqlite::Connection,
+    id: &str,
+    currency: &str,
+    total: i64,
+    status: &str,
+    method: &str,
+    discount: i64,
+) {
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, discount_percent, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        rusqlite::params![id, total, currency, status, method, discount],
+    )
+    .unwrap();
+}
+
+/// A completed sale at a fixed UTC hour
+/// today, so the hourly SQL sums stay in separate buckets and only
+/// the bridge fold can overflow. Callers pin the store timezone to
+/// UTC first so the business day is the UTC day at any wall time.
+fn seed_eod_sale_at_hour(
+    conn: &rusqlite::Connection,
+    id: &str,
+    currency: &str,
+    total: i64,
+    method: &str,
+    discount: i64,
+    hour: u32,
+) {
+    let created_at = format!(
+        "{}T{hour:02}:00:00.000Z",
+        chrono::Utc::now().format("%Y-%m-%d")
+    );
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, discount_percent, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 1, 'completed', ?4, ?5, ?6, ?6)",
+        rusqlite::params![id, total, currency, method, discount, created_at],
+    )
+    .unwrap();
+}
+
+fn seed_collection(
+    conn: &rusqlite::Connection,
+    id: &str,
+    currency: &str,
+    amount: i64,
+    method: &str,
+) {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute_batch(&format!(
+        "INSERT OR IGNORE INTO customers (id, name, created_at, updated_at) VALUES ('c-{id}', 'A', '{now}', '{now}');
+         INSERT OR IGNORE INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('r-{id}', 'default', 'c-{id}', 'pos', 'INV-{id}', {amount}, {amount}, '{currency}', 'paid', '', '{now}', '{now}');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+         VALUES ('p-{id}', 'default', 'r-{id}', {amount}, '{currency}', '{method}', '{now}', 'settled');"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn eod_void_only_empty_tie_and_collection_headline() {
+    // Empty day: the USD fallback headline with every figure zero.
+    let conn = temp_conn();
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "USD");
+    assert_eq!((report.total_sales, report.total_revenue), (0, 0));
+    assert_eq!((report.void_count, report.void_total), (0, 0));
+    assert!(report.totals_by_currency.is_empty());
+    assert!(report.payment_breakdown.is_empty());
+    assert!(!report.mixed_currency);
+
+    // Void-only day: the voided currency still gets its slice and
+    // the headline void line, with no revenue invented.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "void-1", "USD", 7_000, "voided", "cash", 0);
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "USD");
+    assert_eq!((report.total_sales, report.total_revenue), (0, 0));
+    assert_eq!((report.void_count, report.void_total), (1, 7_000));
+    assert_eq!(report.totals_by_currency.len(), 1);
+    let slice = &report.totals_by_currency[0];
+    assert_eq!(
+        (
+            slice.sale_count,
+            slice.total_minor,
+            slice.void_count,
+            slice.void_total_minor
+        ),
+        (0, 0, 1, 7_000),
+        "a void-only currency keeps its slice with zero takings"
+    );
+    assert!(!report.mixed_currency);
+
+    // Void-only PLUS a piutang collection in another currency: the
+    // collection is the day's money, so it headlines and stays on
+    // the sheet; the void keeps its own slice. Before the fix the
+    // void's currency headlined and the collection was filtered
+    // off the sheet entirely.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "void-1", "USD", 7_000, "voided", "cash", 0);
+    seed_collection(&conn, "coll-1", "IDR", 60_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(
+        report.currency, "IDR",
+        "the collection carries the day's money"
+    );
+    assert_eq!(report.receivable_collections_count, 1);
+    assert_eq!(report.receivable_collections_total, 60_000);
+    assert_eq!((report.total_sales, report.total_revenue), (0, 0));
+    assert_eq!(
+        (report.void_count, report.void_total),
+        (0, 0),
+        "the headline void line is the headline currency's; the USD void is in its slice"
+    );
+    let usd = report
+        .totals_by_currency
+        .iter()
+        .find(|t| t.currency == "USD")
+        .expect("the void slice stays on the sheet");
+    assert_eq!((usd.void_count, usd.void_total_minor), (1, 7_000));
+    assert!(report.mixed_currency, "the sheet spans two currencies");
+
+    // Equal takings in two currencies: the currency code breaks
+    // the tie deterministically, largest-first ordering intact.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "tie-usd", "USD", 5_000, "completed", "cash", 0);
+    seed_eod_sale(&conn, "tie-idr", "IDR", 5_000, "completed", "cash", 0);
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "IDR", "the code breaks the tie");
+    assert_eq!(
+        report.total_revenue, 5_000,
+        "one currency's takings, never the sum"
+    );
+    assert!(report.mixed_currency);
+    assert_eq!(
+        report
+            .totals_by_currency
+            .iter()
+            .map(|t| t.currency.as_str())
+            .collect::<Vec<_>>(),
+        vec!["IDR", "USD"],
+        "slices are ordered largest first, code breaking ties"
+    );
+}
+
+#[test]
+fn eod_faults_and_fold_overflows_refuse() {
+    // Breakdown fault: a renamed payment-method column faults the
+    // sheet rather than printing a header over a missing body.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "s1", "USD", 1_000, "completed", "cash", 0);
+    conn.execute_batch("ALTER TABLE sales RENAME COLUMN payment_method TO eod_gone;")
+        .unwrap();
+    assert!(
+        build_eod_report(&conn).is_err(),
+        "a broken breakdown query must fault the EOD sheet"
+    );
+
+    // Voids fault: a fractional void total cannot be read as minor
+    // units and must fault rather than vanish from the sheet.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "s1", "USD", 1_000, "completed", "cash", 0);
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+         VALUES ('void-frac', 1.5, 'USD', 1, 'voided', 'cash', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        [],
+    )
+    .unwrap();
+    assert!(
+        build_eod_report(&conn).is_err(),
+        "an unreadable void total must fault the EOD sheet"
+    );
+
+    // Collections fault: a renamed amount column faults the sheet
+    // rather than dropping the piutang block.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "s1", "USD", 1_000, "completed", "cash", 0);
+    seed_collection(&conn, "coll-1", "USD", 5_000, "cash");
+    conn.execute_batch("ALTER TABLE receivable_payments RENAME COLUMN amount_minor TO eod_gone;")
+        .unwrap();
+    assert!(
+        build_eod_report(&conn).is_err(),
+        "a broken collections query must fault the EOD sheet"
+    );
+
+    // Fold overflow, total: two methods each just under i64::MAX
+    // fit their own SQL sums; folding them into the currency slice
+    // must refuse as the EOD overflow, not wrap revenue negative.
+    let conn = temp_conn();
+    conn.execute_batch("UPDATE locations SET timezone = 'UTC';")
+        .unwrap();
+    seed_eod_sale_at_hour(&conn, "big-cash", "USD", i64::MAX - 10, "cash", 0, 1);
+    seed_eod_sale_at_hour(&conn, "big-card", "USD", i64::MAX - 10, "card", 0, 2);
+    assert!(
+        matches!(build_eod_report(&conn), Err(EodError::TotalOverflow)),
+        "the refusal must be the fold overflow"
+    );
+
+    // Fold overflow, discount total alone: the totals cancel, so
+    // only the discount fold can overflow.
+    let conn = temp_conn();
+    conn.execute_batch("UPDATE locations SET timezone = 'UTC';")
+        .unwrap();
+    seed_eod_sale_at_hour(&conn, "disc-cash", "USD", i64::MAX - 10, "cash", 10, 1);
+    seed_eod_sale_at_hour(&conn, "disc-card", "USD", i64::MAX - 10, "card", 10, 2);
+    seed_eod_sale_at_hour(&conn, "offset-card", "USD", -(i64::MAX - 10), "card", 0, 2);
+    assert!(
+        matches!(build_eod_report(&conn), Err(EodError::TotalOverflow)),
+        "the refusal must be the fold overflow"
+    );
+
+    // Fold overflow, receivable total: two collection methods each
+    // just under i64::MAX in the headline currency.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "s1", "USD", 1_000, "completed", "cash", 0);
+    seed_collection(&conn, "big-cash", "USD", i64::MAX - 10, "cash");
+    seed_collection(&conn, "big-card", "USD", i64::MAX - 10, "card");
+    assert!(
+        matches!(build_eod_report(&conn), Err(EodError::TotalOverflow)),
+        "the refusal must be the fold overflow"
+    );
+}
