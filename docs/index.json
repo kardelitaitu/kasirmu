@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 8831,
+   "lines": 8843,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16614,9 +16614,10 @@
     "Round 154 — LocationPicker: the session guard, stale answers and the auto-pick",
     "Round 155 — StockCountDetail: six lapsed-session guards, the read-only table and a late catalogue failure",
     "Round 156 — AuditLogScreen: the lapsed-session guards, plus a stale citation another lane left red",
-    "Round 157 — the topology canvas keyboard controller: 178/178 statements"
+    "Round 157 — the topology canvas keyboard controller: 178/178 statements",
+    "Round 158 — the cart key handler: empty cart and stale rows"
    ],
-   "keywords": "amplop bindings cabang case cashier diskon empty envelope features file gudang harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src stok struk tmp toko v1 v8"
+   "keywords": "amplop bindings cabang case cashier diskon envelope features file gudang harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk tmp toko v1 v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

@@ -8828,3 +8828,16 @@ Cases: the relationship picker owns the keyboard (Escape cancels it; Delete and 
 ALIGNMENT-SNAP CASE (worth reading in the suite): with 240px nodes, a fine Shift+ArrowDown from y=3 puts A's bottom edge 7px above B's top (outside the 6px band) before the press and 6px away after it — an ENTRY. The case asserts the published guide ({ x: 0, y: 250 }) and that the committed y is 10, i.e. flush against B, not the raw 4. That entry-only correction is the rule that stops a snap eating every later nudge, and no existing suite reached it.
 
 REMAINING 7 branch arms are optional-chaining twins inside the guard expressions. VERIFICATION: 495 tests green across the seven suites; guard group 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 158 — the cart key handler: empty cart and stale rows
+
+TARGET ui/src/features/sales/hooks/useCartKeyboardNav.ts (143 lines), own suite (7 cases, /tmp/ckn2): 51/57 statements, 7/7 functions, 33/40 branches. RESULT (9 tests, /tmp/ckn3): 56/57 statements = 98.25%, 7/7 functions, 38/40 branches; the one dark statement is a proven ceiling.
+
+TWO CASES appended to src/features/sales/hooks/useCartKeyboardNav.test.tsx, commit 84571bb12:
+
+- an EMPTY cart: ArrowDown/ArrowUp must not consume the key (no preventDefault) and must not invent a focus target — the browser keeps its own behaviour;
+- a row that names a line no longer in the cart (a panel can lag one commit behind): +, =, -, _, Delete and Backspace on that stale `data-line-id` must do nothing and must NOT be consumed, because acting on the stale id would adjust or delete whatever `lines[0]` happens to be. Positive control first, per this suite's own convention: the same keys on a live row do act, which is what makes the negative half mean something.
+
+CEILING (1 statement): useCartKeyboardNav.ts:59 focusLineByIndex's `if (lines.length === 0) return;` — the function is not exported and every call site (the two arrow arms) already returns on an empty list, so nothing can reach it with zero lines.
+
+VERIFICATION: 9/9 suite; errorPolicyCompliance + screenExtraction 330/330; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
