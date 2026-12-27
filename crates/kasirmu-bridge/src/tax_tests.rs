@@ -1223,3 +1223,157 @@ async fn tax_create_update_refuse_scope_arm_outside_assignment() {
         .await
         .unwrap();
 }
+
+// ── Slice 29e: tax fault doors ──────────────────────────────────────
+//
+// The slice-13 sweep pinned gates and CRUD, but no fault ever reached a
+// tax door: the `store db lock` arm of all eight scoped doors and the
+// query-error closing lines were unexercised. A fault swallowed as an
+// empty rate list (or misreported as a denial) would present a broken
+// store as a store with no tax configured.
+
+/// Every scoped tax door with valid arguments, normalised to
+/// `Result<(), BridgeError>` so one assertion shape covers all eight.
+async fn s29e_all_tax_doors(
+    bridge: &TestBridge,
+    read: &str,
+    edit: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = bridge.ctx();
+    vec![
+        (
+            "list_rates",
+            list_rates_scoped(&ctx, read).await.map(|_| ()),
+        ),
+        (
+            "create_rate",
+            create_rate_scoped(&ctx, edit, &slice13_create_args("S29E VAT", 1100))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update_rate",
+            update_rate_scoped(&ctx, edit, &slice13_update_args("rate-x", "S29E", 1100))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "delete_rate",
+            delete_rate_scoped(&ctx, edit, "rate-x").await,
+        ),
+        (
+            "dependency_counts",
+            dependency_counts_scoped(&ctx, read, "rate-x")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_category_rates",
+            list_category_rates_scoped(&ctx, read).await.map(|_| ()),
+        ),
+        (
+            "set_category_rates",
+            set_category_rates_scoped(
+                &ctx,
+                edit,
+                &SetCategoryTaxRatesArgs {
+                    category_id: "cat-x".into(),
+                    tax_rate_ids: vec![],
+                },
+            )
+            .await,
+        ),
+        (
+            "rounding_modes",
+            rounding_modes_scoped(&ctx, read, &["rate-x".to_string()])
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s29e_poisoned_store_lock_is_internal_for_every_tax_door() {
+    let bridge = TestBridge::new();
+    let read = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let edit = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    // Control: the same setup answers before the poison.
+    assert!(list_rates_scoped(&bridge.ctx(), &read).await.is_ok());
+    let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    let doors = s29e_all_tax_doors(&bridge, &read, &edit).await;
+    assert_eq!(doors.len(), 8, "every scoped tax door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29e_broken_store_tables_refuse_not_empty_for_every_tax_door() {
+    // With the tax tables gone, every scoped door faults as a Core (Db)
+    // error. An Ok(empty) here would present a broken store DB as a
+    // store with no tax rates configured.
+    let bridge = TestBridge::new();
+    let read = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let edit = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    {
+        let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS tax_rates;
+             DROP TABLE IF EXISTS categories;
+             DROP TABLE IF EXISTS product_taxes;
+             DROP TABLE IF EXISTS category_taxes;
+             DROP TABLE IF EXISTS sale_lines;",
+        )
+        .unwrap();
+    }
+    let doors = s29e_all_tax_doors(&bridge, &read, &edit).await;
+    assert_eq!(doors.len(), 8, "every scoped tax door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken store tables must fault as Core: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29e_broken_identity_db_is_core_not_a_denial_at_the_tax_gate() {
+    // The gate distinguishes "no grant" (PermissionDenied) from "the
+    // identity DB cannot answer" (Core): collapsing the second into
+    // the first would tell an operator to fix permissions when the
+    // database is broken.
+    let conn = temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")
+        .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    let result = require_tax_permission(
+        &bridge.ctx(),
+        "user-x",
+        kasirmu_core::permissions::SETTINGS_READ,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Core { .. })),
+        "a broken identity DB must fault as Core, not deny: {result:?}"
+    );
+}

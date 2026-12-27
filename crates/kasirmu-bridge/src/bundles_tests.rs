@@ -267,3 +267,162 @@ async fn slice7_bundle_refusals() {
         Err(BridgeError::InvalidSession)
     ));
 }
+
+// ── Slice 29e: bundle fault doors ───────────────────────────────────
+//
+// The slice-7 sweep pinned CRUD and refusals, but no fault ever
+// reached a bundle door: the `store db lock` arm of all six scoped
+// doors and the query-error closing lines were unexercised. A fault
+// swallowed as an empty bundle list would present a broken store
+// as a catalog with no bundles.
+
+fn s29e_bundle_with_items() -> BundleWithItems {
+    BundleWithItems {
+        bundle: ProductBundle {
+            id: "bundle-x".into(),
+            bundle_sku: "TEA-SET".into(),
+            name: "Tea Set".into(),
+            description: String::new(),
+            bundle_price_minor: Some(2500),
+            currency: "IDR".into(),
+            active: true,
+            created_at: "2026-07-31T00:00:00.000Z".into(),
+            updated_at: "2026-07-31T00:00:00.000Z".into(),
+        },
+        items: vec![],
+    }
+}
+
+/// Every scoped bundle door with valid arguments, normalised to
+/// `Result<(), BridgeError>` so one assertion shape covers all six.
+async fn s29e_all_bundle_doors(
+    bridge: &crate::testing::TestBridge,
+    create: &str,
+    read: &str,
+    update: &str,
+    delete: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = bridge.ctx();
+    vec![
+        (
+            "list_bundles",
+            list_bundles_scoped(&ctx, read).await.map(|_| ()),
+        ),
+        (
+            "get_bundle",
+            get_bundle_scoped(&ctx, read, "bundle-x").await.map(|_| ()),
+        ),
+        (
+            "update_bundle",
+            update_bundle_scoped(&ctx, update, s29e_bundle_with_items())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "delete_bundle",
+            delete_bundle_scoped(&ctx, delete, "bundle-x").await,
+        ),
+        (
+            "lookup_bundle_by_sku",
+            lookup_bundle_by_sku_scoped(&ctx, read, "TEA-SET")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create_bundle",
+            create_bundle_scoped(&ctx, create, slice7_bundle_args(vec![slice7_item("TEA")]))
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+async fn s29e_bundle_tokens(
+    bridge: &crate::testing::TestBridge,
+) -> (String, String, String, String) {
+    (
+        bridge
+            .token_granting(kasirmu_core::permissions::PRODUCTS_CREATE)
+            .await,
+        bridge
+            .token_granting(kasirmu_core::permissions::PRODUCTS_READ)
+            .await,
+        bridge
+            .token_granting(kasirmu_core::permissions::PRODUCTS_UPDATE)
+            .await,
+        bridge
+            .token_granting(kasirmu_core::permissions::PRODUCTS_DELETE)
+            .await,
+    )
+}
+
+#[tokio::test]
+async fn s29e_poisoned_store_lock_is_internal_for_every_bundle_door() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_products(&bridge);
+    let (create, read, update, delete) = s29e_bundle_tokens(&bridge).await;
+    // Control: the same setup answers before the poison.
+    assert!(list_bundles_scoped(&bridge.ctx(), &read).await.is_ok());
+    let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    let doors = s29e_all_bundle_doors(&bridge, &create, &read, &update, &delete).await;
+    assert_eq!(doors.len(), 6, "every scoped bundle door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29e_broken_store_tables_refuse_not_empty_for_every_bundle_door() {
+    // With the bundle and product tables gone, every scoped door
+    // faults as a Core (Db) error — never an empty bundle list.
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_products(&bridge);
+    let (create, read, update, delete) = s29e_bundle_tokens(&bridge).await;
+    {
+        let store_conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS product_bundles;
+             DROP TABLE IF EXISTS bundle_items;
+             DROP TABLE IF EXISTS products;",
+        )
+        .unwrap();
+    }
+    let doors = s29e_all_bundle_doors(&bridge, &create, &read, &update, &delete).await;
+    assert_eq!(doors.len(), 6, "every scoped bundle door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken store tables must fault as Core: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29e_create_bundle_with_matching_provided_currency_and_no_description() {
+    // The caller-named currency arm: a provided currency that MATCHES
+    // the items is kept verbatim (only a mismatch refuses), and an
+    // absent description stores as empty, not as a refusal.
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_products(&bridge);
+    let (create, _read, _update, _delete) = s29e_bundle_tokens(&bridge).await;
+    let mut args = slice7_bundle_args(vec![slice7_item("TEA")]);
+    args.currency = Some("IDR".into());
+    args.description = None;
+    let made = create_bundle_scoped(&bridge.ctx(), &create, args)
+        .await
+        .unwrap();
+    assert_eq!(made.bundle.currency, "IDR");
+    assert_eq!(made.bundle.description, "");
+}
