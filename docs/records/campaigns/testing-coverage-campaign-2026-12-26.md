@@ -13155,3 +13155,72 @@ appeared on run B only and was rejected as the known area jitter.
 3. **A shared mock's missing export can be the only reason a path has no assertion.** The drawer
    kick failed into a console.error that nothing asserted, because nothing had ever completed a
    cash sale on this screen.
+
+## Round 244 — the memory trim, and two fallbacks only a seeded draft could reach (2026-12-28, UI)
+
+`PosScreen.tsx` still carries the largest dark block on the pair (74 statements, 147 arms), so the
+round started from a dump of what is dark in BOTH runs and screened it for reachability. Three
+points survived and one whole cluster turned out to be dead.
+
+### The Android memory-trim handler had never been observed doing its job
+
+The existing `persists active draft when kasirmu:trimMemory event is dispatched` case proves less
+than its name: the cart is already persisted by the ordinary effect, so the assertion passes even if
+the handler does nothing. The new case deletes the draft key FIRST, dispatches the event, and only
+then asserts the key came back — with the line's `note` intact. That is the property the handler
+exists for: the draft must be on disk at the instant the OS kills the process.
+
+Measured: the desktop arm of `isTabletShell()`, the `lines.length > 0` arm, the `level ?? 80`
+fallback, and the four optional-field spreads of the handler's own serializer (`courseId`,
+`coursingStatus`, `modifiers`, `note`) all lit. The handler's serializer is a duplicate of the persist
+effect's, so it had been dark as a block.
+
+Left dark on purpose: the tablet arm (`notifyMemoryPressure(level)`) is only observable through a
+`@/api/system` mock; the desktop arm proves the same handler and the same level computation.
+
+### Two fallbacks a fixture had never carried
+
+* **`dto.category ?? 'Uncategorised'`** — a scanned product whose category is null used to reach the
+  draft (and any printed ticket) as `undefined`. The case asserts the DRAFT carries
+  `'Uncategorised'`, not just that the line renders.
+* **`...(l.note ? { note: l.note } : {})`** — a restored line carrying a note must keep it when the
+  cart is re-serialised, or a crash recovery silently loses the kitchen instruction.
+
+### The dead cluster
+
+* `handlePay`'s no-shift warning (`:821`, `:825`) cannot be reached from the button:
+  `payBlocked = !activeShift && !shiftUnavailable` mirrors the guard EXACTLY, so the button is
+  `disabled` in precisely the state that would print the toast. The keyboard route reaches
+  `useCartKeyboardNav`, whose own `if (!total) return` (`useCartKeyboardNav.ts:126`) stands before
+  `handlePay` — and measured, an Enter on a focused line with no shift produced no toast.
+* `if (!total) return` (`:827`) is dead twice over: with an empty cart the action bar renders no
+  Charge button at all (measured: `Unable to find a role=button named /charge/i`), and the keyboard
+  path is gated one layer up.
+* The `-parked` draft migration (`:270`, `:271`) needs a store SCOPE MOVE with both keys present;
+  the scope only moves when the POS unmounts, so no in-suite render can produce it.
+
+### Evidence
+
+`features/sales/PosScreen.tsx`: dark arms **151 → 147**; dark statements unchanged at 74 (the three
+lit points were arm-only or already counted through a neighbour). Three cases appended to
+`PosScreenCoreFlow.test.tsx` in their own describe with its own `beforeEach` — the file's other
+describes install different defaults, and a mid-file `it` inherits the describe it sits in.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,766 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,934/29,424 = 91.53% |
+| B | 16,766 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,932/29,424 = 91.53% |
+
+Two raises survived the lower-of-both rule: `features/retail branches 86.9 -> 87.0` (rejected last
+round as B-only, agreed now) and `features/sales branches 87.6 -> 87.7`. `features/tables 82.2` was
+proposed by run A only and rejected.
+
+### Lessons
+
+1. **"The event was dispatched" is not "the handler did its job."** Delete the artifact the handler
+   is supposed to recreate, then dispatch; otherwise the ordinary effect masks it.
+2. **A duplicate serializer is a coverage block in waiting.** The trim handler re-implements the
+   persist effect's field spreads; exercising the handler once lights four arms that no amount of
+   type-it-into-the-cart work reaches.
+3. **A guard that mirrors its button's `disabled` is dead, and the keyboard is the only other door** —
+   check the keyboard hook's own guards before believing the key reaches the handler.

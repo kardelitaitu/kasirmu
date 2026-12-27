@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 13158,
+   "lines": 13227,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16700,7 +16700,8 @@
     "Round 240 — the purchasing payload nobody had seen, and a count that has to be a whole number (2026-12-28, UI)",
     "Round 241 — the overage nobody closed, and an open shift on view (2026-12-28, UI)",
     "Round 242 — a sub-line and a cashier id, and a refusal the input makes impossible (2026-12-28, UI)",
-    "Round 243 — nine dismissals, eight props nobody calls, and the sale nobody had finished (2026-12-28, UI)"
+    "Round 243 — nine dismissals, eight props nobody calls, and the sale nobody had finished (2026-12-28, UI)",
+    "Round 244 — the memory trim, and two fallbacks only a seeded draft could reach (2026-12-28, UI)"
    ],
    "keywords": "amplop because bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
