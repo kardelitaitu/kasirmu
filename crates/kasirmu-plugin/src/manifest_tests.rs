@@ -510,3 +510,26 @@ fn manifest_declaration_counts_are_capped() {
         );
     }
 }
+
+#[test]
+fn wrong_typed_required_permissions_names_expected_shape() {
+    // A non-string, non-array required_permissions (e.g. a bare
+    // number from a hand-edited manifest) must refuse with a
+    // diagnostic naming the two accepted shapes, not a bare serde
+    // type error the plugin author cannot act on.
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("plugin.toml");
+    std::fs::write(
+        &path,
+        "[plugin]\nname = \"typed-wrong\"\nversion = \"1.0.0\"\n\n\
+         [permissions]\nrequired_permissions = 42\n",
+    )
+    .unwrap();
+    let err = PluginManifest::load(&path)
+        .expect_err("wrong-typed required_permissions must refuse")
+        .to_string();
+    assert!(
+        err.contains("a permission string or array of permission strings"),
+        "refusal must name the expected shape, got: {err}"
+    );
+}

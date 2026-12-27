@@ -1025,3 +1025,65 @@ fn open_refuses_a_sparse_oversize_archive_from_metadata() {
         "got: {err}"
     );
 }
+
+#[test]
+fn archive_entry_over_uncompressed_cap_is_rejected_before_ratio_check() {
+    // PLG-06: the per-entry uncompressed cap is its own boundary,
+    // distinct from the compressed cap and the ratio check. All-zero
+    // payload compresses to almost nothing, so only the uncompressed
+    // size can refuse this entry — and the refusal must name that
+    // limit, not the zip-bomb ratio it would also trip.
+    let manifest = br#"{"id": "big", "name": "Big", "version": "1.0.0"}"#;
+    let files = vec![
+        ("manifest.json".to_string(), manifest.to_vec()),
+        (
+            "huge.lua".to_string(),
+            vec![0u8; (MAX_ENTRY_UNCOMPRESSED_SIZE + 1) as usize],
+        ),
+    ];
+    let bytes = build_kasirpkg_owned(&files);
+    let err = KasirpkArchive::from_bytes(&bytes, "big.kasirpkg")
+        .expect_err("entry over the uncompressed cap must refuse")
+        .to_string();
+    assert!(
+        err.contains("huge.lua") && err.contains("maximum uncompressed size"),
+        "refusal must name the entry and the uncompressed cap, got: {err}"
+    );
+}
+
+#[test]
+fn archive_total_uncompressed_over_cap_is_rejected() {
+    // PLG-06 aggregate boundary: every entry individually satisfies
+    // the compressed, uncompressed, and ratio caps, but together
+    // they exceed the total uncompressed budget — the archive must
+    // still refuse rather than buffering the full expansion.
+    // Payload: 32 KiB chunks of 512 pseudo-random bytes followed by
+    // zeros, so each entry deflates to roughly 1/64 of its size
+    // (ratio under the 100 cap, compressed far under 8 MiB) while
+    // five 13 MiB entries total 65 MiB > 64 MiB.
+    let mut entry: Vec<u8> = Vec::with_capacity(13 * 1024 * 1024);
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    while entry.len() < 13 * 1024 * 1024 {
+        for _ in 0..64 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            entry.extend_from_slice(&seed.to_le_bytes());
+        }
+        entry.resize(entry.len() + (32 * 1024 - 512), 0);
+    }
+    entry.truncate(13 * 1024 * 1024);
+    let manifest = br#"{"id": "total", "name": "Total", "version": "1.0.0"}"#;
+    let mut files: Vec<(String, Vec<u8>)> = vec![("manifest.json".to_string(), manifest.to_vec())];
+    for i in 0..5 {
+        files.push((format!("part{i}.lua"), entry.clone()));
+    }
+    let bytes = build_kasirpkg_owned(&files);
+    let err = KasirpkArchive::from_bytes(&bytes, "total.kasirpkg")
+        .expect_err("archive over the total uncompressed cap must refuse")
+        .to_string();
+    assert!(
+        err.contains("total uncompressed size"),
+        "refusal must name the aggregate cap, got: {err}"
+    );
+}
