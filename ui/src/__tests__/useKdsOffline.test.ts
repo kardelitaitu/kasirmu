@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useKdsOffline, MAX_RETRY_ATTEMPTS } from '@/hooks/useKdsOffline';
+import { useKdsOffline, MAX_RETRY_ATTEMPTS, scopedActions, rearmDeadLetters, applyProjections } from '@/hooks/useKdsOffline';
 import type { KdsOrder } from '@/api/kds';
-import type { PendingKdsAction } from '@/hooks/useKdsOffline';
+import type { DeadLetterKdsAction, PendingKdsAction } from '@/hooks/useKdsOffline';
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -950,6 +950,197 @@ describe('useKdsOffline', () => {
       expect(action).toHaveProperty('createdAt');
       expect(action).toHaveProperty('lastError', 'Connection timeout');
       expect(action.id).toBe('o-1->preparing');
+    });
+  });
+
+  // ── Round 152: the pure helpers and the failure arms a green queue hides ──
+
+  describe('round 152 — scoped helpers, dead-letter merges and storage failures', () => {
+    const queued = (over: Partial<PendingKdsAction> = {}): PendingKdsAction => ({
+      id: 'o-1->preparing',
+      orderId: 'o-1',
+      targetStatus: 'preparing',
+      retryCount: 0,
+      createdAt: freshIso(),
+      lastError: 'Down',
+      ...over,
+    });
+    const deadQueued = (over: Partial<DeadLetterKdsAction> = {}): DeadLetterKdsAction => ({
+      ...queued(),
+      deadLetterAt: freshIso(),
+      ...over,
+    });
+    /** Refuse only writes whose key starts with prefix; everything else still lands. */
+    const failWritesFor = (prefix: string) => {
+      const original = localStorage.setItem.bind(localStorage);
+      return vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+        if (String(key).startsWith(prefix)) throw new Error('QuotaExceededError');
+        original(key, value);
+      });
+    };
+
+    it('scopedActions keeps legacy rows and the matching store, and returns the input when unscoped', () => {
+      const legacy = queued({ id: 'a' });
+      const mine = queued({ id: 'b', storeId: 'store-a' });
+      const theirs = queued({ id: 'c', storeId: 'store-b' });
+      const list = [legacy, mine, theirs];
+      expect(scopedActions(list, undefined)).toBe(list);
+      expect(scopedActions(list, 'store-a').map((a) => a.id)).toEqual(['a', 'b']);
+    });
+
+    it('rearmDeadLetters carries a storeId only when the dead row has one, and dedupes by id', () => {
+      const scoped = deadQueued({ id: 'd-1', orderId: 'o-1', storeId: 'store-a' });
+      const legacy = deadQueued({ id: 'd-2', orderId: 'o-2' });
+      const out = rearmDeadLetters([scoped, legacy], [queued({ id: 'd-1' }), queued({ id: 'keep' })]);
+      expect(out.map((a) => a.id)).toEqual(['keep', 'd-1', 'd-2']);
+      expect(out[1]!.storeId).toBe('store-a');
+      expect('storeId' in out[2]!).toBe(false);
+      expect(out[1]!.retryCount).toBe(0);
+    });
+
+    it('applyProjections returns the input array when nothing is queued and ignores a no-op status', () => {
+      const orders = [makeOrder({ id: 'o-1', status: 'pending' }), makeOrder({ id: 'o-2', status: 'ready' })];
+      expect(applyProjections(orders, [])).toBe(orders);
+      const out = applyProjections(orders, [
+        queued({ orderId: 'o-1', targetStatus: 'ready' }),
+        queued({ id: 'o-2->ready', orderId: 'o-2', targetStatus: 'ready' }),
+      ]);
+      expect(out[0]!.status).toBe('ready');
+      expect(out[1]).toBe(orders[1]);
+    });
+
+    it('surfaces storageUnavailable when the QUEUE write fails on a refused update', async () => {
+      const spy = failWritesFor(LS_OFFLINE_QUEUE);
+      try {
+        const { result } = renderHook(() => useKdsOffline());
+        await act(async () => {
+          await result.current.wrapUpdate('o-1', 'preparing', () => Promise.reject(new Error('Timeout')));
+        });
+        expect(result.current.storageUnavailable).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('surfaces storageUnavailable when the projected cache cannot be written', async () => {
+      seedLocalStorage(LS_CACHED_ORDERS, [makeOrder({ id: 'o-1', status: 'pending' })]);
+      seedLocalStorage(LS_LAST_SYNC, freshIso());
+      const spy = failWritesFor(LS_CACHED_ORDERS);
+      try {
+        const { result } = renderHook(() => useKdsOffline());
+        expect(result.current.cachedOrders).not.toBeNull();
+        await act(async () => {
+          await result.current.wrapUpdate('o-1', 'preparing', () => Promise.reject(new Error('Timeout')));
+        });
+        expect(result.current.storageUnavailable).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('drops another store queued actions and reports zero retried', async () => {
+      seedLocalStorage('kds-offline-queue:store-a', [queued({ storeId: 'store-b' })]);
+      const { result } = renderHook(() => useKdsOffline('store-a'));
+      expect(result.current.pendingQueueLength).toBe(1);
+      let attempted = 0;
+      let count = -1;
+      await act(async () => {
+        count = await result.current.retryPending(() => { attempted += 1; return Promise.resolve(true); });
+      });
+      expect(count).toBe(0);
+      expect(attempted).toBe(0);
+      expect(JSON.parse(localStorage.getItem('kds-offline-queue:store-a') || 'null')).toEqual([]);
+    });
+
+    it('dead-letters a throwing action even when the dead-letter write fails', async () => {
+      const exhausted = queued({ retryCount: MAX_RETRY_ATTEMPTS - 1 });
+      delete exhausted.nextAttemptAt;
+      seedLocalStorage(LS_OFFLINE_QUEUE, [exhausted]);
+      const spy = failWritesFor(LS_DEAD_LETTER);
+      try {
+        const { result } = renderHook(() => useKdsOffline());
+        let count = -1;
+        await act(async () => {
+          count = await result.current.retryPending(() => Promise.reject('boom'));
+        });
+        expect(count).toBe(0);
+        expect(result.current.deadLetterActions).toHaveLength(1);
+        expect(result.current.deadLetterActions[0]!.lastError).toBe('Retry failed');
+        expect(result.current.storageUnavailable).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('requeueDeadLetter merges by id and keeps each dead row store scope', async () => {
+      seedLocalStorage(LS_DEAD_LETTER, [
+        deadQueued({ id: 'd-1', orderId: 'o-1', storeId: 'store-a' }),
+        deadQueued({ id: 'd-2', orderId: 'o-2' }),
+      ]);
+      seedLocalStorage(LS_OFFLINE_QUEUE, [queued({ id: 'd-1' }), queued({ id: 'keep' })]);
+      const { result } = renderHook(() => useKdsOffline());
+      let moved = -1;
+      act(() => { moved = result.current.requeueDeadLetter(); });
+      expect(moved).toBe(2);
+      expect(result.current.pendingActions.map((a) => a.id)).toEqual(['keep', 'd-1', 'd-2']);
+      expect(result.current.pendingActions[1]!.storeId).toBe('store-a');
+      expect('storeId' in result.current.pendingActions[2]!).toBe(false);
+      expect(result.current.deadLetterLength).toBe(0);
+    });
+
+
+    it('leaves other cached rows untouched when one order status is projected', async () => {
+      seedLocalStorage(LS_CACHED_ORDERS, [
+        makeOrder({ id: 'o-1', status: 'pending' }),
+        makeOrder({ id: 'o-2', status: 'ready' }),
+      ]);
+      seedLocalStorage(LS_LAST_SYNC, freshIso());
+      const { result } = renderHook(() => useKdsOffline());
+      await act(async () => {
+        await result.current.wrapUpdate('o-1', 'preparing', () => Promise.reject(new Error('Timeout')));
+      });
+      expect(result.current.cachedOrders!.map((o) => o.status)).toEqual(['preparing', 'ready']);
+    });
+
+    it('falls back to the cache when a later fetch fails, without re-clearing loading', async () => {
+      const { result } = renderHook(() => useKdsOffline());
+      const orders = [makeOrder({ id: 'o-1' })];
+      await act(async () => {
+        const first = await result.current.wrapFetch(() => Promise.resolve(orders));
+        expect(first.fromCache).toBe(false);
+      });
+      expect(result.current.initialLoading).toBe(false);
+      let fallback: { orders: KdsOrder[]; fromCache: boolean } | null = null;
+      await act(async () => {
+        fallback = await result.current.wrapFetch(() => Promise.reject(new Error('Down')));
+      });
+      expect(fallback).toEqual({ orders, fromCache: true });
+      expect(result.current.initialLoading).toBe(false);
+    });
+
+    it('records a string rejection as a plain message, never [object Object]', async () => {
+      const { result } = renderHook(() => useKdsOffline());
+      await act(async () => {
+        await result.current.wrapUpdate('o-1', 'preparing', () => Promise.reject(42));
+      });
+      expect(result.current.pendingActions[0]!.lastError).toBe('42');
+    });
+
+    it('re-reads the cached snapshot and the dead-letter list from storage events', () => {
+      const { result } = renderHook(() => useKdsOffline('store-a'));
+      expect(result.current.cachedOrders).toBeNull();
+      const cached = [makeOrder({ id: 'o-7' })];
+      seedLocalStorage('kds-cached-orders:store-a', cached);
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'kds-cached-orders:store-a' }));
+      });
+      expect(result.current.cachedOrders).toEqual(cached);
+      expect(result.current.deadLetterLength).toBe(0);
+      seedLocalStorage('kds-offline-dead-letter:store-a', [deadQueued({ id: 'd-9' })]);
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'kds-offline-dead-letter:store-a' }));
+      });
+      expect(result.current.deadLetterLength).toBe(1);
     });
   });
 });
