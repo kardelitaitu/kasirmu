@@ -10,7 +10,7 @@ use kasirmu_core::availability::UsageCounts;
 use kasirmu_core::entitlements::Entitlements;
 use kasirmu_core::{Money, Store};
 
-use kasirmu_core::events::{ProductCreated, StockAdjusted};
+use kasirmu_core::events::{ProductCreated, ProductDeleted, StockAdjusted};
 
 use foundation::validate_not_empty;
 
@@ -828,13 +828,38 @@ pub async fn delete_product_scoped(
     // uses (`kasirmu-bridge/src/products.rs:1006`) and run it BEFORE the store is opened.
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::PRODUCTS_DELETE).await?;
-    let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db_guard);
-    store.delete_product(&args.sku)?;
+    let delete_version = {
+        let conn_arc = state.resolve_store(&session_token)?;
+        let db_guard = conn_arc
+            .lock()
+            .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+        let store = Store::new(&db_guard);
+        run_delete_product(&store, &args.sku)?
+    };
+
+    // SYNC-DELETE-NEVER-PROPAGATES-01 (bridge twin): publish the event
+    // the sync enqueuer subscribes to. The tablet fork deleted silently,
+    // so the product stayed sellable on every other terminal and a stale
+    // product.created could re-create it. Version is deleted-row + 1 so
+    // the delete beats the update it supersedes.
+    {
+        let event = ProductDeleted {
+            sku: args.sku.clone(),
+            version: Some(delete_version),
+        };
+        let kernel = state.kernel.lock().await;
+        let bus = kernel.event_bus();
+        if let Err(e) = bus.publish(&event) {
+            tracing::warn!(sku = %args.sku, error = %e, "event bus publish failed");
+        }
+    }
     Ok(())
+}
+
+/// Write half of `delete_product_scoped`: versioned delete, returning
+/// the version the `ProductDeleted` event must carry.
+fn run_delete_product(store: &Store<'_>, sku: &str) -> Result<i64, AppError> {
+    Ok(store.delete_product_versioned(sku)?)
 }
 
 // ── Recipe / BOM commands ───────────────────────────────────────────

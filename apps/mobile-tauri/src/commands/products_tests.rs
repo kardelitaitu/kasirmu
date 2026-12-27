@@ -662,3 +662,27 @@ fn update_with_ghost_supplier_keeps_old_name_and_price() {
         "refused update still landed"
     );
 }
+
+#[test]
+fn delete_returns_version_above_the_deleted_row() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("DEL-VER")).unwrap();
+    let row_version: i64 = conn
+        .query_row(
+            "SELECT version FROM products WHERE sku = 'DEL-VER'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let delete_version = run_delete_product(&store, "DEL-VER").unwrap();
+    assert_eq!(delete_version, row_version + 1);
+    assert_eq!(product_count(&conn, "DEL-VER"), 0);
+}
+
+#[test]
+fn delete_unknown_sku_refuses() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    assert!(run_delete_product(&store, "NO-SUCH-SKU").is_err());
+}
