@@ -1630,3 +1630,57 @@ fn gcp_token_non_2xx_without_an_error_code_names_only_the_status() {
     .unwrap_err();
     assert_eq!(err, "token endpoint returned 503 Service Unavailable");
 }
+
+// ── Seal failure refusal (injectable encryptor seam) ─────────────────────
+
+#[test]
+fn a_sealing_failure_refuses_instead_of_returning_plaintext() {
+    // The one failure that must never degrade silently: if sealing
+    // fails, the credential must not travel onward as plaintext to be
+    // persisted by save_cloud_export_config. The real encryptor only
+    // fails when key derivation does, which a test cannot force, so
+    // the refusal is pinned through the seam.
+    for (cfg, secret, destination) in [
+        (
+            bq_config("c2VjcmV0LWtleQ=="),
+            "c2VjcmV0LWtleQ==",
+            "BigQuery",
+        ),
+        (sf_config("hunter2-secret"), "hunter2-secret", "Snowflake"),
+    ] {
+        let err = seal_cloud_export_credentials_with(&cfg, |_| {
+            Err::<String, &str>("key derivation unavailable")
+        })
+        .unwrap_err();
+        assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+        assert!(
+            err.to_string().contains(destination),
+            "error must name the destination: {err}"
+        );
+        assert!(
+            !err.to_string().contains(secret),
+            "error must not echo the credential: {err}"
+        );
+    }
+}
+
+#[test]
+fn sealing_transforms_only_the_credential_field() {
+    // Identifiers stay legible in the stored JSON; only the secret
+    // field passes through the encryptor, exactly once.
+    let seen = std::cell::RefCell::new(Vec::new());
+    let sealed = seal_cloud_export_credentials_with(&sf_config("hunter2"), |plain| {
+        seen.borrow_mut().push(plain.to_string());
+        Ok::<String, &str>(format!("sealed:{plain}"))
+    })
+    .unwrap();
+    assert_eq!(seen.borrow().as_slice(), ["hunter2"]);
+    match sealed.destination {
+        ExportDestination::Snowflake(cfg) => {
+            assert_eq!(cfg.password, "sealed:hunter2");
+            assert_eq!(cfg.username, "svc_user");
+            assert_eq!(cfg.account_url, "https://acct.snowflakecomputing.com");
+        }
+        _ => panic!("expected Snowflake"),
+    }
+}
