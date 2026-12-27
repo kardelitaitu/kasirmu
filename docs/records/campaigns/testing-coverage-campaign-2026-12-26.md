@@ -8510,3 +8510,33 @@ a restore branch (:538) - all recorded rather than forced.
 
 Verification: 29 tests green across the two suites; UI typecheck at the standing 26 production
 errors; ESLint exit 0.
+
+## Round 128 (routing + a structural ceiling) - KdsRoutingRulesEditor 93/100 -> 98/100
+
+TARGET CORRECTION, recorded so nobody re-targets it: barePlaceholderScan.ts looked like the
+cheapest 17 dark statements left, but its remaining functions (attributeOnlyMessageIds,
+scanAttributeOnlyGetString) form hits only when a REAL defect exists in the tree. Their inputs
+come from import.meta.glob, which is resolved by Vite at transform time - a test cannot inject
+a fixture bundle or a fake .tsx source. The hit-formation lines are a TRIPWIRE, unreachable on
+a clean tree by construction; they are not a coverage debt.
+
+Actual round: ui/src/features/kds/components/KdsRoutingRulesEditor.tsx (100 statements), own
+suite KdsRoutingRulesEditor.test.tsx (17 cases): statements 93/100, functions 34/36, branches
+54/59. AFTER: statements 98/100, functions 36/36, branches 55/59. Three cases appended
+(commit aea9f73e9):
+
+- a mount with NO session reports the localized load failure and issues no read;
+- the ↑ / ↓ BUTTONS reorder (the model helper's unit case could not prove the wiring: one
+  press of ↓ swaps the pair and ↑ on the moved row puts it back, read off the value inputs
+  between presses, then the save payload confirms the final order);
+- submitting a row whose value was cleared marks THAT input aria-invalid with the invalid
+  class and sends nothing to the wire.
+
+Note on the first draft: clicking ↓ then immediately ↑ returns the list to its original order,
+so an assertion written only after both presses passes for the wrong reason. The case now reads
+the order between the two presses.
+
+Remaining dark: :90 and :95 inside the load effect (setPhase('loading')/setRows), which report
+zero while the rows they gate are asserted (V8 attribution caveat).
+
+Verification: 20 tests green; UI typecheck at the standing 26 production errors; ESLint 0.
