@@ -62,7 +62,9 @@ impl InventoryStockHandler {
     ///
     /// Returns `Ok(())` if the deduction succeeded (or was skipped — an
     /// unknown SKU, or a non-inventory type carrying no recipe).
-    /// Returns `Err` if a deduction failed (e.g. insufficient stock).
+    /// Returns `Err` if a deduction failed (e.g. insufficient stock),
+    /// or if the line itself is incoherent (blank SKU, non-positive
+    /// quantity) — those never take the unknown-SKU skip.
     fn handle_line(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -70,6 +72,19 @@ impl InventoryStockHandler {
         qty: i64,
     ) -> Result<(), InventoryError> {
         use rusqlite::params;
+
+        // A blank SKU is not a sale line identity: `Sku` is trimmed
+        // and non-empty by construction and checkout refuses a blank
+        // line SKU at the door, so one arriving here is an incoherent
+        // event, not a non-inventory item. Refuse before any lookup
+        // rather than taking the unknown-SKU skip below, which would
+        // settle the deduction with nothing deducted.
+        if sku.trim().is_empty() {
+            return Err(InventoryError::validation(
+                "sku",
+                "sale line SKU must not be empty",
+            ));
+        }
 
         // A non-positive quantity is not a sale line: deducting it
         // would ADD stock (qty - (-n)) or silently succeed as a

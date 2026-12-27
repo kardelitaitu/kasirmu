@@ -1234,3 +1234,63 @@ fn handler_refuses_when_the_deduction_cannot_commit() {
         "a refused commit must roll the deduction back"
     );
 }
+
+/// A blank SKU is not a sale line identity: `Sku` is trimmed and
+/// non-empty by construction and the checkout producer refuses a
+/// blank line SKU at the door, so a `SaleCompleted` carrying one is
+/// an incoherent event. It must not take the unknown-SKU arm — that
+/// arm exists for a real SKU naming a non-inventory item, and
+/// collapsing the two settles the deduction with nothing deducted
+/// and no signal beyond a log line. Same refusal shape as the
+/// non-positive quantity guard, and the whole transaction rolls
+/// back, including a valid line deducted before the blank one.
+#[test]
+fn handler_refuses_a_blank_sale_line_sku() {
+    for bad_sku in ["", "   "] {
+        let db = fresh_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_product(&conn); // COFFEE p1, qty 10
+        }
+        let handler = InventoryStockHandler::new(db.clone());
+        let err = handler
+            .handle(&sale_event(bad_sku, 2))
+            .expect_err("a blank sale line SKU must refuse, not skip");
+        assert!(
+            format!("{err:#}").contains("must not be empty"),
+            "the refusal must name the blank SKU, got: {err:#}"
+        );
+        assert_eq!(
+            inventory_qty(&db, "p1"),
+            10,
+            "a refused sale must not move stock"
+        );
+    }
+
+    // A blank line after a valid one refuses the whole deduction:
+    // the valid line's decrement rolls back with it.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut event = sale_event("COFFEE", 3);
+    event
+        .line_items
+        .push(kasirmu_core::events::SaleCompletedLine {
+            sku: "  ".into(),
+            qty: 1,
+            unit_price_minor: 350,
+            tax_minor: 0,
+            tax_rate_id: None,
+        });
+    handler
+        .handle(&event)
+        .expect_err("a blank line must refuse the whole deduction");
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "the valid line must roll back with the refused blank line"
+    );
+}
