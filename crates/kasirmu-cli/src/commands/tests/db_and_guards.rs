@@ -392,6 +392,47 @@ fn init_db_unknown_preset_refuses_before_migrating_a_fresh_store() {
     assert_eq!(tables, 0, "a refused preset must not migrate the database");
 }
 
+/// The admin seed is `INSERT OR IGNORE`, and the one-time PIN was printed
+/// unconditionally. On a migrated store that already carries a
+/// `user-admin` row (but neither init marker, so the guards pass), the
+/// insert was silently ignored: init-db reported success and printed a
+/// PIN that does not log anyone in, while marking setup complete.
+#[test]
+fn init_db_refuses_when_the_admin_row_already_exists() {
+    let mut conn = setup_in_memory_db();
+    make_store(&conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) \
+         VALUES ('user-admin', 'admin', 'pre-existing-hash', 'Admin', 'role-owner')",
+        [],
+    )
+    .unwrap();
+    let args = crate::cli::InitDbArgs {
+        preset: "simple-retail".to_owned(),
+    };
+
+    let error = run_init_db(&mut conn, &args)
+        .expect_err("a pre-existing admin row must refuse, not print a dead PIN");
+    assert!(
+        error.to_string().contains("admin"),
+        "refusal must name the admin row: {error}"
+    );
+
+    // The whole init transaction rolled back: no setup markers, and the
+    // pre-existing credential is untouched.
+    let completed =
+        kasirmu_core::Settings::get(&conn, kasirmu_core::settings::keys::SETUP_COMPLETE).unwrap();
+    assert_eq!(completed, None);
+    let hash: String = conn
+        .query_row(
+            "SELECT pin_hash FROM users WHERE id = 'user-admin'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hash, "pre-existing-hash");
+}
+
 #[test]
 fn run_product_get_not_found() {
     let conn = setup_in_memory_db();

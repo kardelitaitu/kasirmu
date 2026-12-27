@@ -475,11 +475,22 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
     let default_admin_pin = generate_admin_pin();
     let admin_pin_hash = kasirmu_core::auth::hash_pin(&default_admin_pin)
         .map_err(|e| anyhow::anyhow!("hashing default admin PIN: {e}"))?;
-    tx.execute(
-        "INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id) VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params!["user-admin", "admin", admin_pin_hash, "Admin", "role-owner"],
-    )
-    .context("seeding admin user")?;
+    let inserted = tx
+        .execute(
+            "INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params!["user-admin", "admin", admin_pin_hash, "Admin", "role-owner"],
+        )
+        .context("seeding admin user")?;
+    if inserted == 0 {
+        // A pre-existing admin row (id or username conflict) made the
+        // INSERT OR IGNORE a no-op: the generated PIN below would log
+        // nobody in, yet setup would be marked complete. Refuse inside
+        // the transaction so the whole init rolls back and no dead PIN
+        // is ever printed.
+        anyhow::bail!(
+            "kasir init-db refuses to provision a store that already has an admin user row (user-admin/admin): the one-time admin PIN it generates would not match the stored credential. Nothing was changed. If you really want a fresh store, point --db at a new path."
+        );
+    }
     eprintln!(
         "  NOTE: one-time admin PIN is '{default_admin_pin}' — shown once, change it after first login."
     );
