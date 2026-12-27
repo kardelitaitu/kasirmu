@@ -1260,19 +1260,26 @@ after anything in this section — it is the only evidence either way.
 
 `smtp_config` is in step 1's list and is **not** written by any of those setters, so
 here is the chain instead of a sentence of prose to trust:
-`ui/src/features/settings/EmailReportSettings.tsx:17` (`setSettingScoped`) →
+`setSettingScoped` (`ui/src/features/settings/EmailReportSettings.tsx:207`) →
 `run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:148` (tablet
-`run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `Store::merged_smtp_password_json`
-(`crates/kasirmu-core/src/export/email_report.rs:316`) → `crate::crypto::encrypt_smtp_at_rest` <!-- dead-ref: ok: verified 2026-10-19; cites merged_smtp_password_json at :316; encrypt_smtp_at_rest (:207) is the NEXT step of the same chain -->
-at `:207` of that file. Note what that chain does and does not seal: it replaces the
+`run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) →
+`merged_smtp_password_json` (`crates/kasirmu-core/src/export.rs:327`, delegating to
+`merged_smtp_password_json` in `crates/kasirmu-export/src/email_report.rs:334`) →
+`encrypt_smtp_at_rest` called at `crates/kasirmu-export/src/email_report.rs:219`.
+Note what that chain does and does not seal: it replaces the
 `password` **field of a JSON blob**, and only when a password was supplied
-(`:204-206`) — a value the keep-on-blank merge merely carried over is never
-re-encrypted (`:202`), which is the second limit above stated exactly. And name the
+(the guard at `crates/kasirmu-export/src/email_report.rs:216`) — a value the
+keep-on-blank merge merely carried over is never re-encrypted, which is the
+second limit above stated exactly. The merge also drops a stored optional
+field whose JSON type is not a non-empty string (`carriable_value`,
+`crates/kasirmu-export/src/email_report.rs:264`): carrying an ill-typed value
+forward would persist a blob that no longer deserializes, while a valid
+secret in the same blob is still preserved. And name the
 shape honestly, because the family names invite the wrong reading: the
 credential-sealed-inside-its-own-settings-value pattern this section recommends is
 live through the **portable** family (`encrypt_smtp_at_rest`,
-`crates/kasirmu-crypto/src/lib.rs:227`), while the machine-bound sibling it resembles, <!-- dead-ref: ok: verified 2026-10-19; :227 is master_key_derivation_active, the function the sentence names -->
-`encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:537`), has no caller left in the
+`crates/kasirmu-crypto/src/lib.rs:1109`), while the machine-bound sibling it resembles,
+`encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:1075`), has no caller left in the
 tree at all. A reader who looks for that function as the exemplar lane will not find
 one; what they can follow is the seam above, and that seam is a recommendation about
 an envelope shape, not a conversion any of the four surfaces above performs.
@@ -1996,4 +2003,4 @@ Scope: incident-deciding sections were re-derived from source; the rest was read
   consistency only. A green citation check is a floor: it catches no wrong NUMBER, which
   is how both §10.2 defects survived four prior stamps.
 
-> last audited 17-12-26 by docs-auditor
+> last audited 27-12-26 by docs-auditor
