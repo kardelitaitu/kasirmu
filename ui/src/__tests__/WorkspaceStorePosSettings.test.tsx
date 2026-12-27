@@ -46,6 +46,11 @@ const testL10n = {
       'workspace-pos-test-drawer': 'Test Cash Drawer',
       'save': 'Save',
       'settings-save-error': 'Save failed',
+      // Hardware toast copy, verbatim from shared-ui/locales/{sales,settings}.ftl:
+      // without these the stub answered the raw key and the cases asserted it.
+      'pos-toast-printer-unconfirmed': 'The printer did not confirm the print — check the device',
+      'pos-toast-drawer-unconfirmed-short': 'The cash drawer did not confirm it opened — check the device',
+      'settings-pos-hardware-failed': 'The hardware action failed. Check the device and try again.',
       // Keys the card and the Toast chrome render that this stub map never carried.
       // getString here takes no vars; none of these eight has a hole, so the FTL
       // text is copied verbatim from shared-ui/locales/{settings,shared}.ftl.
@@ -633,10 +638,10 @@ describe('WorkspaceStorePosSettings — writers, hardware refusals and the no-se
 
     fireEvent.click(screen.getByRole('button', { name: /test print/i }));
     await waitFor(() => expect(apiMocks.printSalesReceipt).toHaveBeenCalled());
-    expect(await screen.findByText('pos-toast-printer-unconfirmed')).toBeInTheDocument();
+    expect(await screen.findByText('The printer did not confirm the print — check the device')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /test cash drawer/i }));
-    expect(await screen.findByText('pos-toast-drawer-unconfirmed-short')).toBeInTheDocument();
+    expect(await screen.findByText('The cash drawer did not confirm it opened — check the device')).toBeInTheDocument();
   });
 
   it('reports a throwing test print through the localized fallback, not the raw message', async () => {
@@ -645,7 +650,7 @@ describe('WorkspaceStorePosSettings — writers, hardware refusals and the no-se
 
     fireEvent.click(screen.getByRole('button', { name: /test print/i }));
     const toast = await screen.findByText(/Test print failed/);
-    expect(toast.textContent).toContain('settings-pos-hardware-failed');
+    expect(toast.textContent).toContain('The hardware action failed. Check the device and try again.');
     expect(toast.textContent).not.toContain('0x1f');
   });
 
@@ -674,7 +679,7 @@ describe('WorkspaceStorePosSettings — writers, hardware refusals and the no-se
 
     fireEvent.click(screen.getByRole('button', { name: /test cash drawer/i }));
     const toast = await screen.findByText(/Cash drawer kick failed/);
-    expect(toast.textContent).toContain('settings-pos-hardware-failed');
+    expect(toast.textContent).toContain('The hardware action failed. Check the device and try again.');
     expect(toast.textContent).not.toContain('0x2a');
   });
 
