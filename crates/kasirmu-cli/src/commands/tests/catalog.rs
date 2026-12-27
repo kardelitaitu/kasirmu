@@ -731,6 +731,92 @@ fn backup_verify_passes_on_a_healthy_store_and_keeps_the_snapshot() {
     assert_eq!(value, "live", "the snapshot carries the live content");
 }
 
+/// The verify second belt: a snapshot damaged after promotion (or a core
+/// check that ever narrows) must surface as findings, not a clean pass, and
+/// a snapshot that cannot even be reopened refuses naming the reopen step.
+/// Through `run_backup` alone this arm is unreachable — core verifies
+/// before promotion — so it is pinned at the extracted seam.
+#[test]
+fn verify_backup_snapshot_reports_a_damaged_snapshot_and_a_missing_one() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-backup-verify-findings");
+    let snapshot = dir.path().join("snapshot.db");
+    write_store_snapshot(&snapshot, "live");
+
+    let healthy = super::verify_backup_snapshot(snapshot.to_str().unwrap())
+        .expect("a healthy snapshot reopens");
+    assert!(
+        healthy.is_empty(),
+        "healthy snapshot has no findings: {healthy:?}"
+    );
+
+    // Same damaged-page shape as the black-box damaged-store pin: payload
+    // of page 2, past the header, so the file still opens as SQLite.
+    let mut bytes = std::fs::read(&snapshot).unwrap();
+    let start = 2 * 4096 + 100;
+    for byte in &mut bytes[start..start + 64] {
+        *byte ^= 0xFF;
+    }
+    std::fs::write(&snapshot, bytes).unwrap();
+    let findings = super::verify_backup_snapshot(snapshot.to_str().unwrap())
+        .expect("a damaged snapshot still reopens for inspection");
+    // The integrity scan itself errors on this damage shape, so the
+    // finding carries SQLite's malformed-image verdict rather than the
+    // corruption wrapper a completed scan produces; either way it is a
+    // finding, never a clean pass.
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("malformed") || f.contains("corruption")),
+        "damage must be reported as a finding: {findings:?}"
+    );
+
+    let missing = dir.path().join("no-such-snapshot.db");
+    let err = super::verify_backup_snapshot(missing.to_str().unwrap())
+        .expect_err("a missing snapshot cannot verify");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("reopening the backup at"),
+        "the refusal must name the reopen step: {rendered}"
+    );
+}
+
+/// Findings turn the backup into a `Finding` error (exit 1) that counts the
+/// problems and names where the file was kept — the snapshot is evidence,
+/// never deleted on a failed verify. No findings is a clean success.
+#[test]
+fn backup_findings_are_a_finding_error_and_the_file_is_kept() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-backup-findings-kept");
+    let output = dir.path().join("kept.db");
+    std::fs::write(&output, b"snapshot bytes").unwrap();
+
+    let err = super::finish_backup(
+        output.to_str().unwrap(),
+        true,
+        vec!["first problem".to_string(), "second problem".to_string()],
+    )
+    .expect_err("findings must fail the backup");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Finding(_)), "got {cli:?}");
+    assert_eq!(cli.exit_code(), 1);
+    let rendered = cli.to_string();
+    assert!(
+        rendered.contains("2 problem(s)"),
+        "the error counts the findings: {rendered}"
+    );
+    assert!(
+        rendered.contains(output.to_str().unwrap()),
+        "the error names where the file was kept: {rendered}"
+    );
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        b"snapshot bytes",
+        "a failed verify keeps the snapshot file untouched"
+    );
+
+    super::finish_backup(output.to_str().unwrap(), true, Vec::new())
+        .expect("no findings is a clean backup");
+}
+
 /// A blank `--output` is a typed validation refusal (exit 4), and an output
 /// parent that is an existing file refuses naming the directory it could
 /// not create — neither may fall through to a raw snapshot-open error or
