@@ -2102,3 +2102,162 @@ async fn publish_commit_failure_is_500_and_revision_rolls_back() {
     assert_eq!(resp.status(), StatusCode::CREATED);
     assert_eq!(body_json(resp).await["revision"], 1);
 }
+
+// ── DB-error arms: eligibility fallback and pull schema drift ────────
+//
+// Eligibility has two sources: the subscription row, then the
+// tenant-plan fallback. An unreadable fallback must answer 500
+// `eligibility_check_failed`, never collapse into the 403 plan gate
+// (which would tell a paying tenant to upgrade during an outage) and
+// never into admission. The same holds for a subscription row whose
+// columns hold the wrong type: corruption is a server error, not a
+// tier decision.
+
+#[tokio::test]
+async fn eligibility_fallback_read_failure_is_500_not_a_plan_gate_refusal() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        // No subscription row for the tenant, so eligibility reaches
+        // the tenant-plan fallback — which is unreadable.
+        conn.execute("DROP TABLE tenant_plans", []).unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-elig-fallback");
+    let body = serde_json::json!({
+        "branch_id": "loc-elig-fallback", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    for uri in ["/api/v1/topology/plan", "/api/v1/topology/publish"] {
+        let resp = app
+            .clone()
+            .oneshot(authed_req(
+                "POST",
+                uri,
+                Some("tenant-fallback"),
+                Some(&body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+        let json = body_json(resp).await;
+        assert_eq!(json["error"], "eligibility_check_failed", "{uri}");
+        assert!(
+            json.get("message").is_none(),
+            "DB error body must not leak internals: {json}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn eligibility_type_corrupt_subscription_row_is_500() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-blob-tier", "pro", 2);
+        seed_tenant_plan(&conn, "tenant-text-cap", "pro", 2);
+        // BLOB tier_key and TEXT max_locations survive column affinity
+        // and fail only when decoded into String / i64.
+        conn.execute(
+            "UPDATE tenant_subscription SET tier_key = x'70726f' \
+             WHERE tenant_id = 'tenant-blob-tier'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tenant_subscription SET max_locations = 'many' \
+             WHERE tenant_id = 'tenant-text-cap'",
+            [],
+        )
+        .unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-corrupt-sub");
+    let body = serde_json::json!({
+        "branch_id": "loc-corrupt-sub", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    for tenant in ["tenant-blob-tier", "tenant-text-cap"] {
+        let resp = app
+            .clone()
+            .oneshot(authed_req(
+                "POST",
+                "/api/v1/topology/plan",
+                Some(tenant),
+                Some(&body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{tenant}");
+        assert_eq!(
+            body_json(resp).await["error"],
+            "eligibility_check_failed",
+            "{tenant}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pull_fails_closed_when_revisions_table_drops_after_first_pull() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-pull-drift", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-pull-drift");
+    let body = serde_json::json!({
+        "branch_id": "loc-pull-drift", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-pull-drift"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // First pull succeeds and caches the prepared statement.
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-pull-drift",
+            Some("tenant-pull-drift"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(resp).await["revisions"].as_array().unwrap().len(),
+        1
+    );
+
+    // The table vanishes under the cached statement (schema drift /
+    // botched migration). The next pull must fail closed with a bare
+    // database_error — an empty 200 would tell the terminal it is
+    // caught up and strand it on a stale topology forever.
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE topology_revisions", []).unwrap();
+    }
+    let resp = app
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-pull-drift",
+            Some("tenant-pull-drift"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "database_error");
+    assert!(
+        json.get("message").is_none(),
+        "DB error body must not leak internals: {json}"
+    );
+}
