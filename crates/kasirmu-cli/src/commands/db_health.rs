@@ -35,9 +35,14 @@ fn run_status(conn: &Connection) -> Result<()> {
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .unwrap_or_else(|_| "unknown".to_string());
-    let applied = crate::commands::applied_migration_count(conn)?;
     let pending = pending_migration_ids(conn)?;
     let total = migrations::ALL.len() as i64;
+    // CLI-DB-STATUS-APPLIED-EXCEEDS-TOTAL-01: applied is registry-minus-
+    // pending, exactly as `migrate --check` counts it. The raw ledger row
+    // count includes ids a newer build applied that this registry does
+    // not know, so status reported applied > total (89 of 88) with zero
+    // pending, and the two diagnostics disagreed on the same store.
+    let applied = total - pending.len() as i64;
     let store_name = store.get_setting("store.name").ok().flatten();
     let currency = store.get_setting("currency.default").ok().flatten();
 
