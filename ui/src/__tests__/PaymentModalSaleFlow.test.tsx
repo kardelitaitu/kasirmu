@@ -3766,6 +3766,82 @@ describe('PaymentModal — a points redemption cannot ride on a split or gateway
     }
   });
 
+  it('keeps the invoice door open on a shortfall retry, so the receipt can be invoiced (round 187)', async () => {
+    // The retry's onComplete had never been driven past its first statements: the
+    // two receipt cases above prove the PRINT, but nothing proved that the retry
+    // records the committed sale id (PaymentModal.tsx:2383). That id is what hands
+    // the receipt its onIssueTaxInvoice handler (:2481), so a retry that dropped it
+    // would offer no way to invoice a sale the customer had already paid for.
+    const shortfallPayload = {
+      requiresResolution: true,
+      shortfalls: [
+        {
+          sku: 'COFFEE',
+          productName: 'Coffee',
+          requestedQty: 5,
+          primaryQtyAvailable: 2,
+          deficit: 3,
+          primaryLocationId: 'main',
+          alternatives: [{ locationId: 'alt-1', qtyAvailable: 3 }],
+        },
+      ],
+    };
+    const impl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'complete_sale_scoped') {
+        return Promise.reject(
+          new Error('validation error: stock: ' + JSON.stringify(shortfallPayload)),
+        );
+      }
+      if (cmd === 'complete_sale_with_resolved_shortfalls_scoped') {
+        return Promise.resolve({ saleId: 'sale-1', total: { minorUnits: 700, currency: 'USD' }, lineCount: 1 });
+      }
+      if (cmd === 'get_sale_scoped') {
+        return Promise.resolve({
+          displayCode: 'INV-77',
+          subtotal: { minor_units: 700, currency: 'USD' },
+          taxTotal: { minor_units: 0, currency: 'USD' },
+          total: { minor_units: 700, currency: 'USD' },
+          lines: [
+            {
+              sku: 'COFFEE',
+              qty: 1,
+              unit_price: { minor_units: 700, currency: 'USD' },
+              line_total: { minor_units: 700, currency: 'USD' },
+            },
+          ],
+        });
+      }
+      return impl(cmd);
+    });
+    try {
+      await renderWithFluent(
+        <PaymentModal
+          open
+          lineItems={[lineItem()]}
+          total={usd(700)}
+          userId="test-user-id"
+          sessionToken="mock-token"
+          onComplete={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const input = screen.getByLabelText(/amount tendered/i);
+      await userEvent.type(input, '10');
+      await userEvent.click(screen.getByTestId('settle-button'));
+      await userEvent.click(await screen.findByText('Confirm & Continue'));
+
+      // THE ASSERTION: the retry's receipt offers invoicing, which can only be
+      // handed over when completedSaleId was recorded by the retry path.
+      expect(
+        await screen.findByRole('button', { name: /Issue Tax Invoice/i }),
+      ).toBeInTheDocument();
+    } finally {
+      invokeMock.mockImplementation(impl);
+    }
+  });
+
 describe('PaymentModal — checkout fan-out and payload mapping', () => {
   // The four cases below exist because these are the payloads the BACKEND acts on,
   // and until now nothing asserted them: the promotion preview feeds the figure the
