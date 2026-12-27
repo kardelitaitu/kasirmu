@@ -26,7 +26,7 @@ import sharedFtl from '@/locales/shared.ftl?raw';
 import settingsFtl from '@/locales/settings.ftl?raw';
 import type { ReactNode } from 'react';
 import { prepareRestore, listRestoreCandidates, getRestoreStatus, type RestoreCandidate } from '@/api/data';
-import { useRestore } from '@/features/settings/hooks/useRestore';
+import { useRestore, verdictId, formatBytes } from '@/features/settings/hooks/useRestore';
 
 const mockPrepare = prepareRestore as ReturnType<typeof vi.fn>;
 const mockList = listRestoreCandidates as ReturnType<typeof vi.fn>;
@@ -137,5 +137,110 @@ describe('useRestore', () => {
     await act(async () => { await first; });
     // The rejected duplicate must not become an unhandled rejection.
     await expect(second).resolves.toBeUndefined();
+  });
+
+  it('maps every bridge verdict to its own copy, and an unknown one to corrupt', () => {
+    // The default arm is the honest one: an unrecognised verdict is NOT
+    // restorable, so it must understate usability rather than overstate it.
+    expect(verdictId('Acceptable')).toBe('data-mgmt-restore-verdict-acceptable');
+    expect(verdictId('OlderButAcceptable')).toBe('data-mgmt-restore-verdict-older');
+    expect(verdictId('NewerThanThisBuild')).toBe('data-mgmt-restore-verdict-newer');
+    expect(verdictId('Corrupt')).toBe('data-mgmt-restore-verdict-corrupt');
+    expect(verdictId('SomethingFromTheFuture')).toBe('data-mgmt-restore-verdict-corrupt');
+  });
+
+  it('formats bytes across all three ranges', () => {
+    expect(formatBytes(512)).toBe('512 B');
+    expect(formatBytes(2048)).toBe('2.0 KB');
+    expect(formatBytes(5 * 1024 * 1024)).toBe('5.0 MB');
+  });
+
+  it('reads nothing while the tab is closed, and nothing without a session', async () => {
+    const closed = renderHook(() => useRestore({ sessionToken: 'tok-1', open: false }), {
+      wrapper: FluentWrapper,
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(mockList).not.toHaveBeenCalled();
+    expect(mockStatus).not.toHaveBeenCalled();
+    expect(closed.result.current.restore.loading).toBe(true);
+
+    const noSession = renderHook(() => useRestore({ sessionToken: '', open: true }), {
+      wrapper: FluentWrapper,
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(noSession.result.current.isAvailable).toBe(false);
+    expect(mockList).not.toHaveBeenCalled();
+  });
+
+  it('drops an answer that lands after the tab closed', async () => {
+    let release!: (v: unknown) => void;
+    mockList.mockReturnValue(new Promise((r) => { release = r; }));
+    const view = renderHook(() => useRestore({ sessionToken: 'tok-1', open: true }), {
+      wrapper: FluentWrapper,
+    });
+    act(() => { view.unmount(); });
+    await act(async () => {
+      release({ candidates: [candidate] });
+      await Promise.resolve();
+    });
+    // The cancelled guard is what stops a closed tab's answer from writing state
+    // (or toasting) into an unmounted hook.
+    expect(toastSpy.addToast).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed generation read while still letting the status answer land', async () => {
+    mockList.mockRejectedValue(new Error('ipc down'));
+    mockStatus.mockResolvedValue({ pending: true });
+    const result = renderHook(() => useRestore({ sessionToken: 'tok-1', open: true }), {
+      wrapper: FluentWrapper,
+    }).result;
+
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(toastSpy.addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error' }),
+    );
+    // UNKNOWN, not 'no generations': the list read never answered.
+    expect(result.current.restore.candidates).toBeUndefined();
+    expect(result.current.restore.loading).toBe(false);
+  });
+
+  it('clears the typed name on cancel so a reopen never inherits it', async () => {
+    const result = setup();
+    act(() => { result.current.cancelConfirm(); });
+    expect(result.current.restore.confirming).toBeNull();
+    expect(result.current.restore.confirmName).toBe('');
+    expect(result.current.restore.submitting).toBe(false);
+  });
+
+  it('refuses to submit without a candidate or without a typed name', async () => {
+    const noCandidate = renderHook(() => useRestore({ sessionToken: 'tok-1', open: true }), {
+      wrapper: FluentWrapper,
+    }).result;
+    await act(async () => { await noCandidate.current.submit(); });
+    expect(mockPrepare).not.toHaveBeenCalled();
+
+    const blank = renderHook(() => useRestore({ sessionToken: 'tok-1', open: true }), {
+      wrapper: FluentWrapper,
+    }).result;
+    act(() => { blank.current.startConfirm(candidate); });
+    act(() => { blank.current.setConfirmName('   '); });
+    await act(async () => { await blank.current.submit(); });
+    expect(mockPrepare).not.toHaveBeenCalled();
+    expect(blank.current.restore.confirming, 'the dialog stays open to be corrected').not.toBeNull();
+  });
+
+  it('sends the typed name trimmed and closes the dialog on success', async () => {
+    mockPrepare.mockResolvedValue(undefined);
+    const result = setup();
+    act(() => { result.current.setConfirmName('  My Store  '); });
+    await act(async () => { await result.current.submit(); });
+
+    expect(mockPrepare).toHaveBeenCalledWith('tok-1', {
+      candidate_path: candidate.path,
+      confirm_store_name: 'My Store',
+    });
+    expect(result.current.restore.confirming).toBeNull();
+    expect(result.current.restore.confirmName).toBe('');
+    expect(mockList, 'a successful request refreshes the banner').toHaveBeenCalledTimes(2);
   });
 });
