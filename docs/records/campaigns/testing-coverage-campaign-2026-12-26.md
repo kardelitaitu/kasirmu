@@ -8540,3 +8540,77 @@ Remaining dark: :90 and :95 inside the load effect (setPhase('loading')/setRows)
 zero while the rows they gate are asserted (V8 attribution caveat).
 
 Verification: 20 tests green; UI typecheck at the standing 26 production errors; ESLint 0.
+
+## Round 148 — StaffLoginScreen: the auth-state machinery (own-suite basis 64.1% to 95.4%)
+
+TASK: standing coverage goal. Target ui/src/features/auth/StaffLoginScreen.tsx (779 lines).
+
+WHY: the file's board figure (94.01%) was a UNION of five suites. Against its OWN four
+suites (StaffLoginScreen.test.tsx, StaffLoginErrorState.test.tsx, StaffLoginKeyboard.test.tsx,
+staffLoginDeviceFlows.test.tsx; 48 tests) it measured 182/284 statements (64.1%), 36/53
+functions, 128/206 branches (62.1%).
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 182/284 = 64.1% | 271/284 = 95.4% |
+| functions | 36/53 = 67.9% | 52/53 = 98.1% |
+| branches | 128/206 = 62.1% | 177/206 = 85.9% |
+
+NEW ui/src/__tests__/staffLoginSessionLockout.test.tsx (7 cases, 247 lines); 69 tests green
+across the five suites; UI typecheck at the standing 26 production errors; ESLint 0.
+
+THE STRUCTURAL CAUSE: every existing suite mocks '@/contexts/AuthContext' with CONSTANT
+values ({ session: null, error: null, loading: false }). The screen's three auth-state effects
+(session bookkeeping :255-283, the error/toast/shake/lockout effect :287-316, the auto-unlock
+timer :320-333) are driven by TRANSITIONS, so with constants they can never run — the same
+frozen-mock defect class recorded for ThresholdConfig (round 56), SyncConflictsPane (round 105)
+and LanPeersSection (round 97).
+
+The suite owns a REACTIVE auth store instead: a vi.hoisted box { s, subs } with a set() that
+replaces the snapshot and notifies subscribers; the '@/contexts/AuthContext' factory is async and
+reads it through useSyncExternalStore, so mocks.set({ error: ... }) exercises exactly the path a
+real provider would.
+
+WHAT THE CASES PIN:
+
+- a session appearing writes oz-last-login, remembers the PIN length (kasirmu-pin-lengths via
+  rememberPinLength, asserted through rememberedPinLength) and prepends the cashier to
+  kasirmu-recent-cashiers;
+- a refused PIN toasts ONCE (the toastShownForError ref), shakes the card for 350 ms, clears the
+  entry AND drops the remembered length — the six-dot pad falls back to the four-dot minimum,
+  which is the fix for the stale-hint trap documented in pin-length.ts;
+- a server 'Try again in 8s' error locks the pad (aria-disabled on the group, every key disabled)
+  and the auto-unlock timer re-enables it exactly when the window elapses;
+- three refused attempts at the pad rate limiter lock the pad LOCALLY for 30 s, released by the
+  same timer;
+- a quick-login chip reaches checkUsername with { username } and opens the PIN step, and the
+  chip REMOVE control persists the surviving list while stopPropagation keeps it from also
+  selecting that cashier;
+- a remembered 4-digit length auto-submits once at four digits (login('sari','1234')) and the
+  pinSubmitted ref refuses a later duplicate;
+- a Space keydown on the card itself refocuses the active step (handleCardKeyDown :651-655).
+
+HARNESS FACTS PAID FOR:
+
+- the screen reads getString() for aria labels, so an attribute-only FTL message
+  (staff-login-keypad-aria = .aria-label = ...) resolves to the RAW KEY; the real bundle holds
+  these as value-only messages. The suite therefore loads the tracked bundles
+  ('@/locales/staff.ftl?raw' + '@/locales/shared.ftl?raw') instead of an inline one.
+- the PIN step has NO submit button: the only submission paths are the auto-submit at the
+  remembered length and the Enter arm of the pin surface's onKeyDown (:818). A local-lockout
+  case must dispatch Enter on the pad (which bubbles to that handler), not look for a Login
+  button.
+- there is no Back button on the PIN step; the control that matches /Back/i is the Backspace
+  key. Chip removal is reached by re-mounting on the username step.
+- userEvent's internal clock does not advance with vi.useFakeTimers; the two timer cases use
+  fireEvent plus a microtask flush (await act(async () => { await Promise.resolve(); })) instead.
+
+CEILINGS (13 statements remain dark): :74 useResizedLogo (needs a brand logo_path and a
+browser Image pipeline), :102 the convertFileSrc catch, :324-326 the inline remaining<=0 arm of
+the auto-unlock effect (the timer owns it), :360/:366/:371 the isLocked/max-length/empty-Backspace
+early returns of the pad handlers (their controls are disabled while locked), :383 attemptLogin's
+PIN_MIN_LENGTH guard (the Enter arm checks the same length), :402 the step/authLoading guard of
+handleKeyDown, and :622/:657-658 the pin-step forwarding inside handleCardKeyDown (the pin
+surface's own handler wins the event in every reachable arrangement).
+
+COMMIT: f5bc37ece (suite, create mode).
