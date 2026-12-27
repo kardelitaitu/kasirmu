@@ -4983,3 +4983,96 @@ async fn pg_integration_fallback_duplicate_id_reports_duplicate_prefix() {
 
     pg_drop_throwaway_db(pool, &db_name).await;
 }
+
+/// A Postgres-backed store whose pool cannot produce a connection must
+/// refuse loudly on every surface — never answer with the value that
+/// also means "empty / free / nothing waiting".
+///
+/// Each arm below has a plausible-looking default a wiring slip could
+/// substitute: `get_tenant_plan` answering `Ok(None)` reads as the free
+/// plan, `pending_count` answering `0` tells every terminal its backlog
+/// drained, `oldest_created_at` answering `None` uncounted hides a
+/// skipped anchor-expiry check, `snapshot_version` answering `"0"`
+/// tells terminals nothing changed, and `push_batch` answering
+/// per-item `Rejected` verdicts would strand sales the cloud never
+/// stored (the SQLite twin of that contract is
+/// `sqlite_push_batch_aborts_the_page_when_the_store_cannot_write`).
+/// `distinct_tenant_count` is the one deliberate exception: it is a
+/// global operator aggregate documented to read `0` when unreadable.
+#[tokio::test]
+async fn dead_pg_store_refuses_instead_of_answering_empty() {
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .expect("valid dead pool URL");
+    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let pool = deadpool_postgres::Pool::builder(manager)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .max_size(1)
+        .wait_timeout(Some(std::time::Duration::from_millis(200)))
+        .create_timeout(Some(std::time::Duration::from_millis(200)))
+        .build()
+        .expect("dead pool build");
+    let store = SyncStore::postgres(pool);
+    let tenant = "tenant-dead-pg";
+
+    let err = store
+        .get_tenant_plan(tenant)
+        .await
+        .expect_err("an unreadable plan must not read as no plan row (free)");
+    assert!(!err.is_empty());
+
+    let skipped_before = crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get();
+    assert!(
+        store.oldest_created_at(tenant).await.is_none(),
+        "a failed anchor scan still returns None by design"
+    );
+    assert!(
+        crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get() >= skipped_before + 1.0,
+        "but the skipped anchor check must be counted, not silent"
+    );
+
+    let err = store
+        .newest_created_at(tenant)
+        .await
+        .expect_err("an unreadable high-water mark must not read as an empty queue");
+    assert!(!err.is_empty());
+
+    assert_eq!(
+        store.pending_count(tenant).await,
+        SyncStore::PENDING_COUNT_UNKNOWN,
+        "an unreadable queue depth is unknown (-1), never 0 = drained"
+    );
+
+    assert_eq!(
+        store.distinct_tenant_count().await,
+        0,
+        "the global operator aggregate is documented to read 0 when unreadable"
+    );
+
+    let err = store
+        .snapshot_version(tenant)
+        .await
+        .expect_err("an unreadable snapshot version must not read as version 0");
+    assert!(!err.is_empty());
+
+    let err = store
+        .pull_items(tenant, None, None, None, 10)
+        .await
+        .expect_err("an unreadable pull must not answer as an empty page");
+    assert!(!err.is_empty());
+
+    let err = store
+        .snapshot_all(tenant)
+        .await
+        .expect_err("an unreadable snapshot must not answer as empty reference data");
+    assert!(!err.is_empty());
+
+    let err = store
+        .push_batch(
+            &[sample_item("dead-pg-a"), sample_item("dead-pg-b")],
+            tenant,
+        )
+        .await
+        .expect_err("a store that cannot connect must abort the page, not verdict rows");
+    assert!(!err.is_empty());
+}
