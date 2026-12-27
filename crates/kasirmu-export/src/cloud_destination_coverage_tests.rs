@@ -1040,6 +1040,29 @@ fn bigquery_insert_sends_bearer_and_classifies_the_response() {
 }
 
 #[test]
+fn bigquery_debug_output_redacts_the_service_account_key() {
+    // Same rule as the Snowflake password below: configs get logged and
+    // pasted into bug reports, and the base64 service-account key is the
+    // full RSA private key, not an identifier.
+    let config = BigQueryConfig::new("proj", "ds", "tbl", "U1VQRVJTRUNSRVRLRVk=", "US");
+    let rendered = format!("{config:?}");
+    assert!(
+        !rendered.contains("U1VQRVJTRUNSRVRLRVk="),
+        "got: {rendered}"
+    );
+    assert!(rendered.contains("<redacted>"), "got: {rendered}");
+    assert!(rendered.contains("proj"), "got: {rendered}");
+    assert!(rendered.contains("ds"), "got: {rendered}");
+
+    // The redaction holds through the derived Debug of the wrappers.
+    let rendered = format!("{:?}", bq_config("U1VQRVJTRUNSRVRLRVk="));
+    assert!(
+        !rendered.contains("U1VQRVJTRUNSRVRLRVk="),
+        "got: {rendered}"
+    );
+}
+
+#[test]
 fn snowflake_debug_output_redacts_the_password() {
     // Configs get logged and pasted into bug reports; the manual Debug
     // impl exists so the password never rides along.

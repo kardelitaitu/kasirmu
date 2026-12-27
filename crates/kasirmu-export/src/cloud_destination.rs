@@ -55,7 +55,7 @@ impl ExportDestination {
 }
 
 /// `BigQuery` connection configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct BigQueryConfig {
     /// GCP project ID.
     pub project_id: String,
@@ -67,6 +67,22 @@ pub struct BigQueryConfig {
     pub service_account_key_b64: String,
     /// GCP region for the dataset (e.g. "US", "asia-southeast2").
     pub location: String,
+}
+
+impl std::fmt::Debug for BigQueryConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The service-account key is the full RSA private key in base64;
+        // a derived Debug would print it into any log line or bug report
+        // that renders the config. Identifiers stay legible, as with
+        // SnowflakeConfig's password.
+        f.debug_struct("BigQueryConfig")
+            .field("project_id", &self.project_id)
+            .field("dataset", &self.dataset)
+            .field("table", &self.table)
+            .field("service_account_key_b64", &"<redacted>")
+            .field("location", &self.location)
+            .finish()
+    }
 }
 
 impl BigQueryConfig {
