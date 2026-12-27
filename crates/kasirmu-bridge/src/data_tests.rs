@@ -6779,14 +6779,14 @@ async fn s20b_backup_doors_refuse_missing_parent_without_creating_it() {
 #[tokio::test]
 async fn s21c_backup_refuses_when_the_disk_cannot_hold_it() {
     use crate::testing::TestBridge;
-    // A sparse live file larger than the volume's free space: the
+    // A sparse live file larger than the whole volume: the
     // preflight must refuse by name before any snapshot is attempted,
     // and must not leave a partial backup beside it.
     let (db, _scratch) = temp_store_path("s21c-disk");
     let space = platform_instance_guard::get_disk_space(&db)
         .expect("the scratch volume must be measurable");
     let file = std::fs::File::create(&db).unwrap();
-    file.set_len(space.available_bytes + 64 * 1024 * 1024)
+    file.set_len(space.total_bytes.saturating_add(64 * 1024 * 1024))
         .unwrap();
     drop(file);
 
@@ -8455,7 +8455,7 @@ async fn s30c_backup_preflight_unmeasurable_volume_does_not_block_the_attempt() 
 #[tokio::test]
 async fn s30c_restore_prepare_refuses_when_the_disk_cannot_hold_it() {
     // The restore preflight (candidate + live + margin) had no drive:
-    // a sparse live file larger than the volume's free space must
+    // a sparse live file larger than the whole volume must
     // refuse by name before any request file is written, exactly as
     // the backup doors refuse (s21c).
     let scratch = RestoreScratch::new("s30c-disk");
@@ -8465,7 +8465,7 @@ async fn s30c_restore_prepare_refuses_when_the_disk_cannot_hold_it() {
     let space = platform_instance_guard::get_disk_space(&live)
         .expect("the scratch volume must be measurable");
     let file = std::fs::OpenOptions::new().write(true).open(&live).unwrap();
-    file.set_len(space.available_bytes + 64 * 1024 * 1024)
+    file.set_len(space.total_bytes.saturating_add(64 * 1024 * 1024))
         .unwrap();
     drop(file);
 
