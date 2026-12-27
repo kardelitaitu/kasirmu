@@ -474,3 +474,119 @@ async fn pg_memos_delivered_merge_ack_preserves_and_recipient_reconcile() {
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// A garbage snapshot must refuse atomically: CHECK/FK/PK violations
+/// (unknown memo status, unknown delivery status, duplicated or
+/// unknown targeting location) surface as `PgError::Db` and roll the
+/// whole push back, so the previously served memo — content, targeting
+/// and recipient — is exactly as before. A partial apply would delete
+/// targeting or recipients first and then fail, silently unserving a
+/// live memo on a malformed desktop push.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_memos_invalid_snapshot_refuses_atomically() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) =
+        crate::pg::tests::throwaway_test_pool(&url, "oz_pgmemos_invalid").await
+    else {
+        eprintln!("PG memos invalid-snapshot test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-memo-invalid-{}", uuid::Uuid::now_v7());
+    let terminal = format!("term-{}", uuid::Uuid::now_v7());
+    let location = format!("loc-{}", uuid::Uuid::now_v7());
+    {
+        let client = pool.get().await.expect("client");
+        client
+            .execute(
+                "INSERT INTO terminals (id, name, device_id, tenant_id) VALUES ($1, $2, $3, $4)",
+                &[
+                    &terminal,
+                    &"Receiving Terminal",
+                    &format!("dev-{terminal}"),
+                    &tenant,
+                ],
+            )
+            .await
+            .expect("seed terminal");
+        client
+            .execute(
+                "INSERT INTO locations (id, name, tenant_id) VALUES ($1, $2, $3)",
+                &[&location, &"Location", &tenant],
+            )
+            .await
+            .expect("seed location");
+    }
+    let memo_id = format!("memo-invalid-{}", uuid::Uuid::now_v7());
+    let mut good = memo_row(&memo_id, "Heads up", &terminal);
+    good.location_ids = vec![location.clone()];
+    sync_memos(&pool, &tenant, std::slice::from_ref(&good))
+        .await
+        .expect("good push");
+    let now = "2026-09-07T08:00:00.000Z";
+    let assert_intact = |pool: Pool| {
+        let tenant = tenant.clone();
+        let terminal = terminal.clone();
+        let memo_id = memo_id.clone();
+        let location = location.clone();
+        async move {
+            let active = list_active_memos_for_terminal(&pool, &tenant, &terminal, now)
+                .await
+                .expect("read after refused push");
+            assert_eq!(active.len(), 1, "live memo must survive a refused push");
+            assert_eq!(active[0].id, memo_id);
+            assert_eq!(active[0].title, "Heads up");
+            assert_eq!(active[0].location_ids, vec![location]);
+            assert_eq!(active[0].delivery_status, "pending");
+        }
+    };
+
+    // Unknown memo status alongside the good memo: the whole snapshot
+    // refuses, the good memo is not deleted by omission either.
+    let mut garbage = memo_row(
+        &format!("memo-garbage-{}", uuid::Uuid::now_v7()),
+        "Garbage",
+        &terminal,
+    );
+    garbage.status = "broadcast".into();
+    garbage.recipients.clear();
+    assert!(matches!(
+        sync_memos(&pool, &tenant, &[good.clone(), garbage]).await,
+        Err(PgError::Db(_))
+    ));
+    assert_intact(pool.clone()).await;
+
+    // Unknown delivery status on the good memo's own recipient.
+    let mut bad_delivery = good.clone();
+    bad_delivery.recipients[0].delivery_status = "seen".into();
+    assert!(matches!(
+        sync_memos(&pool, &tenant, std::slice::from_ref(&bad_delivery)).await,
+        Err(PgError::Db(_))
+    ));
+    assert_intact(pool.clone()).await;
+
+    // Duplicated targeting location (primary-key violation after the
+    // wholesale delete — rollback must restore the targeting row).
+    let mut duplicated = good.clone();
+    duplicated.location_ids = vec![location.clone(), location.clone()];
+    assert!(matches!(
+        sync_memos(&pool, &tenant, std::slice::from_ref(&duplicated)).await,
+        Err(PgError::Db(_))
+    ));
+    assert_intact(pool.clone()).await;
+
+    // Targeting a location PG does not know (foreign-key violation).
+    let mut unknown_loc = good.clone();
+    unknown_loc.location_ids = vec![format!("loc-missing-{}", uuid::Uuid::now_v7())];
+    assert!(matches!(
+        sync_memos(&pool, &tenant, std::slice::from_ref(&unknown_loc)).await,
+        Err(PgError::Db(_))
+    ));
+    assert_intact(pool.clone()).await;
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
