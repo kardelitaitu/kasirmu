@@ -295,3 +295,40 @@ fn get_surfaces_non_text_value_instead_of_none_or_empty() {
         "expected a storage error, got {err:?}"
     );
 }
+
+/// A caller already holding a transaction: `set` opens its own, so the
+/// nested BEGIN must surface as an error — never a silent write outside
+/// either transaction — and the caller's transaction must stay usable.
+/// The credential refusal is decided before any BEGIN, so its answer is
+/// the same validation refusal whether or not a transaction is open
+/// (the tracked funnel pins the same ordering).
+#[test]
+fn set_inside_caller_transaction_refuses_without_breaking_it() {
+    let mut conn = fresh();
+    let tx = conn.transaction().unwrap();
+    let repo = SettingsRepository::new(&tx);
+    let secret = authoritative_deny_list()[0];
+    let err = repo
+        .set(secret, "sk_live_cleartext_value")
+        .expect_err("credential key must refuse inside a caller transaction too");
+    assert!(
+        matches!(err, SettingsError::Validation { field: "key", .. }),
+        "credential refusal must not depend on an open transaction, got {err:?}"
+    );
+    let err = repo
+        .set("store.name", "Toko")
+        .expect_err("nested transaction must surface, not silently write");
+    assert!(
+        matches!(err, SettingsError::Db(_) | SettingsError::Namespace(_)),
+        "expected a storage error, got {err:?}"
+    );
+    drop(repo);
+    tx.commit().unwrap();
+    let repo = SettingsRepository::new(&conn);
+    assert!(
+        repo.get("store.name").unwrap().is_none(),
+        "the refused nested write must not have landed"
+    );
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}
