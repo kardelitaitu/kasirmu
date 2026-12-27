@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 7426,
+   "lines": 7472,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16578,7 +16578,8 @@
     "Round 132 — LoyaltyManagementScreen: 87.0% to 100% statements, the row keyboard and the save latch",
     "Round 133 — StockCountsScreen: 86.4% to 100% statements, the load guards and both hash routes",
     "Round 134 — StaffTrashPanel: no own suite to 100% on all four metrics, and a leaked restore latch fixed",
-    "Round 135 — MemosScreen: 89.82% to 98.8% statements, 77.88% to 98.07% branches"
+    "Round 135 — MemosScreen: 89.82% to 98.8% statements, 77.88% to 98.07% branches",
+    "Round 136 — useTabLeases: 89.78% to 100% statements, 60.27% to 98.63% branches, plus a fresh board"
    ],
    "keywords": "amplop bindings cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing quota refund report resume retur return run sinkronisasi specta src stok struk toko v1 v8"
   },

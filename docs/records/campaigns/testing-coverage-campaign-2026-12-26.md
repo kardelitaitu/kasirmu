@@ -7423,3 +7423,49 @@ it is already 124/126 statements = 98.41% and 56/58 branches. The two dark arms 
 `handleSave`'s `rateMillionths === null` return and `confirmDelete`'s `!deleteTarget` return;
 both duplicate a control-state predicate (`formValid` on the Save button, `open={deleteTarget
 !== null}` on the ConfirmDialog), so neither is reachable through the UI.
+
+---
+
+## Round 136 — useTabLeases: 89.78% to 100% statements, 60.27% to 98.63% branches, plus a fresh board
+
+TARGET `ui/src/features/sales/hooks/useTabLeases.ts` (328 lines, 137 statements), chosen from a
+FRESH full-UI board taken at HEAD in a git-archive snapshot (/tmp/head_board with its own
+git init so `ui/src/build-id.node.ts` stamps a real sha, `ui/node_modules` symlinked): 980
+files, 15,859 passed | 3 skipped | 1 todo, EXIT 0, totals lines 97.56%, statements 95.86%,
+functions 95.85%, branches 88.25%. That run is also the evidence HEAD was green.
+
+The hook's OWN suite (`src/__tests__/hooks/useTabLeases.test.tsx`, 8 cases) measured
+statements 123/137 = 89.78%, functions 22/29 = 75.86%, branches 44/73 = 60.27% (report
+/tmp/tl2). Ten cases appended (18 total, commit 0cbbd77c9). Result (report /tmp/tl5):
+statements 137/137 = 100%, functions 29/29 = 100%, lines 127/127 = 100%, branches 72/73 =
+98.63%. 57 tests green with CartPanel's suite.
+
+Why it was dark: every existing case delivered a well-formed `tables:lock-*` frame over a
+Tauri webview whose bridge accepted every command. The hook also registers the LEGACY
+in-window pair (`tabs:lease-acquired` / `tabs:lease-released`), which nothing ever fired, and
+none of its fallbacks had a case.
+
+Cases added: the legacy pair delivers a lease and ignores null/{} frames (four statements and
+four branch arms); malformed LAN frames are ignored while a frame that omits `lease_ttl_ms`,
+`terminal_label` or carries an unparsable `acquired_at` gets the documented defaults; a plain
+table lease with no `held_cart_id` clears on release AND a release for a table this window
+never mapped does not throw (the `mapped` false arm); a LAN lease whose `terminal_id` is THIS
+terminal stays out of `getConflict` while still appearing in `leases`; an empty claim and
+release are no-ops, `forceTakeover` delegates to claim, and a claim without a table number
+omits the key instead of writing undefined; a refused bridge claim keeps the local lease and
+a non-webview shell never calls either command, in both directions; DOM frames with no detail
+are ignored; a workspace with no token falls back to '' and `local-terminal`; a tree with no
+workspace provider at all falls back without throwing (the `useWorkspaceIfAvailable` catch);
+and a shell where all four `listen` registrations REJECT still mounts and unmounts cleanly,
+which is the only way the four `.catch(() => {})` arrows execute.
+
+Ceiling (1 branch): `useTabLeases.ts:104` `typeof window !== 'undefined'` — the false arm is
+the SSR path and jsdom always defines `window`.
+
+Two targets REJECTED on measurement this round, recorded so nobody re-measures them:
+`ui/src/features/inventory/ShiftBar.tsx` reads 89.4% on the older board but is already
+113/113 statements, 20/20 functions and 54/56 branches against its own 28-case suite; its two
+dark branches are the bundle-locale fallback and `activeLocationName ?? ''`, where
+`activeLocationName` is itself a `string` built with a trailing `?? ''` so the nullish arm is
+structurally unreachable. `ui/src/features/currency/ExchangeRateScreen.tsx` is 124/126
+statements against its own suites with both dark arms duplicating control-state predicates.
