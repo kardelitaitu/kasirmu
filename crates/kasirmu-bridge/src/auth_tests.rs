@@ -5924,3 +5924,229 @@ async fn s28b_limiter_clear_fault_refuses_a_correct_pin() {
         "got {err:?}"
     );
 }
+
+// ── Slice 29b: auth/session fault arms and the empty-terminal door ──
+//
+// The remaining arms are the ones a healthy fixture never reaches: a
+// roster read that faults behind refresh_picker_ticket's fail-open
+// check, a corrupt user row behind destroy_session's logout event,
+// corrupt terminal-binding columns behind create_session's derivation,
+// and the subscription / revocation-cache reads faulting instead of
+// answering. Each must keep its documented posture — fail open only
+// where the doc says so, fail closed everywhere a session would mint.
+
+#[tokio::test]
+async fn s29b_create_session_refuses_an_empty_terminal_claim() {
+    // store/instance/user empties refuse up front, but an empty
+    // terminal claim used to stand as the session's device identity
+    // whenever the shell had resolved none — a session bound to no
+    // terminal at all, which every later binding/audit read then
+    // treats as a real device. A blank claim is malformed input, not
+    // an identity.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    for terminal_id in ["", "   "] {
+        let mut args = slice12b_create_args();
+        args.terminal_id = terminal_id.into();
+        let err = create_session(&app.ctx(), &args)
+            .await
+            .expect_err("a blank terminal claim must not mint a session");
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("terminal_id")),
+            "{terminal_id:?}: got {err:?}"
+        );
+    }
+    assert_eq!(
+        app.sessions().read().unwrap().len(),
+        0,
+        "no blank-terminal refusal minted"
+    );
+}
+
+#[test]
+fn s29b_refresh_picker_ticket_broken_roster_fails_open() {
+    // The live-roster re-check fails OPEN on a read error by design:
+    // the grant is a downgrade of an existing session and
+    // create_session re-derives authority next. A missing users
+    // table is that read error — it must mint the ticket, not turn
+    // a transient fault into a logout. (The ghost/deactivated arms
+    // beside it refuse; this is the fault arm, not those.)
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    s19a_insert_session(&app, "s29b-refresh-tok", "user-owner", None);
+    {
+        let db = app.ctx().db.try_lock().unwrap();
+        db.execute_batch("ALTER TABLE users RENAME TO users_away;")
+            .unwrap();
+    }
+    let refreshed = refresh_picker_ticket(&app.ctx(), "s29b-refresh-tok")
+        .expect("a faulting roster read fails open, per the door's contract");
+    let now = now_unix_secs().unwrap();
+    assert_eq!(
+        picker::verify_picker_ticket(TEST_PICKER_SECRET, &refreshed.picker_ticket, now).as_deref(),
+        Some("user-owner"),
+        "the fail-open ticket stays bound to the session user"
+    );
+}
+
+#[tokio::test]
+async fn s29b_destroy_session_corrupt_user_row_still_logs_out() {
+    // The vanished-row arm is pinned (s19a); this is its fault twin:
+    // the row exists but does not decode. Logout must still evict
+    // and record, with the username defaulted — a corrupt account
+    // row must not strand a live token.
+    let app = login_app(Some("premium"));
+    s19a_insert_session(&app, "s29b-destroy-tok", "user-owner", None);
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute(
+            "UPDATE users SET pin_hash = x'00ff' WHERE id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    }
+    destroy_session(&app.ctx(), "s29b-destroy-tok")
+        .await
+        .expect("logout succeeds over a corrupt user row");
+    assert!(
+        !app.sessions()
+            .read()
+            .unwrap()
+            .contains_key("s29b-destroy-tok"),
+        "the token is evicted"
+    );
+    let rows = audit_rows(&app).await;
+    assert_eq!(rows.len(), 1, "the logout is still recorded: {rows:?}");
+    assert_eq!(rows[0].1, "logout");
+    assert_eq!(rows[0].0, "user-owner");
+}
+
+#[tokio::test]
+async fn s29b_corrupt_user_row_refuses_login_and_verify_pin_as_core() {
+    // A user row that does not decode is a data fault (Core), never
+    // the uniform credential refusal and never Ok(false): hiding
+    // corruption behind "invalid username or PIN" would send the
+    // operator chasing a PIN that was never compared. The login
+    // lookup precedes the limiter, so no attempt is recorded either.
+    let app = login_app(None);
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute(
+            "UPDATE users SET pin_hash = x'00ff' WHERE id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    }
+    let err = staff_login(&app.ctx(), &slice12b_login_args("owner", "1234"))
+        .await
+        .expect_err("a corrupt user row must not log in");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+    {
+        let db = app.ctx().lock_global().await;
+        let attempts: i64 = db
+            .query_row("SELECT COUNT(*) FROM login_attempts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(attempts, 0, "the fault precedes the limiter");
+    }
+
+    s19a_insert_session(&app, "s29b-verify-tok", "user-owner", None);
+    let err = verify_pin(&app.ctx(), "s29b-verify-tok", "1234")
+        .await
+        .expect_err("a corrupt user row must not verify");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+}
+
+#[tokio::test]
+async fn s29b_create_session_corrupt_terminal_binding_fails_closed() {
+    // The terminal derivation reads the binding columns after the
+    // row resolves. A blob in either column is corruption the door
+    // must surface as Core — never treat as "unbound" and mint a
+    // session on a terminal whose binding could not be read.
+    for column in ["bound_location_id", "bound_instance_id"] {
+        let conn = crate::testing::temp_conn();
+        seed_owner(&conn);
+        conn.execute_batch(&format!(
+            "INSERT INTO terminals (id, name, device_id, bound_location_id, bound_instance_id, binding_signature)
+             VALUES ('term-s29b', 'Till', 'terminal-1', 'default', 'default-restaurant-pos', 'sig');
+             PRAGMA foreign_keys = OFF;
+             UPDATE terminals SET {column} = x'deadbeef' WHERE id = 'term-s29b';"
+        ))
+        .unwrap();
+        let app = test_app(conn);
+        let err = create_session(&app.ctx(), &slice12b_create_args())
+            .await
+            .expect_err("a corrupt binding column must refuse");
+        assert!(
+            matches!(err, BridgeError::Core { .. }),
+            "{column}: got {err:?}"
+        );
+        assert_eq!(
+            app.sessions().read().unwrap().len(),
+            0,
+            "{column}: nothing minted"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29b_create_session_subscription_and_revocation_faults_fail_closed() {
+    // Absent subscription row defaults to Free and an absent
+    // revocation verdict fails open — both pinned. The fault twins
+    // must do the opposite: a subscription table that cannot be
+    // read, and a revocation cache that cannot be read, refuse the
+    // mint instead of guessing an entitlement or a verdict.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute_batch("ALTER TABLE tenant_subscription RENAME TO tenant_subscription_away;")
+        .unwrap();
+    let app = test_app(conn);
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("an unreadable subscription must refuse");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute_batch("ALTER TABLE settings RENAME TO settings_away;")
+        .unwrap();
+    let app = test_app(conn);
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("an unreadable revocation cache must refuse");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn s29b_impersonate_without_the_capability_is_denied() {
+    // The capability gate reads the operator's REAL role: a lite
+    // account holding a live session (whose context claims the
+    // owner role, as s19a_insert_session stamps) still cannot
+    // impersonate, and the denial mints nothing.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-lite', 'lite', 'hash', 'Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let app = test_app(conn);
+    s19a_insert_session(&app, "s29b-lite-tok", "user-lite", None);
+    let err = impersonate_user_scoped(&app.ctx(), "s29b-lite-tok", "user-owner")
+        .await
+        .expect_err("a session without operator:impersonate must not impersonate");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+    assert_eq!(
+        app.sessions().read().unwrap().len(),
+        1,
+        "only the lite session exists; the denial minted nothing"
+    );
+}

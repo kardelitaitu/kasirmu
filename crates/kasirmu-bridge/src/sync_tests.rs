@@ -4910,3 +4910,240 @@ async fn s24a_probe_without_a_url_answers_not_configured_and_no_auth_verdict() {
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /health "), "{}", requests[0]);
 }
+
+// ── Slice 29b: sync target/credential spelling and conflict-id doors ──
+//
+// The enabled-target validators checked shape by prefix, so a
+// hostless or credential-bearing URL and a whitespace-bearing PG
+// host saved as "configured" and failed every cycle invisibly.
+// The linked-terminal door accepted empty halves of an issued
+// credential. And the conflict resolve interpolated its id into
+// the request path raw, so a crafted id could address a different
+// endpoint under the stored bearer key.
+
+#[test]
+fn s29b_enabling_sync_requires_a_real_host_without_credentials() {
+    for bad in [
+        "https://?tenant=1",
+        "https://#frag",
+        "http://a b",
+        "http://:8080",
+        "https://host:99999",
+        "http://[::1",
+        "https://user:pass@sync.example.com",
+    ] {
+        let err = validate_sync_target(Some(bad), true)
+            .expect_err("an unusable enabled target must refuse");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{bad:?}: {err:?}");
+        // Disabled saves stay permissive: the operator may be mid-edit.
+        assert!(validate_sync_target(Some(bad), false).is_ok(), "{bad:?}");
+    }
+    for good in [
+        "http://127.0.0.1:8080",
+        "https://sync.example.com",
+        " https://sync.example.com/prefix ",
+    ] {
+        assert!(
+            validate_sync_target(Some(good), true).is_ok(),
+            "{good:?} is a usable target"
+        );
+    }
+}
+
+#[test]
+fn s29b_enabling_pg_sync_refuses_whitespace_bearing_fields() {
+    let conn = crate::testing::temp_conn();
+    let args = |host: &str, port: &str, dbname: &str, user: &str| UpdatePgSyncSettingsArgs {
+        enabled: true,
+        host: Some(host.into()),
+        port: Some(port.into()),
+        dbname: Some(dbname.into()),
+        user: Some(user.into()),
+        password: None,
+        require_tls: None,
+    };
+    for bad in [
+        args("db host", "5432", "kasir", "sync"),
+        args("db.example.com", "+5432", "kasir", "sync"),
+        args("db.example.com", "54 32", "kasir", "sync"),
+        args("db.example.com", "5432", "kasir db", "sync"),
+        args("db.example.com", "5432", "kasir", "sync user"),
+    ] {
+        let err = update_pg_sync_settings_data(&conn, &bad)
+            .expect_err("a whitespace-bearing PG target must refuse while enabled");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    }
+    assert!(
+        !run_get_pg_sync_settings(&conn).unwrap().enabled,
+        "no refused save enabled PG sync"
+    );
+    // Control: the same shape with clean fields saves.
+    update_pg_sync_settings_data(&conn, &args("db.example.com", "5432", "kasir", "sync"))
+        .expect("a clean PG target saves");
+    assert!(run_get_pg_sync_settings(&conn).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn s29b_store_linked_terminal_empty_halves_refuse() {
+    // issued:true with an empty half is the same server contract
+    // violation as a missing half: storing it would enable sync
+    // under a blank identity the daemon can never authenticate.
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    for (terminal_id, device_secret) in [
+        ("", "secret-s29b"),
+        ("term-s29b", ""),
+        ("   ", "secret-s29b"),
+        ("term-s29b", "   "),
+    ] {
+        let cred = kasirmu_core::desktop_link::TerminalCredential {
+            issued: true,
+            terminal_id: Some(terminal_id.into()),
+            device_secret: Some(device_secret.into()),
+            reason: None,
+        };
+        let err = store_linked_terminal(&ctx, Some(&cred))
+            .await
+            .expect_err("an issued credential with an empty half must refuse");
+        assert!(matches!(err, BridgeError::Internal(_)), "{err:?}");
+    }
+    let global = ctx.lock_global().await;
+    assert!(
+        !Settings::is_sync_enabled(&global).unwrap(),
+        "a refused credential must not enable sync"
+    );
+    assert_eq!(Settings::get_sync_terminal_id(&global).unwrap(), None);
+}
+
+#[tokio::test]
+async fn s29b_conflict_resolve_encodes_the_id_as_one_path_segment() {
+    // The id is caller-supplied and the request carries the stored
+    // bearer key: interpolated raw, "a/b?admin=1" or "../tokens"
+    // would address a different endpoint than the conflict row.
+    // Encoded as one segment, the server sees the id and only the id.
+    let (url, server) = s17_server(vec![(200, "{}".to_string()), (200, "{}".to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        Settings::set_sync_api_key(&global, "key-s29b").unwrap();
+    }
+    for id in ["a/b?admin=1#frag", "../tokens"] {
+        assert!(
+            resolve_sync_conflict_scoped(
+                &ctx,
+                &manage,
+                ResolveSyncConflictArgs {
+                    id: id.into(),
+                    resolution: "local".into(),
+                },
+            )
+            .await
+            .unwrap(),
+            "{id:?} resolves as a conflict id, not a path"
+        );
+    }
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[0].starts_with("POST /api/sync/conflicts/a%2Fb%3Fadmin%3D1%23frag/resolve "),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /api/sync/conflicts/..%2Ftokens/resolve "),
+        "{}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn s29b_partial_terminal_credentials_never_present_half_a_login() {
+    // Only one half stored (a half-finished link, a cleared secret):
+    // the refresh must fall back to the label-only mint, never
+    // present a client_id without its secret or the reverse. Both
+    // the push and pull twins carry the same credential read.
+    for half in ["id-only", "secret-only"] {
+        let (url, server) = s17_server(vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (500, r#"{"error":"mint down"}"#.to_string()),
+        ])
+        .await;
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s17_configure(&bridge, &url, Some("stale-key"), true);
+        {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            if half == "id-only" {
+                Settings::set_sync_terminal_id(&db, "term-s29b").unwrap();
+            } else {
+                Settings::set_sync_terminal_secret(&db, "secret-s29b").unwrap();
+            }
+        }
+        let result = sync_run_scoped(&bridge.ctx(), &manage).await.unwrap();
+        assert_eq!((result.synced, result.failed), (0, 0), "{half}: {result:?}");
+        assert_eq!(s17_pending(&bridge), 1, "{half}: the item stays queued");
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2, "{half}: push + mint, no retry");
+        assert!(
+            !requests[1].contains("client_id") && !requests[1].contains("secret-s29b"),
+            "{half}: half a credential must not be presented: {}",
+            requests[1]
+        );
+    }
+
+    // Pull twin, id-only.
+    let (url, server) = s17_server(vec![
+        (401, r#"{"error":"token_expired"}"#.to_string()),
+        (500, r#"{"error":"mint down"}"#.to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s29b").unwrap();
+    }
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let result = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            result.products_pulled,
+            result.tax_rates_pulled,
+            result.users_pulled
+        ),
+        (0, 0, 0),
+        "{result:?}"
+    );
+    assert!(result.error.is_some(), "{result:?}");
+    assert_eq!(
+        s17_backup_count(&bridge),
+        0,
+        "a failed fetch retains no backup"
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "snapshot + mint, no retry");
+    assert!(
+        !requests[1].contains("client_id"),
+        "half a credential must not be presented: {}",
+        requests[1]
+    );
+}

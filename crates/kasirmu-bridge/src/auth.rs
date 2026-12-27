@@ -810,11 +810,17 @@ pub async fn create_session(
     ctx: &BridgeCtx<'_>,
     args: &CreateSessionArgs,
 ) -> Result<CreateSessionResult, BridgeError> {
-    // H-3: Validate required fields BEFORE any side effects.
+    // H-3: Validate required fields BEFORE any side effects. The
+    // terminal claim is required too: a blank one used to stand as
+    // the session device identity whenever the shell had resolved
+    // none, minting a session bound to no terminal at all.
     if args.store_id.is_empty() || args.instance_id.is_empty() || args.user_id.is_empty() {
         return Err(BridgeError::Invalid(
             "store_id, instance_id, and user_id must not be empty".into(),
         ));
+    }
+    if args.terminal_id.trim().is_empty() {
+        return Err(BridgeError::Invalid("terminal_id must not be empty".into()));
     }
 
     // H-3: Verify the picker ticket to authenticate the caller's identity.

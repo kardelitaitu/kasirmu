@@ -8220,3 +8220,287 @@ async fn s26c_preview_lua_tax_fault_refuses_both_doors() {
         "the tax hook error surfaces, got {lines_door:?}"
     );
 }
+
+// ── Slice 29b: replay verdict arms the checkout doors cannot reach ──
+//
+// Both doors always supply a basket identity, so the no-basket
+// refusals, the missing-sale faults and the count fault sit behind
+// replay_verdict itself. They are pinned here directly, with the
+// payment/sale rows seeded by hand — the state a partially deleted
+// or corrupt store presents to the guard.
+
+fn s29b_seed_keyed_sale(conn: &rusqlite::Connection, sale_id: &str, status: &str, key: &str) {
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES (?1, ?2, 700, 'USD', 1, '2026-12-27T00:00:00.000Z', '2026-12-27T00:00:00.000Z')",
+        rusqlite::params![sale_id, status],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at, idempotency_key)
+         VALUES (?1, ?2, 'cash', 700, 'USD', '2026-12-27T00:00:00.000Z', ?3)",
+        rusqlite::params![format!("pay-{sale_id}"), sale_id, key],
+    )
+    .unwrap();
+}
+
+#[test]
+fn s29b_replay_verdict_no_attempt_and_no_basket_refusals() {
+    let conn = crate::testing::temp_conn();
+
+    // No attempt id is unguarded: Fresh, whatever the store holds.
+    assert!(matches!(
+        replay_verdict(&conn, None, None, None).unwrap(),
+        ReplayVerdict::Fresh
+    ));
+
+    // A voided base sale with no basket identity cannot re-key:
+    // refusing (start a new checkout) beats handing back the voided
+    // receipt or settling under a stem nothing can find again.
+    s29b_seed_keyed_sale(&conn, "sale-voided", "voided", "att-void:0");
+    let err = replay_verdict(&conn, Some("att-void"), None, None)
+        .err()
+        .expect("a voided attempt without a basket must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("was voided")),
+        "got {err:?}"
+    );
+
+    // A live base sale while the request cart still exists belongs
+    // to a different basket; with no basket identity there is no
+    // stem to settle under, so it refuses rather than replaying a
+    // stranger's receipt.
+    s29b_seed_keyed_sale(&conn, "sale-live", "completed", "att-live:0");
+    let cart = kasirmu_core::Cart::new(usd());
+    let cart_id = cart.id();
+    Store::new(&conn).save_active_cart(&cart, None).unwrap();
+    let err = replay_verdict(&conn, Some("att-live"), None, Some(&cart_id))
+        .err()
+        .expect("a different basket without an identity must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("different basket")),
+        "got {err:?}"
+    );
+
+    // Control: the same live sale with the cart consumed replays.
+    Store::new(&conn).delete_active_cart(&cart_id).unwrap();
+    match replay_verdict(&conn, Some("att-live"), None, Some(&cart_id)).unwrap() {
+        ReplayVerdict::Replayed(receipt) => assert_eq!(receipt.sale_id, "sale-live"),
+        _ => panic!("a consumed cart must replay its own receipt"),
+    }
+}
+
+#[test]
+fn s29b_replay_verdict_missing_sale_is_internal_never_a_receipt() {
+    // A payment key pointing at a sale that is not there (partial
+    // deletion, a foreign tenant's row) is corruption: Internal on
+    // both the base key and the re-key namespace, never Fresh
+    // (which would settle a second sale over the key) and never a
+    // fabricated receipt.
+    for (label, key, basket) in [
+        ("base", "att-ghost:0", None),
+        ("rekey", "att-ghost:rekey:cart:c1:v0:0", Some("cart:c1")),
+    ] {
+        let conn = crate::testing::temp_conn();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute(
+            "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at, idempotency_key)
+             VALUES ('pay-ghost', 'sale-ghost', 'cash', 700, 'USD', '2026-12-27T00:00:00.000Z', ?1)",
+            [key],
+        )
+        .unwrap();
+        let err = replay_verdict(&conn, Some("att-ghost"), basket, None)
+            .err()
+            .expect("a key pointing at a missing sale must refuse");
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("missing sale")),
+            "{label}: got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn s29b_replay_verdict_faults_surface_instead_of_settling() {
+    // The re-key count faulting (payments unreadable) is Internal
+    // naming the count — the guard must not guess Fresh and settle
+    // over a key it could not read.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("ALTER TABLE payments RENAME TO payments_away;")
+        .unwrap();
+    let err = replay_verdict(&conn, Some("att-x"), Some("cart:c1"), None)
+        .err()
+        .expect("an unreadable payments table must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("counting re-keyed")),
+        "got {err:?}"
+    );
+    assert!(
+        matches!(
+            count_rekey_settlements(&conn, "att-x:rekey:cart:c1:v"),
+            Err(BridgeError::Internal(_))
+        ),
+        "the count helper itself surfaces the fault"
+    );
+
+    // A corrupt active-cart row behind a live base sale: the
+    // different-basket check cannot read the cart, so the verdict
+    // faults instead of replaying a receipt it cannot tie to this
+    // basket.
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(&conn, "sale-live", "completed", "att-live:0");
+    let cart_id = CartId::new();
+    conn.execute(
+        "INSERT INTO active_carts (id, cart_data, updated_at)
+         VALUES (?1, 'not json', '2026-12-27T00:00:00.000Z')",
+        [cart_id.to_string()],
+    )
+    .unwrap();
+    let err = replay_verdict(&conn, Some("att-live"), Some("cart:c1"), Some(&cart_id))
+        .err()
+        .expect("a corrupt cart row must refuse the verdict");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+}
+
+#[test]
+fn s29b_rekey_count_ignores_like_wildcards_in_the_attempt() {
+    // Attempt ids are client-supplied: `%` and `_` in one must not
+    // widen the re-key count into another attempt's settlements.
+    // The count compares by substr for exactly this reason; a LIKE
+    // would count the neighbour below and skip an epoch.
+    let conn = crate::testing::temp_conn();
+    s29b_seed_keyed_sale(
+        &conn,
+        "sale-neighbour",
+        "completed",
+        "aXbYc:rekey:cart:c1:v0:0",
+    );
+    assert_eq!(
+        count_rekey_settlements(&conn, "a%b_c:rekey:cart:c1:v").unwrap(),
+        0,
+        "wildcards in the attempt must not match a neighbour's stem"
+    );
+    assert!(matches!(
+        replay_verdict(&conn, Some("a%b_c"), Some("cart:c1"), None).unwrap(),
+        ReplayVerdict::Fresh
+    ));
+}
+
+fn s29b_shortfall_args(lines: Vec<CartLineData>) -> CompleteSaleWithResolvedShortfallsArgs {
+    CompleteSaleWithResolvedShortfallsArgs {
+        cart_id: CartId::new(),
+        payment_method: "cash".into(),
+        tendered_minor: Some(5000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        lines,
+        total_minor: 700,
+        currency: "USD".into(),
+        discount_percent: 0,
+        discount_label: None,
+        resolutions: vec![],
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        promotion_ids: None,
+        attempt_id: Some("att-x".into()),
+    }
+}
+
+fn s29b_line(sku: &str, qty: i64, price: i64, currency: Option<&str>) -> CartLineData {
+    CartLineData {
+        sku: sku.into(),
+        qty,
+        unit_price_minor: price,
+        unit_price_currency: currency.map(str::to_owned),
+        course: None,
+        modifiers_json: None,
+        note: None,
+    }
+}
+
+#[test]
+fn s29b_shortfall_basket_key_binds_every_field_and_ignores_order() {
+    let base_lines = || {
+        vec![
+            s29b_line("SKU-A", 1, 300, Some("USD")),
+            s29b_line("SKU-B", 2, 200, None),
+        ]
+    };
+    let base = s29b_shortfall_args(base_lines());
+    let key = shortfall_basket_key(&base);
+    assert!(key.starts_with("items"), "got {key}");
+
+    // Ordering is not identity: the same lines reversed hash alike,
+    // or a retry that re-sends them in another order double-settles.
+    let reversed = s29b_shortfall_args(vec![
+        s29b_line("SKU-B", 2, 200, None),
+        s29b_line("SKU-A", 1, 300, Some("USD")),
+    ]);
+    assert_eq!(shortfall_basket_key(&reversed), key);
+
+    // Every bound field moves the key: currency, total, discount,
+    // and each line's sku/qty/price/currency. A field left out is a
+    // different basket answering with this basket's receipt.
+    let mut variants: Vec<CompleteSaleWithResolvedShortfallsArgs> = Vec::new();
+    let mut v = s29b_shortfall_args(base_lines());
+    v.currency = "IDR".into();
+    variants.push(v);
+    let mut v = s29b_shortfall_args(base_lines());
+    v.total_minor = 701;
+    variants.push(v);
+    let mut v = s29b_shortfall_args(base_lines());
+    v.discount_percent = 10;
+    variants.push(v);
+    for lines in [
+        vec![
+            s29b_line("SKU-A", 1, 300, Some("USD")),
+            s29b_line("SKU-C", 2, 200, None),
+        ],
+        vec![
+            s29b_line("SKU-A", 2, 300, Some("USD")),
+            s29b_line("SKU-B", 2, 200, None),
+        ],
+        vec![
+            s29b_line("SKU-A", 1, 301, Some("USD")),
+            s29b_line("SKU-B", 2, 200, None),
+        ],
+        vec![
+            s29b_line("SKU-A", 1, 300, Some("IDR")),
+            s29b_line("SKU-B", 2, 200, None),
+        ],
+        // Absent line currency is not an empty one.
+        vec![
+            s29b_line("SKU-A", 1, 300, Some("USD")),
+            s29b_line("SKU-B", 2, 200, Some("")),
+        ],
+    ] {
+        variants.push(s29b_shortfall_args(lines));
+    }
+    for variant in &variants {
+        assert_ne!(
+            shortfall_basket_key(variant),
+            key,
+            "a changed basket field must change the key"
+        );
+    }
+
+    // Field boundaries are part of the identity: without length
+    // prefixes these two baskets hash the same byte stream (the
+    // first sku's qty byte spells the second sku's tail, its
+    // price/discriminant bytes shift into the second basket's
+    // price tail and discriminant, and its currency absorbs the
+    // discriminant byte), and the re-key stem would hand one
+    // basket the other's receipt. The guard runs before line
+    // validation, so crafted spellings reach it.
+    let crafted_a = s29b_shortfall_args(vec![s29b_line("A", 66, 0, Some("\u{1}USD"))]);
+    let crafted_b = s29b_shortfall_args(vec![s29b_line("AB", 0, 1_i64 << 56, Some("USD"))]);
+    assert_ne!(
+        shortfall_basket_key(&crafted_a),
+        shortfall_basket_key(&crafted_b),
+        "basket field boundaries must not be forgeable by concatenation"
+    );
+}
