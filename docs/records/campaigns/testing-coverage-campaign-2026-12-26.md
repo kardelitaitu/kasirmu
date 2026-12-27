@@ -10914,3 +10914,85 @@ dispatch the keyboard handler — with two holds on the shelf it opens the brows
 Commit this round: eac9baabe (4 cases, 107 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 205 — the red parity exception, the 2026-12-27 pair, and the ratchet it paid for (2026-12-27, UI + floors)
+
+`ui/src/features/retail/RetailPosScreen.tsx` over its seven mounting suites (210 tests, up from 208):
+**1098 -> 1106 of 1203 statements** (91.27% -> 91.94%), **105 -> 97 dark**.
+
+Two cases, both aimed at v8 statements the earlier "this arm is covered" reading had mistaken for one:
+
+- **The scan-flash restart (:1023, :1026).** The existing "adds product when barcode is scanned
+  matching local product" case does reach the found arm — per-statement hits show eleven of its
+  twelve statements executed — but the arm that CLEARS the previous flash timer needs a second scan
+  inside 300 ms, and the callback that resets `scanFlash` needs the timer to actually fire. The new
+  case scans twice and waits 400 ms. The same case drives the IPC fallback (:1026) by resolving
+  `lookupByBarcodeScoped` with a product the local list does not carry, which the shared mock
+  leaves null everywhere else.
+- **The terminal's own tender presets (:1042-:1045).** The memo reads
+  `localStorage['retail-tender-presets']`, filters non-finite and non-positive entries, and only
+  falls back to the currency defaults when the filtered list is empty. Seeding
+  `[50000, 100000, 0]` before mount and opening the payment modal proves the filtered list is what
+  the quick-tender row renders: three buttons (Exact plus the two positive presets), with the
+  stored zero nowhere.
+
+### The red HEAD the pair surfaced first
+
+The first full run of the snapshot failed one test — and it was a real red at HEAD, not a flake:
+`ui/src/__tests__/topologyValidationParity.test.ts:109` reported *"exceptions now redundant,
+remove them: unknown-wire-endpoint"*. Commit b7e0c3c92 (`fix(foundation): refuse semantic wires
+referencing missing nodes`) made `foundation/src/topology.rs:506` emit `unknown-wire-endpoint`
+through `topology_validation`, which is exactly the drift the exception table's second half exists
+to catch: the entry's own reason said the condition was enforced "under a different code ... a
+naming mismatch, not a gap". The naming mismatch is gone, so the exception is dead weight and was
+deleted (4fd4e8835). The full suite then ran 1006 files / 16,565 tests green twice.
+
+### The pair and the ratchet
+
+Two full runs over a git-archive snapshot of HEAD (`/tmp/uipair181`, `ui/node_modules` symlinked,
+its own git identity so the build-id footer suite passes; the live checkout was not used because
+other lanes rewrite `ui/src` between runs):
+
+| run | window | files / tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|---|
+| A | 19:27:27, 158.0 s | 1006 / 16,569 | 98.81 (36617/37055) | 97.71 (41358/42325) | 98.03 (11025/11246) | 90.39 (26597/29424) |
+| B | 19:30:06, 183.4 s | 1006 / 16,569 | 98.81 (36617/37055) | 97.71 (41358/42325) | 98.03 (11025/11246) | 90.39 (26598/29424) |
+
+Identical denominators in all four metrics; the only delta is ONE covered branch of 29,424, which
+does not move the reported percentage. The gate reported `ui-coverage-floors: OK (34 areas graded)`
+on both reports before the raises and after them.
+
+Ratchet (e61e7564b, recorded act `_ratchet_ui_2026_12_27`), raises only:
+
+| metric | floor before | measured | floor now (measured - 2, rounded down) |
+|---|---|---|---|
+| lines | 96.6 | 98.81 | **96.8** |
+| statements | 95.4 | 97.71 | **95.7** |
+| functions | 95.8 | 98.03 | **96.0** |
+| branches | 88.1 | 90.39 | **88.3** |
+
+Plus **29 of the 136 area metrics**, wherever measured-minus-2 had passed the old floor:
+`app` (all four), `features/auth` (all four), `features/retail` (all four — statements
+90.6 -> 92.2, branches 84.0 -> 85.3, the largest single move), `features/sales` (all four),
+`features/tables` (all four, functions to 98.0 on a 100.00 measurement), `features/settings`
+(all four), `features/restaurant` (statements, branches) and `i18n` (lines, statements,
+branches). One area metric jittered between runs — `features/kds` branches 92.70 vs 92.78 — and
+its floor stays at 90.7, far outside the noise.
+
+The ratchet is the payoff of the twenty rounds since the 2026-12-26 pair (98.61/97.44/97.80/90.18):
++0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches.
+
+### Lessons
+
+1. **A dark line is not a dark arm.** Line 1023 carries twelve v8 statements; a suite can hit eleven
+   and leave the timer-clear arm at zero. Per-statement hit counts are the only way to tell "never
+   runs" from "runs but not that part".
+2. **A full-suite run is a suite gate, not just a measurement.** The pair's first run is what caught
+   the red parity test — a 2m43s investment that the per-file slices had no way to make.
+3. **A snapshot is what makes a pair a pair.** The tree moved under the checkout three times during
+   this round; a run against the live tree would have compared two different programs.
+
+Commits this round: 4fd4e8835 (parity exception), 0de3f4e65 (2 cases, 81 insertions across two
+files), e61e7564b (floors), and this record. Nothing pushed.
+
+Open objectives: keep improving test coverage.
