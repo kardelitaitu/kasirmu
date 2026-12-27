@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 9023,
+   "lines": 9091,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16621,7 +16621,8 @@
     "Round 161 — three guard layers to 100%: rename, topology export, cart handle",
     "Round 162 — PriceOverrideModal 90.3% -> 97.8%, and the retail view mode that had no caller",
     "Round 163 — the topology editor's touch gesture loop (112/113 statements)",
-    "Round 164 — the inventory report to 100%, AnalyticsScreen to 362/365"
+    "Round 164 — the inventory report to 100%, AnalyticsScreen to 362/365",
+    "Round 165 — NodeTopologyEditor 606/647 -> 636/647 statements, and a Disconnect that undo could not undo"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features file gudang harga jeda karyawan kasir kuota lanjutkan lokasi opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk target tmp toko v1 v8"
   },

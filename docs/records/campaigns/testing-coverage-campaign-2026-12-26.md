@@ -9020,3 +9020,71 @@ Verification: 29/29 and 124/124; 488/488 together with the three guard suites; U
 typecheck exactly 26 production errors; ESLint 0.
 
 Commit: 7e5ffa4aa.
+
+## Round 165 — NodeTopologyEditor 606/647 -> 636/647 statements, and a Disconnect that undo could not undo
+
+Target: ui/src/features/locations/NodeTopologyEditor.tsx (2,500+ lines, 647
+statements). Measured over the 17 nodeTopology* suites (923 tests), because
+the file has no single suite of its own: statements 606/647, functions
+153/162, branches 286/344.
+
+Sixteen cases appended to ui/src/__tests__/nodeTopologyEditorCore.test.tsx in a
+new top-level describe. The arms were all triggers no editor suite had ever
+produced:
+
+- ADR #46 §5 restore seed: a restoreSeed prop replaces the canvas, keeps the
+  pre-restore graph as the dirty baseline (the draft reads Unsaved changes)
+  and leaves the history empty (the rack's Undo control is not rendered at
+  all while canUndo is false).
+- four of the eight align modes: vertical centres, bottoms, right edges and
+  the horizontal distributer (which returns each card unchanged for a pair),
+  plus the vertical distributer's pair arm.
+- the Space pan arming pair: a non-Space keydown must not arm, a Space keydown
+  on the document arms .canvas-space-pan, a non-Space keyup leaves it armed
+  and the Space keyup disarms; a Space keydown whose target is a rack button
+  is refused by isTypingOrControl.
+- an empty redo stack reached from the keyboard (Ctrl+Y and Ctrl+Shift+Z both
+  call popRedo directly, so its own guard is the only thing standing there).
+- the disconnect pair: a wired card loses its wires and pushes exactly one
+  history entry; a second press on the now wire-less card pushes none (the
+  rack's Undo control is gone after a single undo).
+- the tool rack's own close control, the live marquee rectangle swallowing its
+  own press, and the apply confirmation's Cancel.
+
+RESULT: statements 636/647 = 98.30%, functions 161/162, branches 300/344 =
+87.21%. 937 tests green across the 17 suites; UI typecheck at the standing 26
+production errors; ESLint exit 0; guard group (errorPolicyCompliance,
+featureCommentPaths, screenExtraction, mockFactorySurface) 363/363.
+
+### The defect: Disconnect was not undoable
+
+handleDisconnectNode pushed history from INSIDE the setWires updater:
+
+    setWires((prev) => { const { wires: remaining, changed } = disconnectNode(prev, nodeId);
+      if (changed) { pushHistory(); return remaining; } return prev; });
+
+pushHistory snapshots nodesRef.current / wiresRef.current, and this component
+mirrors state into those refs during render (NodeTopologyEditor.tsx:659). By
+the time the updater runs, the ref has already advanced to the post-removal
+graph, so the entry recorded the graph AFTER the cut. Measured, single
+disconnect then undo: wires 2 -> 1 -> 1, and the Undo control disappeared, so
+Ctrl+Z consumed a history slot and restored nothing — the removed wiring was
+unrecoverable and the next Ctrl+Z skipped to an older state.
+
+Repair: push the state the edit is applied to, explicitly —
+pushHistory({ nodes: nodesRef.current, wires: prev }) — and list nodesRef in
+the callback's deps. The case that proves it asserts wires 2 -> 1 after the
+cut, 1 after the refused second press, and 2 again after one undo with the
+Undo control gone; it failed on the old code with 'expected 1 to be 2'.
+
+### Ceilings (11 statements, each argued)
+
+:615 getCanvas (the relationship picker's position clamp — topologySemantics
+has one row per pair, so the multi-option picker never opens); :684 isDirty's
+no-snapshot arm (the load effect commits before any render reads it); :974 the
+non-finite svgBounds guard (needs a NaN coordinate, which no path can write);
+:1253 auto-layout with zero placed nodes; :1400/:1405 the align guard and its
+inner filter (the toolbar only renders with 2+ selected); :1433 the mode
+switch's default (the eight toolbar buttons cover the union); :1507 the picker
+cancel for a vanished target; :2007/:2022/:2023 the wire preview's fallbacks
+for a source or hovered target that left the canvas mid-connect.
