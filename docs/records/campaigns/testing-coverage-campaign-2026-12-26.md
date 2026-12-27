@@ -9293,3 +9293,38 @@ Weakest percentages with at least four dark statements: `topologyMigrationDialog
 Two permanently-dark files remain as recorded: `build-id.node.ts` (0%, 15 - a design ceiling: `ui/vite.config.ts:5` imports it at config-evaluation time) and `utils/action-log.ts` (0%, 13 - a dead module nothing imports).
 
 Commit `00dcef99a` - one file, 50 insertions, 44 deletions.
+
+## Round 170 — the five smallest dark files on the board, all five to 100%
+
+**Scope:** test files only; no production file changed. **Commit:** 49083c7d8 (4 files, +468).
+
+Selection came from the round-145 board, ordering by PERCENTAGE rather than mass: `topologyMigrationDialog.tsx` 42.86%, `VoidsCard.tsx` 78.95%, `CourseSelectorBar.tsx` 80.00%, `TablesCard.tsx` 83.33%, `useKdsTabIndicator.ts` 84.00%. Each had four dark statements, so the cheap-looking band was really five separate behaviour holes.
+
+| File | Statements | Functions | Branches |
+|---|---|---|---|
+| `features/locations/topologyMigrationDialog.tsx` | 3/7 -> **7/7** | 3/6 -> **6/6** | 0/2 -> **2/2** |
+| `features/analytics/cards/VoidsCard.tsx` | 15/19 -> **19/19** | 5/7 -> **7/7** | 10/18 -> **18/18** |
+| `features/analytics/cards/TablesCard.tsx` | 20/24 -> **24/24** | 5/8 -> **8/8** | 23/34 -> **34/34** |
+| `features/sales/components/CourseSelectorBar.tsx` | 15/20 -> **20/20** | 6/7 -> **7/7** | 13/19 -> **19/19** |
+| `features/kds/useKdsTabIndicator.ts` | 20/25 -> **25/25** | 4/5 -> **5/5** | 10/15 -> **15/15** |
+
+### What was actually dark
+
+- **The migration dialog** was reached by the editor suites for its MARKUP only. The two behaviours the extraction moved out of `NodeTopologyEditor.tsx` had never run: the container's `onMouseDown` stopper (`:66`) - without it a press inside the dialog starts a canvas marquee - and the select's `onChange` (`:91-92`), which is the single writer of the parent's choice map and carries the `'delete'` literal versus `Number(value)` split. The dialog owns no state and registers no hooks, so mounting it directly cannot disturb the editor's hook order.
+- **The two analytics cards** were mounted only against healthy data. Their dark arms were the FAILED read (`CardError`, which must print the localized fallback and never the IPC text), the in-flight read (`CardLoading`), the empty answer (`CardEmpty`), `rowDeltas`' previous-period mapping, and the two `active.length` predicates that decide whether a peak/low pair or a period delta is computed at all. The one that matters: `TablesCard` averages ACTIVE buckets only (`value > 0`), so a zero-filled no-order day is not a 0-minute turn - and with a single data shape only the reduce's TRUE arm had ever run.
+- **CourseSelectorBar's three gates** moved here from `CartPanel` on 2026-10-19 and the component's own suite only ever passed the permissive shape. An empty cart, a non-restaurant workspace and `courseFiringEnabled === false` each render nothing; `hideWhenEmpty` is opt-in and the bare component keeps its documented empty bar for an all-fired cart.
+- **The KDS tab pill** had two unarmed paths: the measure effect returns while the tab refs are empty (a cold mount commits the pill before the tab markup), and the `resize` handler had never executed at all because the pill only ever moved on a tab CHANGE.
+
+### Harness notes
+
+- The cards' suite mocks `@fluent/react` (`getString` returns the id, plus `:n` when an argument is supplied), mocks `useCardDataCompare` through `importOriginal` so the real `rowDeltas` still runs, and replaces `TablesTrendChart` with a probe. `VoidsCard`'s card-level pill is gated on `compare`; the ROW delta is `RankedList`'s own, so the two are asserted separately and the first draft's `200.0%` assertion was corrected to the row's `100.0%`.
+- The dialog suite mocks only `@fluent/react` and drives it through a Harness holding the choice map in `useState`, so a select change is proved by the re-rendered value rather than by a spy.
+- Both new files are new pathspecs, so the commit used the `git add -- <paths> && git commit -- <paths>` chain; the hook prints four harmless `--staged-only path outside .../kasirmu-commit-tree` warnings for `ui/src/__tests__` and exits 0.
+
+### Verification
+
+34 tests green across the four suites; the five files measured at 100% statements/functions/branches with `/tmp/c146c/coverage-final.json` over the six suites that mount them; UI typecheck at the standing EXACTLY 26 production errors; ESLint exit 0; guard group (`errorPolicyCompliance`, `featureCommentPaths`, `screenExtraction`, `mockFactorySurface`) 363/363.
+
+### Ceilings
+
+None. Every branch in all five files is now reachable from a test, which is why they were worth doing before another 90%-plus screen.
