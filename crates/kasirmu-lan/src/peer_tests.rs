@@ -622,8 +622,8 @@ fn fuzz_discover_seam_matches_phase_one_refusals() {
 //
 // The decision functions above are pinned field by field; these pin
 // the phase arms in `handle_peer_with_auth` that only a real socket
-// reaches: a replay flush that fails mid-queue, a phase-3 read error,
-// and the phase-0 selector deadline.
+// reaches: a replay flush that fails mid-queue, phase-1/phase-3
+// read errors, and the phase-0 selector deadline.
 
 /// Spawn one plain (no-PSK, no-discovery) peer task seeded with
 /// `seed` under its legacy `Addr` replay key, retaining the buffer so
@@ -827,4 +827,73 @@ async fn peer_phase0_silent_selector_times_out_and_drops_peer() {
         .await
         .unwrap();
     assert!(received.is_empty(), "silent peer must receive nothing");
+}
+
+/// Noise phase 1: a first frame whose header claims a length past
+/// the frame cap is a read error, not "no discovery request" — the
+/// peer is dropped rather than streamed to with unknown framing,
+/// and receives no discovery response or event frame.
+#[tokio::test]
+async fn peer_phase1_noise_oversized_first_frame_drops_peer() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (v2_cfg, _) = PskV2Config::generate("s3cret").unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "noise-phase-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            Some(Arc::new("s3cret".to_string())),
+            Some(Arc::new(v2_cfg)),
+            true,
+            Some(Arc::new(
+                "{\"store_id\":\"s1\",\"store_name\":\"Main\",\"kds_devices\":[]}".to_string(),
+            )),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let secret = PskV2Config::fresh_static_secret_hex().unwrap();
+    let (_transport, _remote, _cfg) =
+        noise_handshake_initiator_v2_passphrase(&mut client, "s3cret", &secret, None)
+            .await
+            .unwrap();
+
+    // Header only: the capped reader refuses on length alone,
+    // before any payload is buffered.
+    let oversized = ((NOISE_MAX_FRAME + 1) as u32).to_be_bytes();
+    tokio::io::AsyncWriteExt::write_all(&mut client, &oversized)
+        .await
+        .unwrap();
+    let _ = tx.send("{\"event\":\"must-not-arrive\"}".into());
+
+    let mut received = Vec::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received),
+    )
+    .await
+    .expect("oversized first frame must drop the peer (EOF or reset)");
+    match read {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e) => panic!("unexpected read error after drop: {e}"),
+    }
+    assert!(
+        received.is_empty(),
+        "dropped peer must receive no discovery response or event frame"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end after the discovery read error")
+        .unwrap();
 }
