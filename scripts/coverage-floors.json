@@ -1518,76 +1518,82 @@
     "method": "git archive HEAD 354e0cc0b extracted to /tmp/head145, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary: 998 test files, 16322 passed | 3 skipped | 1 todo (16326), EXIT 0 both times. Denominators identical in both runs and covered counts identical except one branch, so every candidate used the LOWER of the two.",
     "driver": "Rounds 152-168 added coverage across the API misc doors, useKdsOffline, the analytics cache, useRestore, StatutoryNumberingCard, the topology rename/export/touch/apply/io layers, PriceOverrideModal, useRetailColumnPrefs, the register.tsx route layer and DataManagementScreen. The round-151 act registered 96.0/94.5/94.4/87.1 against a measured 98.08/96.52/96.48/89.10; this act pays the accumulated ratchet."
   },
-    "_measured_ui": {
+      "_ratchet_ui_2026_12_27_round11": {
     "date": "2026-12-27",
-    "command": "git archive HEAD (354e0cc0b) -> /tmp/head145 + git init/commit so ui/src/build-id.node.ts sees a real sha; ui/node_modules symlinked to the checkout; cd ui && npx vitest run --coverage --coverage.reporter=json --coverage.reporter=json-summary --coverage.reportsDirectory=/tmp/cov145a, then the identical command into /tmp/cov145b. Two sequential runs, no edits between; vitest v8 reporter; 998 test files and 16322 passing tests in each (EXIT 0 both), identical denominators (lines 37055, statements 42325, functions 11246, branches 29422); covered counts identical except one branch, so the lower run was used.",
+    "decision": "Recorded act per _policy_ui. Re-derived from a fresh identical PAIR of full runs of the /tmp/head155 snapshot: measured (lower of the two runs) 98.61 lines / 97.44 statements / 97.80 functions / 90.18 branches, minus 2 points, rounded down. Aggregate floors 96.4 -> 96.6 lines, 95.1 -> 95.4 statements, 95.4 -> 95.8 functions, 87.7 -> 88.1 branches. All four are RAISES; no floor was lowered. The 34 per-area floors were re-based on the same pair using the LOWER run per area, and raised only where measurement minus 2 cleared the existing floor by more than 0.05.",
+    "method": "git archive HEAD extracted to /tmp/head155, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary: 1006 test files, 16466 passed | 3 skipped | 1 todo (16470), EXIT 0 both times. Denominators identical in both runs; covered counts identical for lines, statements and functions and two branch units apart (TableManagementScreen.tsx, utils/logged-invoke.ts), so every candidate used the LOWER of the two.",
+    "driver": "Rounds 152-154 added coverage across the hook layer and four cards/modules (useSyncConnection, useCanvasChart, useUpdaterInstall, useBarcodeScanner, the restaurant menu preference and item action surfaces, AuthContext, AovCard, PromotionsModal, useProducts, useKdsPreferences), and the whole route-splitting layer plus the API wrapper sweep before them. This act pays the accumulated ratchet."
+  },
+  "_measured_ui": {
+    "date": "2026-12-27",
+    "command": "git archive HEAD (c3474e6f7) -> /tmp/head155 + git init/commit so ui/src/build-id.node.ts sees a real sha; ui/node_modules symlinked to the checkout; cd ui && npx vitest run --coverage --coverage.reporter=json --coverage.reporter=json-summary --coverage.reportsDirectory=/tmp/cov155a, then the identical command into /tmp/cov155b. Two sequential runs, no edits between; vitest v8 reporter; 1006 files and 16466 passing tests in each (EXIT 0 both), identical denominators (lines 37055, statements 42325, functions 11246, branches 29424).",
     "measured_pct": {
-      "lines": 98.43,
-      "statements": 97.17,
-      "functions": 97.49,
-      "branches": 89.75
+      "lines": 98.6,
+      "statements": 97.43,
+      "functions": 97.8,
+      "branches": 90.17
     },
     "covered_total": {
       "lines": [
-        36474,
+        36539,
         37055
       ],
       "statements": [
-        41128,
+        41241,
         42325
       ],
       "functions": [
-        10964,
+        10999,
         11246
       ],
       "branches": [
-        26407,
-        29422
+        26533,
+        29424
       ]
     },
     "files_measured": 717,
     "previous": "The round-151 record (/tmp/head151) measured 98.08/96.52/96.48/89.10 and set the aggregate floors this block supersedes."
   },  "_policy_ui": "Same ratchet rule as the Rust floors: each floor sits 2 percentage points BELOW the measured value, so it freezes the level reached and fires on a regression without demanding work nobody has funded. Raised only by re-measuring; lowering is a deliberate, recorded act.",
   "ui_floors": {
-    "lines": 96.4,
-    "statements": 95.1,
-    "functions": 95.4,
-    "branches": 87.7
+    "lines": 96.6,
+    "statements": 95.4,
+    "functions": 95.8,
+    "branches": 88.1
   },
   "ui_area_floors": {
     "api": { "prefixes": ["api"], "lines": 97.9, "statements": 97.8, "functions": 97.7, "branches": 88.7 },
     "app": { "prefixes": ["app"], "lines": 95.7, "statements": 95.1, "functions": 92.6, "branches": 89.9 },
     "components": { "prefixes": ["components"], "lines": 97.2, "statements": 96.3, "functions": 96.3, "branches": 92.0 },
-    "contexts": { "prefixes": ["contexts"], "lines": 96.2, "statements": 94.8, "functions": 92.8, "branches": 87.0 },
-    "features/analytics": { "prefixes": ["features/analytics"], "lines": 96.8, "statements": 94.6, "functions": 94.3, "branches": 85.2 },
+    "contexts": { "prefixes": ["contexts"], "lines": 96.8, "statements": 95.3, "functions": 94.5, "branches": 89.2 },
+    "features/analytics": { "prefixes": ["features/analytics"], "lines": 97.0, "statements": 95.2, "functions": 95.6, "branches": 86.9 },
     "features/audit": { "prefixes": ["features/audit"], "lines": 97.2, "statements": 97.2, "functions": 98.0, "branches": 94.0 },
     "features/auth": { "prefixes": ["features/auth"], "lines": 96.2, "statements": 95.1, "functions": 95.9, "branches": 87.4 },
     "features/categories": { "prefixes": ["features/categories"], "lines": 95.4, "statements": 94.4, "functions": 98.0, "branches": 88.9 },
     "features/customers": { "prefixes": ["features/customers"], "lines": 97.1, "statements": 95.5, "functions": 98.0, "branches": 90.8 },
     "features/inventory": { "prefixes": ["features/inventory"], "lines": 97.0, "statements": 96.7, "functions": 97.0, "branches": 90.6 },
-    "features/kds": { "prefixes": ["features/kds"], "lines": 96.2, "statements": 95.2, "functions": 94.8, "branches": 89.1 },
-    "features/locations": { "prefixes": ["features/locations"], "lines": 96.9, "statements": 95.9, "functions": 95.6, "branches": 90.5 },
+    "features/kds": { "prefixes": ["features/kds"], "lines": 97.0, "statements": 96.1, "functions": 96.1, "branches": 90.6 },
+    "features/locations": { "prefixes": ["features/locations"], "lines": 97.2, "statements": 96.2, "functions": 96.2, "branches": 90.8 },
     "features/memo": { "prefixes": ["features/memo"], "lines": 97.3, "statements": 96.7, "functions": 95.6, "branches": 94.9 },
-    "features/products": { "prefixes": ["features/products"], "lines": 97.3, "statements": 96.7, "functions": 97.2, "branches": 88.4 },
+    "features/products": { "prefixes": ["features/products"], "lines": 98.0, "statements": 97.5, "functions": 98.0, "branches": 90.1 },
     "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 84.8 },
     "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 96.8, "functions": 96.7, "branches": 86.0 },
-    "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 96.6, "statements": 95.5, "functions": 96.1, "branches": 86.7 },
+    "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 96.8, "statements": 95.7, "functions": 96.4, "branches": 87.0 },
     "features/retail": { "prefixes": ["features/retail"], "lines": 94.6, "statements": 90.6, "functions": 89.1, "branches": 84.0 },
-    "features/sales": { "prefixes": ["features/sales"], "lines": 95.2, "statements": 93.6, "functions": 93.2, "branches": 85.1 },
-    "features/settings": { "prefixes": ["features/settings"], "lines": 96.4, "statements": 95.7, "functions": 95.8, "branches": 89.1 },
+    "features/sales": { "prefixes": ["features/sales"], "lines": 95.3, "statements": 93.8, "functions": 93.2, "branches": 85.4 },
+    "features/settings": { "prefixes": ["features/settings"], "lines": 96.5, "statements": 95.8, "functions": 96.0, "branches": 89.4 },
     "features/setup": { "prefixes": ["features/setup"], "lines": 97.5, "statements": 97.1, "functions": 96.5, "branches": 92.0 },
     "features/shifts": { "prefixes": ["features/shifts"], "lines": 96.1, "statements": 94.6, "functions": 98.0, "branches": 83.2 },
     "features/staff": { "prefixes": ["features/staff"], "lines": 96.7, "statements": 96.4, "functions": 97.5, "branches": 94.7 },
     "features/stock-transfers": { "prefixes": ["features/stock-transfers"], "lines": 98.0, "statements": 96.2, "functions": 98.0, "branches": 87.3 },
-    "features/tables": { "prefixes": ["features/tables"], "lines": 95.2, "statements": 92.7, "functions": 95.2, "branches": 79.0 },
+    "features/tables": { "prefixes": ["features/tables"], "lines": 96.3, "statements": 94.1, "functions": 96.8, "branches": 79.7 },
     "features/tax": { "prefixes": ["features/tax"], "lines": 97.1, "statements": 96.1, "functions": 95.1, "branches": 83.7 },
     "features/terminals": { "prefixes": ["features/terminals"], "lines": 96.4, "statements": 94.2, "functions": 98.0, "branches": 80.5 },
     "features/warehouse": { "prefixes": ["features/warehouse"], "lines": 95.4, "statements": 94.9, "functions": 94.8, "branches": 89.3 },
     "features/workspaces": { "prefixes": ["features/workspaces"], "lines": 96.8, "statements": 95.7, "functions": 96.6, "branches": 87.3 },
-    "hooks": { "prefixes": ["hooks"], "lines": 96.9, "statements": 95.1, "functions": 97.1, "branches": 86.9 },
+    "hooks": { "prefixes": ["hooks"], "lines": 97.5, "statements": 96.2, "functions": 97.4, "branches": 89.8 },
     "i18n": { "prefixes": ["i18n"], "lines": 93.8, "statements": 91.2, "functions": 91.1, "branches": 83.4 },
     "utils": { "prefixes": ["utils"], "lines": 95.4, "statements": 94.7, "functions": 96.7, "branches": 91.7 },
-    "features/small": { "prefixes": ["features/currency", "features/design", "features/gift-cards", "features/kiosk", "features/loyalty", "features/marketplace", "features/offline", "features/pos", "features/promotions", "features/sync", "features/index.ts"], "lines": 97.1, "statements": 96.5, "functions": 97.4, "branches": 89.7 },
+    "features/small": { "prefixes": ["features/currency", "features/design", "features/gift-cards", "features/kiosk", "features/loyalty", "features/marketplace", "features/offline", "features/pos", "features/promotions", "features/sync", "features/index.ts"], "lines": 97.5, "statements": 96.9, "functions": 97.4, "branches": 90.1 },
     "shared/small": { "prefixes": ["registries", "test-utils", "types", "App.tsx", "build-id.node.d.ts", "build-id.node.ts", "build-id.ts", "main.mobile.tsx", "main.tsx", "test-utils.tsx", "vite-env.d.ts"], "lines": 92.3, "statements": 92.6, "functions": 92.9, "branches": 94.0 }
   }
 }
