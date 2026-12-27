@@ -423,6 +423,62 @@ fn plg11_rejects_quoted_identifier_between_literals() {
     assert!(err.to_string().contains("quoted identifiers"));
 }
 
+/// A single quote inside a COMMENT is comment text, not a string opener.
+/// The quoted-identifier scan must therefore run on comment-stripped SQL:
+/// scanning the raw text let `-- '` toggle the scan into "inside a string"
+/// state, so the `"sales"` after it read as string data, extraction saw no
+/// table, and the statement reached the core schema (PLG-11 x PLG-A).
+#[test]
+fn plg11_comment_quote_cannot_hide_quoted_core_table() {
+    // The trailing comment quote closes the fake string the leading one
+    // opened, so the raw scan ends balanced and reports nothing.
+    for sql in [
+        "-- '\nDELETE FROM \"sales\"; -- '",
+        "/* ' */ DELETE FROM `sales`; /* ' */",
+        "-- '\nDELETE FROM [sales]; -- '",
+        "SELECT * FROM plugin_test_items; -- '\nDELETE FROM \"sales\"; -- '",
+    ] {
+        let err = validate_sql(sql, "plugin_test_").unwrap_err();
+        assert!(
+            err.to_string().contains("quoted identifiers"),
+            "comment-hidden quoted core table must be rejected: {sql:?} -> {err}"
+        );
+    }
+}
+
+/// The same lexical rule in the other direction: quote characters that sit
+/// inside a comment are not identifiers, so a legitimate prefixed statement
+/// carrying them must still pass. Scanning raw text false-rejected these.
+#[test]
+fn plg11_quote_chars_inside_comments_do_not_reject_prefixed_sql() {
+    for sql in [
+        "-- don't \"quote\" [this] `here`\nSELECT * FROM plugin_test_items",
+        "/* it's \"fine\" [really] */ SELECT * FROM plugin_test_items",
+    ] {
+        validate_sql(sql, "plugin_test_")
+            .unwrap_or_else(|e| panic!("comment quotes must not reject {sql:?}: {e}"));
+    }
+}
+
+/// End to end through the execute_batch path: the comment-quote form must
+/// be refused before execution, leaving the core row untouched.
+#[test]
+fn plg11_comment_quote_execute_batch_leaves_core_rows_intact() {
+    let db = make_db("plugin_test");
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch("CREATE TABLE sales (id INTEGER); INSERT INTO sales VALUES (1);")
+            .unwrap();
+    }
+    let err = db.execute("-- '\nDELETE FROM \"sales\"; -- '").unwrap_err();
+    assert!(err.to_string().contains("quoted identifiers"));
+    let conn = db.conn.lock().unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1, "the core row must survive the refused statement");
+}
+
 // ── PluginDb Tests ─────────────────────────────────────────────────
 
 fn make_db(plugin_id: &str) -> PluginDb {

@@ -384,22 +384,25 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
         }
     }
 
-    // 4. Fail-closed: reject quoted identifiers (PLG-11).
-    ensure_no_quoted_identifiers(sql)?;
+    // 4. Fail-closed: reject quoted identifiers (PLG-11) — on the
+    // comment-stripped text, never the raw statement. A single quote inside
+    // a comment is comment text, but scanning raw SQL read it as a string
+    // opener: `-- '` plus a closing comment quote put `"sales"` "inside a
+    // string", extraction saw no table, and the core schema was reached.
+    // The same raw scan false-rejected legitimate SQL whose comments merely
+    // contained quote characters. `strip_sql_comments` leaves string
+    // literals intact, so values keep their PLG-11 invisibility.
+    ensure_no_quoted_identifiers(&stripped)?;
 
-    // 5. Strip comments before extraction (PLG-A).
+    // 5. Extract table references from that same stripped text (PLG-A).
     //
     // The extraction regexes anchor each table name to its keyword with
     // whitespace, and a comment is legal SQLite between the two:
     // `DELETE FROM/**/sales` extracted ZERO tables, so the prefix loop below
-    // had nothing to reject and the statement reached the core schema. Quoted
-    // identifiers (PLG-11) were closed; this is the same bypass with no
-    // quoting at all. Removing comments first — rather than teaching every
-    // regex the comment grammar — keeps one place that knows what a comment is.
-    let sql = strip_sql_comments(sql);
-
-    // 6. Extract all table references and validate them
-    let table_names = extract_table_references(&sql);
+    // had nothing to reject and the statement reached the core schema.
+    // Removing comments first — rather than teaching every regex the
+    // comment grammar — keeps one place that knows what a comment is.
+    let table_names = extract_table_references(&stripped);
     for tbl in &table_names {
         // Skip CTE names (they start with the CTE, no prefix enforcement)
         if !tbl.starts_with(prefix) {
