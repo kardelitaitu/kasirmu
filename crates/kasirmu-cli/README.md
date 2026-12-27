@@ -136,13 +136,13 @@ every cli.rs coordinate on this page moved: `:40`→`:48`, `:109`→`:117`, `:74
 the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lines added inside the struct).
 
 **Re-pointed 2026-12-22.** `init-db` now seeds roles through the shared
-`Store::seed_default_roles` (`db.rs:168`) — six presets from `ROLE_PRESETS`, not
+`Store::seed_default_roles` (`db.rs:484`) — six presets from `ROLE_PRESETS`, not
 a hand-written three-row table — and the whole init runs in one transaction
-(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:261`) seeds the ISO-4217
+(`db.rs:408-410`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:281`) seeds the ISO-4217
 currency table in the same transaction. The preset slugs are not four hand-written arms any more:
 `run_init_db` asks `preset_registry` for one of SIX (`simple-retail`, `restaurant`, `full-store`,
-`cafe`, `franchise`, `custom`) and refuses an unknown one before writing
-(`crates/kasirmu-cli/src/commands/db.rs:350-355`).
+`cafe`, `franchise`, `custom`) and refuses an unknown one before migrating or writing
+(`crates/kasirmu-cli/src/commands/db.rs:296-308`).
 (The coordinates moved again when `init-db` became able to provision a fresh
 database (`d9c00b6e5`), and once more when it refused to re-seed an already
 initialised store (`be3dec251`, +19 lines above them).)
