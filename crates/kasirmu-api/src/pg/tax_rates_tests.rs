@@ -572,3 +572,146 @@ async fn pg_update_tax_rate_scoped_rewrites_moves_tiers_and_refuses() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// Insert/update failures are classified by SQLSTATE, not flattened to a
+/// 500: a unique violation (a concurrent author claiming the tier default
+/// between the clear and the write) is `Conflict`, a foreign-key
+/// violation (the scope target vanished between the existence probe and
+/// the write) is the same `Validation` the probe itself answers, and any
+/// other database failure stays `Db`. Induced with a trigger raising each
+/// SQLSTATE for marker names — the race windows themselves cannot be
+/// scheduled deterministically, but the classification they feed can.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_tax_rate_write_failures_are_classified_by_sqlstate() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_tax_sqlstate").await else {
+        return;
+    };
+    seed_scopes(&pool).await;
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                "CREATE OR REPLACE FUNCTION oz_tax_raise_marker() RETURNS trigger AS $$
+                 BEGIN
+                   IF NEW.name = 'Clash VAT' THEN
+                     RAISE EXCEPTION 'tier default claimed'
+                       USING ERRCODE = '23505',
+                             CONSTRAINT = 'idx_tax_rates_default_global';
+                   ELSIF NEW.name = 'Fk VAT' THEN
+                     RAISE EXCEPTION 'scope target gone' USING ERRCODE = '23503';
+                   ELSIF NEW.name = 'Boom VAT' THEN
+                     RAISE EXCEPTION 'storage exploded' USING ERRCODE = '58000';
+                   END IF;
+                   RETURN NEW;
+                 END;
+                 $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER oz_tax_raise_marker
+                   BEFORE INSERT OR UPDATE ON tax_rates
+                   FOR EACH ROW EXECUTE FUNCTION oz_tax_raise_marker();",
+            )
+            .await
+            .unwrap();
+    }
+    let entity_write = validate_tax_rate_write(Some("ent-a"), None, None, None, None).unwrap();
+    let global_write = TaxRateWrite::tenant_global();
+
+    // Create arm, one marker per classification.
+    assert!(
+        matches!(
+            create_tax_rate_scoped(
+                &pool,
+                "tenant-a",
+                "Clash VAT",
+                100,
+                true,
+                false,
+                &global_write
+            )
+            .await,
+            Err(PgError::Conflict)
+        ),
+        "a unique violation on create is a retryable Conflict, not a 500"
+    );
+    match create_tax_rate_scoped(
+        &pool,
+        "tenant-a",
+        "Fk VAT",
+        100,
+        false,
+        false,
+        &entity_write,
+    )
+    .await
+    {
+        Err(PgError::Validation(message)) => assert!(
+            message.contains("legal_entity_id"),
+            "an FK violation on create names the scope field: {message}"
+        ),
+        other => panic!("an FK violation on create is Validation, not {other:?}"),
+    }
+    assert!(
+        matches!(
+            create_tax_rate_scoped(
+                &pool,
+                "tenant-a",
+                "Boom VAT",
+                100,
+                false,
+                false,
+                &global_write
+            )
+            .await,
+            Err(PgError::Db(_))
+        ),
+        "an unclassified database failure on create stays Db"
+    );
+
+    // Update arm: same three classifications, row unchanged throughout.
+    let stable = create_tax_rate(&pool, "tenant-a", "Stable VAT", 1000, false, false)
+        .await
+        .expect("stable rate");
+    for (name, write) in [
+        ("Clash VAT", &global_write),
+        ("Fk VAT", &entity_write),
+        ("Boom VAT", &global_write),
+    ] {
+        let result = update_tax_rate_scoped(
+            &pool, "tenant-a", &stable.id, name, 100, false, false, write,
+        )
+        .await;
+        match name {
+            "Clash VAT" => assert!(
+                matches!(result, Err(PgError::Conflict)),
+                "a unique violation on update is Conflict, not {result:?}"
+            ),
+            "Fk VAT" => assert!(
+                matches!(result, Err(PgError::Validation(_))),
+                "an FK violation on update is Validation, not {result:?}"
+            ),
+            _ => assert!(
+                matches!(result, Err(PgError::Db(_))),
+                "an unclassified failure on update stays Db, not {result:?}"
+            ),
+        }
+    }
+    let client = pool.get().await.unwrap();
+    let name: String = client
+        .query_one("SELECT name FROM tax_rates WHERE id = $1", &[&stable.id])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(name, "Stable VAT", "classified failures write nothing");
+    let markers: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM tax_rates WHERE name IN ('Clash VAT', 'Fk VAT', 'Boom VAT')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(markers, 0, "no marker row may land");
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
