@@ -1048,3 +1048,34 @@ fn notification_handlers_carry_registry_classification() {
         HandlerType::CommandContributor
     );
 }
+
+#[tokio::test]
+async fn stock_low_alert_blank_sku_and_reason_become_dash_parameters() {
+    // Meta template text parameters must be non-empty without
+    // newlines/tabs, and the client validation refuses anything
+    // else before the network. A whitespace-only SKU or an empty
+    // adjustment reason must therefore collapse to the "-"
+    // placeholder instead of losing the whole low-stock alert to
+    // that refusal.
+    let mock = Arc::new(MockNotificationClient::new());
+    let handler = stock_handler(mock.clone(), 5, "+6289876543210");
+
+    let event = StockAdjusted {
+        sku: " \n\t ".into(),
+        delta: -1,
+        new_qty: 3,
+        reason: String::new(),
+    };
+
+    handler.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+
+    let msgs = mock.sent_messages();
+    assert_eq!(msgs.len(), 1, "blank fields must not lose the alert");
+    assert_eq!(
+        msgs[0].parameters_json.matches("\"-\"").count(),
+        2,
+        "both blank parameters render as the dash placeholder: {}",
+        msgs[0].parameters_json
+    );
+}
