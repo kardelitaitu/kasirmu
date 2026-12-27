@@ -395,7 +395,7 @@
     "modules-currency": 95.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 93.4,
-    "kasirmu-bridge": 97.7,
+    "kasirmu-bridge": 97.8,
     "kasirmu-lua": 94.2,
     "kasirmu-api": 91.3,
     "kasirmu-security": 92.7,
@@ -806,6 +806,17 @@
     "repeatability": "Both runs byte-identical: denominators 24584 lines, 36179 regions, 87 files; 24511 covered lines, 35340 covered regions, identical JSON sha256 76999d8ab1fac555ee2f3d983d1324a0b549f8afb8f396534d92f3d599ba43c9. Both suites green without --ignore-run-fail: 3116 passed, 0 failed, 1 ignored in each run. Slice33 added 40 bridge tests over the slice32 suite (3076 -> 3116); covered lines rose 24458 -> 24511 while the denominator fell 24594 -> 24584, so uncovered lines fell 136 -> 73. edc, local_payment, audit, lan_peers, pos/cart, receipt_format, receivables, fiscal, regional and topology/semantics reached zero uncovered lines; license fell 5 -> 1 (the verified-refresh call behind the embedded signing key, by design) and email 6 -> 1.",
     "floor": "97.4 -> 97.7 = measured 99.70 minus 2, rounded down. Margin above Platform/API target 85 is now 14.70 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice33 (edc/email/local-payment, audit/lan-peers/license, pos-cart/receipt-format/receivables, fiscal/product-variants/qris and regional/topology-semantics doors) reached.",
     "next_uncovered": "security.rs 13 (keyring wrappers, by design), diagnostics.rs 3, health.rs 3, refunds.rs 3, tax.rs 3, terminals.rs 3, topology/commands.rs 3, topology/revisions.rs 3, then a 2-line cluster (branding, data, data/restore, gift_cards, inventory, kds, memo, pos, qris_auto, settings/core, stock_transfers, subscription, testing).",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice34_2026_12_27": {
+    "date": "2026-12-27",
+    "method": "Canonical protocol in clean detached worktree at slice34 union tip d92e672bc (five lane commits 929e3b5a3 diagnostics/health/refunds/tax, 1213588a7 terminals/topology, ed1772893 branding/data/restore/gift, 26e96ff70 inventory/kds/memo/pos and d92e672bc settings/stock/subscription/testing, based on e808ef168, cherry-picked onto 0.0.44 tip f3d8601d0 with no conflicts), isolated CARGO_TARGET_DIR=/tmp/kasirmu-s34-union-target: full cargo llvm-cov clean --workspace first (phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only -- --test-threads=4, dev profile, no --ignore-run-fail; second run after clean --profraw-only. Not a quiet window (other lanes running; suite times 2447s and 2789s), isolated target/worktree prevents contamination. The branch moved during measurement including committed bridge diagnostics/topology/sync/license/workspaces changes; the union rebased cleanly onto 1fa5e768d before this ratchet and the 31 s34 tests re-verified green there, so the measured tree differs from the landed tree only by those upstream changes.",
+    "covered_total": "24461/24506",
+    "line_pct": 99.82,
+    "regions_pct": 97.80,
+    "repeatability": "Both runs byte-identical: denominators 24506 lines, 36251 regions, 88 files; 24461 covered lines, 35453 covered regions, identical JSON sha256 7b14fb5f3d54814069919fa37b0ffb785a2dcfec14e128f98ee3062ae30314bf. Both suites green without --ignore-run-fail: 3150 passed, 0 failed, 1 ignored in each run. Slice34 added 31 s34 tests; covered lines fell 24511 -> 24461 while the denominator fell 24584 -> 24506 (dead/unreachable arms removed and shared seams consolidated), so uncovered lines fell 73 -> 45. Branding, data, data/restore, gift_cards, inventory, kds, memo, pos, stock_transfers, subscription and testing reached zero uncovered lines.",
+    "floor": "97.7 -> 97.8 = measured 99.82 minus 2, rounded down. Margin above Platform/API target 85 is now 14.82 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice34 (diagnostics/health/refunds/tax, terminals/topology, branding/data/restore/gift, inventory/kds/memo/pos and settings/stock/subscription/testing doors) reached.",
+    "next_uncovered": "security.rs 13 (keyring wrappers, by design), updater_guard.rs 8 (new at lane base e808ef168), diagnostics.rs 3, topology/commands.rs 2, topology/revisions.rs 2, qris_auto.rs 2, then a 1-line cluster (auth, bundles, ctx, email, inventory_counts, license, locations, pos/preview, product_variants, purchasing, qris_listener, settings/core, setup, tax, void).",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
