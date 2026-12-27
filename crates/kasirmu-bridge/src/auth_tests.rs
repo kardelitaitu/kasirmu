@@ -6150,3 +6150,200 @@ async fn s29b_impersonate_without_the_capability_is_denied() {
         "only the lite session exists; the denial minted nothing"
     );
 }
+
+// ── Slice 30a: auth/session fault doors ────────────────────────
+//
+// The session file's remaining arms: the switch's user-row read
+// faulting, its PIN verifier faulting (the production verifier
+// never errors, so the verifier is injected like staff_login's),
+// and the impersonation audit's operator lookup faulting or
+// finding the operator gone — driven by mutating the operator
+// row at the clock read, the concurrent fault between the
+// checks and the audit, per the s28b precedent.
+
+#[test]
+fn s30a_pin_verification_maps_library_faults_to_internal() {
+    // A library fault is Internal with the door's exact text —
+    // never a mismatch a caller could read as a wrong PIN, and
+    // never a pass. Both clean answers pass through untouched.
+    assert!(pin_verification::<&str>(Ok(true)).expect("match"));
+    assert!(!pin_verification::<&str>(Ok(false)).expect("mismatch"));
+    let err =
+        pin_verification(Err("argon2 exploded")).expect_err("a verifier library fault must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.as_str() == "PIN verification failed: argon2 exploded"),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30a_switch_corrupt_user_row_and_faulting_verifier_keep_old_token() {
+    // The user row itself does not decode: the switch's read
+    // faults as Core, the old token stays live, and nothing is
+    // minted — invalidation happens only after every check.
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute("UPDATE users SET pin_hash = x'00ff' WHERE id = ?1", [&uid])
+            .unwrap();
+    }
+    let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "1234")
+        .await
+        .expect_err("a corrupt user row must refuse the switch");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(
+        app.sessions().read().unwrap().contains_key("switch-tok"),
+        "a refused switch leaves the old token live"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+
+    // A faulting verifier refuses as Internal — not the Invalid
+    // a wrong PIN earns, and never a pass — with the old token
+    // live.
+    struct FaultingVerifier;
+    impl PinVerifier for FaultingVerifier {
+        fn verify(&self, _pin: &str, _phc_hash: &str) -> Result<bool, BridgeError> {
+            Err(BridgeError::Internal(
+                "PIN verification failed: argon2 exploded".into(),
+            ))
+        }
+    }
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+    let now = now_unix_secs().unwrap();
+    let err = super::session::switch_organization_with_clock_and_verifier(
+        &app.ctx(),
+        "switch-tok",
+        "org-a",
+        "1234",
+        || Some(now),
+        &FaultingVerifier,
+    )
+    .await
+    .expect_err("a faulting verifier must refuse the switch");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.as_str() == "PIN verification failed: argon2 exploded"),
+        "got {err:?}"
+    );
+    assert!(
+        app.sessions().read().unwrap().contains_key("switch-tok"),
+        "a verifier fault leaves the old token live"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+}
+
+/// Seed the s28b impersonation fixture: a premium operator and a
+/// reachable target, with the operator session live.
+async fn s30a_impersonate_app() -> TestBridge {
+    let app = login_app(Some("premium"));
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-target', 'target', 'hash', 'Target', 'role-owner', 1,
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             INSERT OR IGNORE INTO workspace_instances (id, type_key, location_id, name, status)
+             VALUES ('default-restaurant-pos', 'restaurant-pos', 'default', 'POS', 'active');",
+        )
+        .unwrap();
+    }
+    s19a_insert_session(&app, "op-tok", "user-owner", None);
+    app
+}
+
+#[tokio::test]
+async fn s30a_impersonate_operator_vanishing_at_the_audit_falls_back_to_the_id() {
+    // The operator row vanishes between the checks and the
+    // audit write (deleted at the clock read): the impersonation
+    // still lands, and the start event names the operator by id
+    // rather than failing the whole flow over an audit detail
+    // or recording a blank actor.
+    let app = s30a_impersonate_app().await;
+    let db = app.ctx().db.clone();
+    let now = now_unix_secs().unwrap();
+    let result = super::session::impersonate_user_scoped_with_clock(
+        &app.ctx(),
+        "op-tok",
+        "user-target",
+        move || {
+            let conn = db.try_lock().expect("the clock read holds no DB lock");
+            conn.execute_batch(
+                "PRAGMA foreign_keys = OFF; DELETE FROM users WHERE id = 'user-owner';",
+            )
+            .unwrap();
+            Some(now)
+        },
+    )
+    .await
+    .expect("a vanished operator row must not fail the impersonation");
+    assert_eq!(result.context.user_id, "user-target");
+    assert_eq!(app.sessions().read().unwrap().len(), 2);
+    let rows = audit_rows(&app).await;
+    assert_eq!(rows.len(), 1, "the start event is recorded: {rows:?}");
+    assert!(
+        rows[0].4.contains("user-owner"),
+        "the audit actor falls back to the operator id: {rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30a_impersonate_operator_row_corrupting_at_the_audit_mints_nothing() {
+    // The operator row stops decoding between the checks and
+    // the audit write: the lookup faults as Core, no start
+    // event is recorded, and no impersonation session is minted
+    // — an unauditable impersonation must not happen.
+    let app = s30a_impersonate_app().await;
+    let db = app.ctx().db.clone();
+    let now = now_unix_secs().unwrap();
+    let err = super::session::impersonate_user_scoped_with_clock(
+        &app.ctx(),
+        "op-tok",
+        "user-target",
+        move || {
+            let conn = db.try_lock().expect("the clock read holds no DB lock");
+            conn.execute(
+                "UPDATE users SET pin_hash = x'00ff' WHERE id = 'user-owner'",
+                [],
+            )
+            .unwrap();
+            Some(now)
+        },
+    )
+    .await
+    .expect_err("a corrupt operator row must refuse the impersonation");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        app.sessions().read().unwrap().len(),
+        1,
+        "only the operator session exists; the fault minted nothing"
+    );
+    assert!(
+        audit_rows(&app).await.is_empty(),
+        "a faulted audit lookup records no start event"
+    );
+}

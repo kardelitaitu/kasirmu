@@ -1934,3 +1934,274 @@ fn slice29a_callback_deadline_saturates_and_clone_debug_shapes() {
     assert!(format!("{handoff:?}").contains("DeepLink"));
     assert_ne!(BrowserHandoff::CloseWindow, handoff);
 }
+
+// ── Slice 30a: desktop-link OS-fault doors ─────────────────────
+//
+// The remaining uncovered arms were all faults a healthy socket
+// does not produce on demand: the bound-address read, the
+// non-blocking setup, a fatal accept, the serve preparation
+// steps, the bind inside link_device, and the blocking wait's
+// join. Each now sits behind a minimal private seam over the
+// io::Result (or the supplied result), so the refusal each arm
+// owes is pinned here instead of claimed.
+
+#[test]
+fn s30a_bound_port_and_listener_setup_faults_are_internal() {
+    // The happy arms name the port actually bound and pass setup.
+    let addr: SocketAddr = "127.0.0.1:43210".parse().expect("addr");
+    assert_eq!(bound_port(Ok(addr)).expect("port"), 43210);
+    assert!(listener_setup(Ok(())).is_ok());
+
+    // A failed address read faults Internal naming the read —
+    // never a guessed port the redirect URI would then lie about.
+    let err = bound_port(Err(std::io::Error::other("address gone")))
+        .expect_err("a failed address read must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.contains("loopback address") && m.contains("address gone")),
+        "got {err:?}"
+    );
+
+    // A failed non-blocking setup refuses the wait rather than
+    // blocking past the deadline on a listener that cannot be
+    // polled.
+    let err = listener_setup(Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "cannot poll",
+    )))
+    .expect_err("a failed setup must refuse the wait");
+    assert!(
+        matches!(&err, BridgeError::Internal(m)
+            if m.contains("loopback listener setup") && m.contains("cannot poll")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s30a_accept_step_classifies_fatal_transient_and_serve() {
+    // Per-connection events retry: one junk connection's reset
+    // must not kill a sign-in the browser is about to complete.
+    for kind in [
+        std::io::ErrorKind::WouldBlock,
+        std::io::ErrorKind::Interrupted,
+        std::io::ErrorKind::ConnectionAborted,
+    ] {
+        assert!(
+            matches!(
+                accept_step(Err(std::io::Error::new(kind, "junk"))),
+                AcceptStep::Retry
+            ),
+            "{kind:?} must retry"
+        );
+    }
+
+    // A listener failure is fatal and named, so the wait answers
+    // Internal instead of spinning to the deadline on a dead
+    // listener or claiming a timeout that did not happen.
+    match accept_step(Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "listener dead",
+    ))) {
+        AcceptStep::Fatal(BridgeError::Internal(msg)) => {
+            assert!(
+                msg.contains("loopback accept failed") && msg.contains("listener dead"),
+                "{msg}"
+            );
+        }
+        _ => panic!("a fatal accept error must classify Fatal"),
+    }
+
+    // A real accepted connection is served, carrying the stream.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let _peer = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let accepted = listener.accept().expect("accept");
+    assert!(matches!(accept_step(Ok(accepted)), AcceptStep::Serve(_)));
+}
+
+#[test]
+fn s30a_serve_preparation_faults_answer_nothing() {
+    // Each preparation step faults in turn. Both answer None —
+    // the wait continues — and neither writes a page: a
+    // connection that could not even be prepared must not be
+    // told an outcome the flow does not have.
+    for fault in ["set_blocking", "clone"] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let mut peer = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        peer.write_all(
+            format!(
+                "GET /?link_code=abc&state={EXPECTED_STATE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .expect("write");
+        let (stream, _) = listener.accept().expect("accept");
+        let outcome = match fault {
+            "set_blocking" => serve_with(
+                stream,
+                BrowserHandoff::CloseWindow,
+                Duration::from_secs(5),
+                EXPECTED_STATE,
+                |_| Err(std::io::Error::other("cannot block")),
+                |s| s.try_clone(),
+            ),
+            _ => serve_with(
+                stream,
+                BrowserHandoff::CloseWindow,
+                Duration::from_secs(5),
+                EXPECTED_STATE,
+                |s| s.set_nonblocking(false),
+                |_| Err(std::io::Error::other("cannot clone")),
+            ),
+        };
+        assert_eq!(outcome, None, "{fault}: a preparation fault ends nothing");
+        let mut response = String::new();
+        let _ = peer.read_to_string(&mut response);
+        assert!(
+            response.is_empty(),
+            "{fault}: no page may be written, got {response:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s30a_await_callback_join_failure_and_passthrough() {
+    // A wait task that dies faults Internal naming the task —
+    // the flow refuses instead of hanging or fabricating a
+    // callback.
+    let err = await_callback(tokio::task::spawn_blocking(|| {
+        panic!("s30a deliberate wait-task death")
+    }))
+    .await
+    .expect_err("a dead wait task must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("loopback task failed")),
+        "got {err:?}"
+    );
+
+    // A completed wait passes its outcome through untouched, in
+    // both directions.
+    let outcome = await_callback(tokio::task::spawn_blocking(|| {
+        Ok(LinkCallback::Code("abc".into()))
+    }))
+    .await
+    .expect("a completed wait passes through");
+    assert_eq!(outcome, LinkCallback::Code("abc".into()));
+    let err = await_callback(tokio::task::spawn_blocking(|| {
+        Err(BridgeError::Invalid("refused".into()))
+    }))
+    .await
+    .expect_err("a refused wait passes through");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m == "refused"),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s30a_link_device_bind_failure_never_starts_or_opens() {
+    // A failed bind refuses before the flow is recorded
+    // server-side or a browser is opened: the opener must never
+    // run, and the bind fault surfaces as itself.
+    let err = link_device_with_listener(
+        "http://127.0.0.1:1",
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        |_url: String| async { panic!("the browser must not open on a failed bind") },
+        EXPECTED_STATE.to_string(),
+        Err(BridgeError::Internal(
+            "could not bind the loopback listener: taken".into(),
+        )),
+    )
+    .await
+    .expect_err("a failed bind must refuse the flow");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("could not bind")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s30a_consume_retry_is_logged_with_its_attempt() {
+    // The retry warn is the only trace a transient consume
+    // failure leaves; with a subscriber installed it must name
+    // the attempt that failed, so a support log can tell a
+    // first-try blip from an exhausted flow.
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Visitor(Vec<String>);
+            impl tracing::field::Visit for Visitor {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push(format!("{}={value:?}", field.name()));
+                }
+            }
+            let mut visitor = Visitor(Vec::new());
+            event.record(&mut visitor);
+            self.0.lock().unwrap().push(visitor.0.join(" "));
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    let (stub, server) = stub_server(
+        3,
+        Box::new(|i, request| match i {
+            0 => s22d_start_response(request),
+            1 => (
+                "HTTP/1.1 500 Internal Server Error".to_string(),
+                "boom".to_string(),
+            ),
+            _ => (ok_status(), s22d_account_body()),
+        }),
+    );
+    let capture = Capture::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let account = tracing::subscriber::with_default(capture.clone(), || {
+        runtime.block_on(link_device(
+            &stub,
+            "key-abc",
+            "mach-1",
+            Duration::from_secs(5),
+            BrowserHandoff::CloseWindow,
+            |url: String| {
+                fake_browser(&url, "/?link_code=code-1");
+                async { Ok(()) }
+            },
+        ))
+    })
+    .expect("the retry still lands the account");
+    let seen = server.join().expect("stub thread");
+    assert_eq!(account.tenant_id, "t-1");
+    assert_eq!(seen.len(), 3, "start + failed consume + retried consume");
+    let logged = capture.0.lock().unwrap().join("\n");
+    assert!(
+        logged.contains("consume_desktop_link attempt 1 failed"),
+        "the failed attempt is logged by number: {logged}"
+    );
+}

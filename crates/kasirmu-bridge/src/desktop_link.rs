@@ -16,7 +16,7 @@
 //! or missing state is refused and the wait continues.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -252,10 +252,7 @@ impl LoopbackListener {
         let listener = TcpListener::bind(addr).map_err(|e| {
             BridgeError::Internal(format!("could not bind the loopback listener: {e}"))
         })?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| BridgeError::Internal(format!("loopback address: {e}")))?
-            .port();
+        let port = bound_port(listener.local_addr())?;
         Ok(Self {
             listener,
             port,
@@ -285,9 +282,7 @@ impl LoopbackListener {
     pub fn wait_for_callback(self, timeout: Duration) -> Result<LinkCallback, BridgeError> {
         let deadline = callback_deadline(timeout);
         // Non-blocking so the deadline is honoured without a second thread.
-        self.listener
-            .set_nonblocking(true)
-            .map_err(|e| BridgeError::Internal(format!("loopback listener setup: {e}")))?;
+        listener_setup(self.listener.set_nonblocking(true))?;
         // Each accepted connection is served on its own thread: serving
         // serially let one local connection that sent half a request line
         // and went silent (slowloris) hold the whole wait past its deadline
@@ -309,8 +304,8 @@ impl LoopbackListener {
                     "timed out waiting for the browser to return".to_string(),
                 ));
             }
-            match self.listener.accept() {
-                Ok((stream, _)) => {
+            match accept_step(self.listener.accept()) {
+                AcceptStep::Serve(stream) => {
                     if active.load(Ordering::SeqCst) >= MAX_CONCURRENT_CALLBACK_CONNECTIONS {
                         // At capacity: close unserved rather than queue
                         // behind connections that may never speak.
@@ -330,14 +325,10 @@ impl LoopbackListener {
                         active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
-                Err(e) if is_transient_accept_error(e.kind()) => {
+                AcceptStep::Retry => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                Err(e) => {
-                    return Err(BridgeError::Internal(format!(
-                        "loopback accept failed: {e}"
-                    )));
-                }
+                AcceptStep::Fatal(e) => return Err(e),
             }
         }
     }
@@ -353,6 +344,51 @@ fn callback_deadline(timeout: Duration) -> Instant {
     Instant::now()
         .checked_add(timeout)
         .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 24 * 60 * 60))
+}
+
+/// The bound port, or the bind door's `Internal` fault naming the
+/// address read. Split over the `io::Result` so the fault arm is
+/// reachable in a test: a successfully bound listener's
+/// `local_addr` does not fail on a healthy socket, so no live
+/// listener can drive it.
+fn bound_port(local_addr: std::io::Result<SocketAddr>) -> Result<u16, BridgeError> {
+    local_addr
+        .map(|addr| addr.port())
+        .map_err(|e| BridgeError::Internal(format!("loopback address: {e}")))
+}
+
+/// The wait's listener setup, or its `Internal` fault. Split over
+/// the `io::Result` for the same reason as [`bound_port`]: setting
+/// a healthy listener non-blocking does not fail, and the arm that
+/// refuses the wait rather than blocking past the deadline must
+/// still be pinned.
+fn listener_setup(result: std::io::Result<()>) -> Result<(), BridgeError> {
+    result.map_err(|e| BridgeError::Internal(format!("loopback listener setup: {e}")))
+}
+
+/// What one `accept` result means for the wait.
+enum AcceptStep {
+    /// A connection to serve on its own thread.
+    Serve(TcpStream),
+    /// A per-connection event; keep waiting.
+    Retry,
+    /// A listener failure; the wait cannot continue.
+    Fatal(BridgeError),
+}
+
+/// Classifies one `accept` result. Split out so the fatal arm is
+/// reachable in a test: a healthy loopback listener does not
+/// produce a fatal accept error on demand, and the distinction
+/// between retrying a junk connection's reset and aborting on a
+/// dead listener is the wait's whole posture.
+fn accept_step(result: std::io::Result<(TcpStream, SocketAddr)>) -> AcceptStep {
+    match result {
+        Ok((stream, _)) => AcceptStep::Serve(stream),
+        Err(e) if is_transient_accept_error(e.kind()) => AcceptStep::Retry,
+        Err(e) => AcceptStep::Fatal(BridgeError::Internal(format!(
+            "loopback accept failed: {e}"
+        ))),
+    }
 }
 
 /// Whether an `accept` failure is a per-connection event rather than
@@ -378,15 +414,43 @@ fn is_transient_accept_error(kind: std::io::ErrorKind) -> bool {
 /// the loopback port, so one junk connection must not be able to abort a
 /// sign-in the browser is about to complete.
 fn serve(
-    mut stream: TcpStream,
+    stream: TcpStream,
     handoff: BrowserHandoff,
     remaining: Duration,
     expected_state: &str,
 ) -> Option<LinkCallback> {
+    serve_with(
+        stream,
+        handoff,
+        remaining,
+        expected_state,
+        |s| s.set_nonblocking(false),
+        |s| s.try_clone(),
+    )
+}
+
+/// [`serve`] with the two socket-preparation steps injected, so
+/// their failure arms are reachable in a test: neither
+/// `set_nonblocking(false)` nor `try_clone` fails on a healthy
+/// accepted socket, and both must answer `None` — a junk
+/// connection that cannot even be prepared never ends the wait
+/// and never receives a page claiming an outcome.
+fn serve_with<F, G>(
+    mut stream: TcpStream,
+    handoff: BrowserHandoff,
+    remaining: Duration,
+    expected_state: &str,
+    set_blocking: F,
+    clone_stream: G,
+) -> Option<LinkCallback>
+where
+    F: FnOnce(&TcpStream) -> std::io::Result<()>,
+    G: FnOnce(&TcpStream) -> std::io::Result<TcpStream>,
+{
     // The listener is non-blocking so the deadline is honoured; whether an accepted socket
     // inherits that is platform-defined, so say it explicitly — otherwise `read_line` can
     // return early on a request that has not arrived yet and the callback is lost.
-    if stream.set_nonblocking(false).is_err() {
+    if set_blocking(&stream).is_err() {
         return None;
     }
     // Socket timeouts, not just the wait deadline: a peer that connects and
@@ -399,7 +463,7 @@ fn serve(
     let _ = stream.set_write_timeout(Some(io_timeout));
     let mut request_line = String::new();
     {
-        let clone = stream.try_clone().ok()?;
+        let clone = clone_stream(&stream).ok()?;
         // Only the request line is needed, and it is length-capped: an
         // unbounded `read_line` let a local peer grow this buffer without
         // limit by streaming bytes with no newline.
@@ -553,6 +617,20 @@ fn decode_component(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Awaits the blocking callback wait, mapping a panicked or
+/// cancelled wait task to the flow's `Internal` fault. Split out
+/// so the join-failure arm is reachable in a test: the wait
+/// itself does not panic on a healthy listener, and a dead wait
+/// task must refuse the flow rather than hang or fabricate a
+/// callback.
+async fn await_callback(
+    handle: tokio::task::JoinHandle<Result<LinkCallback, BridgeError>>,
+) -> Result<LinkCallback, BridgeError> {
+    handle
+        .await
+        .map_err(|e| BridgeError::Internal(format!("loopback task failed: {e}")))?
+}
+
 /// Runs one device link from bind to linked account.
 ///
 /// `open` receives the consent URL and is responsible for launching the browser; injecting
@@ -582,12 +660,39 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<(), BridgeError>>,
 {
-    use kasirmu_core::desktop_link::{
-        consume_desktop_link, generate_link_state, generate_pkce, start_desktop_link,
-    };
+    use kasirmu_core::desktop_link::generate_link_state;
 
     let state = generate_link_state();
-    let listener = LoopbackListener::bind_with_handoff(handoff, &state)?;
+    let listener = LoopbackListener::bind_with_handoff(handoff, &state);
+    link_device_with_listener(
+        base_url, api_key, machine_id, timeout, open, state, listener,
+    )
+    .await
+}
+
+/// [`link_device`] with the bind result supplied, so the
+/// bind-failure arm is reachable in a test: the generated state
+/// is never empty and an ephemeral loopback bind does not fail
+/// on demand, and a failed bind must refuse before the flow is
+/// recorded server-side or a browser is opened onto a redirect
+/// URI nothing is listening on.
+#[allow(clippy::too_many_arguments)]
+async fn link_device_with_listener<F, Fut>(
+    base_url: &str,
+    api_key: &str,
+    machine_id: &str,
+    timeout: std::time::Duration,
+    open: F,
+    state: String,
+    listener: Result<LoopbackListener, BridgeError>,
+) -> Result<kasirmu_core::desktop_link::LinkedAccount, BridgeError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), BridgeError>>,
+{
+    use kasirmu_core::desktop_link::{consume_desktop_link, generate_pkce, start_desktop_link};
+
+    let listener = listener?;
     let redirect_uri = listener.redirect_uri();
     let pkce = generate_pkce();
 
@@ -606,9 +711,10 @@ where
     open(authorize_url).await?;
 
     // The wait blocks; parking it keeps the caller's runtime free.
-    let outcome = tokio::task::spawn_blocking(move || listener.wait_for_callback(timeout))
-        .await
-        .map_err(|e| BridgeError::Internal(format!("loopback task failed: {e}")))??;
+    let outcome = await_callback(tokio::task::spawn_blocking(move || {
+        listener.wait_for_callback(timeout)
+    }))
+    .await?;
 
     let code = match outcome {
         LinkCallback::Code(code) => code,
