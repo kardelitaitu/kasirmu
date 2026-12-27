@@ -622,10 +622,13 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("products_images", 0, &[]),
     ("promotions", 0, &[]),
     ("purchasing", 0, &[]),
-    // Tablet mirrors the QRIS auto-rail landing with two gated calls; same
-    // key, reviewed at the round-14 census repair.
-    ("qris_auto", 2, &["SALES_PROCESS"]),
-    ("qris_listener", 3, &["SALES_PROCESS"]),
+    // Tablet QRIS doors delegate to the bridge bodies, which carry the
+    // SALES_PROCESS gate (crates/kasirmu-bridge/src/qris_auto.rs and
+    // qris_listener.rs); the only shell-side gated call left is opening
+    // the Android listener settings. Pin reviewed at the PR #167 census
+    // repair -- the gate moved, it did not disappear.
+    ("qris_auto", 0, &[]),
+    ("qris_listener", 1, &["SALES_PROCESS"]),
     ("receipt_format", 2, &["SETTINGS_EDIT"]),
     ("receivables", 0, &[]),
     ("refunds", 3, &["SALES_PROCESS", "SALES_REFUND"]),

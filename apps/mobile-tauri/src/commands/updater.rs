@@ -1015,7 +1015,10 @@ pub async fn start_apk_download(
         if download_exceeded_expected(received_bytes, chunk.len() as u64, expected_size_bytes) {
             // Longer than the manifest size cannot be the named APK. Drop
             // the partial too: it is not a resumable prefix of anything.
-            drop(file);
+            // Shut the handle down explicitly before unlinking: on
+            // Windows an open handle blocks the remove, and a bare
+            // drop() here reads as a no-op to reviewers.
+            let _ = file.shutdown().await;
             let _ = tokio::fs::remove_file(&part_path).await;
             return Err(AppError::Invalid(format!(
                 "Download exceeded the expected {expected_size_bytes} bytes; refusing it"
