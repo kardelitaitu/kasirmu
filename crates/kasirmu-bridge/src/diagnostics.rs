@@ -408,30 +408,64 @@ static PANIC_LOG_DIR: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync:
 static PANIC_HOOK_INSTALLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Per-field character caps for one crash entry. The door is pre-session
+/// by necessity (the reporter installs at startup, before any session can
+/// exist), so bounding what one caller can write is its compensating
+/// guard: without caps a renderer loop could fill the disk through a
+/// door no session gates (gate-debt batch 2).
+const CRASH_MESSAGE_MAX_CHARS: usize = 4_096;
+const CRASH_STACK_MAX_CHARS: usize = 16_384;
+const CRASH_META_MAX_CHARS: usize = 256;
+/// Rotate `crash_telemetry.log` to `.1` (one retained generation) once it
+/// reaches this size, so the append-only log is bounded at roughly twice
+/// the cap plus one entry.
+const CRASH_LOG_ROTATE_BYTES: u64 = 1024 * 1024;
+
+/// Sanitize then cap one field on a char boundary, marking truncation so
+/// support can tell a cut stack from a short one.
+fn bounded_sanitized(value: &str, max_chars: usize) -> String {
+    let sanitized = sanitize_log_text(value);
+    let trimmed = sanitized.trim_end();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push_str("...[truncated]");
+    out
+}
+
 /// Record a sanitized crash telemetry entry to the active log directory.
 pub fn write_crash_report_entry(
     log_dir: Option<&Path>,
     report: &CrashReport,
 ) -> Result<(), BridgeError> {
-    let sanitized_msg = sanitize_log_text(&report.message).trim_end().to_string();
-    let sanitized_stack = report
-        .stack
-        .as_deref()
-        .map(|s| sanitize_log_text(s).trim_end().to_string());
-    let sanitized_component_stack = report
-        .component_stack
-        .as_deref()
-        .map(|s| sanitize_log_text(s).trim_end().to_string());
-
+    // Every text field goes through the sanitizer, metadata included: a
+    // secret pasted into `location` or `app_version` must not ride past
+    // the redaction the message fields get.
     let sanitized_report = CrashReport {
-        timestamp: report.timestamp.clone(),
-        kind: report.kind.clone(),
-        message: sanitized_msg,
-        stack: sanitized_stack,
-        component_stack: sanitized_component_stack,
-        location: report.location.clone(),
-        app_version: report.app_version.clone(),
-        shell: report.shell.clone(),
+        timestamp: bounded_sanitized(&report.timestamp, CRASH_META_MAX_CHARS),
+        kind: bounded_sanitized(&report.kind, CRASH_META_MAX_CHARS),
+        message: bounded_sanitized(&report.message, CRASH_MESSAGE_MAX_CHARS),
+        stack: report
+            .stack
+            .as_deref()
+            .map(|s| bounded_sanitized(s, CRASH_STACK_MAX_CHARS)),
+        component_stack: report
+            .component_stack
+            .as_deref()
+            .map(|s| bounded_sanitized(s, CRASH_STACK_MAX_CHARS)),
+        location: report
+            .location
+            .as_deref()
+            .map(|s| bounded_sanitized(s, CRASH_META_MAX_CHARS)),
+        app_version: report
+            .app_version
+            .as_deref()
+            .map(|s| bounded_sanitized(s, CRASH_META_MAX_CHARS)),
+        shell: report
+            .shell
+            .as_deref()
+            .map(|s| bounded_sanitized(s, CRASH_META_MAX_CHARS)),
     };
 
     if let Some(dir) = log_dir {
@@ -439,6 +473,11 @@ pub fn write_crash_report_entry(
             eprintln!("[crash_telemetry] failed to create log directory: {e}");
         }
         let crash_file = dir.join("crash_telemetry.log");
+        if std::fs::metadata(&crash_file).is_ok_and(|m| m.len() >= CRASH_LOG_ROTATE_BYTES) {
+            // One retained generation; a failed rotation must not lose
+            // the new entry, so errors fall through to the append.
+            let _ = std::fs::rename(&crash_file, dir.join("crash_telemetry.log.1"));
+        }
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

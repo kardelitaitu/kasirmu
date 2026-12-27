@@ -391,6 +391,60 @@ async fn record_crash_report_writes_no_file_when_the_dir_is_none() {
     );
 }
 
+/// Gate-debt batch 2: the crash door is pre-session by necessity, so its
+/// compensating guard must bound what one caller can write. Before this,
+/// every field was unbounded and the log appended forever — a renderer
+/// loop could fill the disk through a door no session gates, and the
+/// unsanitized metadata fields (location/app_version/shell/timestamp/kind)
+/// carried secrets past the sanitizer the message fields go through.
+#[tokio::test]
+async fn record_crash_report_bounds_fields_and_sanitizes_metadata() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-crash-bounds");
+    let dir = scratch.path();
+    let huge = "x".repeat(1024 * 1024);
+    let report = CrashReport {
+        timestamp: "2026-10-07T03:30:00Z Bearer <redacted>".to_string(),
+        kind: huge.clone(),
+        message: huge.clone(),
+        stack: Some(huge.clone()),
+        component_stack: Some(huge),
+        location: Some("App.tsx:1 {\"password\": \"locsecret\"}".to_string()),
+        app_version: Some("0.0.41 {\"pin\": \"7777\"}".to_string()),
+        shell: Some("desktop".to_string()),
+    };
+    record_crash_report(Some(dir), report).await.unwrap();
+    let content = std::fs::read_to_string(dir.join("crash_telemetry.log")).unwrap();
+    assert!(
+        content.len() < 64 * 1024,
+        "one report must stay bounded, wrote {} bytes",
+        content.len()
+    );
+    assert!(!content.contains("meta_secret_token"), "timestamp leaked");
+    assert!(!content.contains("locsecret"), "location leaked");
+    assert!(!content.contains("7777"), "app_version leaked");
+}
+
+#[tokio::test]
+async fn record_crash_report_rotates_a_full_log_instead_of_growing_forever() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-crash-rotate");
+    let dir = scratch.path();
+    std::fs::write(dir.join("crash_telemetry.log"), "y".repeat(2 * 1024 * 1024)).unwrap();
+    record_crash_report(Some(dir), report_with_secrets())
+        .await
+        .unwrap();
+    let main_len = std::fs::metadata(dir.join("crash_telemetry.log"))
+        .unwrap()
+        .len();
+    assert!(
+        main_len < 64 * 1024,
+        "full log must rotate before append, main file is {main_len} bytes"
+    );
+    assert!(
+        dir.join("crash_telemetry.log.1").exists(),
+        "rotated generation must be retained for support"
+    );
+}
+
 // ── DIAG-FAILOPEN-01: a failed read must not become a clean-looking archive ──
 
 /// A broken `offline_queue` read must fail the export. Before
