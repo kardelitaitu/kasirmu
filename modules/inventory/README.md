@@ -78,7 +78,7 @@ Nothing on this page had drifted. Re-derived:
   `modules/inventory/tests/boundary_contract.rs` — one of only three module crates that carry
   that contract file.
 - The handler is real and still not wired into the runtime: `impl EventHandler<SaleCompleted>`
-  for `InventoryStockHandler` at `modules/inventory/src/handlers.rs:274` is dead/test-only —
+  for `InventoryStockHandler` at `modules/inventory/src/handlers.rs:296` is dead/test-only —
   constructed nowhere in production (its own comment says so); only the boundary tests build it.
 - `modules/inventory/manifest.json` still declares `dependencies: []` and the three
   permissions the table lists, and the lifecycle log strings still match the page's quotes.
