@@ -462,19 +462,21 @@ async fn slice13_tax_crud_round_trip_and_category_assignment() {
     let rows = list_category_rates_scoped(&ctx, &read).await.unwrap();
     assert_eq!(rows[0].tax_rate_ids, vec![b.id.clone()]);
 
-    let modes = rounding_modes_scoped(
-        &ctx,
-        &read,
-        &[a.id.clone(), "ghost".to_string(), String::default()],
-    )
-    .await
-    .unwrap();
+    // 516ec660b / the module-level `refuse_garbled_id` ruling: a BLANK id in a
+    // rate-id list is a Validation refusal, not a silent None. A well-formed but
+    // unknown id still answers None (nothing to round).
+    let modes = rounding_modes_scoped(&ctx, &read, &[a.id.clone(), "ghost".to_string()])
+        .await
+        .unwrap();
     assert_eq!(
         modes.get(&a.id),
         Some(&Some(kasirmu_core::tax_rate::RoundingMode::Truncate))
     );
     assert_eq!(modes.get("ghost"), Some(&None));
-    assert_eq!(modes.get(""), Some(&None));
+    assert!(matches!(
+        rounding_modes_scoped(&ctx, &read, &[String::default()]).await,
+        Err(BridgeError::Core { .. })
+    ));
 
     // Delete archives: gone from list, junction cleaned, second delete and
     // update of the archived row refuse like an unknown id.
