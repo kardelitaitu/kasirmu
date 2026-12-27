@@ -7314,3 +7314,32 @@ Ceilings (3 branches, argued in the suite footer): LoyaltyManagementScreen.tsx:4
 same render calls getString and Localized; :155-156
 `tiers.find(...)?.sort_order ?? 0` / `created_at ?? ''` would need a second writer to
 remove the edited tier between opening the form and saving.
+
+---
+
+## Round 133 — StockCountsScreen: 86.4% to 100% statements, the load guards and both hash routes
+
+Target: `ui/src/features/inventory/StockCountsScreen.tsx` (188 lines, 44 statements). Own-suite
+basis over the 15-case `ui/src/__tests__/StockCountsScreen.test.tsx` was 6 dark statements:
+the no-session throw, the whole catch body (banner + toast) and the two hash navigations
+(New Count, and a card's View).
+
+New file `ui/src/__tests__/stockCountsScreenGuards.test.tsx` (3 cases, commit ae6cd0a8b).
+Result over both suites: statements 44/44 = 100%, functions 14/14 = 100%, lines 39/39 =
+100%, branches 17/18 = 94.44%.
+
+Cases: no session refuses to read and paints the load banner and the matching toast
+without invoking the command; a refused read paints the fallback copy (never the backend
+string), then Retry re-reads and the card appears; New Count sets
+`window.location.hash = '#stock-count-new'` and a card's View button sets
+`#stock-count-<id>`.
+
+Finding recorded: the no-session arm throws `requiredLocalized(l10n, 'sc-error-session')`
+('Session unavailable. Please sign in again.') but the catch runs it through
+`l10nErrorMessage`, which maps an untyped Error onto the caller fallback, so the operator
+reads 'Failed to load stock counts.'. The assertion first expected the thrown sentence and
+failed with the banner text; the correct pin is the sanitized copy (ERR-05), and the
+thrown string is only the carrier that makes the arm execute.
+
+Ceiling (1 branch): StockCountsScreen.tsx:33 `[...l10n.bundles][0]?.locales[0] ?? 'en-US'`
+— the fallback needs a bundle-less provider while every branch below calls getString.
