@@ -1115,6 +1115,121 @@ fn db_vacuum_is_a_dry_run_until_confirmed() {
 }
 
 #[test]
+fn db_status_text_format_names_the_store_and_migrations() {
+    // Every other db black-box test passes --format json; the default text
+    // rendering an operator actually reads was unpinned.
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let out = store.run(&["db", "status"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains(&format!("database:      {}", store.db())),
+        "status text must name the database path, got:\n{text}"
+    );
+    assert!(text.contains("journal mode:"), "got:\n{text}");
+    assert!(
+        text.contains("migrations:") && text.contains("0 pending"),
+        "a migrated store must report zero pending migrations, got:\n{text}"
+    );
+    let store_line = text
+        .lines()
+        .find(|line| line.starts_with("store name:"))
+        .unwrap_or_else(|| panic!("no store name line in:\n{text}"));
+    assert!(
+        !store_line.contains("(unset)"),
+        "init-db names the store, so status must not call it unset: {store_line}"
+    );
+    assert!(text.contains("currency:"), "got:\n{text}");
+}
+
+#[test]
+fn db_check_text_format_reports_clean_full_and_quick() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let full = store.run(&["db", "check"]);
+    assert_eq!(code(&full), 0, "stderr: {}", stderr(&full));
+    assert!(
+        stdout(&full).contains("ok: no full integrity or foreign-key problems"),
+        "got: {}",
+        stdout(&full)
+    );
+
+    let quick = store.run(&["db", "check", "--quick"]);
+    assert_eq!(code(&quick), 0, "stderr: {}", stderr(&quick));
+    assert!(
+        stdout(&quick).contains("ok: no quick integrity or foreign-key problems"),
+        "the quick arm must name itself, got: {}",
+        stdout(&quick)
+    );
+}
+
+#[test]
+fn db_check_text_format_lists_findings_and_exits_one() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    // Same orphan plant as the JSON foreign-key test: the text rendering
+    // must list the finding, not just exit non-zero.
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF; \
+         INSERT INTO sale_lines \
+         (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position, tax_minor, tenant_id) \
+         VALUES ('line-orphan', 'sale-missing', 'SKU', 1, 100, 100, 'USD', 0, 0, 'default');",
+    )
+    .expect("plant orphan sale line");
+    drop(conn);
+
+    let out = store.run(&["db", "check"]);
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("foreign_key:") && text.contains("sale_lines"),
+        "text findings must name the check and table, got:\n{text}"
+    );
+    // CliError::Finding is silent by design: the findings document is the
+    // report, and a second error shape after it would double-report.
+    assert_eq!(
+        stderr(&out),
+        "",
+        "findings must not be followed by a second error report"
+    );
+}
+
+#[test]
+fn db_vacuum_text_format_dry_run_then_confirmed() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let before = std::fs::read(store.db_path()).unwrap();
+
+    let dry = store.run(&["db", "vacuum"]);
+    assert_eq!(code(&dry), 0, "stderr: {}", stderr(&dry));
+    let text = stdout(&dry);
+    assert!(text.contains("reclaimable:"), "got:\n{text}");
+    assert!(
+        text.contains("dry run") && text.contains("--confirm"),
+        "the dry run must say how to confirm, got:\n{text}"
+    );
+    assert_eq!(
+        std::fs::read(store.db_path()).unwrap(),
+        before,
+        "dry-run must not touch the file"
+    );
+
+    let confirmed = store.run(&["db", "vacuum", "--confirm"]);
+    assert_eq!(code(&confirmed), 0, "stderr: {}", stderr(&confirmed));
+    let text = stdout(&confirmed);
+    assert!(
+        text.contains(&format!("vacuumed {}", store.db())),
+        "the confirmed arm must name the vacuumed file, got:\n{text}"
+    );
+}
+
+#[test]
 fn backup_verify_reports_a_verified_snapshot() {
     let store = Store::new();
     assert_eq!(code(&store.migrate()), 0);

@@ -2977,7 +2977,11 @@ fn no_backup_command_holds_the_global_guard_across_a_filesystem_call() {
     assert_guard_scope_holds_no_probe(
         "export_diagnostics(",
         "export_diagnostics",
-        &["ctx.lock_global().await", "write_json_entry("],
+        // Slice28 moved the archive writes behind the generic-sink
+        // write_archive_entries seam, so the anti-vacuous floor names
+        // that seam: the body must still contain both the guard and the
+        // archive write the scan proves runs after the guard drops.
+        &["ctx.lock_global().await", "write_archive_entries("],
     );
 }
 

@@ -7850,6 +7850,100 @@ fn malformed_location_payloads_quarantine_on_first_failure() {
     assert!(store.get_location_profile("loc-bad-1").unwrap().is_none());
 }
 
+/// A whitespace-padded location id names a row that does not exist:
+/// a padded create/update lands verbatim as a distinct location no
+/// delete, quota count, or stock row naming the real id can match
+/// (and the real location never arrives, receipted as applied),
+/// while a padded delete matches zero rows and reads as "already
+/// satisfied", receipting a deletion that never happened. No
+/// producer pads an identity it minted, so padding is payload drift:
+/// permanent Validation on both dispatchers, quarantined on the
+/// first failure, no row written, the real row untouched.
+#[test]
+fn padded_location_identities_refuse_instead_of_landing_verbatim() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    // The real row a padded delete must not silently miss.
+    let created = OfflineQueueItem::new(
+        "location.created",
+        remote_location_payload("loc-real-1", "Real One", "2025-06-01T10:00:00.000Z"),
+    );
+    assert!(queue.apply_remote_atomic(&store, &created).unwrap());
+
+    for (id, action, payload) in [
+        (
+            "loc-padded-create",
+            "location.created",
+            remote_location_payload(" loc-padded-1 ", "Padded", "2025-06-01T10:00:00.000Z"),
+        ),
+        (
+            "loc-padded-update",
+            "location.updated",
+            remote_location_payload(" loc-real-1 ", "Renamed", "2025-06-01T11:00:00.000Z"),
+        ),
+        (
+            "loc-padded-delete",
+            "location.deleted",
+            r#"{"id":" loc-real-1 "}"#.to_string(),
+        ),
+    ] {
+        let mut remote = OfflineQueueItem::new(action, &payload);
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(result, Err(CoreError::Validation { .. })),
+            "{action} with a padded id must refuse as permanent Validation, got {result:?}"
+        );
+        assert!(
+            store.is_remote_failure_dead_lettered(id).unwrap(),
+            "{id} must quarantine on the first failure"
+        );
+        assert!(!store.is_remote_item_applied(id).unwrap());
+        let legacy = OfflineQueueItem::new(action, &payload);
+        assert!(
+            matches!(
+                queue.apply_remote(&store, &legacy),
+                Err(CoreError::Validation { .. })
+            ),
+            "legacy arm must refuse {action} with a padded id"
+        );
+    }
+    assert!(
+        store
+            .get_location_profile(" loc-padded-1 ")
+            .unwrap()
+            .is_none(),
+        "no padded location row may land"
+    );
+    let real = store
+        .get_location_profile("loc-real-1")
+        .unwrap()
+        .expect("the real row survives the padded update and delete");
+    assert_eq!(real.name, "Real One", "padded update must not rename it");
+
+    // A padded identity names no effect either, so no receipt can
+    // be keyed on the padded spelling.
+    assert_eq!(
+        remote_effect_key(
+            "location.created",
+            &remote_location_payload(" loc-padded-1 ", "Padded", "2025-06-01T10:00:00.000Z")
+        ),
+        None
+    );
+    assert_eq!(
+        remote_effect_key("location.deleted", r#"{"id":" loc-real-1 "}"#),
+        None
+    );
+
+    // Control: the same delete unpadded applies, so the gate refuses
+    // padding, not the deletion.
+    let deleted = OfflineQueueItem::new("location.deleted", r#"{"id":"loc-real-1"}"#);
+    assert!(queue.apply_remote_atomic(&store, &deleted).unwrap());
+    assert!(store.get_location_profile("loc-real-1").unwrap().is_none());
+}
+
 /// Effect keys: a create and a delete each name one effect; an
 /// update deliberately names none (the settings lesson — successive
 /// updates to the same row are distinct effects, and keying by id

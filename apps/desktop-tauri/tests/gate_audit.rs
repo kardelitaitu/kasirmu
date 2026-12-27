@@ -79,9 +79,15 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "PRODUCTS_UPDATE",
         ],
     ),
+    // 4 -> 5 (2026-12-27): 239aac782 closed the category scope side entrance
+    // and added a second PRODUCTS_READ call in
+    // crates/kasirmu-bridge/src/categories.rs:158 (the scoped read now
+    // authorizes before answering). The key set did not move, so only the
+    // count was stale -- and the shell suite was red from 01:52 until this
+    // row was updated.
     (
         "categories",
-        4,
+        5,
         &[
             "PRODUCTS_CREATE",
             "PRODUCTS_DELETE",

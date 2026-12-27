@@ -117,7 +117,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 95.6,
+    "kasirmu-bridge": 96.0,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -462,6 +462,17 @@
     "repeatability": "Denominators and covered counts identical exactly both runs: 24325 lines, 35755 regions, 87 files, 23764 covered lines each run, identical JSON sha256 5030bed223de93c72038f7aafae8c4c359997185c01df065193cee21c8eb3e10. Both runs suite green: 2815 passed, 0 failed, 1 ignored. Slice27 added 35 bridge tests (desktop_link/products_images, scale/security, topology/settings, staff/memo) plus platform-startup simulator tests and a kasirmu-core staff conflict-kind fix; covered lines rose 23652 -> 23764 against slice26 while the denominator grew 24295 -> 24325. scale.rs and settings/dto.rs reached 100 percent lines; topology/commands.rs uncovered fell 19 -> 3, memo.rs 17 -> 2, staff.rs 18 -> 11, security.rs 20 -> 13.",
     "floor": "95.3 -> 95.6 = measured 97.69 minus 2, rounded down. Margin above Platform/API target 85 is now 12.69 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice27 (desktop_link/products_images, scale/security, topology/settings, staff/memo doors) reached.",
     "next_uncovered": "desktop_link.rs 29, products_images.rs 23, diagnostics.rs 15, hardware.rs 15, settings.rs 15, auth/session.rs 14, currency.rs 14, pos/hold_orders.rs 14, lan_peers.rs 13, offline.rs 13, pos/checkout/replay.rs 13, promotions.rs 13, security.rs 13, inventory_counts.rs 12, kds_device.rs 12, pos/checkout.rs 11, staff.rs 11, tax.rs 11.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice28_2026_12_27": {
+    "date": "2026-12-27",
+    "method": "Canonical protocol in clean detached worktree at slice28 union tip 33cff23c7 (five slice28 lane commits 7a2f10d28/2deceb259/b5a2efe73/e124f0d24/dc4dad9b0 cherry-picked onto 0.0.44 tip 82514a7aa from lane base 172a88e2f, no conflicts, patch-ids identical to the lane originals), isolated CARGO_TARGET_DIR: full cargo llvm-cov clean --workspace, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only -- --test-threads=4, dev profile; second run after clean --profraw-only. Test threads pinned to 4 per the slice20 contention finding. Not a quiet window (load avg 5.59 at run 1 start, 16.71 at run 2 end, other lanes running), but isolated target/worktree prevents object-set contamination. Both measured runs had exactly one failure, the BR-C4 source-scan guard whose anti-vacuous floor named write_json_entry( after slice28a moved the archive writes behind the write_archive_entries seam; the test-only integration fix pointing that floor at the seam landed in the same union, and a confirming third run at the rebased union tip (profraw clean first) was suite green with a coverage JSON byte-identical to both measured runs, so the measurement stands for the landed tree. The branch moved during measurement (UI/docs/sync landings plus a UI floor ratchet, no bridge files); the union was rebased onto the moving 0.0.44 tip before landing with the bridge production tree byte-identical to the measured tip.",
+    "covered_total": "23914/24381 (all three runs)",
+    "line_pct": 98.08,
+    "regions_pct": 95.43,
+    "repeatability": "Denominators and covered counts identical exactly all three runs: 24381 lines, 35823 regions, 87 files, 23914 covered lines each run, identical JSON sha256 112cec1d6ab16b29b41dbc55aee85c960b6c24ead22964bef6603ebe5921c154. Runs 1-2: 2872 passed, 1 failed (the BR-C4 guard floor above), 1 ignored; run 3 after the test-only guard fix: 2873 passed, 0 failed, 1 ignored. Slice28 added 58 bridge tests (diagnostics/hardware, settings/auth-session, currency/hold, lan/offline, promotions/security doors) plus the display connected-instance, malformed as-of date, and LAN prune/audit-canonical fixes; covered lines rose 23764 -> 23914 against slice27 while the denominator grew 24325 -> 24381. currency.rs, hardware.rs, offline.rs, pos/hold_orders.rs and promotions.rs reached 100 percent lines; diagnostics.rs uncovered fell 15 -> 3, lan_peers.rs 13 -> 5, settings.rs 15 -> 10.",
+    "floor": "95.6 -> 96.0 = measured 98.08 minus 2, rounded down. Margin above Platform/API target 85 is now 13.08 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice28 (diagnostics/hardware, settings/auth, currency/hold, lan/offline, promotions/security doors) reached.",
+    "next_uncovered": "desktop_link.rs 29, products_images.rs 23, auth/session.rs 14, security.rs 13, pos/checkout/replay.rs 13, sync.rs 12, topology/persistence.rs 12, purchasing.rs 12, subscription.rs 12, inventory_counts.rs 12, product_variants.rs 12, kds_device.rs 12, receipt_format.rs 12, staff.rs 11, data.rs 11, pos/checkout.rs 11, tax.rs 11, locations.rs 11, fiscal.rs 11, settings.rs 10, ctx.rs 10, gift_cards.rs 10.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {

@@ -11,8 +11,7 @@
 //! - [`sanitize_log_text`](crate::diagnostics::sanitize_log_text): Redacts authorization tokens,
 //!   bearer headers, PINs, and passwords.
 
-use std::fs::File;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::Path;
 
 use kasirmu_core::permissions;
@@ -80,8 +79,8 @@ struct AuditDiagnosticReport {
 
 /// Serialize `value` as pretty JSON and append it as a zip entry,
 /// recording the entry name in `files_included`.
-fn write_json_entry<T: Serialize>(
-    zip: &mut zip::ZipWriter<File>,
+fn write_json_entry<W: Write + Seek, T: Serialize>(
+    zip: &mut zip::ZipWriter<W>,
     options: zip::write::FileOptions<'_, ()>,
     name: &str,
     value: &T,
@@ -175,8 +174,8 @@ fn read_sync_audit_reports(
 
 /// Package the newest rolling logs (top 3, sanitized) plus the crash
 /// telemetry log when present.
-fn add_log_entries(
-    zip: &mut zip::ZipWriter<File>,
+fn add_log_entries<W: Write + Seek>(
+    zip: &mut zip::ZipWriter<W>,
     options: zip::write::FileOptions<'_, ()>,
     dir: &Path,
     files_included: &mut Vec<String>,
@@ -231,6 +230,52 @@ fn add_log_entries(
     Ok(())
 }
 
+/// Write every archive entry and finalize the zip.
+///
+/// Generic over the sink so a failing writer can be injected in tests:
+/// each stage (the three JSON reports, the log sweep, finalizing) must
+/// surface its own failure as an `Internal` naming the stage, never as
+/// a silently truncated archive reported as success. Production passes
+/// the created output `File`; the entry order and names are the wire
+/// contract support tooling reads.
+fn write_archive_entries<W: Write + Seek>(
+    mut zip: zip::ZipWriter<W>,
+    options: zip::write::FileOptions<'_, ()>,
+    sys_info: &SystemInfoDiagnostic,
+    sync_rep: &SyncDiagnosticReport,
+    audit_rep: &AuditDiagnosticReport,
+    log_dir: Option<&Path>,
+) -> Result<Vec<String>, BridgeError> {
+    let mut files_included = Vec::new();
+    write_json_entry(
+        &mut zip,
+        options,
+        "system_info.json",
+        sys_info,
+        &mut files_included,
+    )?;
+    write_json_entry(
+        &mut zip,
+        options,
+        "sync_diagnostics.json",
+        sync_rep,
+        &mut files_included,
+    )?;
+    write_json_entry(
+        &mut zip,
+        options,
+        "audit_summary.json",
+        audit_rep,
+        &mut files_included,
+    )?;
+    if let Some(dir) = log_dir {
+        add_log_entries(&mut zip, options, dir, &mut files_included)?;
+    }
+    zip.finish()
+        .map_err(|e| BridgeError::Internal(format!("finalizing zip archive: {e}")))?;
+    Ok(files_included)
+}
+
 /// Generate a complete diagnostic `.zip` archive containing system telemetry,
 /// sync statistics, and sanitized recent rolling logs.
 #[allow(clippy::too_many_arguments)]
@@ -275,11 +320,9 @@ pub async fn export_diagnostics(
             ))
         })?;
 
-    let mut zip = zip::ZipWriter::new(file);
+    let zip = zip::ZipWriter::new(file);
     let options = zip::write::FileOptions::<()>::default()
         .compression_method(zip::CompressionMethod::Deflated);
-
-    let mut files_included = Vec::new();
 
     // 1. system_info.json
     let space = platform_instance_guard::get_disk_space(db_path).unwrap_or(
@@ -302,52 +345,28 @@ pub async fn export_diagnostics(
         storage_total_bytes: space.total_bytes,
         is_low_space,
     };
-    write_json_entry(
-        &mut zip,
-        options,
-        "system_info.json",
-        &sys_info,
-        &mut files_included,
-    )?;
-
     // 2. sync_diagnostics.json and 3. audit_summary.json.
     //
     // BR-C4: the guard's scope is the database reads and nothing else. Both
     // reports are BUILT inside it, so each is read from one connection, and
-    // the serialization plus the two archive entries follow the drop. The
+    // the serialization plus the archive entries follow the drop. The
     // guard is one mutex around the database connection that every other
     // command waits on, and an archive write goes to an operator-chosen path
     // that can block on a slow or network volume, so serializing the reports
     // and handing the whole archive to the filesystem while holding it stalls
     // every other command for a question about the filesystem. This is the
     // shape `create_backup_direct` records for the desktop backup twin.
+    // Reading both reports before writing any entry also means a failed
+    // read leaves an empty output file rather than a partial archive that
+    // looks like a complete one missing its sync section.
     let (sync_rep, audit_rep) = {
         let db = ctx.lock_global().await;
         read_sync_audit_reports(&db)?
     };
-    write_json_entry(
-        &mut zip,
-        options,
-        "sync_diagnostics.json",
-        &sync_rep,
-        &mut files_included,
-    )?;
 
-    write_json_entry(
-        &mut zip,
-        options,
-        "audit_summary.json",
-        &audit_rep,
-        &mut files_included,
-    )?;
-
-    // 4. app_logs (plus crash telemetry, inside the helper)
-    if let Some(dir) = log_dir {
-        add_log_entries(&mut zip, options, dir, &mut files_included)?;
-    }
-
-    zip.finish()
-        .map_err(|e| BridgeError::Internal(format!("finalizing zip archive: {e}")))?;
+    // 4. app_logs (plus crash telemetry, inside the helper), then finalize.
+    let files_included =
+        write_archive_entries(zip, options, &sys_info, &sync_rep, &audit_rep, log_dir)?;
 
     let size_bytes = std::fs::metadata(out_file).map_or(0, |m| m.len());
 
