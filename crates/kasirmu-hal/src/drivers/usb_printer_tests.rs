@@ -265,3 +265,51 @@ fn an_over_acknowledgement_keeps_the_cached_handle_and_reports_the_counts() {
     }
     assert_eq!(slot, Some(7), "the device may still be present");
 }
+
+#[test]
+fn writing_through_an_empty_slot_refuses_before_any_transfer() {
+    let mut slot: Option<u32> = None;
+    let mut attempted = false;
+    let res = write_via_slot(&mut slot, b"RECEIPT", |_, _| {
+        attempted = true;
+        Ok(7)
+    });
+    assert!(
+        matches!(res, Err(HalError::NotFound(ref m)) if m.contains("not connected")),
+        "no handle must refuse, not report a printed receipt, got {res:?}"
+    );
+    assert!(!attempted, "no transfer may be attempted without a handle");
+}
+
+#[test]
+fn a_disconnect_mid_write_through_the_slot_clears_it_for_reopen() {
+    let mut slot = Some(7u32);
+    let mut first = true;
+    let res = write_via_slot(&mut slot, b"RECEIPT-AND-CUT", |_, chunk| {
+        if first {
+            first = false;
+            Ok(chunk.len().min(4))
+        } else {
+            Err(rusb::Error::NoDevice)
+        }
+    });
+    assert!(matches!(res, Err(HalError::Disconnected)), "got {res:?}");
+    assert_eq!(
+        slot, None,
+        "the dead handle must be dropped so the next write reopens"
+    );
+}
+
+#[test]
+fn short_transfers_through_the_slot_deliver_everything_and_keep_the_handle() {
+    let mut slot = Some(7u32);
+    let mut delivered = Vec::new();
+    let res = write_via_slot(&mut slot, b"RECEIPT-AND-CUT", |_, chunk| {
+        let n = chunk.len().min(4);
+        delivered.extend_from_slice(&chunk[..n]);
+        Ok(n)
+    });
+    assert!(res.is_ok(), "got {res:?}");
+    assert_eq!(delivered, b"RECEIPT-AND-CUT");
+    assert_eq!(slot, Some(7), "a completed write keeps the handle cached");
+}

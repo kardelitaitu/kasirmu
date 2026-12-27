@@ -109,6 +109,28 @@ fn settle_write<T>(
     }
 }
 
+/// Write `data` through the cached handle in `slot`, settling the slot
+/// against the outcome.
+///
+/// This is the whole body the blocking write task runs, with the bulk
+/// transfer itself as a parameter so the not-connected refusal and the
+/// disconnect-clears-the-slot rule are testable without USB hardware. A
+/// missing handle refuses BEFORE any transfer is attempted: claiming a
+/// write happened when no device was ever opened would report a printed
+/// receipt that does not exist.
+fn write_via_slot<T, F>(slot: &mut Option<T>, data: &[u8], mut write: F) -> Result<(), HalError>
+where
+    F: FnMut(&mut T, &[u8]) -> Result<usize, rusb::Error>,
+{
+    let outcome = {
+        let handle = slot
+            .as_mut()
+            .ok_or_else(|| HalError::NotFound("not connected".into()))?;
+        write_bulk_all(data, |chunk| write(handle, chunk))
+    };
+    settle_write(slot, outcome)
+}
+
 /// A receipt printer driven through a USB bulk OUT endpoint.
 pub struct UsbReceiptPrinter {
     handle: Arc<Mutex<Option<rusb::DeviceHandle<rusb::Context>>>>,
@@ -187,17 +209,9 @@ impl UsbReceiptPrinter {
 
         spawn_blocking(move || {
             let mut guard = handle_arc.blocking_lock();
-
-            let outcome = {
-                let handle = guard
-                    .as_mut()
-                    .ok_or(HalError::NotFound("not connected".into()))?;
-                write_bulk_all(&data_owned, |chunk| {
-                    handle.write_bulk(ep_out, chunk, timeout)
-                })
-            };
-
-            settle_write(&mut guard, outcome)
+            write_via_slot(&mut guard, &data_owned, |handle, chunk| {
+                handle.write_bulk(ep_out, chunk, timeout)
+            })
         })
         .await
         .map_err(|e| HalError::Usb(format!("write_bulk join error: {e}")))?
