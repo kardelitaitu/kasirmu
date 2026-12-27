@@ -1445,3 +1445,75 @@ async fn peer_phase3_heartbeat_write_failure_ends_no_uplink_peer() {
         "a failed heartbeat ping is not an event and must not be buffered: {buffered:?}"
     );
 }
+
+/// Phase 1 plain write deadline: a peer that asks for discovery and
+/// then stops reading must not pin its task on the response write,
+/// and must not be carried into the event stream afterwards — the
+/// failed response ends the connection, so a broadcast queued during
+/// the wait is never delivered to it. The payload is far past the
+/// loopback socket buffers, so only the write deadline can end the
+/// write into a peer that never reads.
+#[tokio::test]
+async fn peer_phase1_plain_discovery_write_timeout_drops_peer() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // ~16 MiB of discovery payload: the response cannot complete
+    // into a peer that never reads.
+    let payload = format!("{{\"store_name\":\"{}\"}}", "x".repeat(16 * 1024 * 1024));
+    let payload_len = payload.len();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "discovery-stalled-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            None,
+            Some(Arc::new(payload)),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let started = std::time::Instant::now();
+    tokio::io::AsyncWriteExt::write_all(&mut client, b"{\"op\":\"discover\"}\n")
+        .await
+        .unwrap();
+    // Queued while the response write is stalled: if the peer were
+    // carried into phase 3 despite the failed response, this would
+    // be delivered once the write gave up.
+    let _ = tx.send("{\"event\":\"must-not-arrive\"}".into());
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("peer task must end at the discovery write deadline")
+        .unwrap();
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(4),
+        "drop must wait for the 5s discovery write deadline (took {:?})",
+        started.elapsed()
+    );
+
+    // Only a partial response reached the kernel, and the queued
+    // broadcast is not in it: the peer was dropped, not streamed to.
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    assert!(
+        received.len() < payload_len && !received.contains(&b'\n'),
+        "stalled peer must not receive the whole discovery response ({} of {} bytes)",
+        received.len(),
+        payload_len
+    );
+    assert!(
+        !received
+            .windows(b"must-not-arrive".len())
+            .any(|window| window == b"must-not-arrive"),
+        "broadcast queued during the stalled response must not be delivered"
+    );
+}
