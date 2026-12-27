@@ -1250,3 +1250,46 @@ fn opening_stock_baseline_rolls_back_when_the_summary_write_is_refused() {
         "summary refused",
     );
 }
+
+// ── reference copy must not silently skip a missing table ────────────
+
+/// `copy_reference_data` read each reference table's columns from the
+/// main DB and `continue`d when the list was empty — which is also
+/// what `PRAGMA table_info` returns for a table that does not exist.
+/// In the real flow the main DB was migrated and seeded immediately
+/// before the copy, so a missing reference table means schema drift
+/// or corruption; skipping it left the per-store database silently
+/// incomplete while seed-demo reported success. The copy must refuse
+/// loudly, naming the table, and copy nothing at all.
+#[test]
+fn copy_reference_data_refuses_a_reference_table_missing_from_the_main_db() {
+    let dir = kasirmu_test_support::tempdir();
+    let main_path = dir.path().join("main.db");
+    {
+        let mut main = Connection::open(&main_path).unwrap();
+        kasirmu_core::migrations::run(&mut main).unwrap();
+        main.execute_batch(
+            "INSERT INTO categories (id, name, colour, created_at, updated_at)
+                 VALUES ('cat-x','X','#000000','2026-12-22T00:00:00.000Z','2026-12-22T00:00:00.000Z');
+             DROP TABLE suppliers;",
+        )
+        .unwrap();
+    }
+    let store = kasirmu_core::migrations::fresh_db();
+
+    let err = super::copy_reference_data(main_path.to_str().unwrap(), &store)
+        .expect_err("a missing reference table must refuse the copy");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("suppliers") && rendered.contains("main.db"),
+        "the refusal must name the missing table and the main DB: {rendered}"
+    );
+
+    let categories: i64 = store
+        .query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        categories, 0,
+        "a refused copy must leave the per-store DB untouched, not half-copied"
+    );
+}

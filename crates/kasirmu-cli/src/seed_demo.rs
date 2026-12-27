@@ -550,8 +550,18 @@ fn copy_reference_data(main_db_path: &str, store_conn: &Connection) -> Result<()
             .filter_map(|r| r.ok())
             .collect();
 
+        // CLI-SEED-REFERENCE-TABLE-MISSING-01: an empty column list is
+        // also what PRAGMA table_info returns for a table that does not
+        // exist. The main DB was migrated and seeded immediately before
+        // this copy, so a missing reference table is schema drift or
+        // corruption; skipping it with a bare continue left the
+        // per-store database silently incomplete while seed-demo
+        // reported success. Refuse loudly instead — the store-side
+        // transaction rolls back, so nothing is half-copied.
         if cols.is_empty() {
-            continue;
+            anyhow::bail!(
+                "seed-demo cannot copy reference data: the main database at {main_db_path} has no {table} table, so the per-store copy would be silently incomplete; the main database schema has drifted from the migrations. Nothing was copied."
+            );
         }
 
         let cols_str = cols.join(",");
