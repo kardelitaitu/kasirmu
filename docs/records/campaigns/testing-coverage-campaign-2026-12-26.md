@@ -6678,3 +6678,60 @@ true->false transition while a timer exists, and the true branch clears it first
 270:20 is adjustQty's `if (!current) return prev;`, which needs a SKU that left the basket since
 the row rendered (the row unmounts with it); 282:40 is handleConfirm's empty/pending guard behind
 `disabled={picked.length === 0 || pending}`.
+
+## Round 117 — the shift lifecycle to 100%, and the multi-store success arms
+
+Date: 2026-12-27. Branch 0.0.44. Nothing pushed.
+
+### ui/src/features/sales/hooks/usePosShifts.ts — own-suite 73.1% -> 100%
+
+Measured against its FOUR suites (availability, openTabGuard, usePosShiftsTimerLifecycle,
+usePosShiftsStoreSwitch): 76/104 statements = 73.07, 13/19 functions, 27/36 branches. The
+round-101 board's 88.5% was a union with the POS screens.
+
+After the new ui/src/__tests__/usePosShiftsLifecycle.test.tsx (11 cases, commit 16a7baa60;
+reports /tmp/upsbase and /tmp/ups3): 104/104 statements, 19/19 functions, 36/36 branches,
+92/92 lines — 100% on every metric.
+
+What was dark, and why each arm matters:
+
+- the no-session arm (`!userId`): a signed-out mount must stop the spinner, clear the
+  unavailable flag and issue NO read, or the shift gate stays armed with a stale answer;
+- the stale REJECTION: a store switch starts a second read, and the older one failing must
+  not stand the shift gate down (`shiftUnavailable` stays false, the shift stays active);
+- handleConfirmCloseShift with no active shift, and with a blank or negative counted balance:
+  both must write NOTHING (money path);
+- a refused close: the banner resolves the localized key (pos-close-shift-failed), the buttons
+  re-arm, and the shift STAYS active — a refused close must not make the till think it is shut;
+- the WHOLE open-shift flow: handleOpenShiftClick clears the float and opens the fade, a
+  success writes openShiftScoped(token, 75000), sets the shift and closes the modal after its
+  own fade; an unparsable float writes nothing; a refused open (the backend's second-shift
+  rejection) reports retail-toast-failed-open-shift and KEEPS the modal open for a retry;
+- all four exit-animation callbacks: the banner's (clears the string only when its own × is
+  pressed), the confirmation's (clears showCloseShift + the error), and the summary's (clears
+  the summary and both flags). The hook never fades a surface unasked — that was the first
+  failing assumption, and the suite now pins that the caller drives requestClose.
+
+### ui/src/features/locations/MultiStoreDashboardScreen.tsx — 88.5% -> 99.1%
+
+Own-suite basis 100/113 = 88.49, 27/33 functions, 65/80 branches. After six appended cases
+(commit 5b096425c, +115 lines; reports /tmp/msd1 and /tmp/msd3): 112/113 statements = 99.11,
+33/33 functions, 68/80 branches, 101/101 lines.
+
+The existing suite arranges the REFUSALS of Set as Primary and Delete and asserts a message
+appears; the successful writes were never driven, so the badge move and the row removal — the
+only observable proof the write landed — were dark. Also closed: the ticket-prefix read's
+failure string and its ABANDONED-read guard (close the modal, then release the read: no draft,
+no error), the refused prefix write, the Pro store-cap CTA's openUpgradePricing(locale,
+'premium') hand-off (now mocked at file scope), and the details modal's header X, which is the
+only path through Modal's own onClose at :445.
+
+Hazards worth keeping: Delete renders ONLY on the non-primary row, so the first Delete is
+store-2 and not store-1 (the first draft asserted store-1 and failed on exactly that); /prefix/i
+matches three nodes in the details modal, so the input is addressed by id
+(-multi-store-prefix-input); the primary badge is asserted THROUGH its card
+(closest('.multi-store-card')) rather than by count alone, because a count of one is also what a
+failed move looks like.
+
+One statement remains: :140, handleSavePrefix's `if (!detailsStore || !sessionToken) return;`,
+which can only be reached from a Save button that is rendered inside the modal the guard checks.
