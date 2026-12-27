@@ -497,6 +497,8 @@ fn snowflake_login_body_and_token_parsing() {
         serde_json::json!({}),
         serde_json::json!({"data": {}}),
         serde_json::json!({"data": {"token": 42}}),
+        serde_json::json!({"data": {"token": ""}}),
+        serde_json::json!({"data": {"token": " \t\n"}}),
         serde_json::Value::Null,
     ] {
         assert!(snowflake_session_token(&bad).is_err(), "{bad} must refuse");
@@ -991,6 +993,30 @@ fn snowflake_export_without_a_session_token_inserts_nothing() {
     assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
     assert!(err.to_string().contains("no token"), "got: {err}");
     assert_eq!(http.requests().len(), 1, "login only, no statement");
+}
+
+#[test]
+fn snowflake_export_with_a_blank_session_token_inserts_nothing() {
+    // A login body carrying a blank/whitespace token is no session at
+    // all: it must refuse like a missing token, before any INSERT is
+    // sent with an empty bearer (the GCP access-token parser already
+    // refuses this shape; Snowflake must not be the fail-open twin).
+    for blank in ["", " \t\n"] {
+        let http = ScriptedHttp::new(vec![
+            Ok((200, serde_json::json!({ "data": { "token": blank } }))),
+            Ok((200, serde_json::json!({}))),
+        ]);
+        let config = snowflake_inner(&sf_config("hunter2"));
+        let err = block_on(CloudExporter::export_to_snowflake_with(
+            &http,
+            &ndjson_rows(3),
+            &config,
+        ))
+        .unwrap_err();
+        assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+        assert!(err.to_string().contains("no token"), "got: {err}");
+        assert_eq!(http.requests().len(), 1, "login only, no statement");
+    }
 }
 
 #[test]

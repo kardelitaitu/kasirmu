@@ -972,9 +972,14 @@ fn snowflake_login_body(config: &SnowflakeConfig) -> serde_json::Value {
 }
 
 /// The session token from a Snowflake login response body.
+///
+/// A blank/whitespace token is no session: it refuses here, like a
+/// missing token (and like the GCP access-token parser), rather than
+/// travelling to the statements endpoint as an empty bearer.
 fn snowflake_session_token(body: &serde_json::Value) -> Result<&str, ExportError> {
     body["data"]["token"]
         .as_str()
+        .filter(|token| !token.trim().is_empty())
         .ok_or_else(|| ExportError::Internal("Snowflake auth failed — no token returned".into()))
 }
 
