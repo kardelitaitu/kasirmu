@@ -1205,3 +1205,128 @@ async fn pg_sales_zero_bom_cost_freezes_null_not_zero() {
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// Deeper than a dead pool: when the schema itself is broken (a partial
+/// migration, a dropped table), every sale door must still fail closed
+/// with `PgError::Db`. A statement error swallowed into `Ok(None)` /
+/// `NotFound` would tell a client its receipt never existed; one
+/// swallowed into a held claim or a successful release would let a
+/// retry resolve to a sale that was never written. Each table is
+/// dropped in turn so the failure lands on a different statement of
+/// each door, past the pool/transaction setup the dead-pool test covers.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_doors_fail_closed_when_tables_are_missing() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_missing_tbl").await else {
+        eprintln!("PG sales missing-table test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-missing-tbl-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale on the intact schema");
+    let client = pool.get().await.expect("client");
+
+    // Idempotency doors: the statement, not the pool, is what fails.
+    client
+        .batch_execute("DROP TABLE sale_idempotency CASCADE")
+        .await
+        .expect("drop sale_idempotency");
+    assert!(matches!(
+        claim_sale_idempotency(&pool, &tenant, "key-1", "sale-1").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        release_sale_idempotency(&pool, &tenant, "key-1", "sale-1").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        record_unguarded_sale(&pool, &tenant, "sale-1").await,
+        Err(PgError::Db(_))
+    ));
+
+    // Refund materializer: header insert against a missing table.
+    client
+        .batch_execute("DROP TABLE refund_lines CASCADE; DROP TABLE refunds CASCADE")
+        .await
+        .expect("drop refund tables");
+    let refund = refund_for(&sale, 10_000);
+    let mut tx_client = pool.get().await.expect("client");
+    let tx = tx_client.transaction().await.expect("tx");
+    assert!(matches!(
+        materialize_refund_tx(&tx, &tenant, &refund).await,
+        Err(PgError::Db(_))
+    ));
+    tx.rollback().await.expect("rollback");
+
+    // Sale lines gone: the read fails on its line query (never Ok(None)
+    // for a sale that exists), and a create fails on its line insert
+    // with the header rolled back.
+    client
+        .batch_execute("DROP TABLE sale_lines CASCADE")
+        .await
+        .expect("drop sale_lines");
+    assert!(matches!(
+        get_sale(&pool, &tenant, &sale.id).await,
+        Err(PgError::Db(_))
+    ));
+    let orphan = valid_sale();
+    assert!(matches!(
+        create_sale(&pool, &tenant, &orphan).await,
+        Err(PgError::Db(_))
+    ));
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM sales WHERE id = $1",
+            &orphan.id
+        )
+        .await,
+        0,
+        "a create that failed on its lines must not leave a header"
+    );
+
+    // Products gone: the batched cost/identity lookup is the failure.
+    client
+        .batch_execute("DROP TABLE products CASCADE")
+        .await
+        .expect("drop products");
+    let no_lookup = valid_sale();
+    assert!(matches!(
+        create_sale(&pool, &tenant, &no_lookup).await,
+        Err(PgError::Db(_))
+    ));
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM sales WHERE id = $1",
+            &no_lookup.id
+        )
+        .await,
+        0
+    );
+
+    // Sales itself gone: read, transition and create all surface Db.
+    client
+        .batch_execute("DROP TABLE sales CASCADE")
+        .await
+        .expect("drop sales");
+    assert!(matches!(
+        get_sale(&pool, &tenant, &sale.id).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        update_sale_status(&pool, &tenant, &sale.id, SaleStatus::Voided).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        create_sale(&pool, &tenant, &valid_sale()).await,
+        Err(PgError::Db(_))
+    ));
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
