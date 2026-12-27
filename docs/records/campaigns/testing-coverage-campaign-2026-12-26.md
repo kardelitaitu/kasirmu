@@ -13762,3 +13762,48 @@ only renders in the pin step.
    by storing an object where a list belongs.
 3. **A control's disabled state is a claim about reachability.** If the confirm button is disabled
    below the floor, the handler's own floor check is dead -- measure before writing the case.
+
+## The residual dark floor, classified (2026-12-28)
+
+On the `uicov227` pair, `ui/src` stands at 41,525 / 42,346 covered statements (98.06%) and
+27,003 / 29,424 covered branches (91.77%). The residual is **821 dark statements and 2,419 dark
+arms across 385 files**, and after twenty-odd rounds of slicing, most of it is no longer untested
+behaviour. This section records WHAT the remainder is, file by file, with the round that proved it,
+so a later reader does not mistake the number for work outstanding.
+
+| file | dark stmts | dark arms | verdict (and where the proof lives) |
+|---|---|---|---|
+| `features/sales/PosScreen.tsx` | 74 | 147 | mixed: the Escape cascade `:2168`-`:2177` is dead behind `isAnyAriaModalOpen()` (rounds 219, 230); the quick-clean token guards, the `-parked` migration and the `payBlocked` mirrors are dead (round 244); a remainder needs two overlays open at once |
+| `features/retail/RetailPosScreen.tsx` | 74 | 116 | mixed: eight `onClose` wrappers are never invoked by their panels (round 243), the Escape cascade `:2000`+ is dead the same way (round 230); the rest is the same two-overlay class |
+| `features/sales/PaymentModal.tsx` | 33 | 84 | mixed: the loyalty-after-sale arms are unreachable behind `pointsTenderBlock` (round 198); the queue-only paths need a second rail in flight |
+| `features/tables/TableManagementScreen.tsx` | 15 | 138 | dead: every remaining guard mirrors the `disabled` of the button that reaches it (rounds 208, 198) |
+| `features/locations/TopologyScreen.tsx` | 15 | 34 | dead: `load`/`loadWorkspaceInstances`/`loadCompare` catch internally, so the `.catch(() => undefined)` tails cannot run (round 223) |
+| `features/warehouse/WarehouseConsole.tsx` | 15 | 16 | dead: the SEND destination dialog is a Phase-1 shell, so `Complete Send` is permanently disabled (round 198) |
+| `i18n/barePlaceholderScan.ts` | 15 | 14 | not a gap: the `hits.push` arms run only when a violation exists, and the i18n gate refuses a violating bundle before commit (round 202) |
+| `contexts/SettingsContext.tsx` | 14 | 20 | mixed: six `if (stale()) return` race guards need two overlapping loads; the `version` scope is dead (rounds 201, 225) |
+| `utils/action-log.ts` | 13 | 6 | dead: the module has no importer (round 199) |
+| `features/restaurant/RestaurantMenu.tsx` | 12 | 22 | **open** -- no verdict recorded yet |
+| `features/locations/NodeTopologyEditor.tsx` | 11 | 44 | **open** -- no verdict recorded yet |
+| `features/terminals/TerminalManagementScreen.tsx` | 11 | 29 | dead: four `if (!editingId)` guards on dialogs that only open with an id, validators behind `saveDisabled`, and two ref re-entry guards that React's own `disabled` reaches first (round 225) |
+| `features/sales/SalesHistoryScreen.tsx` | 9 | 50 | dead: the stamp re-check the input makes impossible, the `voidTarget` guard, the closed-union default and five `if (!detail)` drawer guards (round 242) |
+| `features/restaurant/screens/RestaurantPaymentsScreen.tsx` | 9 | 35 | dead: rail-list `idx < 0` arms (every rail is in drafts), the `defaultEdcTerminalId || null` fallback behind its own truthy render guard, and draft-absent fallbacks (round 246) |
+
+Two honest caveats, stated rather than buried:
+
+1. **No total is claimed.** Several of the rows above are MIXED -- part proven dead, part a state the
+   harness cannot stage today -- so summing them into a single "dead" number would be inventing
+   precision the evidence does not support.
+2. **Two files are open.** `RestaurantMenu.tsx` (12 statements, 22 arms) and
+   `NodeTopologyEditor.tsx` (11 / 44) have had no screening round; they are the next two targets,
+   ahead of any file whose remainder is already classified.
+
+### What this changes about future rounds
+
+* **A guard that mirrors its control's `disabled` is dead, not missing.** Check the button before
+  reading the handler; the reachable coverage is one layer down, in the payload builder.
+* **A `.catch()` on a loader that catches internally cannot run.** Read the loader's own try/catch
+  first; the arm is dead by construction, not by accident.
+* **An event handler bound to an element only rendered in one state cannot see the other state.**
+  `if (step !== 'pin')`, `if (!detail)`, `if (!editingId)` all announce it in the condition.
+* **A sanitising input makes its handler's validation dead.** The transform belongs in the input;
+  the proof is a value the input rewrites, recorded rather than forced with a cast.
