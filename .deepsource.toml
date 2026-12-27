@@ -11,7 +11,8 @@
 #     generated files are excluded; their generators have their own gates.
 #   - Tests are declared as tests so test-only rules do not drown the review.
 #   - Cyclomatic-complexity thresholds are raised from the defaults.
-#   - Python gate/verify scripts run on 3.12 (scripts/tests/*.py and test_*.py are tests).
+#   - Python gate/verify scripts run on 3.12 (scripts/tests/*.py and test_*.py are tests);
+#     the analyzer meta only accepts runtime_version = "3.x.x" (see below).
 #
 # JS-0833 on .mjs tooling: the JavaScript analyzer reports a parse error
 # ("'import'/'export' may appear only with 'sourceType: module'") for .mjs
@@ -29,6 +30,24 @@
 # for JS-0067 false positives in ui/. The suppression is inert if the
 # analyzer's parser is fixed, and a future diff that touches another .mjs
 # file will need the same one-line note on that file.
+#
+# Audit against the current DeepSource core-analyzers reference
+# (deepsource.com/docs/platform/reference/core-analyzers):
+#   - JavaScript environment = [..., "vitest"] is documented as valid
+#     (nodejs/browser/jest/mocha/jasmine/jquery/mongo/cypress/vitest), and
+#     the test suites run Vitest, so it stays -- not rewritten to "jest".
+#   - No ecma_version key is listed for the JavaScript analyzer in the
+#     current reference (support is stated as up to ES2025), so none is set:
+#     an undocumented meta key risks the whole config being rejected.
+#   - No issue_patterns / per-path issue suppression key is documented
+#     there either, so JS-0833 (.mjs) and JS-0067 (module scope reported as
+#     global scope) keep their scoped per-file skipcq notes instead of an
+#     invented config suppression.
+#   - skip_doc_coverage is left unset (documented default []): there is no
+#     evidence the documentation metric is what blocks a run, and skipping
+#     every artifact type would only weaken that signal.
+#   - Rust msrv mirrors the workspace floor, and the Python/Kotlin metas
+#     below use only documented values matching the actual toolchains.
 #
 # Quality gates cannot be set in this file. They live in the repository's
 # DeepSource dashboard: Settings -> Quality Gates -> Issue Reporting. The
@@ -99,7 +118,10 @@ test_patterns = [
 name = "rust"
 enabled = true
   [analyzers.meta]
-  msrv = "stable"
+  # Mirrors rust-version = "1.88" in the root Cargo.toml and msrv in
+  # clippy.toml (three-part form as in the analyzer docs examples), so
+  # version-gated audit rules judge against the real floor, not "stable".
+  msrv = "1.88.0"
   cyclomatic_complexity_threshold = "very-high"
 
 [[analyzers]]
@@ -109,6 +131,7 @@ enabled = true
   module_system = "es-modules"
   dialect = "typescript"
   plugins = ["react"]
+  # "vitest" is a documented environment value; the suites run Vitest.
   environment = ["nodejs", "browser", "vitest"]
   cyclomatic_complexity_threshold = "very-high"
 
@@ -120,7 +143,9 @@ enabled = true
 name = "python"
 enabled = true
   [analyzers.meta]
-  runtime_version = "3.12.x"
+  # Documented values are "2.x.x" / "3.x.x" only; "3.12.x" is not one,
+  # even though the scripts themselves run on Python 3.12.
+  runtime_version = "3.x.x"
   cyclomatic_complexity_threshold = "very-high"
 
 [[analyzers]]
@@ -134,6 +159,11 @@ enabled = true
 [[analyzers]]
 name = "kotlin"
 enabled = true
+  [analyzers.meta]
+  # kotlin-gradle-plugin 1.9.25 (gen/android) with jvmTarget 1.8; the
+  # analyzer default language_version is 1.7.
+  language_version = "1.9"
+  runtime_version = "1.8"
 
 [[analyzers]]
 name = "docker"
