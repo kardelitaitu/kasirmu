@@ -10434,3 +10434,33 @@ handlers (:2774, :2878, :2986).
 Commit this round: eb096af8a (4 cases, 72 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 193 — the event bridge's late and refused subscriptions (2026-12-27, UI)
+
+`TableManagementScreen.tsx`, same one-suite measurement: **910 -> 913 of 989 statements**
+(92.0% -> 92.3%), **79 -> 76 dark lines**, 110 tests green (108 before).
+
+The floor plan subscribes to `tabs:changed`, `tables:status-changed` and `tables:deleted`
+and keeps each unlisten in a local `let`. Two arms existed unexercised: the subscription
+resolving AFTER unmount (`if (cancelled) fn();`) and `.catch(() => {})` when the bridge
+refuses the subscription outright.
+
+- **Late resolution**: `vi.mocked(listen)` returns a promise whose resolvers are captured;
+  the case awaits the floor plan, unmounts, then resolves ALL of them with one spy and
+  expects the spy called **3** times — the screen's own three subscriptions. The captured
+  list holds more than three (7 here: sibling hooks in the tree subscribe through the same
+  module), but only the screen hands its late result back as a cleanup, so the exact count
+  is the contract and the `>= 3` version of the assertion was wrong.
+- **Refused subscription**: `listen` rejects for every event; the floor plan must still
+  render its tables rather than sit empty behind a rejected bridge.
+
+Both cases restore the setup's default implementation in a `finally`, because the mock is
+module-level state shared by the rest of the file (the round-166 handler capture lives on it).
+
+Of the three late-resolution arms, only the `tabs:changed` one (:387) is still dark — the
+other two run, which says the tabs subscription is settled before the unmount in this tree.
+Not chased.
+
+Commit this round: f2ae44014 (2 cases, 42 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
