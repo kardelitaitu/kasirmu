@@ -83,30 +83,73 @@ impl AuditEntry {
 
 // ── AUD-06 details redaction ────────────────────────────────────────
 
-/// Keys whose values are considered secrets and are redacted before an audit
-/// `details` payload is persisted (AUD-06). Match is case-insensitive.
-const SENSITIVE_DETAIL_KEYS: &[&str] = &[
+/// Single word-tokens that mark a key as holding a secret (AUD-06).
+/// Keys are tokenised on separators and camelCase boundaries before
+/// matching, so `accessToken`, `user_password` and `newPin` are caught
+/// while `shipping`, `pinned` and `secretary` - which merely contain a
+/// sensitive substring - are not.
+const SENSITIVE_DETAIL_TOKENS: &[&str] = &[
     "password",
     "passwd",
     "pwd",
     "secret",
     "token",
-    "auth_token",
-    "access_token",
-    "refresh_token",
-    "api_key",
     "apikey",
-    "client_secret",
     "pin",
     "cvv",
     "cvc",
-    "card_number",
     "cardnumber",
     "pan",
-    "session_token",
     "authorization",
-    "private_key",
 ];
+
+/// Adjacent token pairs that mark a key as holding a secret (AUD-06):
+/// `api_key` / `apiKey`, `private_key` / `privateKey`,
+/// `card_number` / `cardNumber`.
+const SENSITIVE_DETAIL_TOKEN_PAIRS: &[(&str, &str)] =
+    &[("api", "key"), ("private", "key"), ("card", "number")];
+
+/// Split a key into lowercase word tokens on non-alphanumeric separators
+/// and camelCase boundaries (`accessToken` -> `[access, token]`,
+/// `APIKey` -> `[api, key]`, `user_password` -> `[user, password]`).
+fn key_tokens(key: &str) -> Vec<String> {
+    let chars: Vec<char> = key.chars().collect();
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if !c.is_alphanumeric() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        let boundary = !current.is_empty()
+            && c.is_uppercase()
+            && (chars[i - 1].is_lowercase()
+                || chars[i - 1].is_ascii_digit()
+                || chars.get(i + 1).is_some_and(|next| next.is_lowercase()));
+        if boundary {
+            tokens.push(std::mem::take(&mut current));
+        }
+        current.extend(c.to_lowercase());
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// True when a key names a secret value (AUD-06), in snake_case,
+/// kebab-case, camelCase or compound form.
+fn is_sensitive_key(key: &str) -> bool {
+    let tokens = key_tokens(key);
+    tokens
+        .iter()
+        .any(|t| SENSITIVE_DETAIL_TOKENS.contains(&t.as_str()))
+        || tokens.windows(2).any(|pair| {
+            SENSITIVE_DETAIL_TOKEN_PAIRS.contains(&(pair[0].as_str(), pair[1].as_str()))
+        })
+}
 
 /// Marker substituted for redacted secret values (AUD-06).
 const REDACTED_MARKER: &str = "[REDACTED]";
@@ -119,12 +162,9 @@ const MAX_DETAIL_LEN: usize = 4000;
 /// (case-insensitive). Used to decide whether re-serialisation is needed.
 fn has_sensitive_key(value: &serde_json::Value) -> bool {
     match value {
-        serde_json::Value::Object(map) => map.iter().any(|(k, v)| {
-            SENSITIVE_DETAIL_KEYS
-                .iter()
-                .any(|s| k.eq_ignore_ascii_case(s))
-                || has_sensitive_key(v)
-        }),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| is_sensitive_key(k) || has_sensitive_key(v)),
         serde_json::Value::Array(items) => items.iter().any(has_sensitive_key),
         _ => false,
     }
@@ -136,10 +176,7 @@ fn redact_value(value: &serde_json::Value) -> serde_json::Value {
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                if SENSITIVE_DETAIL_KEYS
-                    .iter()
-                    .any(|s| k.eq_ignore_ascii_case(s))
-                {
+                if is_sensitive_key(k) {
                     out.insert(k.clone(), serde_json::Value::String(REDACTED_MARKER.into()));
                 } else {
                     out.insert(k.clone(), redact_value(v));
