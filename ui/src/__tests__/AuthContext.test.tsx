@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 // `render` is kept in the import below — the 'throws when used outside
 // AuthProvider' test relies on a synchronous throw during render, so
 // `renderInAct`'s async boundary cannot be used there.
@@ -417,3 +417,112 @@ describe('AuthContext', () => {
     expect(localStorage.getItem('kasirmu-pin-lengths')).toBeNull();
   });
 });
+
+// ── Round 153: the unexercised AuthContext arms ──────────────────────
+//
+// Measured before this block: 61/65 statements. The four dark statements
+// were the plain-error fallback in loginError (nothing ever rejected with a
+// value carrying no message text), the recent-cashier sanitiser's filter
+// arrow (every stored list was well-formed), updatePickerTicket (no consumer
+// destructured it) and hasPermission's caller fallback (every fixture
+// published a permissions array).
+describe('AuthContext — unexercised arms (round 153)', () => {
+  const localStorageKey = 'kasirmu-recent-cashiers';
+
+  function ProbeConsumer() {
+    const { session, pickerTicket, error, login, updatePickerTicket, hasPermission } = useAuth();
+    return (
+      <div>
+        <span data-testid="probe-error">{error ?? 'no-error'}</span>
+        <span data-testid="probe-session">{session ? session.display_name : 'no-session'}</span>
+        <span data-testid="probe-ticket">{pickerTicket ?? 'no-ticket'}</span>
+        <span data-testid="probe-granted">{String(hasPermission?.('sales:void', true))}</span>
+        <span data-testid="probe-granted-fallback">{String(hasPermission?.('sales:void', false))}</span>
+        <button data-testid="probe-login" onClick={() => login('alice', '1234')}>Login</button>
+        <button data-testid="probe-ticket-btn" onClick={() => updatePickerTicket?.('ticket-minted')}>Mint</button>
+      </div>
+    );
+  }
+
+  async function renderProbe() {
+    await renderInAct(
+      <AuthProvider>
+        <ProbeConsumer />
+      </AuthProvider>,
+    );
+  }
+
+  beforeEach(() => {
+    mockStaffLogin.mockReset();
+    localStorage.clear();
+  });
+
+  it('says Login failed when the rejection carries no message text', async () => {
+    mockStaffLogin.mockRejectedValue({ code: 'E_WEIRD' });
+    await renderProbe();
+    fireEvent.click(screen.getByTestId('probe-login'));
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-error').textContent).toBe('Login failed');
+    });
+  });
+
+  it('drops malformed recent-cashier rows and replaces a case-different twin', async () => {
+    localStorage.setItem(
+      localStorageKey,
+      JSON.stringify(['junk', 42, null, { username: 7 }, { displayName: 'no name' }, { username: 'ALICE', displayName: 'Old Alice' }, { username: 'bob' }]),
+    );
+    mockStaffLogin.mockResolvedValue({
+      session: { display_name: 'Alice', role_name: 'cashier', user_id: 'u1', role_id: 'r1', permissions: [] },
+      picker_ticket: 'ticket-1',
+    });
+    await renderProbe();
+    fireEvent.click(screen.getByTestId('probe-login'));
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-session').textContent).toBe('Alice');
+    });
+    const stored = JSON.parse(localStorage.getItem(localStorageKey) ?? '[]') as unknown[];
+    expect(stored).toEqual([
+      { username: 'alice', displayName: 'Alice' },
+      { username: 'bob' },
+    ]);
+  });
+
+  it('drops the malformed rows even when the stored value is not a list', async () => {
+    localStorage.setItem(localStorageKey, JSON.stringify({ username: 'stale' }));
+    mockStaffLogin.mockResolvedValue({
+      session: { display_name: 'Alice', role_name: 'cashier', user_id: 'u1', role_id: 'r1', permissions: [] },
+      picker_ticket: 'ticket-1',
+    });
+    await renderProbe();
+    fireEvent.click(screen.getByTestId('probe-login'));
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-session').textContent).toBe('Alice');
+    });
+    expect(JSON.parse(localStorage.getItem(localStorageKey) ?? '[]')).toEqual([
+      { username: 'alice', displayName: 'Alice' },
+    ]);
+  });
+
+  it('publishes a picker ticket without a session', async () => {
+    await renderProbe();
+    expect(screen.getByTestId('probe-ticket').textContent).toBe('no-ticket');
+    fireEvent.click(screen.getByTestId('probe-ticket-btn'));
+    expect(screen.getByTestId('probe-ticket').textContent).toBe('ticket-minted');
+  });
+
+  it('grants from the published permission list and only falls back when it is absent', async () => {
+    mockStaffLogin.mockResolvedValue({
+      session: { display_name: 'Nina', role_name: 'cashier', user_id: 'u5', role_id: 'r5' },
+      picker_ticket: 'ticket-5',
+    });
+    await renderProbe();
+    fireEvent.click(screen.getByTestId('probe-login'));
+    await waitFor(() => {
+      expect(screen.getByTestId('probe-session').textContent).toBe('Nina');
+    });
+    // No permissions field at all: the caller's fallback decides, both ways.
+    expect(screen.getByTestId('probe-granted').textContent).toBe('true');
+    expect(screen.getByTestId('probe-granted-fallback').textContent).toBe('false');
+  });
+});
+

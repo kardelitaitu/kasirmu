@@ -2244,3 +2244,50 @@ fn oz_bindings_refuse_on_poisoned_locks_instead_of_silently_dropping() {
         "oz.off refusal must name the poisoned lock, got: {err}"
     );
 }
+
+#[test]
+fn fire_event_skips_hook_whose_owner_environment_is_missing() {
+    // fire_event is the documented warn-and-skip door (event hooks are
+    // notifications, not checkout gates — unlike the legacy doors,
+    // which fail closed on a missing environment). A hook whose
+    // owner's environment can no longer be resolved must be skipped
+    // without aborting dispatch: the healthy plugin's hook for the
+    // same event still fires, and the broken plugin's discount never
+    // queues. The broken plugin sorts first, so an abort-on-missing
+    // implementation would starve the healthy hook.
+    let dir = kasirmu_test_support::tempdir();
+    for (name, percent) in [("a-broken", 99), ("b-healthy", 7)] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"script.lua\"]\n\n[permissions]\nrequired_permissions = [\"cart:read\", \"cart:write\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            plugin_dir.join("script.lua"),
+            format!(
+                "function h(sale)\n    oz.apply_discount(\"cart\", {percent})\nend\noz.register_hook(\"sale.before_complete\", \"h\")\n"
+            ),
+        )
+        .unwrap();
+    }
+    grant_all_declared(dir.path());
+    let mut mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
+
+    // Corrupt the first plugin's registry slot: it now holds a
+    // non-table value, so resolving its environment fails.
+    let bad_key = mgr.runtime.inner().create_registry_value(42).unwrap();
+    mgr.plugins[0].env_key = bad_key;
+
+    mgr.fire_event("sale.before_complete", mlua::Value::Nil)
+        .expect("missing owner environment must skip, not abort dispatch");
+    let discounts = mgr.drain_pending_discounts();
+    assert_eq!(discounts.len(), 1, "healthy hook must still fire");
+    assert_eq!(discounts[0].plugin_id, "b-healthy");
+    assert_eq!(discounts[0].percent, 7);
+}

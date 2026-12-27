@@ -296,4 +296,73 @@ describe('useSyncConnection', () => {
     });
     expect(result.current.state).toBe('connected');
   });
+
+  // ── Round 152: the unauthorized answer and the post-unmount guards ─────
+
+  it('reports a refused credential as unauthorized even when the socket answers ok', async () => {
+    // The reachability ping is unauthenticated: a rejected credential comes back
+    // `ok: true`, so authorization has to outrank the green socket or every push 401s
+    // behind a healthy-looking dot.
+    mockTestSyncConnection.mockResolvedValue({
+      ok: true,
+      auth: 'rejected',
+      status: 'Connected (12ms)',
+      latencyMs: 12,
+    });
+
+    const { result } = renderHook(() => useSyncConnection());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    expect(result.current.state).toBe('unauthorized');
+    expect(result.current.latencyMs).toBeNull();
+  });
+
+  it('retryNow is a no-op once the hook has unmounted', async () => {
+    mockTestSyncConnection.mockResolvedValue({ ok: true, status: 'Connected', latencyMs: 4 });
+    const { result, unmount } = renderHook(() => useSyncConnection());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(mockTestSyncConnection).toHaveBeenCalledTimes(1);
+
+    unmount();
+    result.current.retryNow();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    // A pill that is still mounted elsewhere can fire this after the tree went away.
+    expect(mockTestSyncConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a failure that belongs to a probe a retry superseded', async () => {
+    const first: { reject: ((err: Error) => void) | null } = { reject: null };
+    mockTestSyncConnection.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          first.reject = reject;
+        }),
+    );
+    mockTestSyncConnection.mockResolvedValue({ ok: true, status: 'Connected', latencyMs: 8 });
+
+    const { result } = renderHook(() => useSyncConnection());
+    // Manual retry supersedes the in-flight probe before it answers.
+    act(() => {
+      result.current.retryNow();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(result.current.state).toBe('connected');
+
+    await act(async () => {
+      first.reject?.(new Error('down'));
+      await Promise.resolve();
+    });
+
+    // The abandoned probe's failure must not paint a disconnected dot over a good answer.
+    expect(result.current.state).toBe('connected');
+  });
 });

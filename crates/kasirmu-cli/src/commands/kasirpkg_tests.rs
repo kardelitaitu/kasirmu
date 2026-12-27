@@ -3002,3 +3002,154 @@ fn kasirpkg_import_settings_write_failure_is_not_counted_as_written() {
         "a failed settings write is never counted as written"
     );
 }
+
+#[test]
+fn kasirpkg_currency_to_utf8_refuses_non_utf8_bytes_by_sku() {
+    // RUST-07: a package product whose currency bytes are not UTF-8 must
+    // surface as a recoverable error naming the sku — never a panic and
+    // never a silently substituted currency. The valid arm returns the
+    // code unchanged.
+    let mut product = product_fixture("PRD-CUR", "Coffee", 1_000, None);
+    assert_eq!(currency_to_utf8(&product).unwrap(), "USD");
+
+    product.price.currency.0 = [0xFF, b'U', b'S'];
+    let err = currency_to_utf8(&product).expect_err("non-UTF-8 currency bytes must refuse");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("PRD-CUR") && rendered.contains("non-UTF-8"),
+        "the refusal must name the product and the defect, got: {rendered}"
+    );
+}
+
+#[test]
+fn kasirpkg_export_arm_refuses_a_non_array_serialization_by_kind() {
+    // O-M50 second failure mode: an arm that serializes to anything but a
+    // JSON array must refuse, naming the arm and the kind produced —
+    // never degrade to an empty arm in a package that exits 0. A slice
+    // cannot produce these shapes today; the seam exists so the guard
+    // stays pinned for the day an arm stops being a Vec.
+    for (value, kind) in [
+        (serde_json::Value::Null, "null"),
+        (serde_json::json!(true), "a boolean"),
+        (serde_json::json!(42), "a number"),
+        (serde_json::json!("rows"), "a string"),
+        (serde_json::json!({ "rows": [] }), "an object"),
+    ] {
+        let err =
+            export_arm_value(value, "products").expect_err("a non-array export arm must refuse");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("products") && rendered.contains(kind),
+            "the refusal must name the arm and the kind ({kind}), got: {rendered}"
+        );
+    }
+
+    let items = export_arm_value(serde_json::json!([{ "sku": "PRD-1" }]), "products")
+        .expect("an array arm passes through unchanged");
+    assert_eq!(items.len(), 1);
+    assert_eq!(json_kind(&serde_json::json!([])), "an array");
+}
+
+#[test]
+fn kasirpkg_import_refuses_a_user_row_without_role_id_atomically() {
+    // A hand-edited users arm whose row carries no role_id cannot be
+    // judged by the role-resolvability or owner-mint preflights (both
+    // skip rows they cannot read); it must still refuse at decode,
+    // naming the arm and row, and the category written earlier in the
+    // same transaction must roll back with it.
+    let payload = KasirpkgPayload {
+        categories: vec![
+            serde_json::to_value(kasirmu_core::Category::new(
+                "cat-orphan",
+                "Drinks",
+                "#ff0000",
+                "",
+            ))
+            .unwrap(),
+        ],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![serde_json::json!({
+            "id": "user-broken",
+            "username": "broken",
+            "pin_hash": "",
+            "display_name": "Broken",
+            "is_active": true,
+            "created_at": "2020-01-01T00:00:00.000Z",
+            "updated_at": "2020-01-01T00:00:00.000Z"
+        })]),
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("a user row without role_id must not import");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("decoding users row 1"),
+        "the refusal must name the arm and row, got: {rendered}"
+    );
+    let categories: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM categories WHERE id = 'cat-orphan'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(categories, 0, "the whole import rolls back");
+    let users: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE id = 'user-broken'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(users, 0);
+}
+
+#[test]
+fn kasirpkg_import_defaults_a_blank_customer_currency_to_usd() {
+    // A package customer whose currency is blank (older export, hand
+    // edit) must not land with an empty currency code — the balance
+    // columns beside it would be denominated in nothing. The import
+    // normalises blank to the schema default, USD, while a carried
+    // code is preserved.
+    let mut blank = customer_fixture("cust-blank", "Blank", None);
+    blank.currency = "  ".to_owned();
+    let mut carried = customer_fixture("cust-idr", "Carried", None);
+    carried.currency = "IDR".to_owned();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![
+            serde_json::to_value(&blank).unwrap(),
+            serde_json::to_value(&carried).unwrap(),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT currency FROM customers WHERE id = 'cust-blank'"
+        ),
+        vec!["USD".to_owned()],
+        "a blank package currency lands as the schema default"
+    );
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT currency FROM customers WHERE id = 'cust-idr'"
+        ),
+        vec!["IDR".to_owned()],
+        "a carried currency is preserved"
+    );
+}

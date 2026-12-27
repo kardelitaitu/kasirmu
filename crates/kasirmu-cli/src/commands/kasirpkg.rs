@@ -127,7 +127,17 @@ fn distinct_admitted_settings_keys(settings: &[serde_json::Value]) -> usize {
 /// `ExportError` is the one thing `serde_json::ArrayFromIter`'s `FromIterator`
 /// cannot express.
 fn export_arm<T: Serialize>(rows: &[T], arm: &'static str) -> Result<Vec<serde_json::Value>> {
-    match serde_json::to_value(rows).with_context(|| format!("serializing {arm} for export"))? {
+    let value =
+        serde_json::to_value(rows).with_context(|| format!("serializing {arm} for export"))?;
+    export_arm_value(value, arm)
+}
+
+/// The array-or-refuse decision of [`export_arm`], split out so the
+/// refusal is reachable in tests: a slice always serializes to a JSON
+/// array today, so without this seam the guard against a future arm
+/// stopping being a `Vec` would be dead code no test could pin.
+fn export_arm_value(value: serde_json::Value, arm: &'static str) -> Result<Vec<serde_json::Value>> {
+    match value {
         serde_json::Value::Array(items) => Ok(items),
         other => Err(anyhow::anyhow!(
             "serializing {arm} for export produced {}, not a JSON array — refusing to write \

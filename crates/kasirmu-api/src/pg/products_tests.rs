@@ -178,6 +178,48 @@ async fn create_product_refuses_invalid_input_before_touching_the_pool() {
             name.len()
         );
     }
+    // MONEY-BOUNDS parity: the SQLite branch refuses a price above
+    // MAX_MINOR_UNITS before it reaches the store, because a crafted
+    // catalogue price at i64::MAX poisons every later qty multiplication
+    // and report. The cloud branch serves the same POST route, so it must
+    // refuse the same prices BEFORE the pool: against this dead pool a
+    // missing ceiling answers Db, not Validation.
+    for price in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX] {
+        let err = create_product(
+            &pool,
+            "tenant-a",
+            "SKU-1",
+            "Widget",
+            usd(price),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect_err("a price above the ceiling must be refused");
+        assert!(
+            matches!(&err, PgError::Validation(detail) if detail.contains("exceeds the maximum")),
+            "price={price}: expected ceiling Validation, got {err:?}"
+        );
+    }
+    // The ceiling itself is legitimate: exactly MAX_MINOR_UNITS passes
+    // validation and only then fails on the dead pool.
+    let err = create_product(
+        &pool,
+        "tenant-a",
+        "SKU-1",
+        "Widget",
+        usd(foundation::money::MAX_MINOR_UNITS),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect_err("the dead pool must still fail the create");
+    assert!(
+        matches!(err, PgError::Db(_)),
+        "price at the ceiling must pass validation and reach the pool, got {err:?}"
+    );
 }
 
 /// `list_missing_hashes` is a TENANT-scoped set difference over ACTIVE
@@ -1114,6 +1156,304 @@ async fn pg_list_products_page_boundaries_empty_zero_and_exact_multiple() {
         .expect("default-limit page");
     assert_eq!(defaulted.products.len(), 4);
     assert!(!defaulted.has_more);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// MSL-45, cloud half: a blank barcode must not occupy the UNIQUE
+/// `uq_products_barcode` slot while reading back as absent, and a padded
+/// barcode must be stored trimmed so the slot it occupies is the barcode
+/// the API reports. The SQLite branch normalises before binding
+/// (`normalise_barcode`); the PG branch bound the raw string, so the
+/// second blank-barcode product -- in ANY tenant, the index is not
+/// tenant-scoped -- conflicted, and `" 12345 "` and `"12345"` held two
+/// slots for one barcode.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_create_product_normalises_blank_and_padded_barcodes() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_barcode").await else {
+        return;
+    };
+    let blank_a = create_product(
+        &pool,
+        "tenant-a",
+        "BC-1",
+        "Blank A",
+        usd(1),
+        None,
+        Some("   "),
+        0,
+    )
+    .await
+    .expect("first blank barcode");
+    assert_eq!(blank_a.product.barcode, None);
+    create_product(
+        &pool,
+        "tenant-b",
+        "BC-2",
+        "Blank B",
+        usd(1),
+        None,
+        Some("   "),
+        0,
+    )
+    .await
+    .expect("a second blank barcode, in another tenant, must not conflict");
+    create_product(
+        &pool,
+        "tenant-a",
+        "BC-3",
+        "No Barcode",
+        usd(1),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("a missing barcode alongside blank ones");
+
+    let padded = create_product(
+        &pool,
+        "tenant-a",
+        "BC-4",
+        "Padded",
+        usd(1),
+        None,
+        Some(" 12345 "),
+        0,
+    )
+    .await
+    .expect("padded barcode");
+    assert_eq!(
+        padded.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("12345")
+    );
+    // The stored value is the trimmed barcode, so the unpadded form is
+    // the SAME slot and conflicts instead of duplicating the barcode.
+    assert!(
+        matches!(
+            create_product(
+                &pool,
+                "tenant-a",
+                "BC-5",
+                "Dupe Barcode",
+                usd(1),
+                None,
+                Some("12345"),
+                0
+            )
+            .await,
+            Err(PgError::Conflict)
+        ),
+        "the trimmed barcode occupies the unique slot"
+    );
+    {
+        let client = pool.get().await.unwrap();
+        let stored: Vec<(String, Option<String>)> = client
+            .query("SELECT sku, barcode FROM products ORDER BY sku", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert_eq!(
+            stored,
+            vec![
+                ("BC-1".to_string(), None),
+                ("BC-2".to_string(), None),
+                ("BC-3".to_string(), None),
+                ("BC-4".to_string(), Some("12345".to_string())),
+            ],
+            "blank barcodes store NULL and padded barcodes store trimmed"
+        );
+    }
+    let fetched = get_product(&pool, "tenant-a", "BC-4")
+        .await
+        .unwrap()
+        .expect("padded product readable");
+    assert_eq!(
+        fetched.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("12345")
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// A storage failure must surface as `Db`, never as a plausible default:
+/// an unreachable pool is not an empty catalogue, a missing product, no
+/// missing hashes, zero bytes used, or a completed GC sweep. Each of
+/// those defaults would be silently wrong in a different direction --
+/// most sharply `image_ref_exists` answering false (the tenancy gate
+/// would 404 a live image) and `gc_images` answering empty (the sweep
+/// would report success while deleting nothing).
+#[tokio::test]
+async fn product_reads_fail_closed_when_the_pool_is_unreachable() {
+    use std::str::FromStr;
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .unwrap();
+    let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(
+        config,
+        tokio_postgres::NoTls,
+    ))
+    .max_size(1)
+    .build()
+    .unwrap();
+    let candidates = vec!["aaaaaaaaaaaaaaaa".to_string()];
+    assert!(matches!(
+        list_missing_hashes(&pool, "tenant-a", &candidates).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        list_products(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        list_products_page(&pool, "tenant-a", None, None).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        get_product(&pool, "tenant-a", "SKU-1").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        adjust_stock(&pool, "tenant-a", "SKU-1", 1).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        ref_image(&pool, "tenant-a", "aaaaaaaaaaaaaaaa", 1).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_ref_exists(&pool, "tenant-a", "aaaaaaaaaaaaaaaa").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_bytes_used(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_refs_present(&pool, "tenant-a", &["aaaaaaaaaaaaaaaa"]).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_ref_tenants(&pool).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        gc_images(&pool, "tenant-a", 0).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_hash_still_referenced(&pool, "aaaaaaaaaaaaaaaa").await,
+        Err(PgError::Db(_))
+    ));
+}
+
+/// The same fail-closed rule one layer down: the pool connects but the
+/// schema is gone (a half-applied migration, a restored backup missing
+/// tables). Every product/image statement must answer `Db` -- including
+/// `create_product`, whose insert error is neither a unique nor an FK
+/// violation and must not be mislabelled as either -- and the GC
+/// visibility probe must error rather than report the table visible.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_product_statements_fail_closed_when_the_schema_is_gone() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_no_schema").await else {
+        return;
+    };
+    create_product(&pool, "tenant-a", "GONE-1", "Doomed", usd(1), None, None, 0)
+        .await
+        .expect("seed product before dropping tables");
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute("DROP TABLE product_images CASCADE", &[])
+            .await
+            .unwrap();
+    }
+    // Image attachment is part of the read: a catalogue served without
+    // its images because the join table vanished would be a silent
+    // partial answer, so list/get/page all refuse.
+    assert!(matches!(
+        list_products(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        list_products_page(&pool, "tenant-a", None, None).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        get_product(&pool, "tenant-a", "GONE-1").await,
+        Err(PgError::Db(_))
+    ));
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute("DROP TABLE image_refs CASCADE", &[])
+            .await
+            .unwrap();
+    }
+    let candidates = vec!["aaaaaaaaaaaaaaaa".to_string()];
+    assert!(matches!(
+        list_missing_hashes(&pool, "tenant-a", &candidates).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        ref_image(&pool, "tenant-a", "aaaaaaaaaaaaaaaa", 1).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_ref_exists(&pool, "tenant-a", "aaaaaaaaaaaaaaaa").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_bytes_used(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_refs_present(&pool, "tenant-a", &["aaaaaaaaaaaaaaaa"]).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_ref_tenants(&pool).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        gc_images(&pool, "tenant-a", 0).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_hash_still_referenced(&pool, "aaaaaaaaaaaaaaaa").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        image_refs_globally_visible(&pool.get().await.unwrap()).await,
+        Err(PgError::Db(_))
+    ));
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute("DROP TABLE products CASCADE", &[])
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        list_products(&pool, "tenant-a").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        get_product(&pool, "tenant-a", "GONE-1").await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        adjust_stock(&pool, "tenant-a", "GONE-1", 1).await,
+        Err(PgError::Db(_))
+    ));
+    assert!(matches!(
+        create_product(&pool, "tenant-a", "GONE-2", "Doomed", usd(1), None, None, 0).await,
+        Err(PgError::Db(_))
+    ));
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }

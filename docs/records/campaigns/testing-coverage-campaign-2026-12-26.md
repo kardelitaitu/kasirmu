@@ -9441,3 +9441,336 @@ panel through the filter button, never by re-querying the unmounted node.
   featureCommentPaths, screenExtraction and mockFactorySurface
 - UI typecheck at the standing 26 production errors, ESLint clean
 - commit 399861b70 (both files, create mode)
+
+---
+
+## Round 173 - the sync review board stops claiming an empty read, and the screen reaches 100%
+
+Target ui/src/features/sync/SyncConflictReviewScreen.tsx (201 lines, 46
+statements), chosen from the round-145 pair where it sat at 89.13% with five
+dark statements.
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 41 / 46 (89.13%) | 46 / 46 (100%) |
+| functions | 12 / 12 | 12 / 12 |
+| branches | 20 / 24 | 26 / 26 (100%) |
+
+### The harness defect first
+
+The suite mocked '@/contexts/WorkspaceContext' with a FROZEN literal
+({ sessionToken: SESSION_TOKEN }), so both house guards - load's 'if
+(!sessionToken) return' (:56) and resolve's twin (:82) - were unreachable by
+construction. That is the round-56/97/105 class, now on its fifth occurrence.
+Replaced with a hoisted wsState { token, subs } read through
+useSyncExternalStore inside the async factory, defaulting to the live token so
+all nine pre-existing cases are untouched; a new setSessionToken(token) helper
+flips it and notifies.
+
+### The defect the new guards exposed
+
+Writing the no-session case failed on its FIRST run:
+'expected <p ...> to be null' - the board rendered 'No conflicts to review.'
+on a mount where no read had been issued at all. The refused-read case failed
+the same way, one step later: a rejected list painted
+'Failed to load conflicts.' AND 'No conflicts to review.' together.
+
+Cause: the empty claim was gated on '!loading && rows.length === 0' only,
+while load() clears rows before setting the error (the banner-alone shape every
+other screen uses). A manager whose read was refused - or whose session had not
+been minted yet - was told there was nothing to review.
+
+Repair: the gate is now '!loading && !error && sessionToken && rows.length ===
+0', with a comment naming the measurement. A screen that never asked now says
+nothing.
+
+### Cases added (4)
+
+- mounts with no session: no read is issued and no empty claim is made
+  (the loading line is absent too - loading never starts);
+- a refused list read paints the bundle copy 'Failed to load conflicts.' and
+  never the transport text (ERR-05), and does NOT also claim an empty board;
+- a rejected resolve paints 'Failed to record the resolution.' after the write
+  fails, with the transport text kept out;
+- a session that lapses after the board loads makes Accept Cloud a no-op: no
+  resolve_sync_conflict_scoped call at all (the token is flipped inside act()
+  and the re-render awaited before the click, so the handler closes over the
+  empty token).
+
+### Verification
+
+- 12 / 12 in the suite; 413 / 413 with errorPolicyCompliance,
+  featureCommentPaths, screenExtraction, mockFactorySurface and SettingsPage
+- UI typecheck at the standing 26 production errors, ESLint clean,
+  verify-bundle-parity 0 missing keys
+- commit 9ff05f36f (fix + suite, 2 files)
+
+### Also measured this round, not taken
+
+- ui/src/i18n/barePlaceholderScan.ts: 253/270 statements (93.70%) on its own
+  suite plus i18nBundle.test.tsx. Every remaining statement is a corpus-defect
+  PUSH (a bare placeholder, a var mismatch, a drifted translation, an omitted
+  attribute, an attribute-only message read through getString) that the current
+  tree does not contain, or a dead guard: FluentResource filters Junk entries
+  itself, so messageDeclaredVars' 'typeof id !== string' (:214) and
+  attributeOnlyMessageIds' twin (:592) never fire, and propObjectKeys' two
+  early returns (:308, :332) are unreachable through its only callers.
+- ui/src/features/locations/TopologyScreen.tsx: 418/442 statements, 24 dark.
+  The reachable remainder needs the tablet-shell branch (isTabletShell is
+  mocked false in every case, so :1375 and both tablet notices never render),
+  the rejected load / loadWorkspaceInstances / loadCompare catches, the
+  branch-switch refetch, and lapsed-session variants of delete, rename, restore
+  and open-history. Round 150 candidate.
+
+---
+
+## Round 174 - the topology screen's guards, driven from a lapsed session
+
+Target ui/src/features/locations/TopologyScreen.tsx, 418/442 statements
+(94.57%) and 234/274 branches on its own suite.
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 418 / 442 (94.57%) | 427 / 442 (96.61%) |
+| functions | 103 / 110 | 103 / 110 |
+| branches | 234 / 274 | 240 / 274 |
+| cases | 102 | 107 |
+
+### The ceiling note that was wrong
+
+The suite carried a 'Residual arms, measured' block claiming nine arms were
+unreachable, including 'the no-token arms of the history and compare flows:
+those controls only render once a selected branch exists, and the branch comes
+from the store read the token gates'.
+
+That is true at MOUNT and false afterwards. workspaceScope is a mutable hoisted
+object, and any state change re-renders every JSX handler with the empty token,
+so the controls keep existing while the handlers stop being able to act. This
+is the same 'the harness cannot produce the state' mistake the lane has now
+fixed five times on other screens - here it was written into a comment instead
+of into a mock.
+
+### Cases added (5)
+
+- deploy history with no session: the handler is live and spares the fetched
+  read, and the history SLOT (which needs a token of its own, :253) renders
+  nothing - the operator is not left staring at an empty panel;
+- branch delete with no session: the confirm toast names the operation and the
+  fallback ('Could not delete branch: Still connecting to your store...'), the
+  write never happens and the branch stays offered;
+- branch rename with no session: onRenameBranch resolves false, no write, same
+  toast shape;
+- comparison with no session: opening Compare fetches neither diagram;
+- no AUTH session at all: canSave is false and Deploy history is withheld.
+
+The last one needed a new `mockSessionNull` switch on the file's AuthContext
+mock - every case had supplied a session, which is why both permission memos'
+`if (!session)` arm was dark.
+
+### An arm proved UNREACHABLE (and removed from the note)
+
+armRestoreDraft's no-token return (:826) cannot be hit: its only triggers live
+inside the history browser, and that slot requires a token (:253). MEASURED -
+open the panel with a token, lapse it, click preview to force a re-render, and
+probe-restore is GONE from the DOM. A test that tried to click it failed with
+'Unable to find an accessible element ... name "probe-restore"', which is the
+proof the guard cannot be what stops a call.
+
+The rewritten note now lists only: the two jsdom-impossible parseTopologyHash
+arms, :826 with the measurement above, the .catch arrows on callbacks that
+swallow their own failures (:860, :1030, :1033, :1035, :1042, :1518 - the
+discard-and-restore path itself IS exercised; the dark slot is the arrow after
+it), the ref-record at :1069, the add-branch in-flight guard behind its own
+disabled confirm (:1150), the delete-confirm target guard (:1186), the second
+isTabletShell read behind the wrapper (:1375), the no-branch history handler
+(:1444) and the fallback-branch ternary slot (:640).
+
+### Verification
+
+- 107 / 107 in the suite; 470 / 470 with errorPolicyCompliance,
+  featureCommentPaths, screenExtraction and mockFactorySurface
+- UI typecheck at the standing 26 production errors, ESLint clean
+- commit 32da4227a (one test file, +115/-21)
+
+## Round 175 — table management: the arrange shape contract, section chips and the pointer-cancel twins
+
+DATE: 2026-12-27. TARGET: ui/src/features/tables/TableManagementScreen.tsx (2,300+ lines, 989 statements).
+Commit: 40af27c20 (ui/src/__tests__/tableManagementFlows.test.tsx, +275 lines).
+
+### Measurement
+
+Own-suite basis over the three suites that mount the screen (TableManagementScreen.test.tsx, tableManagementFlows.test.tsx, tableManagementSessionGuards.test.tsx), measured with --coverage.include for the file:
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 936/989 = 94.64% | 950/989 = 96.06% |
+| functions | 245/250 | 247/250 |
+| branches | 685/844 = 81.16% | 687/844 = 81.40% |
+| tests | 142 | 146 |
+
+Reports: /tmp/tbl151full (before, after the first nine cases) and /tmp/tbl151c (after the last four).
+
+### Why these arms were dark
+
+The existing 133 cases drive the arrange inspector's size STEPPERS only. The shape picker had never been pressed, so the whole of handleUpdateArrangeShape's clamping (rectangle floors the width at 16 and caps the height at 12, booth floors 18x14, circle/square take the average clamped to 10..18 on BOTH axes) was unexecuted, along with both catch toasts. Each arm is a distinct persistence contract, not a rendering detail.
+
+Thirteen cases appended to ui/src/__tests__/tableManagementFlows.test.tsx in a describe named 'arrange shapes and section chips (round 151)' (it nests inside the file's last describe, so the file's reset block applies):
+
+1. circle 8x8 -> rectangle 16x8, then booth 18x14, asserted through the two updateTableScoped payloads.
+2. a 34x24 rectangle -> circle 18x18 (the average 29 clamped by the ceiling).
+3. a circle stepped by width-inc -> 10x10, proving the single-axis step still squares off.
+4. a refused shape write reports 'Could not update this table.' and never echoes 'database is locked' (ERR-05).
+5. a refused size step reports the same localized copy.
+6. renaming the section the operator is STANDING ON moves the active chip (section === oldName -> setSection(trimmed)), carries its table in the updateTableScoped payload, and writes the new list to restaurant.table_sections.
+7. the All chip returns the board to every table (proof the filter is client-side: the mock answers the same two rows for both reads).
+8. a right-click while arranging does not open the detail panel.
+9. a cancelled drag (pointerCancel) settles the table at the position it already held, exactly one write.
+10. a cancelled RESIZE (the handle's own pointerCancel twin) settles at the size it already held.
+11. both section reads failing (listSectionsScoped AND the table_sections setting) leaves the floor plan working with no error banner (TBL-09).
+12. a load failure belonging to a SUPERSEDED read is dropped: the first read is held, a section switch resolves first, then the held one rejects — no banner, list intact.
+13. a reserved table whose held cart carries no cart_data still opens (hydrate guard returns, the Seat Guests control is there).
+
+### Ceilings (measured, not assumed)
+
+- :540 and :554 (save-table guards) sit behind SettingsPopup's Save button, whose disabled predicate is the same expression.
+- :711 the print-bill no-bill return: the button only renders when activeBill is set.
+- :801/:803/:805 the move guards: the dialog preselects a free destination, so 'no destination' is unreachable through the DOM.
+- :1058 the reserve blank-guest return sits behind a disabled submit.
+- :1136/:1474/:1500 the no-session toasts: renderWithWorkspace always supplies a token, and load() clears the rows when it is absent.
+- :1424/:1426/:1451 the arrange guards: the inspector only renders with a selection.
+- :1701 the 'Main' delete guard: the Main row renders no Delete control at all (the JSX gates s !== 'Main'), so the silent return is defence in depth.
+- The resize/move percentage guards (:1288/:1368/:1371/:1394) need a zero-size floorplan box, which the drag cases deliberately stub away.
+
+### Verification
+
+146/146 across the three suites; errorPolicyCompliance + screenExtraction + featureCommentPaths + mockFactorySurface 363/363; UI typecheck at the standing 26 production errors (the COUNT is the gate); ESLint exit 0. Nothing pushed.
+## Round 176 — hook guards: connection probe, canvas scheduler, scanner cooldown, installer re-entry
+
+DATE: 2026-12-27. TARGETS: four hooks whose remaining dark statements are all guards rather than handlers.
+Commit: cd45270dd (three existing suites extended, plus new ui/src/__tests__/useUpdaterInstallGuards.test.ts, 406 insertions).
+
+### Measurement (own suites, before -> after)
+
+| file | statements | functions | branches |
+| --- | --- | --- | --- |
+| src/hooks/useSyncConnection.ts | 49/53 -> 53/53 = 100% | 6/6 | 20/24 -> 23/24 |
+| src/hooks/useCanvasChart.ts | 45/56 -> 56/56 = 100% | 6/8 -> 8/8 | 14/24 -> 23/24 |
+| src/hooks/useUpdaterInstall.ts | 50/54 -> 54/54 = 100% | 11/11 | 15/20 -> 19/20 |
+| src/features/sales/useBarcodeScanner.ts | 56/60 -> 58/60 | 11/13 | 29/35 -> 33/35 |
+
+26 dark statements became 2. Reports /tmp/hooks152 (before), /tmp/hooks152d (after); the updater was measured across all SEVEN suites that mount it (the new hook suite plus appUpdateBanner, desktopUpdateCard, StatusBarServices), because its catch tail is only reached from the component journeys.
+
+### What each guard protects
+
+useSyncConnection:
+- the unauthorized answer. The reachability ping is unauthenticated, so a rejected credential comes back ok: true; the probe must report unauthorized rather than a green socket, or every push 401s behind a healthy dot.
+- retryNow after unmount (a pill outside the torn-down tree can still fire it),
+- a failure that belongs to a probe a manual retry superseded (it must not paint disconnected over the newer answer).
+
+useCanvasChart:
+- the three schedule guards: no canvas, a null 2d context, a parentless canvas. All three were dark because every existing case flushed frames only after attaching a live canvas.
+- the ResizeObserver lifecycle: construction, observe(parent), the callback forcing a redraw, and disconnect on unmount. The suite stubs a recording class because jsdom has no ResizeObserver, which is exactly why the whole effect had never run.
+- the CSS-variable fallback on an ATTACHED canvas (the earlier fallback cases only exercised the null-ref early return).
+- the runtime with no ResizeObserver at all.
+
+useUpdaterInstall — new suite:
+- no update handle; below the manifest floor (blocked); a second tap while the first install is in flight (one backup, one installer — the synchronous flag is what makes the second tap a no-op before React re-renders the disabled button).
+- the download callback's non-Progress arm and the pre-Started chunk dropped because the total is unknown.
+- no session: the install stops before the backup, error 'Update failed' — plainErrorMessage collapses a plain Error onto the caller fallback (ERR-05), so the banner never echoes the transport text. My first draft asserted the thrown sentence and the suite corrected it.
+- a failed download: state error, handle KEPT for the retry, and the re-entry guard released so the retry button works.
+
+useBarcodeScanner:
+- the cooldown dedupe: the same code twice inside the window is one intent, and a third read after the window is accepted again.
+- a disabled mount subscribes to nothing (no scan/error listener, no scanner start).
+
+### Ceilings (measured, argued in the suite)
+
+useBarcodeScanner.ts:94 and :141, the return inside if (!enabled) in handleScan and handleError. Neither can run: the only caller of either handler is the subscription the effect installs WHILE enabled, and the closure it captured holds the enabled value of the render that created it, so a delivered scan cannot observe a disabled hook. The guards stay as defence for a shell that keeps an old handler alive; there is no test-shaped path to them.
+
+### Verification
+
+113/113 across the seven suites (60/60 across the four hook suites alone); errorPolicyCompliance + screenExtraction + featureCommentPaths + mockFactorySurface 363/363; UI typecheck at the standing 26 production errors (one TS2339 and one TS2345 from the new suite were fixed before commit — the COUNT is the gate); ESLint exit 0. Nothing pushed.
+## Round 177 — the restaurant menu's preference cluster and item action menu (2026-12-27)
+
+Both components had suites, and neither suite had ever PRESSED anything. That
+is the shape this round exists to fix: an axe pass proves the labels are
+wired, and a mount inside RestaurantMenu proves the popover opens, but every
+handler body underneath stays at zero unless some case drives it.
+
+Measurement basis: the two a11y suites (a11y/MenuPreferencesMenu,
+a11y/MenuItemContextMenu), contextMenuEscapeGuard.test.ts, AuthContext.test.tsx
+and RestaurantMenu.test.tsx, each file measured with --coverage.include so the
+figures are the file's own, not a union with every screen that mounts it.
+
+| File | Statements | Functions | Branches |
+|---|---|---|---|
+| ui/src/features/restaurant/components/MenuPreferencesMenu.tsx | 32/67 -> 66/67 (98.5%) | 8/22 -> 22/22 | 28/62 -> 56/62 (90.3%) |
+| ui/src/features/restaurant/components/MenuItemContextMenu.tsx | 23/70 -> 69/70 (98.6%) | 5/17 -> 17/17 | 29/58 -> 54/58 (93.1%) |
+| ui/src/contexts/AuthContext.tsx | 61/65 -> 65/65 (100%) | 8/11 -> 11/11 | 25/37 -> 34/37 (91.9%) |
+
+NEW ui/src/__tests__/menuPreferencesMenuInteractions.test.tsx (11 cases):
+
+- sort selection reaches onSelectSort('date') and the current mode keeps
+  aria-pressed plus the --active class;
+- both steppers step both ways, and the ends are DISABLED rather than clamped
+  (cardSize 0 / 4, asserted on the element's own disabled flag);
+- the theme toggle calls toggleTheme and closes the popover, and a dark-theme
+  render paints the inverse label;
+- the fullscreen toggle closes it too;
+- Escape closes it with preventDefault (fireEvent.keyDown returns false) so the
+  global search handler cannot also clear the query;
+- an outside press closes it while a press inside the popover or on the
+  trigger does not (the trigger keeps its own toggle);
+- ArrowDown/ArrowUp/Home/End rove between sort buttons and the action rows,
+  wrapping in both directions;
+- a non-roving key is left alone;
+- the trigger keeps focus when the popover was opened AND closed from the
+  keyboard (Enter on the trigger, then Escape).
+
+NEW ui/src/__tests__/menuItemContextMenuInteractions.test.tsx (10 cases):
+
+- pin/unpin mutate the SET (the second press deletes the sku), and the action's
+  label follows isPinned;
+- mark unavailable/available do the same through setUnavailable, and the action
+  is absent for a source-empty item (one action, not two);
+- a swatch stores { sku: hex }, and re-picking the CURRENT colour returns the
+  previous map object unchanged (identity asserted, not deep equality — that is
+  the arm the early return exists for);
+- the clear swatch appears only with a colour set, deletes the key, and returns
+  the previous map when the sku is absent;
+- Escape dismisses through onClose and stops immediate propagation (spied on
+  the event so the global handler is provably spared);
+- an outside press dismisses, a press inside does not;
+- a keyboard-opened menu focuses its first action;
+- ArrowDown/ArrowUp rove across actions AND swatches, wrapping at both ends;
+- the viewport clamp keeps the menu inside 1024x768 and pins the corner to 4px;
+- a position that already fits is used verbatim.
+
+AuthContext (5 cases appended to its suite): the plain-error fallback ('Login
+failed' when the rejection carries no message text), the recent-cashier
+sanitiser (junk entries dropped, a case-different twin replaced, a
+non-list stored value discarded), updatePickerTicket publishing a ticket with
+no session, and hasPermission granting from the published list while falling
+back to the CALLER'S value only when the session publishes no list at all.
+
+Ceilings, measured rather than assumed. Both popovers carry the same guard
+shape — `const items = Array.from(ref.current?.querySelectorAll(sel) ?? []);
+if (items.length === 0) return;` — and neither can run: React assigns the
+mounted panel to the ref even when a case passes its own ref object, and both
+panels always hold their controls (four sort buttons; the pin action plus ten
+swatches). Attempted with a detached ref in the preferences suite; the ref was
+overwritten on mount and the guard stayed dark. The remaining branch arms in
+all three files are Fluent Localized ternaries and the `?? fallback`
+alternates of strings that are always present.
+
+Verification: 120 tests across the seven suites in the measurement run, 433
+across the guard group (errorPolicyCompliance, screenExtraction,
+featureCommentPaths, mockFactorySurface) plus both a11y suites and
+RestaurantMenu; UI typecheck at the standing exactly-26 production errors;
+ESLint 0. The typecheck COUNT caught three slips in this round before the
+commit: an optional-call on updatePickerTicket and hasPermission (both are
+optional members of the context type), a missing beforeEach import, and an
+unused useState import that ESLint also flagged.
+
+Commit 3c11baf60 (2 files created, 1 modified; 588 insertions).
+
