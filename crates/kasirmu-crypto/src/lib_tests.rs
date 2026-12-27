@@ -1830,3 +1830,64 @@ fn audit_chain_mac_is_keyed_and_domain_separated() {
     assert_ne!(mac, audit_chain_mac_with_secret(&other, b"3|headhash"));
     assert_ne!(mac, audit_chain_mac_with_secret(&secret, b"2|headhash"));
 }
+
+#[test]
+fn cloud_export_secret_roundtrip_and_legacy_passthrough() {
+    // The cloud-export family had no in-crate test at all: a BigQuery
+    // service-account key sealed here must roundtrip, and a pre-sealing
+    // plaintext row must pass through unchanged for migration.
+    let secret = "{\"type\":\"service_account\",\"private_key\":\"-----BEGIN-----\"}";
+    let sealed = encrypt_cloud_export_secret(secret).unwrap();
+    assert_ne!(sealed, secret);
+    assert_eq!(decrypt_cloud_export_secret(&sealed).unwrap(), secret);
+    assert_eq!(
+        decrypt_cloud_export_secret("legacy-plaintext-key").unwrap(),
+        "legacy-plaintext-key"
+    );
+    let empty = encrypt_cloud_export_secret("").unwrap();
+    assert_eq!(decrypt_cloud_export_secret(&empty).unwrap(), "");
+}
+
+#[test]
+fn cloud_export_secret_tampered_or_foreign_ciphertext_refuses() {
+    // Ciphertext-shaped values that fail decryption are tampering, not
+    // legacy plaintext: they must error, never pass through as if they
+    // were the credential (the COR-17/30 hole this family documents).
+    let sealed = encrypt_cloud_export_secret("real-credential").unwrap();
+    let mut tampered = sealed.clone();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    assert!(decrypt_cloud_export_secret(&tampered).is_err());
+
+    // Domain separation: another family's sealed row is not a cloud
+    // credential, even though both use the portable derivation shape.
+    let foreign = encrypt_payment_gateway_config("gateway-config").unwrap();
+    assert!(decrypt_cloud_export_secret(&foreign).is_err());
+    assert!(decrypt_payment_gateway_config(&sealed).is_err());
+}
+
+#[test]
+fn cloud_export_rewrap_migrates_legacy_and_leaves_unreadable() {
+    // Rotation sweep over this family: legacy plaintext is rewritten
+    // under the current key and reads back; foreign ciphertext is
+    // reported Unreadable and left for a key restore, not destroyed.
+    match rewrap_resumable(AtRestFamily::CloudExportAtRest, "legacy-plaintext-key").unwrap() {
+        RewrapOutcome::Rewritten(rewritten) => {
+            assert_eq!(
+                decrypt_cloud_export_secret(&rewritten).unwrap(),
+                "legacy-plaintext-key"
+            );
+        }
+        other => panic!("legacy plaintext must rewrite, got {other:?}"),
+    }
+    let foreign = encrypt_payment_gateway_config("gateway-config").unwrap();
+    assert_eq!(
+        rewrap_resumable(AtRestFamily::CloudExportAtRest, &foreign).unwrap(),
+        RewrapOutcome::Unreadable
+    );
+    let sealed = encrypt_cloud_export_secret("already-current").unwrap();
+    assert_eq!(
+        rewrap_resumable(AtRestFamily::CloudExportAtRest, &sealed).unwrap(),
+        RewrapOutcome::AlreadyCurrent
+    );
+}
