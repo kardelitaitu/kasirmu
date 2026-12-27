@@ -99,6 +99,7 @@ pub mod dto;
 pub mod enums;
 pub mod errors;
 pub mod events;
+pub mod gift_card;
 pub mod inventory;
 pub mod lan_passphrase;
 pub mod loyalty;

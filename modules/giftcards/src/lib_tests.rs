@@ -95,3 +95,27 @@ fn validation_error_carries_field_and_message() {
     assert!(err.to_string().contains("balance_minor"));
     assert!(err.to_string().contains("negative"));
 }
+
+#[test]
+fn models_surface_reexports_types_and_pure_rules() {
+    // The owning vertical names the types and rules; the definitions sit
+    // in foundation so core can use them without an upward dependency.
+    let input = IssueGiftCardInput {
+        card_number: "GC-1".into(),
+        initial_amount_minor: 5_000,
+        currency: " IDR ".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    assert_eq!(models::validate_issue_input(&input).unwrap(), "IDR");
+    let query = models::gift_card_list_query(&GiftCardFilter::default());
+    assert!(query.params.is_empty());
+    assert!(matches!(
+        models::standalone_redemption_refusal(),
+        GiftCardRefusal::Validation {
+            field: "sale_id",
+            ..
+        }
+    ));
+}
