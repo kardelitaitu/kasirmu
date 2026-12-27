@@ -104,3 +104,61 @@ fn unknown_node_and_port_spellings_land_in_the_catch_all_and_match_nothing() {
         serde_json::from_str(r#"{"id":"n1","type":"spaceship","name":"?","x":0,"y":0}"#).unwrap();
     assert_eq!(node.node_type, NodeType::Unknown);
 }
+
+#[test]
+fn every_variant_equals_exactly_its_own_wire_spelling() {
+    // The `PartialEq<&str>` impls are a second spelling table beside
+    // `From<&str>` and the serde renames; a drift in any one of them
+    // (e.g. "two_way") would make a stored diagram compare unequal to
+    // the kind it names. Each variant must equal its own spelling and
+    // no other variant's, and the catch-all must equal none at all.
+    let nodes = [
+        (NodeType::Store, "store"),
+        (NodeType::Workspace, "workspace"),
+        (NodeType::Warehouse, "warehouse"),
+        (NodeType::Hardware, "hardware"),
+    ];
+    for (variant, spelling) in &nodes {
+        assert!(variant == spelling, "{variant:?} must equal {spelling:?}");
+        for (_, other) in &nodes {
+            if other != spelling {
+                assert!(variant != other, "{variant:?} must not equal {other:?}");
+            }
+        }
+        assert!(NodeType::Unknown != *spelling);
+        assert_eq!(NodeType::from(*spelling), *variant);
+    }
+
+    let directions = [
+        (WireDirection::OneWay, "one-way"),
+        (WireDirection::TwoWay, "two-way"),
+        (WireDirection::Reverse, "reverse"),
+    ];
+    for (variant, spelling) in &directions {
+        assert!(variant == spelling, "{variant:?} must equal {spelling:?}");
+        for (_, other) in &directions {
+            if other != spelling {
+                assert!(variant != other, "{variant:?} must not equal {other:?}");
+            }
+        }
+        assert!(WireDirection::Unknown != *spelling);
+        assert_eq!(WireDirection::from(*spelling), *variant);
+    }
+
+    let ports = [
+        (PortName::Top, "top"),
+        (PortName::Right, "right"),
+        (PortName::Bottom, "bottom"),
+        (PortName::Left, "left"),
+    ];
+    for (variant, spelling) in &ports {
+        assert!(variant == spelling, "{variant:?} must equal {spelling:?}");
+        for (_, other) in &ports {
+            if other != spelling {
+                assert!(variant != other, "{variant:?} must not equal {other:?}");
+            }
+        }
+        assert!(PortName::Unknown != *spelling);
+        assert_eq!(PortName::from(*spelling), *variant);
+    }
+}
