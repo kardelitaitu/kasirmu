@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 16 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=16 h2-partial=25 h2-closed=568 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 16 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=16 h2-partial=25 h2-closed=569 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -18335,6 +18335,23 @@ Commit ab0a5837f ("refactor(bridge): share one body behind the session clock sea
 **Why it was not caught.** Three habits. The pre-commit step 9 compiles only the STAGED crates and runs `cargo check --all-targets` without `--all-features`. The clippy job (`:580`) also omits `--all-features`, so the only lane that sees this is the rust-check job, which runs on push. And the local habit every lane inherited - `cargo llvm-cov nextest --workspace --exclude kasirmu-app --exclude kasirmu-mobile` - is exactly the command that hides it, even though CI stopped excluding the shells on 2026-12-26.
 
 **Follow-up (owner: any lane touching a seam).** Any `&dyn Fn` or `&dyn Trait` handed to a bridge door that a Tauri command awaits needs `+ Send + Sync`; `cargo check -p kasirmu-app --all-features` is the cheap detector, not `cargo check -p kasirmu-bridge`.
+
+## PROFILE-PHONE-15-DIGIT-TEST-STALE-01 - the E.164 ceiling moved to 15 digits and the older crate kept pinning 14 (FIXED 2026-12-27 round 156, testing lane, 807cb7213)
+
+**Defect.** `kasirmu-core`'s profile suite failed deterministically, three nextest tries in a row, blocking the workspace coverage probe:
+
+    thread 'db::profile::tests::validate_email_and_phone_and_dob_and_pay' panicked at crates/kasirmu-core/src/db/profile_tests.rs:170:9:
+    phone "+141555501234567" must be rejected
+
+Commit 282ab9f71 ("fix(foundation): accept 15-digit E.164 profile phones", 2026-12-27 09:25) relaxed the validator in `foundation/src/profile.rs:181` from `(7..=14)` to `(7..=15)` digits - E.164's real ceiling - and added a new `foundation/src/profile_tests.rs` (214 lines) for the new rule. The older twin in `crates/kasirmu-core/src/db/profile_tests.rs:167` still listed the now-valid 15-digit number among its rejected samples, so the two crates disagreed and only the one the commit touched was exercised.
+
+**Blast radius.** The failure aborted `cargo llvm-cov nextest --workspace --all-features` at test 7,042 of 16,782, so the canonical `coverage-probe.json` could not be produced and the crate floors could not be confirmed; `cargo test -p kasirmu-core` was red on every host.
+
+**Repair.** The reject list now carries a SIXTEEN-digit number (`+1415555012345678`) and the boundary itself is asserted positively: a 15-digit E.164 phone must validate. `cargo test -p kasirmu-core --lib validate_email_and_phone_and_dob_and_pay` is 1/1 green and the wider `profile` filter is 93/93.
+
+**Why it was not caught.** A validation rule lives in TWO crates' tests and the change touched one of them. Nothing grades the pair against each other, and the crate that broke (`kasirmu-core`) is not the crate the validator lives in (`foundation`), so a `cargo test -p foundation` habit reads green.
+
+**Follow-up (owner: whoever next moves a shared validator).** Grep the OLD boundary literal across the workspace before landing the relaxation: `grep -rn '141555501234567' --include=*.rs .` found this pin in one call.
 
 ## PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)
 

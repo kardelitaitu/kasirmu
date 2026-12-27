@@ -16793,7 +16793,7 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 18352,
+   "lines": 18369,
    "headings": [
     "Audit Open Findings — Consolidated",
     "LAN-PIN-ENROLMENT-01 — PARTIAL (2026-12-26, Waves 6-7; UI + events landed, operator pinning only)",
@@ -17440,6 +17440,7 @@
     "WS-SUITE-RED-RLS-NEGATIVE-CONTROL-01 - a hardcoded table count turned the workspace suite red for a day (FIXED 2026-12-27 round 114, testing lane, 97347dc64)",
     "DESKTOP-GATE-CENSUS-PIN-DRIFT-01 - a scoped-read gate landed without its census pin, turning the shell suite red (FIXED 2026-12-27 round 115, testing lane, da2335c7d)",
     "SESSION-CLOCK-SEAM-NON-SEND-01 - the shared clock seam stopped both Tauri shells compiling under --all-features (FIXED 2026-12-27 round 156, testing lane, 3c0ab99d3)",
+    "PROFILE-PHONE-15-DIGIT-TEST-STALE-01 - the E.164 ceiling moved to 15 digits and the older crate kept pinning 14 (FIXED 2026-12-27 round 156, testing lane, 807cb7213)",
     "PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)"
    ],
    "keywords": "amplop cabang cadangan call cancel cargo case dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur sinkronisasi src stok struk toko tsx v1 v2 v4 v7 verify why",
