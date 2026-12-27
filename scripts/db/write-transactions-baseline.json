@@ -251,27 +251,27 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/desktop-tauri/src/setup_daemons.rs:180, apps/mobile-tauri/src/setup_daemons.rs:78), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM memos WHERE status = 'archived' AND archived_at IS NOT NUL"
     },
-    "crates/kasirmu-core/src/db/offline.rs:602:.execute": {
+    "crates/kasirmu-core/src/db/offline.rs:590:.execute": {
       "fn": "fn mark_offline_failed",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 5 call site(s) run it with no transaction open (crates/kasirmu-core/src/sync_client.rs:135, crates/kasirmu-core/src/sync_client.rs:248, platform/sync/src/daemon.rs:449, platform/sync/src/pg_daemon.rs:1087 and 1 more), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE offline_queue SET status = 'failed', last_error = ?1, retry_cou"
     },
-    "crates/kasirmu-core/src/db/offline.rs:623:.execute": {
+    "crates/kasirmu-core/src/db/offline.rs:611:.execute": {
       "fn": "fn mark_offline_failed_for_tenant",
       "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up.",
       "sql": "UPDATE offline_queue SET status = 'failed', last_error = ?1, retry_cou"
     },
-    "crates/kasirmu-core/src/db/offline.rs:668:.execute": {
+    "crates/kasirmu-core/src/db/offline.rs:656:.execute": {
       "fn": "fn delete_offline_item",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 3 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/offline.rs:477, crates/kasirmu-bridge/src/offline.rs:416, platform/sync/src/queue.rs:124), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM offline_queue WHERE id = ?1"
     },
-    "crates/kasirmu-core/src/db/offline.rs:684:.execute": {
+    "crates/kasirmu-core/src/db/offline.rs:672:.execute": {
       "fn": "fn delete_offline_item_for_tenant",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-core/src/db/offline/enqueue.rs:229), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM offline_queue WHERE id = ?1 AND tenant_id = ?2"
     },
-    "crates/kasirmu-core/src/db/offline.rs:830:.execute": {
+    "crates/kasirmu-core/src/db/offline.rs:818:.execute": {
       "fn": "fn set_sync_pull_state",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 7 call site(s) run it with no transaction open (platform/sync/src/daemon_tick.rs:306, platform/sync/src/daemon_tick.rs:1067, platform/sync/src/lib.rs:905, platform/sync/src/lib.rs:1004 and 3 more), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO sync_pull_state (id, since, cursor) VALUES (1, ?1, ?2) ON "
