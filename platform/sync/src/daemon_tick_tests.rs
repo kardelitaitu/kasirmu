@@ -2960,3 +2960,110 @@ async fn http_harness_snapshot_auth_expired_refresh_failure_imports_nothing() {
         .unwrap();
     assert_eq!(count, 0, "a failed refresh imports nothing");
 }
+
+// ── pull_enabled seam ────────────────────────────────────────────
+
+/// Push-only tick: with `pull_enabled: false` the push phase runs
+/// exactly as before and the pull phase is skipped entirely — no
+/// pull request, no pull error even though the scripted pull would
+/// fail, `last_pulled` 0, and the durable anchor untouched. The
+/// scripted pull error is the mutation catch: a tick that attempted
+/// the pull would both record the call and surface the error.
+#[tokio::test]
+async fn a_pull_disabled_tick_pushes_and_never_attempts_pull() {
+    use crate::transport::{PushOutcome, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    enqueue_local(&db, "local-push-only-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Err(crate::SyncError::Transport(
+            "pull must not be attempted".into(),
+        ))],
+    );
+    let status = harness_status().await;
+
+    run_tick_inner(
+        &db,
+        &status,
+        &noop_sink(),
+        TickOptions {
+            pull_enabled: false,
+        },
+        Some(&transport),
+    )
+    .await;
+
+    assert_eq!(
+        script.pushed_ids(),
+        vec!["local-push-only-1".to_string()],
+        "the push phase still runs"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "pull disabled: no pull attempted"
+    );
+    assert_eq!(script.snapshot_calls(), 0, "no snapshot recovery either");
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1);
+    assert_eq!(s.last_pulled, 0, "a skipped pull reports zero pulled");
+    assert!(
+        s.last_error.is_none(),
+        "a skipped pull contributes no error: {:?}",
+        s.last_error
+    );
+    assert_eq!(s.pending_count, 0, "the pushed item drained");
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a skipped pull must not move the durable anchor"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-push-only-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "synced");
+}
+
+/// The default options keep pull enabled: the same harness tick with
+/// `TickOptions::default()` attempts the pull. Pins the
+/// backward-compatible default at the tick seam, not just on the
+/// daemon builder.
+#[tokio::test]
+async fn default_tick_options_still_pull() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    assert!(TickOptions::default().pull_enabled);
+    let db = http_harness_db(None);
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_inner(
+        &db,
+        &status,
+        &noop_sink(),
+        TickOptions::default(),
+        Some(&transport),
+    )
+    .await;
+
+    assert_eq!(script.pull_calls(), vec![(None, None)], "default pulls");
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    assert!(s.last_error.is_none(), "clean cycle: {:?}", s.last_error);
+}

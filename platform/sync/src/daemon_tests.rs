@@ -15,6 +15,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use daemon_tick::TickOptions;
 use kasirmu_core::migrations;
 use kasirmu_core::settings::Settings;
 use tokio::sync::Notify;
@@ -527,7 +528,7 @@ async fn daemon_recovers_expired_anchor_with_snapshot() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     assert_eq!(snapshot_hits.load(Ordering::SeqCst), 1);
     let state = tokio::task::spawn_blocking({
@@ -616,7 +617,7 @@ async fn daemon_surfaces_plan_required_without_retry_or_quarantine() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     // The error surfaced with the plan message.
     {
@@ -889,7 +890,7 @@ async fn run_tick_surfaces_an_unreadable_pull_anchor_instead_of_replaying() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let s = status.read().await;
     assert!(
@@ -1008,7 +1009,7 @@ async fn daemon_applies_replayed_remote_item_only_once() {
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
 
     // Tick 1: pulls + applies the remote +10 (50 → 60), records ledger.
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
     let after_tick_1 = tokio::task::spawn_blocking({
         let db = db.clone();
         move || {
@@ -1023,7 +1024,7 @@ async fn daemon_applies_replayed_remote_item_only_once() {
 
     // Tick 2: the server replays the SAME item. The idempotency ledger
     // must skip it — stock stays 60, not 70.
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
     let after_tick_2 = tokio::task::spawn_blocking({
         let db = db.clone();
         move || {
@@ -1134,7 +1135,7 @@ async fn daemon_does_not_skip_retryable_item_beside_dead_letter() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let db_check = db.clone();
     let (anchor, retry_attempts) = tokio::task::spawn_blocking(move || {
@@ -1255,7 +1256,8 @@ async fn daemon_pull_does_not_clobber_operator_rewind() {
         let db = db.clone();
         let status = status.clone();
         tokio::spawn(async move {
-            daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+            daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default())
+                .await;
         })
     };
 
@@ -1378,7 +1380,7 @@ async fn daemon_retains_anchor_until_remote_item_is_dead_lettered() {
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
     for attempt in 1..=3 {
-        daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+        daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
         let db_check = db.clone();
         let (anchor, dead_lettered, failures) = tokio::task::spawn_blocking(move || {
             let conn = db_check.blocking_lock();
@@ -1484,7 +1486,7 @@ async fn daemon_resolves_push_conflict_via_shared_service() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let db_check = db.clone();
     let (all, pending) = tokio::task::spawn_blocking(move || {
@@ -1582,7 +1584,7 @@ async fn daemon_marks_duplicate_id_replay_synced_not_failed() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let db_check = db.clone();
     let (all, pending, summary) = tokio::task::spawn_blocking(move || {
@@ -1689,7 +1691,7 @@ async fn daemon_crdt_conflict_merge_is_consumable_end_to_end() {
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
     // One tick: push → conflict → CRDT merge resolved locally; pull →
     // merged winner applied by apply_remote. Both deltas must land.
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let db_check = db.clone();
     let (stock, all) = tokio::task::spawn_blocking(move || {
@@ -1733,7 +1735,7 @@ async fn run_tick_happy_path_does_not_set_error() {
     let db = setup_db();
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
 
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let s = status.read().await;
     assert!(s.last_sync_at.is_some(), "status should be updated");
@@ -1817,7 +1819,7 @@ async fn daemon_publishes_settings_updated_for_remote_settings_change() {
     });
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &sink).await;
+    daemon_tick::run_tick(&db, &status, &sink, TickOptions::default()).await;
 
     assert_eq!(
         *recorded.lock().unwrap(),
@@ -2368,7 +2370,7 @@ async fn run_tick_persists_the_clock_even_when_the_push_fails() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let persisted = tokio::task::spawn_blocking({
         let db = db.clone();
@@ -3368,7 +3370,7 @@ async fn daemon_pushes_a_backlog_larger_than_one_batch_as_multiple_requests() {
     );
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let push_count = pushes.load(Ordering::SeqCst);
     assert_eq!(
@@ -3500,7 +3502,7 @@ async fn daemon_keeps_acked_batches_when_a_later_batch_fails() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let push_count = pushes.load(Ordering::SeqCst);
     assert_eq!(
@@ -3558,7 +3560,7 @@ async fn daemon_with_an_empty_queue_issues_no_push_request() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     assert_eq!(
         pushes.load(Ordering::SeqCst),
@@ -3649,7 +3651,7 @@ async fn daemon_telemetry_heartbeat_stress_queue_retry_intervals_and_metrics() {
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
 
     // ── Cycle 1: First Attempt (Fails 503) ──
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
     {
         let s = status.read().await;
         assert_eq!(
@@ -3675,7 +3677,7 @@ async fn daemon_telemetry_heartbeat_stress_queue_retry_intervals_and_metrics() {
     );
 
     // ── Cycle 2: Second Attempt (Fails 503) ──
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
     {
         let s = status.read().await;
         assert_eq!(s.last_pushed, 0);
@@ -3691,7 +3693,7 @@ async fn daemon_telemetry_heartbeat_stress_queue_retry_intervals_and_metrics() {
     );
 
     // ── Cycle 3: Third Attempt (Recovers, Succeeded) ──
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
     {
         let s = status.read().await;
         assert_eq!(
@@ -3921,7 +3923,7 @@ async fn co_expired_key_recovers_the_expired_anchor() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     assert_eq!(
         token_hits.load(Ordering::SeqCst),
@@ -4030,7 +4032,7 @@ async fn a_blank_migration_url_never_overwrites_the_configured_server() {
     .unwrap();
 
     let status = Arc::new(RwLock::new(DaemonStatus::default()));
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
 
     let configured = tokio::task::spawn_blocking({
         let db = db.clone();
@@ -4051,7 +4053,7 @@ async fn a_blank_migration_url_never_overwrites_the_configured_server() {
         "the rejected redirect stays visible as an error"
     );
 
-    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink(), TickOptions::default()).await;
     assert_eq!(
         hits.load(Ordering::SeqCst),
         2,
@@ -4597,4 +4599,189 @@ fn read_config_and_pending_refuses_corrupt_settings_rows_by_name() {
     assert!(config.is_none(), "disabled sync builds no config");
     assert_eq!(idle, Some(SyncIdleReason::SyncDisabled));
     assert_eq!(pending.len(), 1, "the queue is still read while disabled");
+}
+
+// ── Memory-pressure gate + pull_enabled seams ────────────────────
+//
+// The gate is the daemon-side half of the Android trim-memory signal:
+// a native/JNI callback reports a level, and both run-loop arms skip
+// their tick while the (decaying) level is at or over the threshold.
+// The decay is the anti-wedge rule: Android does not guarantee a
+// later "pressure cleared" callback, so a single stale report must
+// stop gating sync on its own.
+
+#[test]
+fn memory_pressure_decay_halves_every_sixty_seconds() {
+    // Below the first interval nothing decays: a fresh report gates
+    // at full strength for its first minute.
+    assert_eq!(decayed_memory_pressure_level(80, Duration::ZERO), 80);
+    assert_eq!(
+        decayed_memory_pressure_level(80, Duration::from_secs(59)),
+        80
+    );
+    // Exactly at the boundary the first halving has happened.
+    assert_eq!(
+        decayed_memory_pressure_level(80, Duration::from_secs(60)),
+        40
+    );
+    assert_eq!(
+        decayed_memory_pressure_level(80, Duration::from_secs(119)),
+        40
+    );
+    assert_eq!(
+        decayed_memory_pressure_level(80, Duration::from_secs(120)),
+        20
+    );
+    assert_eq!(
+        decayed_memory_pressure_level(80, Duration::from_secs(180)),
+        10
+    );
+    // A threshold-level report clears the gate after one interval,
+    // and even the maximum report is fully decayed within minutes:
+    // no single stale signal can wedge sync forever.
+    assert_eq!(
+        decayed_memory_pressure_level(MEMORY_PRESSURE_THRESHOLD, Duration::from_secs(60)),
+        MEMORY_PRESSURE_THRESHOLD / 2
+    );
+    assert_eq!(
+        decayed_memory_pressure_level(80, Duration::from_secs(60 * 60)),
+        0
+    );
+    assert_eq!(
+        decayed_memory_pressure_level(0, Duration::from_secs(3600)),
+        0
+    );
+}
+
+#[test]
+fn memory_pressure_levels_clamp_to_the_android_scale() {
+    // The scale is Android's 0..=80 (TRIM_MEMORY_COMPLETE = 80); a
+    // garbled or hostile report above it must not gate longer than
+    // the real maximum warrants.
+    assert_eq!(decayed_memory_pressure_level(255, Duration::ZERO), 80);
+    assert_eq!(decayed_memory_pressure_level(81, Duration::ZERO), 80);
+    let gate = MemoryPressureGate::new();
+    gate.report(255);
+    assert_eq!(gate.effective_level(), MEMORY_PRESSURE_MAX_LEVEL);
+    assert!(gate.is_pressured());
+}
+
+#[test]
+fn memory_pressure_gate_threshold_is_trim_memory_background() {
+    // 40 = TRIM_MEMORY_BACKGROUND: below it the process is still in
+    // the foreground working set and sync runs; at or above it the
+    // tick is skipped. The boundary itself is pressured.
+    assert_eq!(MEMORY_PRESSURE_THRESHOLD, 40);
+    let gate = MemoryPressureGate::new();
+    assert_eq!(
+        gate.effective_level(),
+        0,
+        "a fresh gate reports no pressure"
+    );
+    assert!(!gate.is_pressured());
+    gate.report(MEMORY_PRESSURE_THRESHOLD - 1);
+    assert!(!gate.is_pressured(), "39 must not gate sync");
+    gate.report(MEMORY_PRESSURE_THRESHOLD);
+    assert!(gate.is_pressured(), "40 gates sync");
+    // A later lower report replaces the old one immediately: the OS
+    // saying pressure eased must not wait out the decay.
+    gate.report(0);
+    assert_eq!(gate.effective_level(), 0);
+    assert!(!gate.is_pressured());
+}
+
+#[test]
+fn memory_pressure_gate_clones_share_one_signal() {
+    // The JNI/native callback holds a clone; the daemon holds the
+    // original. A report through either must be seen by both, or the
+    // seam silently does nothing.
+    let gate = MemoryPressureGate::new();
+    let native_side = gate.clone();
+    native_side.report(80);
+    assert!(gate.is_pressured());
+    gate.report(0);
+    assert!(!native_side.is_pressured());
+}
+
+#[test]
+fn daemon_memory_pressure_and_pull_defaults_are_backward_compatible() {
+    // Existing construction sites get a fresh (unpressured) gate and
+    // pull enabled: behaviour is unchanged until a caller opts in.
+    let daemon = SyncDaemon::new();
+    assert!(daemon.pull_enabled());
+    assert!(!daemon.memory_pressure_gate().is_pressured());
+
+    let gate = MemoryPressureGate::new();
+    let daemon = SyncDaemon::with_interval(Duration::from_millis(50))
+        .with_memory_pressure_gate(gate.clone())
+        .with_pull_enabled(false);
+    assert!(!daemon.pull_enabled());
+    // The supplied gate is the daemon's gate, not a copy of it.
+    gate.report(80);
+    assert!(daemon.memory_pressure_gate().is_pressured());
+    // And the convenience reporter writes through to that same gate.
+    daemon.report_memory_pressure(0);
+    assert!(!gate.is_pressured());
+    daemon.report_memory_pressure(60);
+    assert!(gate.is_pressured());
+}
+
+#[tokio::test]
+async fn a_pressured_tick_is_skipped_without_counting_as_failure() {
+    // The shared run-loop seam both arms call: while pressured it
+    // must not run the tick at all (status untouched, no error, no
+    // failure for backoff to count); once cleared the same call runs
+    // a real tick and reports its error state.
+    let db = setup_db();
+    let status = Arc::new(RwLock::new(DaemonStatus::default()));
+    let sink: SettingsChangedSink = Arc::new(|_: &SettingsUpdated| {});
+    let gate = MemoryPressureGate::new();
+    // Exactly at the threshold: the boundary itself gates.
+    gate.report(MEMORY_PRESSURE_THRESHOLD);
+
+    let outcome = tick_unless_pressured(&db, &status, &sink, &gate, TickOptions::default()).await;
+    assert_eq!(outcome, None, "a skipped tick reports no outcome");
+    {
+        let s = status.read().await;
+        assert!(s.last_sync_at.is_none(), "no cycle ran while pressured");
+        assert!(s.last_error.is_none(), "a skip is not an error");
+        assert_eq!(s.consecutive_failures, 0, "a skip is not a failure");
+    }
+
+    gate.report(0);
+    let outcome = tick_unless_pressured(&db, &status, &sink, &gate, TickOptions::default()).await;
+    assert_eq!(outcome, Some(false), "the cleared tick ran cleanly");
+    assert!(
+        status.read().await.last_sync_at.is_some(),
+        "the cleared tick completed a cycle"
+    );
+}
+
+#[tokio::test]
+async fn a_pressured_daemon_skips_periodic_ticks_until_cleared() {
+    // End to end through the run loop: a pressured daemon on a fast
+    // interval completes no cycle and accrues no failures; clearing
+    // the pressure lets the next periodic tick run.
+    let db = setup_db();
+    let daemon = SyncDaemon::with_interval(Duration::from_millis(50));
+    daemon.report_memory_pressure(80);
+    assert!(daemon.start(db).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let s = daemon.status().await;
+    assert!(s.running);
+    assert!(
+        s.last_sync_at.is_none(),
+        "no periodic cycle may run while pressured"
+    );
+    assert!(
+        s.last_error.is_none(),
+        "skipping is not an error: {:?}",
+        s.last_error
+    );
+    assert_eq!(s.consecutive_failures, 0, "skipping must not feed backoff");
+
+    daemon.report_memory_pressure(0);
+    wait_for_first_cycle(&daemon).await;
+    assert!(daemon.stop().await);
+    wait_for_stopped(&daemon).await;
 }

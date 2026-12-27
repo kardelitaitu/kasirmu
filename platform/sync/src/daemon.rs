@@ -14,8 +14,8 @@ next: none | perf: blocking DB phases in spawn_blocking
 //! 2. **Send** — push items to the remote server (async, no DB needed)
 //! 3. **Apply** — lock the DB again, mark items synced/failed
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use rand::RngExt;
 use serde::Serialize;
@@ -51,6 +51,135 @@ const WAKEUP_DEBOUNCE: Duration = Duration::from_millis(1_500);
 /// request ceiling), so a grace shorter than one request cycle — the old
 /// fixed 100ms sleep — could never cover an in-flight cycle.
 const DAEMON_STOP_GRACE: Duration = Duration::from_secs(30);
+
+/// Highest level on the memory-pressure scale: Android
+/// `TRIM_MEMORY_COMPLETE` (80). Reports above it are clamped to it —
+/// a garbled or hostile value must not gate sync longer than the
+/// real maximum warrants.
+pub const MEMORY_PRESSURE_MAX_LEVEL: u8 = 80;
+
+/// Level at or above which the daemon skips its tick: Android
+/// `TRIM_MEMORY_BACKGROUND` (40), the point where the process has
+/// left the foreground working set and the OS is reclaiming memory
+/// from background work. Below it (`TRIM_MEMORY_RUNNING_MODERATE`
+/// 5, `RUNNING_LOW` 10, `RUNNING_CRITICAL` 15, `UI_HIDDEN` 20) sync
+/// still runs: the cashier is active and the queue should drain.
+pub const MEMORY_PRESSURE_THRESHOLD: u8 = 40;
+
+/// How often a reported memory-pressure level halves when no newer
+/// report arrives. See [`decayed_memory_pressure_level`].
+pub const MEMORY_PRESSURE_DECAY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The effective memory-pressure level `elapsed` after `level` was
+/// reported: clamped to the Android 0..=80 scale, then halved once
+/// per whole [`MEMORY_PRESSURE_DECAY_INTERVAL`] elapsed.
+///
+/// # Why decay at all
+///
+/// Android's `onTrimMemory` is a one-way signal: it reports rising
+/// pressure but does not guarantee a later callback when pressure
+/// eases. A gate that trusted the last report forever would let one
+/// trim event — or one stale value replayed by a native bridge at
+/// startup — wedge background sync for the life of the process.
+/// Decaying by elapsed time bounds every report: a threshold report
+/// (40) stops gating after 60 s, `TRIM_MEMORY_MODERATE` (60) after
+/// 60 s, and even `TRIM_MEMORY_COMPLETE` (80) is down to 40 at 60 s
+/// and clear at 120 s. A device still under real pressure keeps
+/// receiving trim callbacks, and each fresh report resets both the
+/// level and the clock, so sustained pressure still gates.
+pub fn decayed_memory_pressure_level(level: u8, elapsed: Duration) -> u8 {
+    let clamped = level.min(MEMORY_PRESSURE_MAX_LEVEL);
+    let halvings = elapsed.as_secs() / MEMORY_PRESSURE_DECAY_INTERVAL.as_secs();
+    if halvings >= 8 {
+        0
+    } else {
+        clamped >> halvings
+    }
+}
+
+/// The last reported level and when it was reported.
+#[derive(Debug)]
+struct MemoryPressureState {
+    level: u8,
+    reported_at: Instant,
+}
+
+/// Shared memory-pressure signal gating the daemon's ticks.
+///
+/// A cheap handle (`Clone`, one `Arc` inside): hand a clone to the
+/// native/JNI trim-memory callback and keep the original in the
+/// daemon (see [`SyncDaemon::with_memory_pressure_gate`]), or report
+/// through [`SyncDaemon::report_memory_pressure`]. Every clone reads
+/// and writes the same signal.
+///
+/// [`MemoryPressureGate::report`] and
+/// [`MemoryPressureGate::effective_level`] are safe to call from any
+/// thread, including a JNI callback thread: the lock is a plain
+/// `std` mutex held only for a field read/write, never across an
+/// `.await` or a database lock. Levels follow Android's
+/// `onTrimMemory` scale (0 = no pressure, 80 =
+/// `TRIM_MEMORY_COMPLETE`); values above 80 are clamped. While the
+/// decayed level is at or above [`MEMORY_PRESSURE_THRESHOLD`] both
+/// run-loop arms (periodic and nudge) skip their tick — a skip is
+/// not a failure and does not feed backoff.
+#[derive(Clone, Debug)]
+pub struct MemoryPressureGate {
+    state: Arc<StdMutex<MemoryPressureState>>,
+}
+
+impl MemoryPressureGate {
+    /// A fresh gate reporting no pressure. This is the daemon's
+    /// default, so existing construction sites are unaffected until
+    /// something reports a level.
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(StdMutex::new(MemoryPressureState {
+                level: 0,
+                reported_at: Instant::now(),
+            })),
+        }
+    }
+
+    /// Record a pressure report, replacing any previous one and
+    /// restarting its decay clock. Reporting a lower level (for
+    /// example 0 when the OS says pressure eased) takes effect
+    /// immediately rather than waiting out the old report's decay.
+    pub fn report(&self, level: u8) {
+        let mut state = self.lock();
+        state.level = level.min(MEMORY_PRESSURE_MAX_LEVEL);
+        state.reported_at = Instant::now();
+    }
+
+    /// The current level after elapsed-time decay (see
+    /// [`decayed_memory_pressure_level`]).
+    pub fn effective_level(&self) -> u8 {
+        let state = self.lock();
+        decayed_memory_pressure_level(state.level, state.reported_at.elapsed())
+    }
+
+    /// Whether ticks are currently gated: the decayed level is at or
+    /// above [`MEMORY_PRESSURE_THRESHOLD`].
+    pub fn is_pressured(&self) -> bool {
+        self.effective_level() >= MEMORY_PRESSURE_THRESHOLD
+    }
+
+    /// Lock the state, recovering from poisoning: the guarded value
+    /// is two plain fields with no invariant a panicking writer
+    /// could break, and a JNI callback must never panic on a poisoned
+    /// lock left by some other thread.
+    fn lock(&self) -> std::sync::MutexGuard<'_, MemoryPressureState> {
+        match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+impl Default for MemoryPressureGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Compute exponential backoff with full jitter (P-1 spec §Backoff).
 ///
@@ -287,11 +416,23 @@ pub type DbConnection = Arc<Mutex<rusqlite::Connection>>;
 /// The desktop client wires this to emit the `settings_updated` Tauri event
 /// (the same wire shape the frontend `SettingsContext` listens for).
 ///
-/// **Contract:** the callback runs on the daemon's blocking apply thread
-/// WHILE the database connection lock is held, so it must NOT acquire the
-/// database lock itself (that would deadlock against the mutex it already
-/// owns). Keep it to side effects without DB access — a Tauri emit, a bus
-/// publish, a channel send.
+/// **Contract — the two daemons fire this differently; a sink wired
+/// to both must satisfy the stricter one:**
+///
+/// - The HTTP [`SyncDaemon`] collects settings events during its
+///   blocking apply phase and fires the sink AFTER the database
+///   connection lock has dropped (O-M38), inline on the run-loop
+///   task. Acquiring the DB lock there cannot deadlock against the
+///   daemon, but it would stall the run loop, so keep it brief.
+/// - The PostgreSQL daemon fires the sink from its pulled-page apply
+///   inside `spawn_blocking` WHILE the database connection lock is
+///   still held (the item's transaction has already committed). A
+///   sink that acquires the database lock there deadlocks against
+///   the mutex the apply phase owns.
+///
+/// The only contract safe for both is side effects without DB
+/// access — a Tauri emit, a bus publish, a channel send — kept brief
+/// and non-blocking.
 pub type SettingsChangedSink = Arc<dyn Fn(&SettingsUpdated) + Send + Sync>;
 
 /// A background task that periodically syncs the local offline queue with a
@@ -314,6 +455,13 @@ pub struct SyncDaemon {
     /// debounces rapid taps with a short `WAKEUP_DEBOUNCE` pause before
     /// running a tick.
     wakeup: Arc<Notify>,
+    /// Memory-pressure signal gating both run-loop arms. Fresh
+    /// (unpressured) by default; see [`MemoryPressureGate`].
+    memory_pressure: MemoryPressureGate,
+    /// Whether ticks run the pull phase. `true` by default; a
+    /// push-only terminal sets it `false` (see
+    /// [`SyncDaemon::with_pull_enabled`]).
+    pull_enabled: bool,
 }
 
 /// Read sync configuration and pending offline items from a database
@@ -637,6 +785,36 @@ async fn prune_once(db: &DbConnection) -> PruneOutcome {
     }
 }
 
+/// Run one tick unless memory pressure gates it — the single seam
+/// both run-loop arms (periodic and nudge) go through, so the gate
+/// cannot apply to one arm and not the other.
+///
+/// Returns `Some(had_error)` when the tick ran, for the caller's
+/// consecutive-failure/backoff accounting, and `None` when the tick
+/// was skipped. A skip logs once, touches no status field, and is
+/// neither a success nor a failure: the caller leaves its failure
+/// count exactly as it was, so backoff does not grow, because the
+/// device being short of memory says nothing about the server.
+async fn tick_unless_pressured(
+    db: &DbConnection,
+    daemon_status: &Arc<RwLock<DaemonStatus>>,
+    settings_sink: &SettingsChangedSink,
+    gate: &MemoryPressureGate,
+    options: daemon_tick::TickOptions,
+) -> Option<bool> {
+    let level = gate.effective_level();
+    if level >= MEMORY_PRESSURE_THRESHOLD {
+        tracing::warn!(
+            level,
+            threshold = MEMORY_PRESSURE_THRESHOLD,
+            "sync daemon tick skipped: memory pressure at or above threshold"
+        );
+        return None;
+    }
+    daemon_tick::run_tick(db, daemon_status, settings_sink, options).await;
+    Some(daemon_status.read().await.last_error.is_some())
+}
+
 impl SyncDaemon {
     /// Create a new sync daemon.
     pub fn new() -> Self {
@@ -649,6 +827,33 @@ impl SyncDaemon {
             interval,
             ..Self::default()
         }
+    }
+
+    /// Share a memory-pressure gate with the native/JNI trim-memory
+    /// callback: reports through any clone of `gate` gate this
+    /// daemon's ticks (see [`MemoryPressureGate`]). Without this the
+    /// daemon owns a fresh gate reachable through
+    /// [`SyncDaemon::memory_pressure_gate`] and
+    /// [`SyncDaemon::report_memory_pressure`]. Swapping the gate
+    /// takes effect on the next [`SyncDaemon::start`]; reports
+    /// through clones of the gate a running loop already holds take
+    /// effect immediately.
+    pub fn with_memory_pressure_gate(mut self, gate: MemoryPressureGate) -> Self {
+        self.memory_pressure = gate;
+        self
+    }
+
+    /// Enable or disable the pull phase of every tick. Enabled by
+    /// default. A push-only terminal (`false`) still pushes its
+    /// offline queue on the normal cadence, but never pulls: the
+    /// durable pull anchor is untouched, `last_pulled` reports 0,
+    /// and no pull error can fail the cycle. The licence ride-along
+    /// still runs — it is independent of data sync by design, and a
+    /// revocation notice must reach a push-only till too. Takes
+    /// effect on the next [`SyncDaemon::start`].
+    pub fn with_pull_enabled(mut self, pull_enabled: bool) -> Self {
+        self.pull_enabled = pull_enabled;
+        self
     }
 
     /// Start the background sync daemon.
@@ -707,6 +912,10 @@ impl SyncDaemon {
         let interval = self.interval;
         let daemon_status = Arc::clone(&self.status);
         let wakeup_clone = Arc::clone(&self.wakeup);
+        let memory_pressure = self.memory_pressure.clone();
+        let tick_options = daemon_tick::TickOptions {
+            pull_enabled: self.pull_enabled,
+        };
 
         {
             let mut s = daemon_status.write().await;
@@ -771,17 +980,24 @@ impl SyncDaemon {
 
                 tokio::select! {
                     _ = tokio::time::sleep(sleep_dur) => {
-                        daemon_tick::run_tick(&db, &daemon_status, &settings_sink).await;
-
                         // Track consecutive failures for backoff on the
-                        // next cycle. Reset to 0 on success.
-                        let had_error = daemon_status.read().await.last_error.is_some();
-                        if had_error {
-                            consecutive_failures += 1;
-                        } else {
-                            consecutive_failures = 0;
-                        }
+                        // next cycle. Reset to 0 on success. A
+                        // memory-pressure skip (`None`) is neither:
+                        // the failure count stays untouched.
+                        if let Some(had_error) = tick_unless_pressured(
+                            &db,
+                            &daemon_status,
+                            &settings_sink,
+                            &memory_pressure,
+                            tick_options,
+                        )
+                        .await
                         {
+                            if had_error {
+                                consecutive_failures += 1;
+                            } else {
+                                consecutive_failures = 0;
+                            }
                             let mut s = daemon_status.write().await;
                             s.consecutive_failures = consecutive_failures;
                         }
@@ -808,15 +1024,24 @@ impl SyncDaemon {
                             "sync daemon woken by nudge — debouncing"
                         );
                         tokio::time::sleep(WAKEUP_DEBOUNCE).await;
-                        daemon_tick::run_tick(&db, &daemon_status, &settings_sink).await;
-
-                        let had_error = daemon_status.read().await.last_error.is_some();
-                        if had_error {
-                            consecutive_failures += 1;
-                        } else {
-                            consecutive_failures = 0;
-                        }
+                        // Same memory-pressure gate and failure
+                        // accounting as the periodic arm (checked
+                        // after the debounce, so pressure reported
+                        // during it still gates this tick).
+                        if let Some(had_error) = tick_unless_pressured(
+                            &db,
+                            &daemon_status,
+                            &settings_sink,
+                            &memory_pressure,
+                            tick_options,
+                        )
+                        .await
                         {
+                            if had_error {
+                                consecutive_failures += 1;
+                            } else {
+                                consecutive_failures = 0;
+                            }
                             let mut s = daemon_status.write().await;
                             s.consecutive_failures = consecutive_failures;
                         }
@@ -929,9 +1154,40 @@ impl SyncDaemon {
         self.wakeup.notify_one();
     }
 
-    /// Return a clone of the underlying [`Arc<Notify>`] for test inspection.
-    #[cfg(test)]
-    pub(crate) fn wakeup_handle(&self) -> Arc<Notify> {
+    /// A clone of this daemon's memory-pressure gate, for handing
+    /// to a native/JNI trim-memory callback. Every clone shares the
+    /// one signal the run loop reads (see [`MemoryPressureGate`]).
+    pub fn memory_pressure_gate(&self) -> MemoryPressureGate {
+        self.memory_pressure.clone()
+    }
+
+    /// Report a memory-pressure level (Android `onTrimMemory`
+    /// scale, 0..=80, clamped) to this daemon's gate. Convenience
+    /// for callers that hold the daemon rather than a gate clone;
+    /// safe from any thread.
+    pub fn report_memory_pressure(&self, level: u8) {
+        self.memory_pressure.report(level);
+    }
+
+    /// Whether ticks run the pull phase (see
+    /// [`SyncDaemon::with_pull_enabled`]).
+    pub fn pull_enabled(&self) -> bool {
+        self.pull_enabled
+    }
+
+    /// Return a clone of the underlying wakeup [`Arc<Notify>`], for
+    /// native/JNI code that cannot hold the daemon itself.
+    ///
+    /// Call `notify_one()` on the handle to wake the run loop —
+    /// exactly what [`SyncDaemon::nudge`] does. It is safe from any
+    /// thread. Notifications coalesce: `Notify` stores at most one
+    /// pending permit, so a burst of `notify_one()` calls before the
+    /// loop next waits produces one debounced tick, never a queue of
+    /// them. A notification sent while the daemon is not running is
+    /// stored and consumed by the next [`SyncDaemon::start`], which
+    /// then ticks after the usual debounce. Holding the handle does
+    /// not keep the daemon alive and does not start it.
+    pub fn wakeup_handle(&self) -> Arc<Notify> {
         Arc::clone(&self.wakeup)
     }
 }
@@ -945,6 +1201,8 @@ impl Default for SyncDaemon {
             worker: Arc::new(Mutex::new(None)),
             settings_sink: Arc::new(|_: &SettingsUpdated| {}),
             wakeup: Arc::new(Notify::new()),
+            memory_pressure: MemoryPressureGate::new(),
+            pull_enabled: true,
         }
     }
 }

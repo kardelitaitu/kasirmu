@@ -529,24 +529,61 @@ impl std::ops::Deref for TickTransport<'_> {
     }
 }
 
+/// Per-tick behaviour switches threaded from [`SyncDaemon`] into
+/// the tick pipeline. The default is the historical behaviour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TickOptions {
+    /// Run the pull phase. `false` makes the tick push-only: the
+    /// pull phase is skipped entirely (no request, no anchor read,
+    /// no pull error), `last_pulled` reports 0, and the durable
+    /// pull anchor is untouched. The licence ride-along still runs.
+    pub(crate) pull_enabled: bool,
+}
+
+impl Default for TickOptions {
+    fn default() -> Self {
+        Self { pull_enabled: true }
+    }
+}
+
+/// One tick with the daemon's [`TickOptions`]; production builds
+/// each phase's transport from settings exactly as before.
 pub(super) async fn run_tick(
     db: &DbConnection,
     daemon_status: &Arc<RwLock<DaemonStatus>>,
     settings_sink: &SettingsChangedSink,
+    options: TickOptions,
 ) {
-    run_tick_with_transport_override(db, daemon_status, settings_sink, None).await
+    run_tick_inner(db, daemon_status, settings_sink, options, None).await
 }
 
-/// `transport_override` is the harness seam: production passes `None`
-/// and each phase builds its transport from settings exactly as
-/// before; tests pass a scripted [`SyncTransport`] (see
-/// `SyncTransport::scripted`) used for both phases, while the
-/// config/read phase still runs for real against the seeded DB.
-/// Mirror of the pg_daemon harness seam.
+/// `transport_override` is the harness seam: tests pass a scripted
+/// [`SyncTransport`] (see `SyncTransport::scripted`) used for both
+/// phases, while the config/read phase still runs for real against
+/// the seeded DB. Mirror of the pg_daemon harness seam. Test-only:
+/// production always builds its transport from settings.
+#[cfg(test)]
 pub(super) async fn run_tick_with_transport_override(
     db: &DbConnection,
     daemon_status: &Arc<RwLock<DaemonStatus>>,
     settings_sink: &SettingsChangedSink,
+    transport_override: Option<&SyncTransport>,
+) {
+    run_tick_inner(
+        db,
+        daemon_status,
+        settings_sink,
+        TickOptions::default(),
+        transport_override,
+    )
+    .await
+}
+
+async fn run_tick_inner(
+    db: &DbConnection,
+    daemon_status: &Arc<RwLock<DaemonStatus>>,
+    settings_sink: &SettingsChangedSink,
+    options: TickOptions,
     transport_override: Option<&SyncTransport>,
 ) {
     // Phase 1: Read config + pending items from DB (blocking)
@@ -666,7 +703,10 @@ pub(super) async fn run_tick_with_transport_override(
         }
 
         // Phase 4: Pull remote updates and apply them locally.
-        if !cfg.server_url.is_empty() {
+        // Skipped entirely on a push-only terminal
+        // (`pull_enabled: false`): no anchor read, no request, no
+        // pull error — `pulled` stays 0 and the anchor untouched.
+        if options.pull_enabled && !cfg.server_url.is_empty() {
             // SYNC-01: read the durable pull anchor + cursor so we only
             // fetch updates newer than the last successfully-applied page
             // (previously every cycle pulled the ENTIRE queue and re-applied
@@ -823,6 +863,9 @@ pub(super) async fn run_tick_with_transport_override(
             }
         } else {
             pulled = 0;
+            if !options.pull_enabled {
+                tracing::debug!("sync daemon pull phase skipped: pull disabled for this terminal");
+            }
         }
     } else {
         pushed = 0;
