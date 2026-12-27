@@ -594,3 +594,13 @@ fn an_older_document_shape_still_parses() {
         Some(RevocationCause::Global)
     );
 }
+
+/// The cause labels are a wire/log contract (401 body + audit log):
+/// renaming one silently breaks clients and log queries keyed on
+/// them, so pin all three spellings.
+#[test]
+fn revocation_cause_labels_are_stable() {
+    assert_eq!(RevocationCause::Global.as_str(), "global");
+    assert_eq!(RevocationCause::Terminal.as_str(), "terminal");
+    assert_eq!(RevocationCause::Token.as_str(), "token");
+}
