@@ -2164,3 +2164,43 @@ async fn stk15_warehouse_rename_and_global_threshold_and_shifts() {
             .is_none()
     );
 }
+
+// ── Slice 34d: the shared store open/lock fault spelling ──────────
+//
+// Every inventory door now opens and locks through one pair of
+// helpers, including `update_inventory_location`'s quota re-open and
+// re-lock — the two fault arms the stk15 sweeps could never reach,
+// because the promotion check's identical open/lock of the same
+// store faults first. The sweeps still pin the doors end to end;
+// this pins the shared bodies the quota arms now ride on.
+
+#[test]
+fn s34d_shared_store_open_and_lock_faults_are_internal() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+
+    // Control: a safe store id opens and locks.
+    let conn = open_store_conn(&ctx, "store-s34d").expect("safe store id opens");
+    drop(lock_store_db(&conn).expect("unpoisoned lock locks"));
+
+    // An unsafe store id is an Internal open fault, never a file
+    // created outside the data directory.
+    let fault = open_store_conn(&ctx, "../s34d-escape");
+    assert!(
+        matches!(&fault, Err(BridgeError::Internal(msg)) if msg.contains("opening store db")),
+        "unsafe store id must fault Internal naming the open: {fault:?}"
+    );
+
+    // A poisoned lock is an Internal lock fault, never a denial.
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+    let conn = open_store_conn(&ctx, "store-s34d").expect("the cached conn reopens");
+    let fault = lock_store_db(&conn);
+    assert!(
+        matches!(&fault, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+        "poisoned lock must fault Internal naming the lock: {fault:?}"
+    );
+}

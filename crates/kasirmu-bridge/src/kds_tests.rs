@@ -2854,3 +2854,71 @@ async fn s29d_device_doors_denied_without_kds_permissions() {
         Err(BridgeError::PermissionDenied(_))
     ));
 }
+
+// ── Slice 34d: sourceless hardware routes and ghost chit jobs ──────
+
+#[test]
+fn s34d_hardware_targets_skip_sourceless_routes_and_keep_valid_ones() {
+    // A ticket route whose source is missing (or not a string) names
+    // no KDS instance, so it attaches no hardware — and it must not
+    // swallow the valid route behind it.
+    let plan = serde_json::json!({
+        "routes": [
+            {
+                "target_instance_id": "printer-ghost",
+                "from_port_id": "ticket-out",
+                "to_port_id": "ticket-in",
+                "relationship_type": "ticket-routing"
+            },
+            {
+                "source_instance_id": 42,
+                "target_instance_id": "printer-ghost",
+                "from_port_id": "ticket-out",
+                "to_port_id": "ticket-in",
+                "relationship_type": "ticket-routing"
+            },
+            {
+                "source_instance_id": "kds-main",
+                "target_instance_id": "printer-grill",
+                "from_port_id": "ticket-out",
+                "to_port_id": "ticket-in",
+                "relationship_type": "ticket-routing"
+            }
+        ]
+    });
+    assert_eq!(
+        runtime_kds_hardware_targets(&plan, &["kds-main".into()]),
+        vec![("kds-main".into(), "printer-grill".into())],
+        "only the sourced route attaches hardware"
+    );
+}
+
+#[tokio::test]
+async fn s34d_chit_jobs_skip_ghost_orders_and_print_real_ones() {
+    // A job naming an order outside the batch prints nothing — the
+    // chit would carry another ticket's items — while the real job
+    // behind it still reaches its routed printer exactly once.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let grill = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry
+        .register_printer("printer-grill", grill.clone())
+        .await;
+    let jobs = vec![
+        KdsChitJob {
+            order_id: "order-ghost".into(),
+            kds_instance_id: "kds-main".into(),
+            hardware_instance_id: "printer-grill".into(),
+        },
+        KdsChitJob {
+            order_id: "order-1".into(),
+            kds_instance_id: "kds-main".into(),
+            hardware_instance_id: "printer-grill".into(),
+        },
+    ];
+    print_kds_chit_jobs(&jobs, &[test_kds_order("order-1")], &registry, None).await;
+    assert_eq!(
+        grill.printed_raw.lock().unwrap().len(),
+        1,
+        "the ghost job prints nothing, the real job prints once"
+    );
+}

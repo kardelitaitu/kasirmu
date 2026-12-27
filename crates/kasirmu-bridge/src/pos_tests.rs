@@ -9099,3 +9099,54 @@ async fn s33c_override_line_price_refuses_a_line_priced_in_another_currency() {
     assert_eq!(cart.lines()[0].unit_price.minor_units, 1000);
     assert_eq!(cart.lines()[0].unit_price.currency.to_string(), "EUR");
 }
+
+// ── Slice 34d: the runtime stock-plan read doors ───────────────────
+
+#[test]
+fn s34d_runtime_stock_targets_missing_corrupt_and_routeless_plans() {
+    // No stored plan is the legacy path (no topology routing), a
+    // corrupt plan is an Internal fault — never silently the legacy
+    // path, which would deduct from the POS location instead of the
+    // warehouse topology selected — and a plan without a routes
+    // array selects no warehouse.
+    let conn = crate::testing::temp_conn();
+    assert_eq!(
+        resolve_runtime_stock_targets(&conn, "store-s34d", "pos-main").unwrap(),
+        Vec::<String>::new(),
+        "a missing plan routes nowhere"
+    );
+    assert_eq!(
+        resolve_runtime_stock_target(&conn, "store-s34d", "pos-main").unwrap(),
+        None
+    );
+
+    let key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/store-s34d");
+    kasirmu_core::Settings::set(&conn, &key, "{not json").unwrap();
+    let fault = resolve_runtime_stock_targets(&conn, "store-s34d", "pos-main");
+    assert!(
+        matches!(&fault, Err(BridgeError::Internal(msg))
+            if msg.contains("parse topology runtime plan")),
+        "a corrupt plan must fault Internal naming the parse: {fault:?}"
+    );
+    assert!(
+        matches!(
+            resolve_runtime_stock_target(&conn, "store-s34d", "pos-main"),
+            Err(BridgeError::Internal(_))
+        ),
+        "the singular door propagates the same fault"
+    );
+
+    // A routeless plan (and a non-array routes value) is a plan that
+    // selects nothing, not a fault.
+    for plan in [serde_json::json!({}), serde_json::json!({"routes": "none"})] {
+        assert!(
+            runtime_stock_target_instances(&plan, "pos-main").is_empty(),
+            "routeless plan {plan} selects no warehouse"
+        );
+    }
+    kasirmu_core::Settings::set(&conn, &key, "{}").unwrap();
+    assert_eq!(
+        resolve_runtime_stock_targets(&conn, "store-s34d", "pos-main").unwrap(),
+        Vec::<String>::new()
+    );
+}
