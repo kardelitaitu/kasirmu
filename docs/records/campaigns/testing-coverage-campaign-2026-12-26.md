@@ -8720,3 +8720,22 @@ All four floors are RAISES; none lowered. The 34 per-area floors were re-based o
 Recorded in scripts/coverage-floors.json as block _ratchet_ui_2026_12_27_round9, with _measured_ui refreshed (files_measured 984). The gate reads coverage/ui/coverage-summary.json (gitignored), seeded from run A: python3.12 scripts/verify/verify-ui-coverage-floors.py exits 0 — self-test plus all four aggregates and 34 areas. The narrowest remaining margins are features/tables branches 81.09 against 79.0, features/terminals 82.53 against 80.5, and i18n statements 93.21 against 91.2.
 
 Commit bbb696973 (manifest only). The next ratchet needs another fresh identical pair once the aggregate clears another point.
+
+## Round 152 — useKdsOffline from 90.1% to 100% on all four metrics
+
+TARGET ui/src/hooks/useKdsOffline.ts (608 lines), the offline queue and cache behind the KDS board. The round-151 board read 94.8 statements, but against its OWN suite (ui/src/__tests__/useKdsOffline.test.ts, 46 cases, /tmp/kdsoff1) it was 191/212 statements = 90.1, 37/45 functions, 60/82 branches = 73.2 — another union artefact.
+
+RESULT (/tmp/kdsoff3): 212/212 statements, 45/45 functions, 82/82 branches = 100% on every metric, with 58 tests (13 new) in the same suite. Commit 10174b6db (+193 lines).
+
+WHAT WAS DARK:
+
+- the three exported pure helpers had no caller in any suite: scopedActions (both arms), rearmDeadLetters (its storeId spread and its dedupe against an existing queue) and applyProjections (the empty-queue identity return and the no-op status arm);
+- the three persistence-failure writers that only fire when a SPECIFIC key write fails rather than all of them: saveQueue on a refused update, projectStatusOntoCache when the cached snapshot cannot be written, and saveDeadLetter when a retry exhausts an action that THREW;
+- retryPending's store-scope arm that finds nothing of its own and clears the scoped queue instead of replaying another store's mutations;
+- the catch arm's string rejection, reported as 'Retry failed' rather than an Error message;
+- requeueDeadLetter's merge against an existing same-id row, and the per-row storeId carried only when the dead row has one;
+- the two storage-event branches that re-read the CACHED snapshot and the DEAD-LETTER list (only the queue branch had ever been fired).
+
+HARNESS FACTS: the host's localStorage is a plain object with its methods as OWN properties, so the write-failure cases spy on the instance and refuse only keys starting with the target prefix while everything else still lands — the earlier OFF-08 idiom of failing every write would make every case green for the wrong reason. exactOptionalPropertyTypes refuses both storeId: undefined and nextAttemptAt: undefined inside a Partial, so the three legacy fixtures build the object and delete the optional key instead (the first version moved the repo typecheck 26 -> 30; the COUNT is the gate).
+
+VERIFICATION: 58/58 in the suite; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
