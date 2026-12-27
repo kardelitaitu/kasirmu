@@ -2628,6 +2628,73 @@ fn import_snapshot_rejects_oversize_sku_and_name() {
 }
 
 #[test]
+fn import_snapshot_rejects_padded_identities() {
+    // A whitespace-padded identity names no stored row: the upsert
+    // lands it verbatim as a distinct product/user/rate no reader
+    // exact-matches, while the real row never arrives and the
+    // import counts it as written. The queue arms refuse padded
+    // identities for exactly this reason; the bulk path must too,
+    // before the transaction opens.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    assert!(
+        import_snapshot(
+            &store,
+            &audit_snapshot(vec![product(" TEA ", "Tea", 100)], vec![], vec![])
+        )
+        .is_err(),
+        "padded product sku must refuse"
+    );
+    assert_eq!(table_count(&store, "products"), 0);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut p = product("TEA", "Tea", 100);
+    p.id = " id-TEA ".into();
+    assert!(
+        import_snapshot(&store, &audit_snapshot(vec![p], vec![], vec![])).is_err(),
+        "padded product id must refuse"
+    );
+    assert_eq!(table_count(&store, "products"), 0);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    assert!(
+        import_snapshot(
+            &store,
+            &audit_snapshot(vec![], vec![tax_rate(" t-1 ", "VAT", 1100)], vec![])
+        )
+        .is_err(),
+        "padded tax-rate id must refuse"
+    );
+    assert_eq!(table_count(&store, "tax_rates"), 0);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_role(&conn, "cashier");
+    let store = Store::new(&conn);
+    assert!(
+        import_snapshot(
+            &store,
+            &audit_snapshot(vec![], vec![], vec![user(" bob ", "Bob", "cashier")])
+        )
+        .is_err(),
+        "padded username must refuse"
+    );
+    assert_eq!(table_count(&store, "users"), 0);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_role(&conn, "cashier");
+    let store = Store::new(&conn);
+    let mut u = user("bob", "Bob", "cashier");
+    u.id = " id-bob ".into();
+    assert!(
+        import_snapshot(&store, &audit_snapshot(vec![], vec![], vec![u])).is_err(),
+        "padded user id must refuse"
+    );
+    assert_eq!(table_count(&store, "users"), 0);
+}
+
+#[test]
 fn import_snapshot_rejects_duplicate_rows_within_snapshot() {
     // Duplicate SKU with different prices: last-wins silently picks a
     // price and inflates the imported count past the rows written.
