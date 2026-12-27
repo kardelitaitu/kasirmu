@@ -1134,3 +1134,184 @@ async fn completion_with_uncounted_line_writes_no_adjustment() {
             .is_empty()
     );
 }
+
+// ── Slice 29d: poisoned-lock doors and the difference overflow ─────
+
+/// Every scoped door locks the same store connection; a poisoned lock
+/// is a fault (Internal naming the lock) on all ten, never an empty
+/// list, a missing count, or a silently skipped write a stock-taker
+/// would read as "nothing to count".
+#[tokio::test]
+async fn s29d_poisoned_store_lock_is_internal_for_every_door() {
+    let (bridge, count_id, line_id) = bridge_with_line().await;
+    // Control: the same setup answers before the poison.
+    assert_eq!(
+        list_stock_counts_scoped(&bridge.ctx(), "tok")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let store_conn = bridge.db_manager().open_store("s1").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    let ctx = bridge.ctx();
+    let results: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "create",
+            create_stock_count_scoped(&ctx, "tok", make_count_args("full"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get",
+            get_stock_count_scoped(&ctx, "tok", &count_id)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list",
+            list_stock_counts_scoped(&ctx, "tok").await.map(|_| ()),
+        ),
+        (
+            "get_lines",
+            get_count_lines_scoped(&ctx, "tok", &count_id)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "add_line",
+            add_count_line_scoped(
+                &ctx,
+                "tok",
+                AddCountLineArgs {
+                    count_id: count_id.clone(),
+                    sku: "WG-001".into(),
+                    product_name: "Widget".into(),
+                    expected_qty: 1,
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "update_line",
+            update_count_line_scoped(
+                &ctx,
+                "tok",
+                UpdateCountLineArgs {
+                    line_id: line_id.clone(),
+                    counted_qty: Some(1),
+                    notes: String::default(),
+                },
+            )
+            .await,
+        ),
+        (
+            "remove_line",
+            remove_count_line_scoped(&ctx, "tok", RemoveCountLineArgs { line_id }).await,
+        ),
+        (
+            "complete",
+            complete_stock_count_scoped(
+                &ctx,
+                "tok",
+                CompleteStockCountArgs {
+                    count_id: count_id.clone(),
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "update_status",
+            update_stock_count_status_scoped(&ctx, "tok", &count_id, "in_progress").await,
+        ),
+        (
+            "list_adjustments",
+            list_stock_adjustments_scoped(&ctx, "tok").await.map(|_| ()),
+        ),
+    ];
+    for (door, result) in results {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+/// A line whose stored expected quantity is negative (legacy or
+/// hand-edited row the add door would never write) must not wrap the
+/// difference: counted `i64::MAX` minus a negative expected overflows
+/// and refuses as Invalid, leaving the line untouched, instead of
+/// persisting a wrapped negative difference completion would apply
+/// to live stock.
+#[tokio::test]
+async fn s29d_update_line_difference_overflow_refuses_and_preserves_line() {
+    let (bridge, count_id, line_id) = bridge_with_line().await;
+    {
+        let store_conn = bridge.db_manager().open_store("s1").unwrap();
+        let db = store_conn.lock().unwrap();
+        // The schema CHECK (expected_qty >= 0) makes this state
+        // unreachable through any current write; ignore it to stand
+        // in for a pre-CHECK legacy row, which is exactly the row
+        // the checked subtraction exists for.
+        db.execute_batch("PRAGMA ignore_check_constraints = ON")
+            .unwrap();
+        db.execute(
+            "UPDATE stock_count_lines SET expected_qty = -1 WHERE id = ?1",
+            rusqlite::params![line_id],
+        )
+        .unwrap();
+    }
+    expect_invalid(
+        update_count_line_scoped(
+            &bridge.ctx(),
+            "tok",
+            UpdateCountLineArgs {
+                line_id: line_id.clone(),
+                counted_qty: Some(i64::MAX),
+                notes: "overflow".into(),
+            },
+        )
+        .await,
+        "counted_qty difference overflow",
+    );
+    let lines = get_count_lines_scoped(&bridge.ctx(), "tok", &count_id)
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].counted_qty, None, "refusal must not write");
+    assert_eq!(lines[0].difference, 0);
+    // The door is not wedged: with the stored expected quantity
+    // repaired, an in-range count still lands.
+    {
+        let store_conn = bridge.db_manager().open_store("s1").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute(
+            "UPDATE stock_count_lines SET expected_qty = 10 WHERE id = ?1",
+            rusqlite::params![line_id],
+        )
+        .unwrap();
+    }
+    update_count_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        UpdateCountLineArgs {
+            line_id,
+            counted_qty: Some(13),
+            notes: String::default(),
+        },
+    )
+    .await
+    .unwrap();
+    let lines = get_count_lines_scoped(&bridge.ctx(), "tok", &count_id)
+        .await
+        .unwrap();
+    assert_eq!(lines[0].difference, 3);
+}
