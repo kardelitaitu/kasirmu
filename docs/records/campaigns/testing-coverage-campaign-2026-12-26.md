@@ -8699,3 +8699,24 @@ CEILINGS (2 statements, recorded in the suite):
 - ProvisioningFlow.tsx:909 -- the expired notice's own Refresh button. The effect that sets pairingExpired(true) calls loadPairingSession() in the same body, and that function clears pairingExpired before it awaits, so the notice never survives a commit a merchant could press. The manual escape IS real but it is the error banner's Refresh button, covered by the existing case.
 
 VERIFICATION: 57/57 in the provisioning suite, 137/137 across the three; UI typecheck at the standing 26 production errors; ESLint exit 0.
+
+## Round 151 — the UI floor ratchet, paid on a fresh identical pair
+
+The UI floors were last ratcheted in round 128 (95.4 lines / 93.6 statements / 93.6 functions / 86.0 branches, from a measured 97.47/95.68/95.69/88.01). Rounds 129-150 then closed dozens of files — StaffLoginScreen, LicenseActivationScreen, GiftCardsScreen, StaffManagementScreen, TerminalManagementScreen, useOrientation, CreditFacilityCard, SyncStatusScreen, SalesReportScreen, WarehouseCountFlow, QrisQrDisplay, PaymentModal, TableManagementScreen and ProvisioningFlow — so the manifest was two-dozen rounds behind its own ratchet policy.
+
+PROTOCOL: git archive HEAD -> /tmp/head151, re-inited as its own repository so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary into /tmp/cov151a and /tmp/cov151b: 985 test files, 16,104 passed | 3 skipped | 1 todo (16,108), EXIT 0 both. Identical denominators (lines 37,051; statements 42,320; functions 11,244; branches 29,420); covered counts identical for lines, statements and functions and two branches apart, so every candidate used the LOWER run.
+
+MEASURED (lower): 98.08 lines / 96.52 statements / 96.48 functions / 89.10 branches.
+
+| metric | old floor | measured | new floor |
+|---|---|---|---|
+| lines | 95.4 | 98.08 | 96.0 |
+| statements | 93.6 | 96.52 | 94.5 |
+| functions | 93.6 | 96.48 | 94.4 |
+| branches | 86.0 | 89.10 | 87.1 |
+
+All four floors are RAISES; none lowered. The 34 per-area floors were re-based on the same pair (measurement minus 2, floored to one decimal, raised only where that cleared the existing floor by more than 0.05): 66 area metrics moved across 26 areas, none lowered. The biggest moves are the files this campaign worked directly — features/setup statements 91.7 -> 97.1 and branches 88.7 -> 92.0, features/staff functions 89.3 -> 97.0 and branches 88.1 -> 94.7, features/terminals statements 89.7 -> 93.8 and functions 88.1 -> 96.3, features/memo branches 82.2 -> 94.9, features/auth statements 93.0 -> 95.1.
+
+Recorded in scripts/coverage-floors.json as block _ratchet_ui_2026_12_27_round9, with _measured_ui refreshed (files_measured 984). The gate reads coverage/ui/coverage-summary.json (gitignored), seeded from run A: python3.12 scripts/verify/verify-ui-coverage-floors.py exits 0 — self-test plus all four aggregates and 34 areas. The narrowest remaining margins are features/tables branches 81.09 against 79.0, features/terminals 82.53 against 80.5, and i18n statements 93.21 against 91.2.
+
+Commit bbb696973 (manifest only). The next ratchet needs another fresh identical pair once the aggregate clears another point.
