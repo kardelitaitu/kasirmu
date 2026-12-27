@@ -793,6 +793,21 @@ fn run_export_csv_unknown_kind_names_the_valid_kinds_once() {
     );
 }
 
+/// The today-only lane must classify an unknown kind exactly like the
+/// windowed lane (`export_csv_unknown_kind_is_a_validation_error`): a typed
+/// validation refusal (exit 4), not a runtime failure (exit 1) — a script
+/// branching on the exit code must not see a different verdict for the same
+/// typo depending on whether --from/--to were given.
+#[test]
+fn run_export_csv_unknown_kind_is_a_validation_error() {
+    let conn = setup_in_memory_db();
+    let err =
+        super::run_export(&conn, "bogus-kind").expect_err("an unknown export kind must be refused");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "kind", .. }));
+    assert_eq!(cli.exit_code(), 4);
+}
+
 // ── CLI-EXPORT-CSV-EMPTY-HEADER-01: an empty report wrote ZERO bytes to
 //    stdout because csv::Writer only emits its header on the first record.
 //    A consumer could not tell "no completed sales today" from a failed export.
