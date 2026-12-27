@@ -299,39 +299,39 @@ impl DriverRegistry {
     /// Matching is case-insensitive because the same Windows port turns up
     /// as `COM7` from enumeration and `com7` from a saved profile.
     pub async fn discover_scanners_excluding(&self, claimed: &[String]) -> Vec<String> {
+        // Enumeration only: each driver connects on first use, so building
+        // these lists opens no port. The decision over the enumerated
+        // candidates — claimed-port exclusion, id minting, ordering — is
+        // `scanner_registration_plan`, pure so it is testable without
+        // hardware attached.
+        let usb = crate::drivers::usb_scanner::UsbHidBarcodeScanner::discover_all()
+            .into_iter()
+            .map(|scanner| {
+                let info = scanner.device_info();
+                (info, Arc::new(scanner) as Arc<dyn BarcodeScanner>)
+            })
+            .collect();
+        // Serial and Bluetooth drivers carry their port name as the serial.
+        let serial = crate::drivers::serial_scanner::SerialBarcodeScanner::discover_all()
+            .into_iter()
+            .map(|scanner| {
+                let port = scanner.device_info().serial;
+                (port, Arc::new(scanner) as Arc<dyn BarcodeScanner>)
+            })
+            .collect();
+        let bluetooth = crate::drivers::bt_scanner::BtBarcodeScanner::discover_all()
+            .into_iter()
+            .map(|scanner| {
+                let port = scanner.device_info().serial;
+                (port, Arc::new(scanner) as Arc<dyn BarcodeScanner>)
+            })
+            .collect();
+
         let mut found = Vec::new();
-
-        // --- USB HID barcode scanners ---
-        for scanner in crate::drivers::usb_scanner::UsbHidBarcodeScanner::discover_all() {
-            let id = usb_scanner_id(&scanner.device_info());
-            self.register_scanner(&id, Arc::new(scanner)).await;
+        for (id, driver) in scanner_registration_plan(usb, serial, bluetooth, claimed) {
+            self.register_scanner(&id, driver).await;
             found.push(id);
         }
-
-        // --- Serial barcode scanners ---
-        for scanner in crate::drivers::serial_scanner::SerialBarcodeScanner::discover_all() {
-            let info = scanner.device_info();
-            // Serial port name is used as the identity key.
-            if port_is_claimed(&info.serial, claimed) {
-                continue;
-            }
-            let id = port_device_id("scanner", "serial", &info.serial);
-            self.register_scanner(&id, Arc::new(scanner)).await;
-            found.push(id);
-        }
-
-        // --- Bluetooth (SPP) barcode scanners ---
-        for scanner in crate::drivers::bt_scanner::BtBarcodeScanner::discover_all() {
-            let info = scanner.device_info();
-            if port_is_claimed(&info.serial, claimed) {
-                continue;
-            }
-            let id = port_device_id("scanner", "bt", &info.serial);
-            self.register_scanner(&id, Arc::new(scanner)).await;
-            found.push(id);
-        }
-
-        found.sort();
         found
     }
 
@@ -556,6 +556,45 @@ fn sorted_keys<T>(map: &HashMap<String, T>) -> Vec<String> {
     let mut keys: Vec<String> = map.keys().cloned().collect();
     keys.sort();
     keys
+}
+
+/// Decide which enumerated scanner candidates register, and under what id.
+///
+/// Pure over the enumeration so the rules are testable without hardware:
+/// a serial or Bluetooth port the operator has already bound to another
+/// device ([`port_is_claimed`]) is never offered as a scanner, USB
+/// scanners are identified by [`usb_scanner_id`], port scanners by their
+/// port, and the plan is sorted by id so the returned list is stable and
+/// agrees with [`DriverRegistry::scanner_ids`]. One physical scanner can
+/// enumerate twice (a composite device exposing two HID interfaces, both
+/// records carrying the same serial), minting the same id twice; the
+/// registry holds one driver per id, so the plan keeps only the first
+/// enumerated record per id rather than reporting the scanner twice.
+fn scanner_registration_plan<T>(
+    usb: Vec<(DeviceInfo, T)>,
+    serial: Vec<(String, T)>,
+    bluetooth: Vec<(String, T)>,
+    claimed: &[String],
+) -> Vec<(String, T)> {
+    let mut plan: Vec<(String, T)> = Vec::new();
+    for (info, driver) in usb {
+        plan.push((usb_scanner_id(&info), driver));
+    }
+    for (port, driver) in serial {
+        if !port_is_claimed(&port, claimed) {
+            plan.push((port_device_id("scanner", "serial", &port), driver));
+        }
+    }
+    for (port, driver) in bluetooth {
+        if !port_is_claimed(&port, claimed) {
+            plan.push((port_device_id("scanner", "bt", &port), driver));
+        }
+    }
+    // Stable sort: among records minting the same id the first enumerated
+    // stays first, and dedup keeps it.
+    plan.sort_by(|a, b| a.0.cmp(&b.0));
+    plan.dedup_by(|later, earlier| later.0 == earlier.0);
+    plan
 }
 
 /// Whether `port` is one the operator has already bound to another device.

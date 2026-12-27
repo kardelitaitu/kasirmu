@@ -425,6 +425,62 @@ async fn discovered_scanner_ids_are_the_ones_the_registry_holds() {
     }
 }
 
+// ── scanner_registration_plan ────────────────────────────────────────
+
+#[test]
+fn scanner_plan_excludes_claimed_ports_and_sorts_by_id() {
+    // A port bound to a printer/display/terminal must not also be offered
+    // as a scanner (auto-detect takes the first id without asking), and
+    // the claim match folds case because enumeration and saved profiles
+    // disagree on it. USB scanners name no port, so no claim can veto one.
+    let plan = scanner_registration_plan(
+        vec![(DeviceInfo::new("Honeywell", "Voyager", "SN-1"), "usb")],
+        vec![
+            ("COM7".to_string(), "serial-claimed"),
+            ("COM8".to_string(), "serial-free"),
+        ],
+        vec![
+            ("COM9".to_string(), "bt-claimed"),
+            ("COM10".to_string(), "bt-free"),
+        ],
+        &["com7".to_string(), " COM9 ".to_string()],
+    );
+    assert_eq!(
+        plan,
+        vec![
+            ("scanner:bt:COM10".to_string(), "bt-free"),
+            ("scanner:serial:COM8".to_string(), "serial-free"),
+            ("scanner:usb:SN-1".to_string(), "usb"),
+        ]
+    );
+}
+
+#[test]
+fn scanner_plan_registers_a_duplicate_enumeration_once() {
+    // A composite USB scanner exposing two HID interfaces enumerates
+    // twice with the same serial, so both records mint the same id. The
+    // registry can hold only one driver under that id, so the plan (and
+    // the id list discovery returns and bootstrap reports) must name it
+    // once, keeping the first enumerated interface.
+    let info = || DeviceInfo::new("Honeywell", "Voyager", "SN-1");
+    let plan = scanner_registration_plan(
+        vec![(info(), "first-interface"), (info(), "second-interface")],
+        vec![
+            ("COM8".to_string(), "serial"),
+            ("COM8".to_string(), "serial-again"),
+        ],
+        Vec::new(),
+        &[],
+    );
+    assert_eq!(
+        plan,
+        vec![
+            ("scanner:serial:COM8".to_string(), "serial"),
+            ("scanner:usb:SN-1".to_string(), "first-interface"),
+        ]
+    );
+}
+
 // ── identity: rank, scales snapshot, overwrite (HAL-3) ───────────────
 
 #[test]
