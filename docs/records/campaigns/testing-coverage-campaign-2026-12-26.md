@@ -8775,3 +8775,26 @@ Arms closed:
 - the trigger's close path (:334) re-seeding the highlight: open, arrow down to the second option, close through the trigger, reopen and the active descendant is back on the SELECTED location, not the arrow target.
 
 VERIFICATION: 32/32 across both LocationPicker suites; guard group errorPolicyCompliance + screenExtraction + featureCommentPaths 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 155 — StockCountDetail: six lapsed-session guards, the read-only table and a late catalogue failure
+
+TARGET ui/src/features/inventory/StockCountDetail.tsx (472 lines), own suite (ui/src/__tests__/StockCountDetail.test.tsx, 27 cases, /tmp/scd1): 132/141 statements, 25/25 functions, 93/113 branches. RESULT (35 tests across both suites, /tmp/scd4): 140/141 statements = 99.29%, 25/25 functions, 106/113 branches; the single dark statement is a proven ceiling.
+
+WHY DARK: the screen has six `if (!sessionToken) throw new Error('session unavailable')` guards — load (:75), add line (:138), record counted (:159), remove line (:169), start counting (:179), complete (:206) — and the sibling suite inherits the global frozen WorkspaceContext from ui/src/test-setup.ts, so none of them could run. A terminal that loses its session mid-count is a real state and the contract is: refuse locally, write NOTHING, and report it in the operator's language.
+
+NEW ui/src/__tests__/stockCountDetailSessionGuards.test.tsx (8 cases, 287 lines), commit db43a4663: a REACTIVE token store read through useSyncExternalStore, so each case loads the count with a session and then lapses it inside act() — the rendered screen keeps its rows, and every control is a live path into a handler that must refuse.
+
+Cases:
+
+- no session at all — no count read, no catalogue read, and the durable 'Failed to load stock counts.' panel (the throw lands in the same catch the genuine read failure uses);
+- add a line after the lapse — search, pick a product, lapse, press Add: 'Failed to add line' in the screen's alert and addCountLine never called (the selection survives so the operator can retry once signed in);
+- record a counted quantity — typing into .sc-counted-input after the lapse reports 'Failed to update line' with no write;
+- remove a line — 'Failed to remove line' with no write;
+- start counting — 'Failed to start count' and the count stays in draft;
+- complete — 'Failed to complete count', completeStockCount never called, and a SECOND press is still refused on the session, proving the re-entry latch was released rather than swallowing the retry;
+- a catalogue rejection that lands AFTER unmount is dropped (:101): no durable alert, no toast into a dead tree;
+- a completed count renders read-only (:433) — no counted inputs, no remove buttons, no Start/Complete actions, the counted 98 printed and an em dash for the line nobody counted.
+
+CEILING (1 statement, recorded in the suite): StockCountDetail.tsx:129 `if (!selectedSku || !expectedQty) return;` — the Add button only renders once selectedSku is set (:370) and is disabled while expectedQty is empty (:383), so neither operand can be observed false. The other 6 residual branch arms are the Fluent bundle-locale fallback (:62) and JSX optional-chaining twins.
+
+VERIFICATION: 35/35 across both suites; guard group errorPolicyCompliance + screenExtraction + featureCommentPaths 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
