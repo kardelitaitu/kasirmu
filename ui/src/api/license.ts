@@ -1,5 +1,5 @@
 // Specta migration (license): DTOs are generated from Rust.
-// `get_license_status` / `check_license_status` are registered on
+// `get_license_status` / `check_license_status_scoped` are registered on
 // both shells (generated/tablet.ts); activation, renewal, pause /
 // resume, machine-id / fingerprint and the auth probe are
 // desktop-only (generated/desktop.ts), so they reject on tablet
@@ -52,9 +52,12 @@ export async function getLicenseStatus(): Promise<LicenseStatusDto> {
   return commands.getLicenseStatus();
 }
 
-/** Check license status against the PocketBase server for authoritative current state. */
-export async function checkLicenseStatus(): Promise<ServerLicenseStatus> {
-  return commands.checkLicenseStatus();
+/** Check license status against the PocketBase server for authoritative
+ * current state (SETTINGS_READ). The unscoped twin was deleted in
+ * gate-debt batch 2: it sent the stored api_key and could drop every
+ * live session on a revoked verdict with no session presented. */
+export async function checkLicenseStatusScoped(sessionToken: string): Promise<ServerLicenseStatus> {
+  return commands.checkLicenseStatusScoped(sessionToken);
 }
 
 /** Get the unique machine identifier for device-bound license activation. */
@@ -248,7 +251,7 @@ export type AuthPingResult = AuthPingResult_Serialize;
 
 /**
  * Ping the license server's /api/health endpoint to verify reachability.
- * Unlike checkLicenseStatus, no stored license key is required — the login
+ * Unlike checkLicenseStatusScoped, no stored license key is required — the login
  * / lock-screen connection pill uses this so it shows green as soon as the
  * auth server is reachable, before any license is activated.
  */

@@ -95,29 +95,9 @@ pub async fn get_hardware_fingerprint(state: State<'_, AppState>) -> Result<Stri
         .map_err(Into::into)
 }
 
-/// Checks the license status against the PocketBase license server.
-///
-/// Unlike [`get_license_status`] which reads locally-stored data, this
-/// command calls the server's `/api/v1/license/status` endpoint to get
-/// the authoritative current status (e.g. whether the license has been
-/// revoked or downgraded since last activation).
-///
-/// The stored API key is decrypted and sent as a Bearer token for
-/// authentication. Returns the server's response directly.
-#[tauri::command]
-#[specta::specta]
-pub async fn check_license_status(
-    state: State<'_, AppState>,
-) -> Result<ServerLicenseStatusDto, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::license::check_license_status(&ctx)
-        .await
-        .map_err(Into::into)
-}
-
 /// Ping the license server's `/api/health` endpoint to verify reachability.
 ///
-/// Unlike [`check_license_status`], this probe needs NO stored license key —
+/// Unlike `check_license_status_scoped`, this probe needs NO stored license key —
 /// so the login/lock-screen connection pill can report the auth server before
 /// any license is activated. The endpoint is unauthenticated.
 ///
@@ -182,7 +162,10 @@ pub async fn renew_license_scoped(
         .map_err(Into::into)
 }
 
-/// Session-scoped variant of [`check_license_status`].
+/// Server license status check (SETTINGS_READ in the bridge). The
+/// unscoped twin was deleted in gate-debt batch 2: it sent the stored
+/// api_key and could drop every live session on a revoked verdict,
+/// reachable with no session; its only caller was the settings screen.
 #[tauri::command]
 #[specta::specta]
 pub async fn check_license_status_scoped(

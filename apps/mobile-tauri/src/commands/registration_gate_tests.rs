@@ -1573,7 +1573,6 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
             "workspaces::list_workspace_screens",
             "workspaces::resolve_boot_store",
             "license::get_license_status",
-            "license::check_license_status",
             "subscription::get_subscription_capabilities",
             "data::export_data_without_session",
             "sync::test_sync_connection",

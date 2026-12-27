@@ -4,7 +4,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import LicenseSettings from '../LicenseSettings';
 import { POLL_INTERVAL_MS } from '../license-utils';
-import { getLicenseStatus, checkLicenseStatus } from '@/api/license';
+import { getLicenseStatus, checkLicenseStatusScoped } from '@/api/license';
 import { setShellKind } from '@/utils/shellKind';
 import type * as BrowserModule from '@/api/browser';
 
@@ -16,7 +16,7 @@ vi.mock('@/components/Toast', () => ({
 
 vi.mock('@/api/license', () => ({
   getLicenseStatus: vi.fn(),
-  checkLicenseStatus: vi.fn(),
+  checkLicenseStatusScoped: vi.fn(),
 }));
 
 // ── The dashboard hand-off seam ────────────────────────────────
@@ -622,8 +622,8 @@ describe('LicenseSettings', () => {
     beforeEach(() => {
       vi.mocked(getLicenseStatus).mockResolvedValue(VALID_LICENSE_STATUS);
       // Auto-poll succeeds on first call; individual tests override for error cases.
-      vi.mocked(checkLicenseStatus).mockReset();
-      vi.mocked(checkLicenseStatus).mockResolvedValue(SERVER_STATUS);
+      vi.mocked(checkLicenseStatusScoped).mockReset();
+      vi.mocked(checkLicenseStatusScoped).mockResolvedValue(SERVER_STATUS);
     });
 
     it('Refresh button is present after first poll and has aria-label', async () => {
@@ -636,7 +636,7 @@ describe('LicenseSettings', () => {
       });
     });
 
-    it('clicking Refresh calls checkLicenseStatus', async () => {
+    it('clicking Refresh calls checkLicenseStatusScoped', async () => {
       render(<LicenseSettings />);
       await waitFor(() => {
         expect(
@@ -644,11 +644,11 @@ describe('LicenseSettings', () => {
         ).toBeInTheDocument();
       });
 
-      const initialCount = vi.mocked(checkLicenseStatus).mock.calls.length;
+      const initialCount = vi.mocked(checkLicenseStatusScoped).mock.calls.length;
       await userEvent.click(
         screen.getByRole('button', { name: /refresh license status/i }),
       );
-      expect(vi.mocked(checkLicenseStatus).mock.calls.length).toBe(initialCount + 1);
+      expect(vi.mocked(checkLicenseStatusScoped).mock.calls.length).toBe(initialCount + 1);
     });
 
     it('shows server results after successful refresh', async () => {
@@ -662,7 +662,7 @@ describe('LicenseSettings', () => {
     });
 
     it('shows "No" when server active is false', async () => {
-      vi.mocked(checkLicenseStatus).mockResolvedValue({
+      vi.mocked(checkLicenseStatusScoped).mockResolvedValue({
         ...SERVER_STATUS,
         active: false,
       });
@@ -683,7 +683,7 @@ describe('LicenseSettings', () => {
     });
 
     it('does not show expiresAt row when server returns null', async () => {
-      vi.mocked(checkLicenseStatus).mockResolvedValue({
+      vi.mocked(checkLicenseStatusScoped).mockResolvedValue({
         ...SERVER_STATUS,
         expiresAt: null,
       });
@@ -716,7 +716,7 @@ describe('LicenseSettings', () => {
 
     it('shows error toast on failed refresh', async () => {
       // Auto-poll uses the resolved mock; the click will use the Once.
-      vi.mocked(checkLicenseStatus)
+      vi.mocked(checkLicenseStatusScoped)
         .mockResolvedValueOnce(SERVER_STATUS)
         .mockRejectedValueOnce(new Error('Server unreachable'));
 
@@ -741,7 +741,7 @@ describe('LicenseSettings', () => {
 
     it('shows generic error toast for non-Error rejection', async () => {
       // Auto-poll succeeds, then manual click fails.
-      vi.mocked(checkLicenseStatus)
+      vi.mocked(checkLicenseStatusScoped)
         .mockResolvedValueOnce(SERVER_STATUS)
         .mockRejectedValueOnce('timeout');
 
@@ -781,7 +781,7 @@ describe('LicenseSettings', () => {
     });
 
     it('registers the poll interval at POLL_INTERVAL_MS (5 min, not 30 s)', async () => {
-      vi.mocked(checkLicenseStatus).mockResolvedValue(SERVER_STATUS);
+      vi.mocked(checkLicenseStatusScoped).mockResolvedValue(SERVER_STATUS);
       const intervals: number[] = [];
       globalThis.setInterval = ((fn: (...args: unknown[]) => void, ms: number, ...args: unknown[]) => {
         intervals.push(ms);
@@ -801,7 +801,7 @@ describe('LicenseSettings', () => {
     });
 
     it('shows "Checking…" before first poll completes', async () => {
-      vi.mocked(checkLicenseStatus).mockReturnValue(
+      vi.mocked(checkLicenseStatusScoped).mockReturnValue(
         new Promise(() => {}), // never resolves
       );
       render(<LicenseSettings />);
@@ -812,7 +812,7 @@ describe('LicenseSettings', () => {
     });
 
     it('shows "Live" after successful poll with active status', async () => {
-      vi.mocked(checkLicenseStatus).mockResolvedValue(SERVER_STATUS);
+      vi.mocked(checkLicenseStatusScoped).mockResolvedValue(SERVER_STATUS);
       render(<LicenseSettings />);
       await waitFor(() => {
         expect(screen.getByText('Live')).toBeInTheDocument();
@@ -820,7 +820,7 @@ describe('LicenseSettings', () => {
     });
 
     it('shows "Inactive" after poll with inactive status', async () => {
-      vi.mocked(checkLicenseStatus).mockResolvedValue({
+      vi.mocked(checkLicenseStatusScoped).mockResolvedValue({
         ...SERVER_STATUS,
         active: false,
       });
@@ -831,7 +831,7 @@ describe('LicenseSettings', () => {
     });
 
     it('shows "Offline" after MAX_POLL_FAILURES consecutive failures', async () => {
-      vi.mocked(checkLicenseStatus)
+      vi.mocked(checkLicenseStatusScoped)
         .mockResolvedValueOnce(SERVER_STATUS)   // auto-poll (immediate)
         .mockRejectedValueOnce(new Error('f1')) // interval tick 1
         .mockRejectedValueOnce(new Error('f2')) // interval tick 2
@@ -853,7 +853,7 @@ describe('LicenseSettings', () => {
     });
 
     it('shows live dot with online class after successful poll', async () => {
-      vi.mocked(checkLicenseStatus).mockResolvedValue(SERVER_STATUS);
+      vi.mocked(checkLicenseStatusScoped).mockResolvedValue(SERVER_STATUS);
       const { container } = render(<LicenseSettings />);
       await waitFor(() => {
         const dot = container.querySelector('.settings-license-live-dot--online');
@@ -862,7 +862,7 @@ describe('LicenseSettings', () => {
     });
 
     it('shows live dot with offline class after failures', async () => {
-      vi.mocked(checkLicenseStatus)
+      vi.mocked(checkLicenseStatusScoped)
         .mockResolvedValueOnce(SERVER_STATUS)   // auto-poll (immediate)
         .mockRejectedValueOnce(new Error('f1')) // interval tick 1
         .mockRejectedValueOnce(new Error('f2')) // interval tick 2
@@ -884,7 +884,7 @@ describe('LicenseSettings', () => {
     });
 
     it('shows last-checked timestamp after poll', async () => {
-      vi.mocked(checkLicenseStatus).mockResolvedValue(SERVER_STATUS);
+      vi.mocked(checkLicenseStatusScoped).mockResolvedValue(SERVER_STATUS);
       render(<LicenseSettings />);
       await waitFor(() => {
         expect(screen.getByText(/Last checked:/)).toBeInTheDocument();
@@ -893,7 +893,7 @@ describe('LicenseSettings', () => {
     });
 
     it('does not re-fire getLicenseStatus on parent re-render with unstable l10n', async () => {
-      vi.mocked(checkLicenseStatus).mockResolvedValue(SERVER_STATUS);
+      vi.mocked(checkLicenseStatusScoped).mockResolvedValue(SERVER_STATUS);
       vi.mocked(getLicenseStatus).mockClear();
 
       // Simulate LocaleProvider creating a new ReactLocalization on every render
@@ -925,7 +925,7 @@ describe('LicenseSettings', () => {
 
       // getLicenseStatus should be called exactly once (initial mount).
       expect(getLicenseStatus).toHaveBeenCalledTimes(1);
-      expect(checkLicenseStatus).toHaveBeenCalledTimes(1);
+      expect(checkLicenseStatusScoped).toHaveBeenCalledTimes(1);
 
       // Force several parent re-renders.
       const forceBtn = screen.getByTestId('force-render');
@@ -936,10 +936,10 @@ describe('LicenseSettings', () => {
       // After re-renders with unstable l10n, getLicenseStatus must NOT have
       // been called again — the empty-dep useCallback for load() prevents it.
       expect(getLicenseStatus).toHaveBeenCalledTimes(1);
-      // checkLicenseStatus should still be exactly 1 (the initial poll).
+      // checkLicenseStatusScoped should still be exactly 1 (the initial poll).
       // The polling effect's interval was never reset because pollTick has
       // stable deps (no l10n dependency).
-      expect(checkLicenseStatus).toHaveBeenCalledTimes(1);
+      expect(checkLicenseStatusScoped).toHaveBeenCalledTimes(1);
     });
   });
 

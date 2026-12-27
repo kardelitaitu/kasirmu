@@ -26,7 +26,7 @@ vi.mock('@/utils/logged-invoke', () => ({
 
 import {
   getLicenseStatus,
-  checkLicenseStatus,
+  checkLicenseStatusScoped,
   getMachineId,
   getHardwareFingerprint,
   activateLicense,
@@ -53,10 +53,14 @@ describe('license.ts IPC contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('get_license_status', undefined);
   });
 
-  it('checkLicenseStatus → check_license_status (no args)', async () => {
+  it('checkLicenseStatusScoped → check_license_status_scoped with sessionToken', async () => {
+    // Gate-debt batch 2: the unscoped twin is deleted. It sent the stored
+    // api_key to the license server and could drop every live session on a
+    // revoked verdict, reachable with no session at all; its only caller
+    // was the settings screen, which has a session.
     mockInvoke.mockResolvedValue({ tenantId: 't1', status: 'active', tier: 'pro', active: true, deviceRevoked: false, expiresAt: null, graceUntil: null, maxLocations: 5 });
-    await checkLicenseStatus();
-    expect(mockInvoke).toHaveBeenCalledWith('check_license_status', undefined);
+    await checkLicenseStatusScoped('tok');
+    expect(mockInvoke).toHaveBeenCalledWith('check_license_status_scoped', { sessionToken: 'tok' });
   });
 
   it('getMachineId → get_machine_id (no args)', async () => {

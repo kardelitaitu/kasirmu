@@ -266,7 +266,10 @@ mod debt;
 /// GATED on `settings:edit` in `kasirmu_bridge::lan_peers`, so no
 /// ceiling, class count or ledger row moves; this equality is the
 /// only leg that sees them land.
-const REGISTERED_FLOOR: usize = 504;
+/// The 504 -> 503 step, 2026-12-27 (gate-debt batch 2): unscoped
+/// `license::check_license_status` deregistered and deleted; the
+/// settings screen uses the SETTINGS_READ-gated scoped twin.
+const REGISTERED_FLOOR: usize = 503;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is
@@ -1784,11 +1787,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "license::get_license_status",
         "unauthenticated-justified",
         "boot license gate reads local status before login",
-    ),
-    (
-        "license::check_license_status",
-        "unauthenticated-justified",
-        "boot gate server status check with stored device credential",
     ),
     (
         "license::test_auth_connection",

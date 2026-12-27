@@ -195,7 +195,7 @@ const { invokeMock, defaultImpl, failCommands, lastCallArgs } = vi.hoisted(() =>
     if (cmd === 'test_sync_connection' || cmd === 'test_sync_connection_scoped') {
       return Promise.resolve({ ok: true, status: 'Connected (12ms)', latencyMs: 12 });
     }
-    if (cmd === 'check_license_status') {
+    if (cmd === 'check_license_status_scoped') {
       return Promise.resolve({ tier: 'pro', tenantId: 'tenant-1', status: 'active', active: true, expiresAt: null, maxLocations: 5 });
     }
     if (cmd === 'offline_queue_status_summary_scoped') {

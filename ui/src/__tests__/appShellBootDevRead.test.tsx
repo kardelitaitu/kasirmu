@@ -48,7 +48,7 @@ vi.mock('@/api/license', () => ({
   getLicenseStatus: vi.fn(() => Promise.resolve({ isActive: true, status: 'valid', tier: 'pro', payload: null, message: null })),
   activateLicense: vi.fn(),
   renewLicense: vi.fn(),
-  checkLicenseStatus: vi.fn(),
+  checkLicenseStatusScoped: vi.fn(),
   getMachineId: vi.fn(),
   getHardwareFingerprint: vi.fn(),
 }));

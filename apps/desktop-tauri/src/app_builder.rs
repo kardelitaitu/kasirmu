@@ -439,7 +439,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::license::resume_subscription_scoped,
             commands::license::get_license_status,
             commands::license::get_license_status_scoped,
-            commands::license::check_license_status,
             commands::license::check_license_status_scoped,
             commands::license::test_auth_connection,
             commands::license::test_auth_connection_scoped,

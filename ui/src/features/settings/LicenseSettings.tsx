@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useContext } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
-import { getLicenseStatus, checkLicenseStatus, pauseSubscriptionScoped, resumeSubscriptionScoped, type ServerLicenseStatus } from '@/api/license';
+import { getLicenseStatus, checkLicenseStatusScoped, pauseSubscriptionScoped, resumeSubscriptionScoped, type ServerLicenseStatus } from '@/api/license';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import ExitSurveyModal from '@/components/ExitSurveyModal';
@@ -134,10 +134,10 @@ export default function LicenseSettings() {
     return () => { mountedRef.current = false; };
   }, []);
 
-  /** Single poll tick — calls checkLicenseStatus silently (no toast). */
+  /** Single poll tick — calls checkLicenseStatusScoped silently (no toast). */
   const pollTick = useCallback(async () => {
     try {
-      const status = await checkLicenseStatus();
+      const status = await checkLicenseStatusScoped(sessionToken);
       if (!mountedRef.current) return;
       setServerStatus(status);
       setLastCheckedAt(Date.now());
@@ -154,7 +154,7 @@ export default function LicenseSettings() {
         return next;
       });
     }
-  }, [triggerFlash]);
+  }, [triggerFlash, sessionToken]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -213,11 +213,11 @@ export default function LicenseSettings() {
     };
   }, [payload, pollTick]);
 
-  /** Manual refresh — calls checkLicenseStatus with a toast. */
+  /** Manual refresh — calls checkLicenseStatusScoped with a toast. */
   const handleRefresh = useCallback(async () => {
     setCheckingServer(true);
     try {
-      const status = await checkLicenseStatus();
+      const status = await checkLicenseStatusScoped(sessionToken);
       setServerStatus(status);
       setLastCheckedAt(Date.now());
       setPollFailures(0);
@@ -230,7 +230,7 @@ export default function LicenseSettings() {
     } finally {
       setCheckingServer(false);
     }
-  }, [addToast, l10n, triggerFlash]);
+  }, [addToast, l10n, triggerFlash, sessionToken]);
 
   /** C3.3: Pause the subscription for 1 month. */
   const handlePauseConfirm = useCallback(async () => {
@@ -256,7 +256,7 @@ export default function LicenseSettings() {
         await pauseSubscriptionScoped(sessionToken, 1);
       }
       addToast({ type: 'info', message: l10n.getString('settings-license-pause-success') });
-      const status = await checkLicenseStatus();
+      const status = await checkLicenseStatusScoped(sessionToken);
       setServerStatus(status);
     } catch (err) {
       const msg = l10nErrorMessage(err, l10n, 'settings-license-pause-failed');
@@ -289,7 +289,7 @@ export default function LicenseSettings() {
       }
       addToast({ type: 'info', message: l10n.getString('settings-license-resume-success') });
       // Reload status to reflect active state
-      const status = await checkLicenseStatus();
+      const status = await checkLicenseStatusScoped(sessionToken);
       setServerStatus(status);
     } catch (err) {
       const msg = l10nErrorMessage(err, l10n, 'settings-license-resume-failed');

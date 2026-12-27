@@ -51,7 +51,7 @@ const mockAddToast = vi.fn();
 
 vi.mock('@/api/license', () => ({
   getLicenseStatus: () => mockGetLicenseStatus(),
-  checkLicenseStatus: () => mockCheckLicenseStatus(),
+  checkLicenseStatusScoped: () => mockCheckLicenseStatus(),
   pauseSubscription: vi.fn(),
   resumeSubscription: vi.fn(),
   pauseSubscriptionScoped: (token: string, months: number) => mockPauseScoped(token, months),

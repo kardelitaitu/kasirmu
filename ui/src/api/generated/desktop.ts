@@ -2003,21 +2003,9 @@ export const commands = {
 	 */
 	getHardwareFingerprint: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_hardware_fingerprint", undefined, options),
 	/**
-	 *  Checks the license status against the PocketBase license server.
-	 * 
-	 *  Unlike [`get_license_status`] which reads locally-stored data, this
-	 *  command calls the server's `/api/v1/license/status` endpoint to get
-	 *  the authoritative current status (e.g. whether the license has been
-	 *  revoked or downgraded since last activation).
-	 * 
-	 *  The stored API key is decrypted and sent as a Bearer token for
-	 *  authentication. Returns the server's response directly.
-	 */
-	checkLicenseStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status", undefined, options),
-	/**
 	 *  Ping the license server's `/api/health` endpoint to verify reachability.
 	 * 
-	 *  Unlike [`check_license_status`], this probe needs NO stored license key —
+	 *  Unlike `check_license_status_scoped`, this probe needs NO stored license key —
 	 *  so the login/lock-screen connection pill can report the auth server before
 	 *  any license is activated. The endpoint is unauthenticated.
 	 * 
@@ -2034,7 +2022,12 @@ export const commands = {
 	getHardwareFingerprintScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("get_hardware_fingerprint_scoped", { sessionToken }, options),
 	/**  Renew the license (SETTINGS_EDIT). */
 	renewLicenseScoped: (sessionToken: string, newKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("renew_license_scoped", { sessionToken, newKey }, options),
-	/**  Session-scoped variant of [`check_license_status`]. */
+	/**
+	 *  Server license status check (SETTINGS_READ in the bridge). The
+	 *  unscoped twin was deleted in gate-debt batch 2: it sent the stored
+	 *  api_key and could drop every live session on a revoked verdict,
+	 *  reachable with no session; its only caller was the settings screen.
+	 */
 	checkLicenseStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of [`test_auth_connection`]. */
 	testAuthConnectionScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection_scoped", { sessionToken }, options),
@@ -5796,9 +5789,10 @@ export type EodReport_Deserialize = {
 	 */
 	totals_by_currency?: EodCurrencyTotal_Deserialize[],
 	/**
-	 *  True when the business day held completed sales in more than one
-	 *  currency, so a consumer can say so instead of presenting the headline
-	 *  slice as the whole day.
+	 *  True when the business day's money (completed sales, voids or
+	 *  receivable collections) spanned more than one currency, so a
+	 *  consumer can say so instead of presenting the headline slice as
+	 *  the whole day.
 	 */
 	mixed_currency?: boolean,
 };
@@ -5843,9 +5837,10 @@ export type EodReport_Serialize = {
 	 */
 	totals_by_currency: EodCurrencyTotal_Serialize[],
 	/**
-	 *  True when the business day held completed sales in more than one
-	 *  currency, so a consumer can say so instead of presenting the headline
-	 *  slice as the whole day.
+	 *  True when the business day's money (completed sales, voids or
+	 *  receivable collections) spanned more than one currency, so a
+	 *  consumer can say so instead of presenting the headline slice as
+	 *  the whole day.
 	 */
 	mixed_currency: boolean,
 };

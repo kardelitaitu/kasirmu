@@ -27,7 +27,7 @@ const mockAddToast = vi.fn();
 
 vi.mock('@/api/license', () => ({
   getLicenseStatus: () => mockGetLicenseStatus(),
-  checkLicenseStatus: () => mockCheckLicenseStatus(),
+  checkLicenseStatusScoped: () => mockCheckLicenseStatus(),
   pauseSubscription: (...args: unknown[]) => mockPauseSubscription(...args),
   resumeSubscription: () => mockResumeSubscription(),
   pauseSubscriptionScoped: (token: string, months: number) =>
@@ -487,7 +487,7 @@ describe('LicenseSettings — EN', () => {
       expect(screen.getByText(/verify online now/i)).toBeInTheDocument();
     });
 
-    it('clicking verify online triggers checkLicenseStatus', async () => {
+    it('clicking verify online triggers checkLicenseStatusScoped', async () => {
       mockGetLicenseStatus.mockResolvedValue({
         payload: JSON.stringify(makePayload({ expires_at: new Date(Date.now() + 2 * 86400000).toISOString() })),
         tier: 'pro',

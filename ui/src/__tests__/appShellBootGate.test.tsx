@@ -55,7 +55,7 @@ vi.mock('@/api/license', () => ({
   getLicenseStatus: () => mockGetLicenseStatus(),
   activateLicense: vi.fn(),
   renewLicense: vi.fn(),
-  checkLicenseStatus: vi.fn(),
+  checkLicenseStatusScoped: vi.fn(),
   getMachineId: vi.fn(),
   getHardwareFingerprint: vi.fn(),
 }));
