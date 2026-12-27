@@ -171,3 +171,7 @@ pub struct SetRecipeScopedArgs {
     /// List of recipe ingredients to set (or empty to clear recipe).
     pub ingredients: Vec<RecipeIngredientInputDto>,
 }
+
+#[cfg(test)]
+#[path = "products_dto_tests.rs"]
+mod tests;
