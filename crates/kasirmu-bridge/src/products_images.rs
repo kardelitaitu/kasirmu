@@ -7,10 +7,13 @@
 //! the size cap), compute the SHA-256 content hash, atomically write
 //! `{hash16}.webp` under the INJECTED media root, and assign the hash to the
 //! product slot via `Store::set_product_image`. [`clear_image_scoped`](crate::products_images::clear_image_scoped) and
-//! [`list_images_scoped`](crate::products_images::list_images_scoped) are the plain store writes/reads; the pure
-//! pipeline helpers ([`sniff_format`](crate::products_images::sniff_format), [`transcode_to_webp`](crate::products_images::transcode_to_webp),
-//! [`sha256_hex16`](crate::products_images::sha256_hex16)) are `pub` so the desktop shell's sibling test module
-//! keeps its coverage.
+//! [`list_images_scoped`](crate::products_images::list_images_scoped) are the plain store writes/reads. The pure
+//! pipeline helpers ([`sniff_format`](crate::products_images::sniff_format),
+//! [`transcode_to_webp`](crate::products_images::transcode_to_webp),
+//! [`sha256_hex16`](crate::products_images::sha256_hex16)) live in
+//! `kasirmu_media::webp` (extracted
+//! 2026-12-27 under the bridge size ceiling, policy E) and are
+//! re-exported here so the doors and their tests name one surface.
 //!
 //! The read → sniff → transcode → hash → write half is factored out as
 //! [`ingest_to_store`](crate::products_images::ingest_to_store), which performs no permission check and writes no
@@ -28,8 +31,6 @@
 
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
-
 use kasirmu_core::db::Store;
 use kasirmu_core::permissions;
 
@@ -41,29 +42,15 @@ use crate::error::BridgeError;
 /// Maximum raw input file size (5 MB).
 const MAX_INPUT_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Maximum decoded pixel dimensions (4096²).
-pub const MAX_DIMENSION: u32 = 4096;
-
-/// Target longest edge after resize.
-const TARGET_DIMENSION: u32 = 512;
-
-/// Quality tiers for adaptive WebP encoding.
-const QUALITY_PRIMARY: f32 = 40.0;
-const QUALITY_FALLBACK: f32 = 30.0;
-const QUALITY_FLOOR: f32 = 24.0;
-
-/// Size thresholds for adaptive quality (hard reject at 48 KB).
-pub const SIZE_HARD_REJECT: usize = 48 * 1024;
-
-/// First 64 bits of the SHA-256 digest → 16 hex chars (≈1e-9 collision
-/// probability at 300k images).
-const HASH16_CHARS: usize = 16;
-
 /// A product image assignment returned to the front-end. One shared
 /// definition with the products domain (`crate::products::dto`) so the
 /// Specta bindings name a single generated type instead of two mirrors
 /// that could drift apart (the MoneyDto dedupe precedent).
 pub use crate::products::ProductImageDto;
+
+/// The pure pipeline helpers, re-exported from the image crate that
+/// now owns them (see the module doc).
+pub use kasirmu_media::webp::{MAX_DIMENSION, SIZE_HARD_REJECT, sha256_hex16, sniff_format};
 
 // ── Shared ingest pipeline ─────────────────────────────────────────────
 
@@ -448,40 +435,11 @@ pub async fn list_images_scoped(
 
 // ── Image pipeline helpers ─────────────────────────────────────────────
 
-/// Detect the image format from magic bytes. Returns the format name on
-/// success; rejects everything that is not WebP, JPEG, or PNG.
-///
-/// # Errors
-///
-/// Returns the rejection reason when the header is too short or the magic
-/// bytes name a format that is not accepted.
-pub fn sniff_format(bytes: &[u8]) -> Result<&'static str, &'static str> {
-    if bytes.len() < 12 {
-        return Err("file too small to contain a valid image header");
-    }
-    // WebP: RIFF header + WEBP magic
-    if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        return Ok("webp");
-    }
-    // JPEG: starts with FFD8FF
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Ok("jpeg");
-    }
-    // PNG: starts with 89504E47
-    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-        return Ok("png");
-    }
-    Err("unsupported format: only WebP, JPEG, and PNG are accepted \
-         (HEIC, AVIF, BMP, GIF, TIFF and others are rejected)")
-}
-
-/// Transcode `input_bytes` to 512 px WebP at quality 40 with adaptive fallback.
-///
-/// Pipeline: decode → resize to 512 px longest edge → encode as lossy
-/// WebP q40 (adaptive q40→q30→q24). Hard-rejects if the result exceeds
-/// 48 KB. EXIF orientation handling is intentionally deferred to P4
-/// (the vast majority of POS product images are already correctly
-/// oriented by the source device).
+/// Transcode `input_bytes` to 512 px WebP (adaptive q40/q30/q24,
+/// 48 KB hard reject). The pipeline itself is
+/// `kasirmu_media::webp::transcode_to_webp`; this wrapper only maps
+/// its refusals onto [`BridgeError::Invalid`], message verbatim, so
+/// the image doors' wire shape never moves.
 ///
 /// # Errors
 ///
@@ -489,94 +447,7 @@ pub fn sniff_format(bytes: &[u8]) -> Result<&'static str, &'static str> {
 /// undecodable bytes, encoder failures, or output still over the size cap
 /// at the floor quality.
 pub fn transcode_to_webp(input_bytes: &[u8]) -> Result<Vec<u8>, BridgeError> {
-    // Decompression-bomb dimension check before full decode
-    let (width, height) = {
-        let reader = image::ImageReader::new(std::io::Cursor::new(input_bytes))
-            .with_guessed_format()
-            .map_err(|e| BridgeError::Invalid(format!("reading image format: {e}")))?;
-        reader
-            .into_dimensions()
-            .map_err(|e| BridgeError::Invalid(format!("reading image dimensions: {e}")))?
-    };
-
-    if width > MAX_DIMENSION || height > MAX_DIMENSION {
-        return Err(BridgeError::Invalid(format!(
-            "image dimensions {width}×{height} exceed max {MAX_DIMENSION}"
-        )));
-    }
-
-    // No separate pixel-count cap: width and height are each
-    // bounded by MAX_DIMENSION above, so their product is already
-    // bounded by MAX_DIMENSION².
-
-    // Decode
-    let img = image::load_from_memory(input_bytes)
-        .map_err(|e| BridgeError::Invalid(format!("decoding image: {e}")))?;
-
-    // Resize to 512 px longest edge, preserving aspect ratio
-    let (w, h) = (img.width(), img.height());
-    let (new_w, new_h) = if w > h {
-        (
-            TARGET_DIMENSION,
-            (h as u64 * TARGET_DIMENSION as u64 / w as u64).max(1) as u32,
-        )
-    } else {
-        (
-            (w as u64 * TARGET_DIMENSION as u64 / h as u64).max(1) as u32,
-            TARGET_DIMENSION,
-        )
-    };
-    let img = img.resize_exact(new_w, new_h, image::imageops::FilterType::Triangle);
-
-    // The WebP encoder accepts only 8-bit RGB/RGBA. A grayscale,
-    // gray+alpha or 16-bit source decodes to a variant it refuses
-    // as "Unimplemented", which used to reject perfectly valid
-    // product photos at ingest; convert those to RGBA8. RGB/RGBA
-    // sources pass through untouched so their stored bytes (and
-    // therefore their content hash) do not move.
-    let img = match img {
-        image::DynamicImage::ImageRgb8(_) | image::DynamicImage::ImageRgba8(_) => img,
-        other => image::DynamicImage::ImageRgba8(other.to_rgba8()),
-    };
-
-    encode_webp_adaptive(&img)
-}
-
-/// Encode `img` as lossy WebP, stepping quality down
-/// (q40 → q30 → q24) until the result fits the size cap.
-///
-/// Split from [`transcode_to_webp`] so the encoder-refusal arm is
-/// reachable in tests: the transcode pipeline converts every
-/// non-RGB/RGBA decode before encoding, so through the door the
-/// encoder can never refuse — but the arm must still fault as
-/// `Invalid` rather than panic if a future colour type slips past
-/// the conversion.
-fn encode_webp_adaptive(img: &image::DynamicImage) -> Result<Vec<u8>, BridgeError> {
-    let qualities = [QUALITY_PRIMARY, QUALITY_FALLBACK, QUALITY_FLOOR];
-    for &quality in &qualities {
-        let encoder = webp::Encoder::from_image(img)
-            .map_err(|e| BridgeError::Invalid(format!("creating webp encoder: {e}")))?;
-        let encoded = encoder.encode(quality);
-        let bytes = encoded.to_vec();
-
-        if bytes.len() <= SIZE_HARD_REJECT {
-            return Ok(bytes);
-        }
-    }
-
-    Err(BridgeError::Invalid(format!(
-        "image exceeds {SIZE_HARD_REJECT} bytes even at quality {QUALITY_FLOOR} — \
-         try a smaller or simpler image"
-    )))
-}
-
-/// Compute the first 16 hex characters of the SHA-256 digest.
-#[must_use]
-pub fn sha256_hex16(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    hex::encode(&digest[..HASH16_CHARS / 2]) // 8 bytes → 16 hex chars
+    kasirmu_media::webp::transcode_to_webp(input_bytes).map_err(BridgeError::from)
 }
 
 #[cfg(test)]

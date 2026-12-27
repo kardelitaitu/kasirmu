@@ -17757,13 +17757,14 @@
    "path": "docs/records/journal/JOURNAL-part-13.md",
    "class": "records",
    "title": "Engineering Journal - part 13",
-   "lines": 20,
+   "lines": 28,
    "headings": [
     "Engineering Journal - part 13",
     "2026-12-26 — Journal rotation: part 12 frozen, part 13 opened",
-    "2026-12-27 — PR #160 shard-2 RLS red was a stale test fixture, not the CI schema"
+    "2026-12-27 — PR #160 shard-2 RLS red was a stale test fixture, not the CI schema",
+    "2026-12-27 — PR #161 round 3: bridge size ceiling cleared by extracting the WebP pipeline to kasirmu-media"
    ],
-   "keywords": "check commit count cutover expected lines name set"
+   "keywords": "cap check clean commit count cutover image set"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",

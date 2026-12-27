@@ -1888,9 +1888,10 @@ fn slice29a_encode_webp_adaptive_encoder_refusal_and_cap() {
     // encoder, never a panic, if a future type slips past.
     let gray =
         image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(64, 64, image::Luma([128])));
-    let err = encode_webp_adaptive(&gray).expect_err("the encoder refuses luma");
+    let err =
+        kasirmu_media::webp::encode_webp_adaptive(&gray).expect_err("the encoder refuses luma");
     assert!(
-        matches!(&err, BridgeError::Invalid(m) if m.contains("creating webp encoder")),
+        matches!(&err, kasirmu_media::MediaError::InvalidImage(m) if m.contains("creating webp encoder")),
         "{err:?}"
     );
     // A plain RGB image encodes under the cap.
@@ -1899,7 +1900,7 @@ fn slice29a_encode_webp_adaptive_encoder_refusal_and_cap() {
         64,
         image::Rgb([200, 50, 50]),
     ));
-    let webp = encode_webp_adaptive(&rgb).expect("rgb encodes");
+    let webp = kasirmu_media::webp::encode_webp_adaptive(&rgb).expect("rgb encodes");
     assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
     assert!(webp.len() <= SIZE_HARD_REJECT);
 }

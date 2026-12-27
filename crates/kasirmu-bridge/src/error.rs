@@ -109,6 +109,17 @@ impl From<platform_core::desktop_link::LoopbackError> for BridgeError {
     }
 }
 
+impl From<kasirmu_media::MediaError> for BridgeError {
+    fn from(e: kasirmu_media::MediaError) -> Self {
+        match e {
+            // The webp pipeline's refusals are the image doors'
+            // Invalid arm, message verbatim (no Display prefix).
+            kasirmu_media::MediaError::InvalidImage(m) => Self::Invalid(m),
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
 impl From<platform_core::error::PlatformError> for BridgeError {
     fn from(e: platform_core::error::PlatformError) -> Self {
         Self::Internal(e.to_string())
