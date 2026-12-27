@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 12636,
+   "lines": 12718,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16693,7 +16693,8 @@
     "Round 233 — the tender presets the till never read (2026-12-28, UI)",
     "Round 234 — the arms nobody had configured (2026-12-28, UI)",
     "Round 235 — the tax screen's stale answers, and a key that falls through (2026-12-28, UI)",
-    "Round 236 — a menu editor whose fixtures were all written by the menu editor (2026-12-28, UI)"
+    "Round 236 — a menu editor whose fixtures were all written by the menu editor (2026-12-28, UI)",
+    "Round 237 — a report whose fixtures all had every column (2026-12-28, UI)"
    ],
    "keywords": "amplop because bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

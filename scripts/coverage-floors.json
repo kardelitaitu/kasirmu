@@ -1637,7 +1637,7 @@
     "features/memo": { "prefixes": ["features/memo"], "lines": 97.3, "statements": 96.7, "functions": 95.6, "branches": 94.9 },
     "features/products": { "prefixes": ["features/products"], "lines": 98.0, "statements": 97.5, "functions": 98.0, "branches": 90.1 },
     "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 84.8 },
-    "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 96.9, "functions": 96.7, "branches": 86.1 },
+    "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 97.0, "functions": 96.7, "branches": 89.3 },
     "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.3, "statements": 96.4, "functions": 96.7, "branches": 90.5 },
     "features/retail": { "prefixes": ["features/retail"], "lines": 95.6, "statements": 93.0, "functions": 91.4, "branches": 86.0 },
     "features/sales": { "prefixes": ["features/sales"], "lines": 96.0, "statements": 94.7, "functions": 94.1, "branches": 87.0 },
@@ -1653,7 +1653,7 @@
     "features/workspaces": { "prefixes": ["features/workspaces"], "lines": 96.8, "statements": 95.7, "functions": 96.6, "branches": 87.3 },
     "hooks": { "prefixes": ["hooks"], "lines": 97.5, "statements": 96.2, "functions": 97.4, "branches": 89.8 },
     "i18n": { "prefixes": ["i18n"], "lines": 94.1, "statements": 91.7, "functions": 91.1, "branches": 83.9 },
-    "utils": { "prefixes": ["utils"], "lines": 95.4, "statements": 94.7, "functions": 96.7, "branches": 91.7 },
+    "utils": { "prefixes": ["utils"], "lines": 95.4, "statements": 94.7, "functions": 96.7, "branches": 91.9 },
     "features/small": { "prefixes": ["features/currency", "features/design", "features/gift-cards", "features/kiosk", "features/loyalty", "features/marketplace", "features/offline", "features/pos", "features/promotions", "features/sync", "features/index.ts"], "lines": 97.5, "statements": 96.9, "functions": 97.4, "branches": 90.1 },
     "shared/small": { "prefixes": ["registries", "test-utils", "types", "App.tsx", "build-id.node.d.ts", "build-id.node.ts", "build-id.ts", "main.mobile.tsx", "main.tsx", "test-utils.tsx", "vite-env.d.ts"], "lines": 98.0, "statements": 98.0, "functions": 98.0, "branches": 95.2 }
   }

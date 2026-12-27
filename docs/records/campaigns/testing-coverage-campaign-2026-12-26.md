@@ -12633,3 +12633,86 @@ The three `features/categories` raises were owed since round 202 and both runs o
 4. **Optional keys are a coverage axis of their own.** `notes`, `category`, `tax_rate_ids`, `is_active`,
    `colour` and `icon` each hide a `??`/`||` arm; one fixture that omits all of them flips ten arms at once.
 
+## Round 237 — a report whose fixtures all had every column (2026-12-28, UI)
+
+**Why this file.** The round-236 pair ranked `ui/src/features/reports/SalesReportScreen.tsx`
+at 218/223 statements but **30 branch arms dark in both runs** — the same signature round 234
+(Receipts) and round 236 (menu editor) hit: every fixture in the suite supplied every optional
+key of every row, so each `??` fallback and each stale-response guard sat behind a shape the
+tests never produced. Ten cases appended in a new describe at the end of
+`ui/src/__tests__/SalesReportScreen.test.tsx` (suite 61 -> 71, one todo untouched).
+
+**The arms, and what produced them.**
+
+| Arm | Line | Reached by |
+|---|---|---|
+| `if (bucket) bucket.push(row)` | :176 | two category rows in ONE currency (beverages + food) beside a third in IDR |
+| stale catch guard | :234 | two date changes with requests in flight, then rejecting the SUPERSEDED one |
+| stale prev-answer guard | :289 | three previous-period reads; the newest resolves first, the older one resolves last |
+| stale prev-failure guard | :295 | window one previous-period read rejects after window three resolved |
+| period key ternary | :315 | CSV export once in weekly view (`week_start`) and once in monthly (`month`) |
+| `category_name ?? Uncategorized` / `score ?? 0` | :399, :404 | a trend point the backend never named |
+| period-bucket push | :401 | TWO trend points in one `period_start` |
+| named-series dedupe | :414 | the same named point beside the unnamed one |
+| multi-currency group caption | :510, :795 | two pie groups and two top-product tables |
+| sparse top-product row | :758, :762, :764, :766 | rows with no `product_id`, no `currency`, no `gross_margin_percent` |
+| popularity id / ratio | :848, :851 | a leaderboard row with no `category_id`, no `catalog_ratio`, no top sellers |
+| forecast id / avg / trend | :921, :923, :924, :925 | a forecast row with only a name and `forecast_units` |
+| empty heatmap cell | :1001 | an IDR row at 10:00 while 11:00 has none |
+
+**The two cases that mattered.** The stale-response pair is the first time the REP-06 *failure*
+arms have run: the whole job of that guard is to DROP a late answer, and dropping is invisible
+unless you hold TWO requests open and let the OLDER one land last. The suite could not do that
+through the date inputs before because the first-load skeleton owns the screen; once one read has
+resolved the controls stay mounted (`loading && revenueData.length === 0` at :427), which is
+exactly the window the new cases use. The current-period case proves the banner stays absent and
+the newest total survives; the previous-period case proves a stale ANSWER cannot overwrite
+`vs $5,000.00` and a stale FAILURE cannot clear it.
+
+**Dead arms, recorded not chased.**
+
+- :117 `[...bundles][0]?.locales[0] ?? 'en'` and :124 `rawToken || ''` — the right arms need a bundle
+  with no locale and a workspace with no token; the first cannot exist, the second is the shared
+  harness shape (deferred, as in every previous round).
+- :485, :663, :680 — the three `(revenueData ?? [])` right arms: `useState<RevenueRow[]>([])`
+  never yields `undefined`.
+- :808 — the pie `label` callback. The suite mocks the recharts `Pie` as a plain div, so the
+  library never calls `label`; a real-chart assertion is a different tool.
+
+**Evidence.** Targeted v8 run of the file
+(`/Volumes/External/kasirmu-tmp/sr237b`): arms **149 -> 170 of 177**, statements **218 -> 219
+of 223**, every arm above flipped 0 -> at least 1. Confirming pair
+(`/Volumes/External/kasirmu-tmp/uicov237/{a,b}`, same tree, no edits between): 1,016 files /
+**16,737 passed | 3 skipped | 1 todo**, both exit 0.
+
+| Run | Lines | Statements | Functions | Branches |
+|---|---|---|---|---|
+| A | 36,701/37,054 = 99.04 | 41,486/42,324 = 98.02 | 11,059/11,245 = 98.34 | 26,858/29,424 = 91.27 |
+| B | 36,701/37,054 = 99.04 | 41,486/42,324 = 98.02 | 11,059/11,245 = 98.34 | 26,859/29,424 = 91.28 |
+
+**Ratchet — three raises, both runs and both `--suggest` outputs agreeing.**
+
+| Scope | Metric | Before | After | Measured (A/B) |
+|---|---|---|---|---|
+| area features/reports | statements | 96.9 | 97.0 | 99.04 / 99.04 |
+| area features/reports | branches | 86.1 | 89.3 | 91.35 / 91.35 |
+| area utils | branches | 91.7 | 91.9 | 93.91 / 93.91 |
+
+`--suggest` is silent on both reports afterwards; the gate reads `ui-coverage-floors: OK (34
+area(s) graded)` on both; the script 19-case self-test and 11-rung shell ladder still pass.
+The aggregate floors did not move: measured - 2.0 rounds to the values already recorded
+(97.0/96.0/96.3/89.2).
+
+**Lessons.**
+
+1. A row whose optional columns are ABSENT is a different test from a row whose optional columns
+   are null. The suite had the second everywhere and the first nowhere, which is why 19 branch
+   arms were dark on 218 covered statements.
+2. A guard that DISCARDS an answer can only be observed with two requests in flight. Holding one
+   promise open, issuing the next, resolving the NEWEST, then settling the older one is the
+   whole recipe — and it works through the real date inputs as soon as data is on screen.
+3. When the same reader serves both the current and the previous period, the pair indices in a
+   manually-driven promise queue follow the effect order (current first, previous second);
+   assert the queue LENGTH after each interaction rather than counting calls.
+4. The pie label arm is unreachable while recharts is mocked, and that is not a gap: the double
+   replaces the library that would invoke it. Record it, do not wrap a real chart.
