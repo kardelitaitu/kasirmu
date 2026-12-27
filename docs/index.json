@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 8041,
+   "lines": 8086,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16592,7 +16592,8 @@
     "Round 146 — offline queue: the clock, the plan writer and a dropped stale-error phase",
     "Round 147 — SyncSection: both clocks and the failure toasts",
     "Round 115 — the transaction log to 100% statements, the refund modal's exits",
-    "Round 116 — the cart-resize input shapes and the hardware updater arms"
+    "Round 116 — the cart-resize input shapes and the hardware updater arms",
+    "Round 117 — the gift-card status filter and both refusal writers"
    ],
    "keywords": "amplop bindings cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing report resume retur return run sinkronisasi specta src stok struk toko v1 v8"
   },
