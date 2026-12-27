@@ -131,7 +131,7 @@ fn every_variant_equals_exactly_its_own_wire_spelling() {
                 assert!(variant != other, "{variant:?} must not equal {other:?}");
             }
         }
-        assert!(NodeType::Unknown != *spelling);
+        assert_ne!(NodeType::Unknown, *spelling);
         assert_eq!(NodeType::from(*spelling), *variant);
     }
 
