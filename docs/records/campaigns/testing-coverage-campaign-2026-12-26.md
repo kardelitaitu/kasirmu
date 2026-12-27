@@ -7115,3 +7115,63 @@ scripts/verify/verify-ui-coverage-floors.py -> EXIT 0, 'ui-coverage-floors: OK
 2.0 points above its floor by construction; the narrowest are
 features/stock-transfers branches 89.30/87.3, api branches 89.40/87.4 and app
 branches 91.90/89.9.
+
+## Round 129 - ShiftBar's guards, toasts and shift summary (113/113 statements)
+
+Target: ui/src/features/inventory/ShiftBar.tsx (356 lines). Own-suite basis before
+(src/__tests__/ShiftBar.test.tsx, 13 cases, /tmp/sb1): statements 100/113 =
+88.49%, functions 17/20, branches 41/56 = 73.21%, lines 94.79%.
+AFTER (/tmp/sb5, 28 cases): statements 113/113 = 100%, functions 20/20 = 100%,
+lines 96/96 = 100%, branches 54/56 = 96.43%.
+
+Fifteen cases appended to the existing suite (commit 9c4e1b7d2, +213 lines).
+
+What was dark, and why it mattered:
+
+- The NO-TOKEN guard (:122) had no case, so the bar had never been mounted
+  without a session - and the locations/shift fan-out is the only reason the
+  start form can offer a location at all.
+- Both catch blocks had only ever run on the CURRENT store (:137, :148 stale
+  halves were dark): a store switch that abandons a failing read must not toast
+  an error over the live store. Two cases now reject the abandoned read after
+  the new store answered, and assert no toast.
+- The active-shift SUCCESS path's stale half (:143) had never been exercised
+  either; the existing store-switch case only covered locations. A held
+  getActiveInventoryShift released after the switch must not replace store B's
+  start form with store A's running shift.
+- Empty/inactive location lists (:132 false arm): the picker stays empty and a
+  submit writes NOTHING, because selectedLocationId is '' and the handler returns
+  before startInventoryShift.
+- Both failure toasts (:138 'Failed to load locations', :149 'Failed to load
+  active shift') and the fact that the backend text never reaches the operator
+  (ERR-05) - asserted by refusing with 'db is locked' and proving the string does
+  not appear.
+- The start SUCCESS path (:193 onShiftChange, notes cleared, bar flips to the
+  active state) and the start REFUSAL path (error toast, form stays, latch
+  released so a second submit is attempted - two calls). The suite already
+  pinned the double-submit guard; it had never pinned that the guard RELEASES.
+- The end path end to end (:225 onShiftChange(null)): the transactions read is
+  asserted with the session's token, the badge location and the shift's own
+  started_at (the backend filters staff_id from the session, so the summary means
+  'MY movements at this location'), endInventoryShift is called with the shift
+  id, and the summary lists one row per transaction instead of the empty copy.
+- The empty summary copy ('No transactions recorded.') and the refused close
+  (error toast, shift stays active, no summary).
+- The exit animation: the overlay gains shift-summary-overlay--exiting at once
+  and is gone after the 200 ms fade.
+- The elapsed clock: 01:00:xx for a shift started an hour ago, still ticking
+  after a 3 s advance, and 00:00:00 when started_at is in the FUTURE (the
+  Math.max(0, ...) clamp).
+- A session that lapses mid-shift: the bar keeps painting the active shift, but
+  End Shift writes nothing and opens no summary.
+
+Two branches remain, both PROVEN dead rather than skipped: ShiftBar.tsx:35
+`[...l10n.bundles][0]?.locales[0] ?? 'en-US'` - the shared render helper always
+supplies a bundle, so the fallback cannot be selected in a mounted component; and
+ShiftBar.tsx:247 `activeLocationName ?? ''` - the expression at :234 already ends
+with `?? activeShift?.location_id ?? ''`, so its value is always a string and the
+JSX nullish arm is unreachable.
+
+Harness change: the AuthContext mock was a frozen literal, so the case for the
+active line's blank user needed it to become a hoisted authState reset in
+beforeEach; every earlier case keeps the same default session.
