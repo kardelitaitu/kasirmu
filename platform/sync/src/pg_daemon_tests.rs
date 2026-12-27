@@ -1823,6 +1823,87 @@ fn pg_apply_push_outcomes_truncated_results_leave_trailing_items_pending() {
     );
 }
 
+/// Every non-`Accepted` outcome arm whose local write fails must surface
+/// the failure instead of reporting a clean batch: a duplicate-id replay
+/// that cannot be marked synced, a genuine rejection that cannot be
+/// marked failed, and a conflict whose resolution cannot be recorded
+/// all leave their row `pending` behind a server-side verdict. The
+/// returned error is the FIRST failure (the caller shows one cycle
+/// error), and once the write heals the same outcomes resolve the rows
+/// — nothing was half-marked by the failed pass.
+#[test]
+fn pg_apply_push_outcomes_unwritable_rows_surface_first_error_and_stay_pending() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let duplicate_id = enqueue_item(&conn, "sale.create", "{\"n\":1}");
+    let rejected_id = enqueue_item(&conn, "sale.create", "{\"n\":2}");
+    let conflict_id = enqueue_item(&conn, "sale.create", "{\"n\":3}");
+    let pending = store.list_pending_offline().unwrap();
+    assert_eq!(pending.len(), 3);
+    // Outcomes align with the pending order the applier zips against.
+    let mut server_item = pending
+        .iter()
+        .find(|item| item.id == conflict_id)
+        .expect("conflict item is pending")
+        .clone();
+    server_item.id = "pg-server-copy".into();
+    server_item.created_at = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
+    let outcome_for = |item: &OfflineQueueItem| {
+        if item.id == duplicate_id {
+            crate::transport::PushOutcome::Rejected {
+                reason: format!(
+                    "{}{}",
+                    kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX,
+                    duplicate_id
+                ),
+            }
+        } else if item.id == rejected_id {
+            crate::transport::PushOutcome::Rejected {
+                reason: "pg insert failed: deadlock detected".into(),
+            }
+        } else {
+            crate::transport::PushOutcome::Conflict(server_item.clone())
+        }
+    };
+    let results: Vec<_> = pending.iter().map(outcome_for).collect();
+
+    // Fail ONLY the outcome writes: reads keep working, which is the
+    // exact split a log-only applier would hide behind a clean cycle.
+    conn.execute_batch(
+        "CREATE TRIGGER pg_push_outcome_block_update
+             BEFORE UPDATE ON offline_queue
+             BEGIN SELECT RAISE(ABORT, 'push outcome write blocked'); END;",
+    )
+    .unwrap();
+
+    let error = apply_push_outcomes(&queue, &store, &pending, &results)
+        .expect("unwritable outcome rows must surface, not report a clean batch");
+    assert!(
+        error.contains("push outcome write blocked"),
+        "the surfaced error carries the write failure, got: {error}"
+    );
+    for id in [&duplicate_id, &rejected_id, &conflict_id] {
+        assert_eq!(
+            status_of(&conn, id),
+            "pending",
+            "a verdict that could not be recorded leaves the row pending for retry"
+        );
+    }
+
+    // The write heals: replaying the same verdicts resolves every row,
+    // proving the failed pass half-marked nothing.
+    conn.execute_batch("DROP TRIGGER pg_push_outcome_block_update")
+        .unwrap();
+    let error = apply_push_outcomes(&queue, &store, &pending, &results);
+    assert!(error.is_none(), "healed replay is clean, got: {error:?}");
+    assert_eq!(status_of(&conn, &duplicate_id), "synced");
+    assert_eq!(status_of(&conn, &rejected_id), "failed");
+    assert_eq!(status_of(&conn, &conflict_id), "synced");
+}
+
 // ── SYNC-09 mid-pull rewind vs the tick-end rebuild restore ────────────
 
 /// The mid-pull guard's predicate: the durable pair moving away from the pair

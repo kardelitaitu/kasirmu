@@ -1270,9 +1270,9 @@ fn recover_pg_snapshot(
 ///
 /// # Errors
 ///
-/// Per-item queue failures are logged and swallowed, not propagated: this
-/// runs inside `spawn_blocking` in the push phase, where one unwritable row
-/// must not abort the remaining items in the batch. Mirrors
+/// Per-item queue failures are logged and the batch continues — one
+/// unwritable row must not abort the remaining items — but the first
+/// failure is returned, not swallowed. Mirrors
 /// `daemon::apply_push_results` exactly.
 /// Apply push outcomes locally. Returns the first apply failure, if
 /// any: a mark/conflict write that fails leaves the local row
