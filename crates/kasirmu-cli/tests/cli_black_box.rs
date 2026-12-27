@@ -2312,3 +2312,50 @@ fn export_csv_output_without_window_reports_the_rows_written() {
     );
     assert!(value["from"].is_null() && value["to"].is_null(), "{value}");
 }
+
+/// Default-text backup verification reports on stderr (stdout stays empty
+/// for piping), creating a missing output parent; `export-csv` without
+/// `--output` writes the CSV itself to stdout, windowed or today-only.
+#[test]
+fn backup_verify_text_and_export_csv_stdout_arms() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let backup = store.root().join("nested").join("verified.db");
+    let out = store.run(&["backup", "--output", backup.to_str().unwrap(), "--verify"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert!(out.stdout.is_empty(), "backup text stays off stdout");
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("creating backup -> {}...", backup.display())),
+        "stderr names the destination:\n{err}"
+    );
+    assert!(err.contains("backup complete"), "{err}");
+    assert!(
+        err.contains("backup verified: integrity check passed"),
+        "a verified snapshot says so in text mode:\n{err}"
+    );
+    assert!(backup.is_file(), "the missing parent was created");
+
+    let today = store.run(&["export-csv", "daily-summary"]);
+    assert_eq!(code(&today), 0, "stderr: {}", stderr(&today));
+    assert_eq!(
+        stdout(&today),
+        "sale_id,total_minor,currency,line_count,status,created_at\n",
+        "today-only export is the header on an empty store"
+    );
+
+    let windowed = store.run(&[
+        "export-csv",
+        "sales-by-hour",
+        "--from",
+        "2000-01-01",
+        "--to",
+        "2000-01-02",
+    ]);
+    assert_eq!(code(&windowed), 0, "stderr: {}", stderr(&windowed));
+    assert_eq!(
+        stdout(&windowed),
+        "hour,currency,total_minor,sale_count\n",
+        "a window without --output still writes CSV to stdout"
+    );
+}
