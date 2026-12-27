@@ -66,6 +66,7 @@ live work.
 //! - [`money`] — [`Money`] and [`Currency`] primitives
 //! - [`sku`] — [`Sku`] and [`LineId`] identifiers
 //! - [`cart`] — [`Cart`], [`CartLine`], [`CartId`], [`CartError`]
+//! - [`config_validator`] — startup configuration validation over a supplied map
 //! - [`enums`] — shared enums ([`SaleStatus`], [`PaymentMethod`])
 //! - [`contracts`] — [`Module`], [`Service`], [`EventHandler`] traits
 //! - [`errors`] — shared error types
@@ -87,6 +88,7 @@ pub mod audit_dto;
 pub mod audit_security;
 pub mod barcode;
 pub mod cart;
+pub mod config_validator;
 pub mod constants;
 pub mod contact;
 pub mod contracts;

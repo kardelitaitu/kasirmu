@@ -49,6 +49,27 @@ impl RoundingMode {
         }
     }
 
+    /// Parse the persisted wire/storage name (the inverse of
+    /// [`wire_name`](Self::wire_name)). Unknown values are `None` so a
+    /// caller that must reject garbage (the settings DTO door) can do
+    /// so explicitly instead of silently persisting a default.
+    #[must_use]
+    pub fn parse_wire(val: &str) -> Option<Self> {
+        match val {
+            "half_up" => Some(Self::HalfUp),
+            "truncate" => Some(Self::Truncate),
+            _ => None,
+        }
+    }
+
+    /// Parse a stored wire value, falling back to [`HalfUp`](Self::HalfUp)
+    /// for unknown/legacy values (the TAX-05 default the settings reader
+    /// has always applied).
+    #[must_use]
+    pub fn from_wire_or_default(val: &str) -> Self {
+        Self::parse_wire(val).unwrap_or_default()
+    }
+
     /// Divide `numerator / divisor` and round per this mode using
     /// integer-only arithmetic (no floats).
     ///

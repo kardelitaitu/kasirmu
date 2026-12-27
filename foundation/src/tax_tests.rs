@@ -104,6 +104,32 @@ fn wire_name_matches_serde_representation() {
     assert_eq!(RoundingMode::Truncate.wire_name(), "truncate");
 }
 
+#[test]
+fn parse_wire_roundtrips_wire_name_and_rejects_unknown() {
+    for mode in [RoundingMode::HalfUp, RoundingMode::Truncate] {
+        assert_eq!(RoundingMode::parse_wire(mode.wire_name()), Some(mode));
+    }
+    assert_eq!(RoundingMode::parse_wire("bankers"), None);
+    assert_eq!(RoundingMode::parse_wire(""), None);
+    assert_eq!(RoundingMode::parse_wire("HALF_UP"), None);
+}
+
+#[test]
+fn from_wire_or_default_falls_back_to_half_up() {
+    assert_eq!(
+        RoundingMode::from_wire_or_default("truncate"),
+        RoundingMode::Truncate
+    );
+    assert_eq!(
+        RoundingMode::from_wire_or_default("half_up"),
+        RoundingMode::HalfUp
+    );
+    assert_eq!(
+        RoundingMode::from_wire_or_default("legacy-garbage"),
+        RoundingMode::HalfUp
+    );
+}
+
 // ── RoundingMode serde roundtrip ────────────────────────────────
 
 #[test]
