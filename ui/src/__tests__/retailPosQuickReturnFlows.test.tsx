@@ -1553,3 +1553,72 @@ describe('RetailPosScreen modal exits and reminder popup (round 158)', () => {
     await waitFor(() => expect(qs('.retail-credit-overlay')).not.toBeNull());
   });
 });
+
+// ── The keyboard guards: typing suppression, Escape ladder, overlay lock ──
+//
+// Rounds 157/158 pressed keys with nothing focused and nothing on screen, which
+// is why the GUARD-TRUE arms stayed dark: the `if (typing) break` of F7/F8/F11/'?'
+// (:2056, :2057, :2061, :2062), the overlay lock before the switch (:2024), the
+// sidebar Escape (:2019) and the sub-view Escape (:2010) never ran. A hotkey that
+// fires while the cashier is typing is a mis-priced sale; one that fires behind an
+// open overlay is a panel stacking on a panel.
+describe('RetailPosScreen keyboard guards (round 177)', () => {
+  function press177(key: string, target: Element = document.body): void {
+    fireEvent.keyDown(target, { key });
+  }
+
+  it('suppresses the customer-search, stock, quick-return and shortcut keys while typing', async () => {
+    await mount();
+    const search = qs<HTMLInputElement>('.retail-search-input');
+    expect(search).not.toBeNull();
+
+    press177('F7', search!);
+    press177('F8', search!);
+    press177('F11', search!);
+    press177('?', search!);
+
+    // Every one of the four would have opened a panel; none may.
+    expect(qs('.retail-customer-overlay')).toBeNull();
+    expect(qs('.retail-quick-return-input')).toBeNull();
+    expect(qs('.retail-shortcuts-overlay')).toBeNull();
+    // F8 replaces the whole sale screen with the stock inquiry view, so the
+    // catalogue row is the cheapest proof the sale view is still mounted.
+    expect(screen.getByText('Indomie Goreng')).toBeInTheDocument();
+  });
+
+  it('closes the sidebar with Escape', async () => {
+    await mount();
+    const toggle = qs<HTMLElement>('.retail-sidebar-toggle');
+    expect(toggle).not.toBeNull();
+    fireEvent.click(toggle!);
+    await waitFor(() => expect(toggle!.getAttribute('aria-expanded')).toBe('true'));
+
+    press177('Escape');
+
+    await waitFor(() => expect(toggle!.getAttribute('aria-expanded')).toBe('false'));
+  });
+
+  it('closes the sales-history sub-view with Escape', async () => {
+    await mount();
+    press177('F6');
+    await waitFor(() => expect(screen.queryByText('Indomie Goreng')).toBeNull());
+
+    press177('Escape');
+
+    // :2010 runs BEFORE the overlay lock, on purpose: a sub-view is the
+    // outermost surface, so Escape has to reach it even though the flags the
+    // lock names are not set.
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+  });
+
+  it('keeps the hotkeys inert while a local overlay is on screen', async () => {
+    await mount();
+    press177('F7');
+    await waitFor(() => expect(qs('.retail-customer-overlay')).not.toBeNull());
+
+    // F9 would otherwise open the open-shift panel on top of the search.
+    press177('F9');
+
+    expect(qs('.retail-shift-overlay')).toBeNull();
+  });
+});
