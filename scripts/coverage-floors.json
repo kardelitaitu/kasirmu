@@ -395,7 +395,7 @@
     "modules-currency": 95.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 93.4,
-    "kasirmu-bridge": 97.1,
+    "kasirmu-bridge": 97.4,
     "kasirmu-lua": 94.2,
     "kasirmu-api": 91.3,
     "kasirmu-security": 92.7,
@@ -785,6 +785,17 @@
     "floor": "96.8 -> 97.1 = measured 99.14 minus 2, rounded down. Margin above Platform/API target 85 is now 14.14 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice31 (desktop_link, auth/session, data/ctx, sync/fake-server and pos/topology doors) reached.",
     "next_uncovered": "security.rs 13, auth.rs 8, kds_routing.rs 8, products/stock.rs 8, settings.rs 8, sync.rs 8, workspaces.rs 8, analytics.rs 7, data/helpers.rs 7, products_images.rs 7, staff.rs 7, edc.rs 6, email.rs 6, local_payment.rs 6, audit.rs 5, lan_peers.rs 5, license.rs 5, pos/cart.rs 5, receipt_format.rs 5, receivables.rs 5, fiscal.rs 4, product_variants.rs 4, qris_auto.rs 4, regional.rs 4, topology/semantics.rs 4.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice32_2026_12_27": {
+    "date": "2026-12-27",
+    "method": "Canonical protocol in clean detached worktree at slice32 union tip 2098b4d7e (five lane commits e60f639b6 auth/kds-routing, ed31038d6 products/images, e19673fd8 settings/sync, dd5cb97f8 workspaces/analytics and b1a8d5b1a data/staff, based on e292bcba4, cherry-picked as 41460e09e/a7e2d4a43/3cab621cb/f338d93bb/8442b0274 onto 0.0.44 tip 0621b6435; no conflicts, auth.rs auto-merged preserving both lane A and lane D one-word pub(crate) now_or_refuse visibility; the branch had moved past the lane base with no bridge files, and the union was rebased onto 6ecfc3546 before measurement with bridge tree 7272404f5 identical), isolated CARGO_TARGET_DIR=/tmp/kasirmu-s32-union-target: full cargo llvm-cov clean --workspace first (phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only -- --test-threads=4, dev profile, no --ignore-run-fail; second run after clean --profraw-only. Not a quiet window (load avg 20.62 at run 1 start, 14.68 at run 2 start, 11.10 at run 2 end, other lanes running), but isolated target/worktree prevents object-set contamination. The branch moved during measurement, including a bridge session clock-seam Send+Sync bound with doc comment (3c0ab99d3, no logic change), test-only temp-path string changes in data/sync/testing tests, and UI/crate floor ratchets that left the bridge floor at 97.1; the union was rebased onto the current 0.0.44 tip before this ratchet and the affected targeted suites were rerun green on the rebased bridge tree aec6986af (auth 175 passed, sync 120 passed, data 169 passed, 0 failed each).",
+    "covered_total": "24458/24594",
+    "line_pct": 99.45,
+    "regions_pct": 97.29,
+    "repeatability": "Both runs byte-identical: denominators 24594 lines, 36164 regions, 87 files; 24458 covered lines, 35183 covered regions, identical JSON sha256 0016395b37734e16958710546313c1b88f8c933c69b4da4d3a5c112758f9bd49. Both suites green without --ignore-run-fail: 3076 passed, 0 failed, 1 ignored in each run (suite time 2467.58s and 2592.04s under the load noted in method). Slice32 added 42 bridge tests over the slice31 suite (3034 -> 3076); covered lines rose 24444 -> 24458 against slice31 while the denominator fell 24656 -> 24594, so uncovered lines fell 212 -> 136. auth.rs uncovered fell 8 -> 1 (678/679), and kds_routing.rs 8 -> 0 (105/105), products/stock.rs 8 -> 0 (59/59), settings.rs 8 -> 0 (701/701), sync.rs 8 -> 0 (764/764), workspaces.rs 8 -> 0 (767/767), analytics.rs 7 -> 0 (89/89), data/helpers.rs 7 -> 0 (286/286), products_images.rs 7 -> 0 (309/309) and staff.rs 7 -> 0 (941/941).",
+    "floor": "97.1 -> 97.4 = measured 99.45 minus 2, rounded down. Margin above Platform/API target 85 is now 14.45 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice32 (auth/kds-routing, products/images, settings/sync, workspaces/analytics and data/staff doors) reached.",
+    "next_uncovered": "security.rs 13, edc.rs 6, email.rs 6, local_payment.rs 6, audit.rs 5, lan_peers.rs 5, license.rs 5, pos/cart.rs 5, receipt_format.rs 5, receivables.rs 5, fiscal.rs 4, product_variants.rs 4, qris_auto.rs 4, regional.rs 4, topology/semantics.rs 4, diagnostics.rs 3, health.rs 3, refunds.rs 3, tax.rs 3, terminals.rs 3, topology/commands.rs 3, topology/revisions.rs 3.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. The landed tree also carries the upstream session clock-seam bound/doc change that landed after measurement (see method); targeted suites green, and any denominator movement from those comment lines is absorbed by the margin."
   },
   "_tier_rulings_2026_12_26": {
     "date": "2026-12-26",
