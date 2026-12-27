@@ -11094,3 +11094,32 @@ Commit: e986da8a0 (3 cases, 66 insertions). ESLint clean; suite 30/30. Nothing p
 
 Open objectives: keep improving test coverage.
 
+
+## Round 209 — vanished payloads: a merge, a print bill, and two zero-box drags (2026-12-27, UI)
+
+`ui/src/features/tables/TableManagementScreen.tsx` over its own suite (**129 tests**):
+**937 -> 942 of 989 statements** (94.74% -> 95.25%), **50 -> 47 dark** (single-suite figure; the
+full-run union reads higher because other hubs mount this screen).
+
+- **:934** — a merge whose listed tabs no longer have payloads. Both holds resolve `null`, so the
+  handler throws `'Held carts not found'` *before* the price check and before any write: the
+  dialog closes and the failure is a `.toast--error`, and neither `holdCartScoped` nor
+  `deleteHeldCartScoped` is called. Without this the screen would build a merge out of nothing.
+- **:715** — the same vanished payload on the print path: the throw becomes the localized
+  print-failure toast, and `printSalesReceipt` must not be called (a silent return would leave
+  the cashier believing a bill went to the printer).
+- **:1288 / :1368 / :1371** — the arrange canvas's three early returns. A resize move with no
+  drag in flight bails on `resizingTableId`; a drag and a resize whose floor plan reports a
+  **zero box** (jsdom always does, a real browser can between rotation and first layout) bail
+  before writing anything. The case asserts the table's `left` and `width` are untouched, not
+  merely that no IPC was issued.
+
+Still dark and judged out of reach from the UI: the write guards behind **disabled** buttons
+(`:540` blank table name, `:1058` blank guest name), the `:926` merge re-entry guard (state
+commits faster than a second dispatch), `:1701` deleting `Main` (no Delete button), and the
+`:711` print guard's token half.
+
+Commit: 7c14eb3e0 (3 cases, 79 insertions). Suite 129/129. Nothing pushed.
+
+Open objectives: keep improving test coverage.
+
