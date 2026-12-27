@@ -1681,3 +1681,121 @@ fn s29c_semantic_ownership_empty_and_broken_registries_refuse() {
         "a broken registry is a fault, not an unknown branch: {err:?}"
     );
 }
+
+// ── Slice 31e: persistence fault doors ───────────────────────────────
+//
+// The slice-30 measurement left nine uncovered lines in
+// topology/persistence.rs: three serialize-fault closures (a Value or
+// a plain struct cannot fail to serialize, so the arms were
+// unreachable at their call sites), the snapshot helper's store-open
+// fault, a dead fail-open arm in the ownership gate, and the
+// unknown-from_node_id refusal. The serialize arms are one helper now
+// and are pinned with a serializer that actually fails.
+
+#[test]
+fn s31e_serialize_json_fault_is_internal_naming_the_payload() {
+    struct Boom;
+    impl serde::Serialize for Boom {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("boom-serialize"))
+        }
+    }
+    for label in [
+        "topology template",
+        "topology runtime plan",
+        "topology recovery",
+    ] {
+        let err = serialize_json(&Boom, label)
+            .err()
+            .expect("a failing serializer must refuse");
+        assert!(
+            matches!(&err, BridgeError::Internal(m)
+                if m.contains(&format!("serialize {label}:")) && m.contains("boom-serialize")),
+            "{label}: got {err:?}"
+        );
+    }
+    // Control: a serializable payload round-trips byte-identically.
+    assert_eq!(
+        serialize_json(&serde_json::json!({"a": 1}), "topology template").unwrap(),
+        "{\"a\":1}"
+    );
+}
+
+#[tokio::test]
+async fn s31e_snapshot_unsafe_store_id_is_internal() {
+    // A store id that would escape the data directory refuses at the
+    // snapshot helper's open — Internal naming the compensation open,
+    // never an empty snapshot list that compensation would read as
+    // "nothing to restore".
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    assert!(
+        snapshot_workspace_rows(ctx.db_manager, "default", &[], &[])
+            .await
+            .unwrap()
+            .is_empty(),
+        "control: the default store snapshots empty"
+    );
+    let err = snapshot_workspace_rows(ctx.db_manager, "../s31e-escape", &[], &[])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("opening store db for compensation")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s31e_validate_topology_wire_unknown_from_node_rejected() {
+    // The mirror of the unknown-to_node_id arm: a wire whose SOURCE
+    // is not a node refuses naming the source, never a diagram that
+    // silently drops the wire at save.
+    let nodes = vec![make_node("n1", "store"), make_node("n2", "workspace")];
+    assert!(
+        validate_topology_structure(&nodes, &[make_wire("w1", "n1", "n2")]).is_ok(),
+        "control: the same wire between real nodes passes"
+    );
+    let err = validate_topology_structure(&nodes, &[make_wire("w1", "ghost", "n2")]).unwrap_err();
+    assert!(
+        format!("{err}").contains("unknown from_node_id: ghost"),
+        "got {err}"
+    );
+}
+
+#[test]
+fn s31e_semantic_ownership_branch_without_identity_refuses() {
+    // A semantic graph whose Branch Location carries no
+    // store_profile_id must refuse — ownership has no profile to
+    // vouch for, and answering Ok would let an unidentified branch
+    // publish. The semantic validator names the missing identity.
+    let wires = vec![serde_json::json!({
+        "id": "wire-1", "from_node_id": "branch", "to_node_id": "ws-1",
+        "direction": "one-way", "from_port_id": "location-out",
+        "to_port_id": "location-in", "relationship_type": "location"
+    })];
+    let identified = vec![
+        serde_json::json!({
+            "id": "branch", "type": "branch-location",
+            "name": "branch", "x": 0.0, "y": 0.0,
+            "store_profile_id": "default"
+        }),
+        serde_json::json!({
+            "id": "ws-1", "type": "workspace", "name": "ws-1", "x": 0.0, "y": 0.0
+        }),
+    ];
+    let conn = topo15_conn();
+    validate_semantic_ownership_in(&[&conn], &identified, &wires)
+        .expect("control: the identified branch vouches against the seeded registry");
+
+    let mut anonymous = identified.clone();
+    anonymous[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("store_profile_id");
+    let err = validate_semantic_ownership_in(&[&conn], &anonymous, &wires).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::TopologyValidation { code, .. }
+            if code == "branch-location-missing-identity"),
+        "an unidentified branch must refuse, got {err:?}"
+    );
+}

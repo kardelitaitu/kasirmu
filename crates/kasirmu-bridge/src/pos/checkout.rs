@@ -192,6 +192,43 @@ pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
     }
 }
 
+/// Lock the store connection, naming a poisoned lock as the Internal
+/// fault it is. Every checkout lock site spells this the same way; one
+/// helper keeps the message — and the refusal — identical on all of
+/// them, including the locks a door reaches only after an earlier lock
+/// already answered.
+pub(super) fn lock_store_db(
+    conn: &std::sync::Mutex<rusqlite::Connection>,
+) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
+    conn.lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
+}
+
+/// Resolve routed stock-target instances to their primary locations,
+/// in route order, naming each location once: two warehouse instances
+/// bound to the same location must not double-count its stock as
+/// available. An unknown instance faults rather than being skipped —
+/// a silently shortened route deducts from the remaining locations as
+/// if the route were whole. Shared by both checkout doors, whose
+/// allocation loops were identical.
+pub(super) fn resolve_stock_locations(
+    db: &rusqlite::Connection,
+    target_instance_ids: &[String],
+) -> Result<Vec<kasirmu_core::LocationId>, BridgeError> {
+    let mut stock_locations = Vec::with_capacity(target_instance_ids.len());
+    for target_instance_id in target_instance_ids {
+        let location = kasirmu_core::location_resolver::resolve_primary_location(
+            db,
+            target_instance_id,
+            None,
+        )?;
+        if !stock_locations.contains(&location) {
+            stock_locations.push(location);
+        }
+    }
+    Ok(stock_locations)
+}
+
 pub(super) mod replay;
 use replay::{
     ReplayVerdict, replay_on_unique_collision, replay_verdict, shortfall_basket_key,
@@ -512,9 +549,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
     let basket_key = shortfall_basket_key(&args);
     let mut effective_attempt_id = attempt.clone();
     {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         match replay_verdict(
             &db,
             attempt.as_deref(),
@@ -574,9 +609,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         ));
     }
     let needs_override = {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         let mut needs_override = false;
         for line_data in &args.lines {
@@ -730,9 +763,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
 
     // ── Lock: Compute tax + execute the resolved deduction ────────
     let (receipt_number, statutory_number, stock_warnings) = {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         // The retry must allocate over the SAME route the first pass used
         // (topology runtime plan order, primary first). Passing only the
@@ -740,17 +771,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         // location, so a cart whose stock is split across locations failed
         // with InsufficientStockAtLocation even though the first attempt
         // had accepted it.
-        let mut stock_locations = Vec::with_capacity(stock_target_instance_ids.len());
-        for target_instance_id in &stock_target_instance_ids {
-            let location = kasirmu_core::location_resolver::resolve_primary_location(
-                &db,
-                target_instance_id,
-                None,
-            )?;
-            if !stock_locations.contains(&location) {
-                stock_locations.push(location);
-            }
-        }
+        let stock_locations = resolve_stock_locations(&db, &stock_target_instance_ids)?;
 
         // Compute tax (same as first command)
         store.compute_sale_tax_for_location(
@@ -902,9 +923,7 @@ pub async fn complete_sale_scoped(
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
     if !stock_target_instance_ids.is_empty() {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         for target_instance_id in &stock_target_instance_ids {
             kasirmu_core::location_resolver::resolve_primary_location(
                 &db,
@@ -939,9 +958,7 @@ pub async fn complete_sale_scoped(
     let basket_key = format!("cart:{}", args.cart_id);
     let mut effective_attempt_id = attempt.clone();
     {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         match replay_verdict(
             &db,
             attempt.as_deref(),
@@ -972,9 +989,7 @@ pub async fn complete_sale_scoped(
 
     // ── Lock 1: Load and remove the cart ──────────────────────────
     let mut cart = {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
 
         let cart = store
@@ -1081,21 +1096,9 @@ pub async fn complete_sale_scoped(
 
     // ── Lock 2: Compute tax and create sale ───────────────────────
     let (receipt_number, statutory_number, stock_warnings) = {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
-        let mut stock_locations = Vec::with_capacity(stock_target_instance_ids.len());
-        for target_instance_id in &stock_target_instance_ids {
-            let location = kasirmu_core::location_resolver::resolve_primary_location(
-                &db,
-                target_instance_id,
-                None,
-            )?;
-            if !stock_locations.contains(&location) {
-                stock_locations.push(location);
-            }
-        }
+        let stock_locations = resolve_stock_locations(&db, &stock_target_instance_ids)?;
 
         store.compute_sale_tax_for_location(
             &mut sale,

@@ -8804,3 +8804,179 @@ fn s30c_invoice_number_is_best_effort_after_the_sale_commits() {
         "a resolver fault after commit claims no number instead of failing the sale"
     );
 }
+
+// ── Slice 31e: checkout fault doors ──────────────────────────────────
+//
+// The slice-30 measurement left ten uncovered lines in pos/checkout.rs:
+// four poisoned-lock closures on locks a door reaches only after an
+// earlier lock already answered (so a pre-poisoned store never reaches
+// them), three plugin-hook error closures the preview door had pinned
+// but the checkout doors had not, both cart-overflow refusals, and the
+// main door's stock-location resolver fault. The lock and resolver
+// loops were spelled identically at every site, so they are one helper
+// each now and are pinned directly; the plugin and overflow arms are
+// driven through the doors themselves.
+
+#[test]
+fn s31e_lock_store_db_poisoned_is_internal_and_control_answers() {
+    let conn = std::sync::Arc::new(std::sync::Mutex::new(crate::testing::temp_conn()));
+    // Control: a healthy lock hands back the connection.
+    assert!(lock_store_db(&conn).is_ok());
+    let poisoner_conn = conn.clone();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = poisoner_conn.lock().unwrap();
+        panic!("s31e deliberate poison");
+    });
+    assert!(poisoner.join().is_err());
+    let err = lock_store_db(&conn)
+        .err()
+        .expect("a poisoned lock must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("store db lock")),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s31e_resolve_stock_locations_dedups_in_order_and_faults_on_unknown() {
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES
+            ('loc-s31e-store', 'S31E Store', 0);
+         INSERT INTO inventory_locations (id, name, type) VALUES
+            ('loc-s31e-wh', 'S31E Warehouse', 'warehouse'),
+            ('loc-s31e-pos', 'S31E POS', 'store');
+         INSERT INTO workspace_instances (id, type_key, location_id, name, bound_location_id) VALUES
+            ('wh-s31e-a', 'warehouse', 'loc-s31e-store', 'S31E WH A', 'loc-s31e-wh'),
+            ('wh-s31e-a2', 'warehouse', 'loc-s31e-store', 'S31E WH A2', 'loc-s31e-wh'),
+            ('pos-s31e', 'store-pos', 'loc-s31e-store', 'S31E POS', 'loc-s31e-pos');",
+    )
+    .unwrap();
+    // Two warehouses bound to one location name it once, in route
+    // order, or allocation double-counts its stock.
+    let locations = resolve_stock_locations(
+        &conn,
+        &[
+            "wh-s31e-a".to_string(),
+            "wh-s31e-a2".to_string(),
+            "pos-s31e".to_string(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        locations.iter().map(|l| l.as_str()).collect::<Vec<_>>(),
+        vec!["loc-s31e-wh", "loc-s31e-pos"]
+    );
+    assert!(resolve_stock_locations(&conn, &[]).unwrap().is_empty());
+    // An unknown routed instance faults: silently skipping it would
+    // deduct from the remaining locations as if the route were whole.
+    let err = resolve_stock_locations(&conn, &["wh-s31e-ghost".to_string()])
+        .err()
+        .expect("an unknown routed instance must fault");
+    assert!(
+        format!("{err:?}").contains("wh-s31e-ghost"),
+        "the fault names the unknown instance, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s31e_checkout_plugin_hook_faults_refuse_and_write_no_sale() {
+    // A plugin hook that ERRORS at a checkout door is an Internal
+    // refusal naming the hook fault — never a settled sale priced
+    // without the plugin's rule. The preview door pinned these arms
+    // (s26c); the two checkout doors spell their own map_err closures.
+    for (name, lua, needle, shortfall) in [
+        (
+            "checkout-apply-boom",
+            "function apply_discount(lines)\n    error(\"boom-apply\")\nend\n",
+            "boom-apply",
+            false,
+        ),
+        (
+            "shortfall-apply-boom",
+            "function apply_discount(lines)\n    error(\"boom-apply\")\nend\n",
+            "boom-apply",
+            true,
+        ),
+        (
+            "shortfall-before-boom",
+            "function on_sale_before(sale)\n    error(\"boom-before\")\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+            "boom-before",
+            true,
+        ),
+    ] {
+        let dir = plugin_dir(name, lua, &["cart:read", "cart:write"]);
+        let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+        let bridge = plugin_gate_bridge(
+            &format!("role-plugin-{name}"),
+            &format!("user-plugin-{name}"),
+            &["sales:process", "sales:discount"],
+        );
+        let ctx = ctx_with_plugins(&bridge, &plugins);
+        let result = if shortfall {
+            let mut args = s25d_shortfall_args();
+            args.lines[0].sku = "PLUGIN-COFFEE".into();
+            complete_sale_with_resolved_shortfalls_scoped(&ctx, "plugin-tok", args).await
+        } else {
+            let cart_id = s26c_plugin_cart(&ctx).await;
+            complete_sale_scoped(&ctx, "plugin-tok", s25d_complete_args(cart_id)).await
+        };
+        let err = result.expect_err("a faulting plugin hook must refuse the checkout");
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains(needle)),
+            "{name}: expected Internal naming {needle}, got {err:?}"
+        );
+        assert_eq!(
+            s25d_sales_count(&bridge, "store-plugin-gate"),
+            0,
+            "{name}: the refused checkout writes no sale"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s31e_checkout_cart_overflow_refuses_both_doors_and_writes_no_sale() {
+    // A cart whose total overflows i64 cannot be priced; both doors
+    // refuse Invalid instead of settling a wrapped total. The preview
+    // pinned its own overflow arm (s26c); these are the checkout
+    // doors' Sale::from_cart refusals.
+    let bridge = owner_bridge("s31e-overflow-main");
+    let mut cart = kasirmu_core::Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("S31E-HUGE"),
+        2,
+        price(i64::MAX / 2 + 1),
+    ))
+    .unwrap();
+    let cart_id = cart.id();
+    {
+        let conn = bridge
+            .db_manager()
+            .open_store("s31e-overflow-main")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = complete_sale_scoped(&bridge.ctx(), "tok", s25d_complete_args(cart_id))
+        .await
+        .expect_err("an overflowing cart must refuse the main checkout");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("overflow")),
+        "got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s31e-overflow-main"), 0);
+
+    let bridge = owner_bridge("s31e-overflow-shortfall");
+    let mut args = s25d_shortfall_args();
+    args.lines[0].sku = "S31E-HUGE".into();
+    args.lines[0].qty = 2;
+    args.lines[0].unit_price_minor = i64::MAX / 2 + 1;
+    let err = complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", args)
+        .await
+        .expect_err("an overflowing basket must refuse the shortfall checkout");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("overflow")),
+        "got {err:?}"
+    );
+    assert_eq!(s25d_sales_count(&bridge, "s31e-overflow-shortfall"), 0);
+}
