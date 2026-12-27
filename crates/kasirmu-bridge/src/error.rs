@@ -161,6 +161,21 @@ impl From<modules_currency::CurrencyError> for BridgeError {
     }
 }
 
+impl From<modules_sales::pos_helpers::PosHelperError> for BridgeError {
+    fn from(e: modules_sales::pos_helpers::PosHelperError) -> Self {
+        // Arm-for-arm: caller-named refusals stay Invalid, corrupt
+        // stored payloads stay Internal, and core failures keep their
+        // typed discriminator — the wire shape the POS helpers
+        // produced before they moved to modules-sales.
+        use modules_sales::pos_helpers::PosHelperError as E;
+        match e {
+            E::Invalid(message) => Self::Invalid(message),
+            E::Internal(message) => Self::Internal(message),
+            E::Core(core) => core.into(),
+        }
+    }
+}
+
 impl From<rusqlite::Error> for BridgeError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Core {

@@ -1,0 +1,273 @@
+//! Sibling unit tests for `pos_helpers.rs` (no tests in production files).
+//!
+//! These pin the pure helpers that moved from `kasirmu-bridge` in the
+//! bridge ceiling bank; the bridge's own POS tests keep pinning the
+//! doors and wrappers end to end.
+
+use super::*;
+
+fn split(method: &str) -> PaymentSplitArg {
+    PaymentSplitArg {
+        method: method.into(),
+        amount_minor: 100,
+        gateway_reference: None,
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    }
+}
+
+fn usd() -> Currency {
+    "USD".parse().unwrap()
+}
+
+#[test]
+fn payment_kind_stamp_marks_only_non_empty_splits() {
+    // ADR-73 D1: any supplied split (even one leg) stamps the marker;
+    // None/empty is a single tender stamped with the lowercased header.
+    assert_eq!(
+        PaymentKind::stamped_method::<PaymentSplitArg>("CASH", None),
+        "cash"
+    );
+    assert_eq!(
+        PaymentKind::stamped_method::<PaymentSplitArg>("Card", Some(&[])),
+        "card"
+    );
+    assert_eq!(
+        PaymentKind::stamped_method("cash", Some(&[split("cash")])),
+        PaymentKind::SPLIT_MARKER
+    );
+    assert_eq!(PaymentKind::Single.wire_method("qris"), "qris");
+    assert_eq!(PaymentKind::Split.wire_method("qris"), "split");
+}
+
+#[test]
+fn runtime_stock_targets_dedupe_in_route_order_and_skip_other_routes() {
+    let plan = serde_json::json!({"routes": [
+        {"source_instance_id": "pos-main", "from_port_id": "stock-out",
+         "to_port_id": "stock-in", "relationship_type": "stock-routing",
+         "target_instance_id": "wh-b"},
+        {"source_instance_id": "pos-main", "from_port_id": "operation-out",
+         "to_port_id": "operation-in", "relationship_type": "generic",
+         "target_node_kind": "warehouse", "target_instance_id": "wh-a"},
+        // Duplicate of the first target: allocation order names it once.
+        {"source_instance_id": "pos-main", "from_port_id": "stock-out",
+         "to_port_id": "stock-in", "relationship_type": "stock-routing",
+         "target_instance_id": "wh-b"},
+        // A restaurant operation feed is not a stock route.
+        {"source_instance_id": "pos-main", "from_port_id": "operation-out",
+         "to_port_id": "operation-in", "relationship_type": "generic",
+         "target_node_kind": "kds", "target_instance_id": "kds-1"},
+        // Another source instance's route is not this POS's warehouse.
+        {"source_instance_id": "other-pos", "from_port_id": "stock-out",
+         "to_port_id": "stock-in", "relationship_type": "stock-routing",
+         "target_instance_id": "wh-c"},
+    ]});
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "pos-main"),
+        vec!["wh-b".to_string(), "wh-a".to_string()],
+        "route order is allocation priority, duplicates named once"
+    );
+    assert!(runtime_stock_target_instances(&plan, "unknown-pos").is_empty());
+    assert!(runtime_stock_target_instances(&serde_json::json!({}), "pos-main").is_empty());
+}
+
+#[test]
+fn resolve_runtime_stock_targets_missing_and_corrupt_plans() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    assert_eq!(
+        resolve_runtime_stock_targets(&conn, "store-1", "pos-main").unwrap(),
+        Vec::<String>::new(),
+        "a missing plan routes nowhere"
+    );
+    assert_eq!(
+        resolve_runtime_stock_target(&conn, "store-1", "pos-main").unwrap(),
+        None
+    );
+    let key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/store-1");
+    kasirmu_core::Settings::set(&conn, &key, "{not json").unwrap();
+    let fault = resolve_runtime_stock_targets(&conn, "store-1", "pos-main");
+    assert!(
+        matches!(&fault, Err(PosHelperError::Internal(msg))
+            if msg.contains("parse topology runtime plan")),
+        "a corrupt plan faults Internal naming the parse: {fault:?}"
+    );
+}
+
+#[test]
+fn checkout_discount_percent_clamps_instead_of_truncating() {
+    assert_eq!(checkout_discount_percent(300), 100);
+    assert_eq!(checkout_discount_percent(256), 100, "256 must not become 0");
+    assert_eq!(checkout_discount_percent(100), 100);
+    assert_eq!(checkout_discount_percent(42), 42);
+    assert_eq!(checkout_discount_percent(0), 0);
+    assert_eq!(checkout_discount_percent(-25), 0);
+}
+
+#[test]
+fn stamp_attempt_split_keys_indexes_per_split_and_no_attempt_is_no_guard() {
+    let mut splits = vec![split("cash"), split("card")];
+    stamp_attempt_split_keys(Some("att-1"), &mut splits);
+    assert_eq!(splits[0].idempotency_key.as_deref(), Some("att-1:0"));
+    assert_eq!(splits[1].idempotency_key.as_deref(), Some("att-1:1"));
+
+    let mut legacy = vec![split("cash")];
+    stamp_attempt_split_keys(None, &mut legacy);
+    assert_eq!(legacy[0].idempotency_key, None);
+}
+
+#[test]
+fn stamp_tender_states_defaults_and_preserves_explicit() {
+    let mut explicit = split("card");
+    explicit.gateway_status = Some("settled".into());
+    let mut splits = vec![split("cash"), split("card"), split("credit"), explicit];
+    stamp_tender_states(&mut splits);
+    let states: Vec<Option<&str>> = splits.iter().map(|s| s.gateway_status.as_deref()).collect();
+    assert_eq!(
+        states,
+        vec![
+            Some("settled"),     // cash settles at record time
+            Some("unconfirmed"), // uncorroborated electronic tender
+            Some("pending"),     // deferred tender
+            Some("settled"),     // explicit state preserved
+        ]
+    );
+}
+
+#[test]
+fn cart_total_minor_for_plugins_refuses_an_unpriceable_cart() {
+    // A persisted qty-0 line is the reachable unpriceable shape:
+    // `CartLine::new` asserts qty > 0, `Deserialize` does not.
+    let persisted = r#"{
+        "id": "018f7c1e-0000-7000-8000-000000000000",
+        "currency": "USD",
+        "lines": [{
+            "id": "018f7c1e-0000-7000-8000-000000000001",
+            "sku": "SKU-1",
+            "qty": 0,
+            "unit_price": { "minor_units": 1000, "currency": "USD" }
+        }]
+    }"#;
+    let cart: Cart = serde_json::from_str(persisted).expect("fixture parses");
+    let err = cart_total_minor_for_plugins(&cart).expect_err("must refuse, not zero");
+    assert!(
+        matches!(&err, PosHelperError::Invalid(msg) if msg.contains("cannot be priced")),
+        "the refusal names the reason: {err:?}"
+    );
+
+    let mut ok = Cart::new(usd());
+    ok.add_line(kasirmu_core::CartLine::new(
+        Sku::new("SKU-1"),
+        2,
+        Money {
+            minor_units: 500,
+            currency: usd(),
+        },
+    ))
+    .unwrap();
+    assert_eq!(cart_total_minor_for_plugins(&ok).unwrap(), 1000);
+}
+
+#[test]
+fn wire_unit_prices_keep_the_line_currency_and_refuse_a_bad_code() {
+    let eur: Currency = "EUR".parse().unwrap();
+    assert_eq!(
+        line_unit_price(500, Some("EUR"), usd()).unwrap().currency,
+        eur,
+        "the wire currency wins so the cart can reject a mismatch"
+    );
+    assert_eq!(
+        line_unit_price(350, None, usd()).unwrap().currency,
+        usd(),
+        "absent currency falls back to the cart currency"
+    );
+    assert_eq!(
+        shortfall_line_unit_price(500, Some("EUR"), usd())
+            .unwrap()
+            .currency,
+        eur
+    );
+    assert_eq!(
+        shortfall_line_unit_price(350, None, usd())
+            .unwrap()
+            .minor_units,
+        350
+    );
+    for err in [
+        line_unit_price(1, Some("NOPE!"), usd()).unwrap_err(),
+        shortfall_line_unit_price(1, Some("NOPE!"), usd()).unwrap_err(),
+    ] {
+        assert!(
+            matches!(&err, PosHelperError::Invalid(msg)
+                if msg == "invalid unit price currency: NOPE!"),
+            "exact refusal message: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn catalog_unit_price_variant_parent_fallback() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('parent', 'PARENT', 'Parent', 1000, 'USD', 'retail');
+         INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency)
+             VALUES ('var-plain', 'PARENT', 'Plain', 'PLAIN', NULL, NULL),
+                    ('var-large', 'PARENT', 'Large', 'LARGE', 1500, 'USD');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert_eq!(
+        catalog_unit_price(&store, "PLAIN")
+            .unwrap()
+            .map(|m| m.minor_units),
+        Some(1000),
+        "an unpriced variant inherits the parent catalog price"
+    );
+    assert_eq!(
+        catalog_unit_price(&store, "LARGE")
+            .unwrap()
+            .map(|m| m.minor_units),
+        Some(1500),
+        "a priced variant uses its own catalog price"
+    );
+    assert_eq!(catalog_unit_price(&store, "GHOST").unwrap(), None);
+}
+
+#[test]
+fn build_preview_cart_guards_and_discount_clamp() {
+    let line = |sku: &str, qty: i64, minor: i64, cur: &str| PreviewCartLine {
+        sku: sku.into(),
+        qty,
+        unit_price_minor: minor,
+        unit_price_currency: cur.into(),
+    };
+    assert!(matches!(
+        build_preview_cart(&[], 0),
+        Err(PosHelperError::Invalid(msg)) if msg == "cannot preview an empty cart"
+    ));
+    assert!(matches!(
+        build_preview_cart(&[line(" ", 1, 100, "USD")], 0),
+        Err(PosHelperError::Invalid(msg)) if msg == "sku must not be empty"
+    ));
+    assert!(matches!(
+        build_preview_cart(&[line("SKU-1", 0, 100, "USD")], 0),
+        Err(PosHelperError::Invalid(msg)) if msg == "qty must be positive, got 0"
+    ));
+    assert!(matches!(
+        build_preview_cart(&[line("SKU-1", 1, -1, "USD")], 0),
+        Err(PosHelperError::Invalid(msg)) if msg == "unit price must be >= 0, got -1"
+    ));
+    let cart = build_preview_cart(&[line("SKU-1", 1, 10_000, "USD")], 300).unwrap();
+    assert_eq!(
+        cart.discount_percent(),
+        100,
+        "over-100 clamps, never truncates"
+    );
+}
+
+#[test]
+fn bill_type_defaults() {
+    assert_eq!(BILL_TYPE_OPEN_BILL, "open_bill");
+    assert_eq!(default_bill_type(), "hold");
+}

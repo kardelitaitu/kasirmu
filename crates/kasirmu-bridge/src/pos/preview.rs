@@ -294,78 +294,33 @@ pub struct PreviewPromotedTotalFromLinesArgs {
     pub service_charge_minor: Option<i64>,
 }
 
-/// Narrow a wire `discount_percent` (`i64`) to the `Percentage` the cart takes.
-///
-/// The ONE place this narrowing happens, because the two doors that need it
-/// disagreed and the disagreement moved money. `as u8` TRUNCATES rather than
-/// clamps — 300 becomes 44, 256 becomes 0 — and `Percentage::new` then accepts
-/// the truncated value, so an out-of-range request became a valid-but-wrong
-/// discount instead of a refusal. The preview door had always clamped with
-/// `.min(100)`; the shortfall checkout door had not, so a cart previewed at
-/// 100% was charged at 44%.
-///
-/// Clamping is the right resolution of the two candidate behaviours: the
-/// preview door's `.min(100)` is the one already shipped and already tested,
-/// and `Percentage`'s own ceiling is 100, so "everything above the maximum
-/// means the maximum" is the reading the type already commits to.
-#[must_use]
-pub fn checkout_discount_percent(discount_percent: i64) -> i64 {
-    discount_percent.clamp(0, 100)
-}
+// The discount clamp lives in `modules_sales::pos_helpers`;
+// re-exported here so `pos::checkout_discount_percent` and the
+// checkout door's import are unchanged, and both doors still route
+// through the one narrowing.
+pub use modules_sales::pos_helpers::checkout_discount_percent;
 
-/// Build an in-memory cart mirroring the client's displayed cart for the
-/// lines-based promotion preview (no persistence, no cart id needed).
+/// Build an in-memory cart mirroring the client's displayed cart for
+/// the lines-based promotion preview. Delegates to
+/// [`modules_sales::pos_helpers::build_preview_cart`] over the DTO
+/// lines adapted to the module's primitive line shape.
 pub(in crate::pos) fn build_preview_cart(
     lines: &[PreviewLineArgs],
     discount_percent: i64,
 ) -> Result<kasirmu_core::Cart, BridgeError> {
-    let first = lines
-        .first()
-        .ok_or_else(|| BridgeError::Invalid("cannot preview an empty cart".into()))?;
-    let parse_currency = |code: &str| -> Result<kasirmu_core::Currency, BridgeError> {
-        code.parse()
-            .map_err(|_| BridgeError::Invalid(format!("invalid currency code: {code}")))
-    };
-    let mut cart = kasirmu_core::Cart::new(parse_currency(&first.unit_price_currency)?);
-    for l in lines {
-        // The same caller-line guards the shortfall checkout
-        // reconstruction applies: a blank SKU must refuse here
-        // instead of panicking in `Sku::new` below (the F08 shape),
-        // and a negative unit price must refuse as Invalid at the
-        // door instead of previewing a payable below the goods.
-        if l.sku.trim().is_empty() {
-            return Err(BridgeError::Invalid("sku must not be empty".into()));
-        }
-        if l.unit_price_minor < 0 {
-            return Err(BridgeError::Invalid(format!(
-                "unit price must be >= 0, got {}",
-                l.unit_price_minor
-            )));
-        }
-        // F08 (round 109): qty is the caller's, and `CartLine::new` asserts it.
-        if l.qty <= 0 {
-            return Err(BridgeError::Invalid(format!(
-                "qty must be positive, got {}",
-                l.qty
-            )));
-        }
-        cart.add_line(kasirmu_core::CartLine::new(
-            kasirmu_core::Sku::new(l.sku.clone()),
-            l.qty,
-            kasirmu_core::Money {
-                minor_units: l.unit_price_minor,
-                currency: parse_currency(&l.unit_price_currency)?,
-            },
-        ))
-        .map_err(|e| BridgeError::Invalid(format!("cart line rejected: {e}")))?;
-    }
-    if discount_percent > 0
-        && let Some(pct) =
-            foundation::Percentage::new(checkout_discount_percent(discount_percent) as u8)
-    {
-        cart.set_discount(pct, None);
-    }
-    Ok(cart)
+    let lines: Vec<modules_sales::pos_helpers::PreviewCartLine> = lines
+        .iter()
+        .map(|l| modules_sales::pos_helpers::PreviewCartLine {
+            sku: l.sku.clone(),
+            qty: l.qty,
+            unit_price_minor: l.unit_price_minor,
+            unit_price_currency: l.unit_price_currency.clone(),
+        })
+        .collect();
+    Ok(modules_sales::pos_helpers::build_preview_cart(
+        &lines,
+        discount_percent,
+    )?)
 }
 
 /// Preview the promotion-reduced payable from raw cart lines.

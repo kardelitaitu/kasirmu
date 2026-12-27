@@ -43,30 +43,13 @@ use kasirmu_core::db::Store;
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
-/// The `bill_type` value marking a held cart as an open bill.
-pub const BILL_TYPE_OPEN_BILL: &str = "open_bill";
-
-/// True when the session is bound to the Restaurant POS workspace vertical.
-///
-/// The vertical is read from `session.type_key` — validated by `create_session`
-/// against the licence's `allowed_types` and fixed for the session's lifetime —
-/// which is what makes it a sound basis for an authorization decision, unlike
-/// [`HoldCartArgs::bill_type`], which arrives afresh on every call and was
-/// previously trusted exactly as sent.
-///
-/// Named `…_workspace`, not `is_restaurant_pos`, to keep it distinct from
-/// `SessionContext::restaurant_pos_id`: that field is a **terminal id** (the
-/// ADR #40 peer-terminal binding used to resolve the effective store), not a
-/// vertical. The two are unrelated and only the name distinguishes them.
-///
-/// An open bill is a Restaurant POS concept: its only reader,
-/// `list_open_bills_scoped`, is reached from the restaurant terminal alone, and
-/// the shared `PaymentModal` offers it as the "Open Bill" tender. Every other
-/// vertical — [`kasirmu_core::workspace_type::STORE_POS`], `kds`, `warehouse`,
-/// `admin` — is refused.
-pub fn is_restaurant_pos_workspace(session: &kasirmu_core::session::SessionContext) -> bool {
-    kasirmu_core::workspace_type::is_restaurant_pos_type(&session.type_key)
-}
+// The open-bill marker, workspace predicate and bill-type default
+// live in `modules_sales::pos_helpers`; re-exported here so the
+// `pos::…` paths, the serde default below and every gate call site
+// in this file are unchanged.
+pub use modules_sales::pos_helpers::{
+    BILL_TYPE_OPEN_BILL, default_bill_type, is_restaurant_pos_workspace,
+};
 
 #[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -96,11 +79,6 @@ pub struct HoldCartArgs {
     /// `deduction_location_id` that was stored when the cart was held.
     #[serde(default, alias = "deduction_location_id")]
     pub deduction_location_id: Option<String>,
-}
-
-/// Serde default for HoldCartArgs::bill_type: a plain hold, not an open bill.
-pub fn default_bill_type() -> String {
-    "hold".to_string()
 }
 
 #[derive(Debug, Serialize, specta::Type)]

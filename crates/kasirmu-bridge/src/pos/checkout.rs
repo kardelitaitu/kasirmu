@@ -160,37 +160,10 @@ pub struct CompleteSaleResult {
     pub stock_warnings: Vec<kasirmu_core::sale_deduction::StockWarning>,
 }
 
-/// Stamp one idempotency key per split from a checkout attempt id.
-///
-/// The index is required, not cosmetic: a split tender whose rows all carried
-/// the same key would collide with itself on the second row and reject a
-/// legitimate first sale. `{attempt}:{n}` is deterministic, so replaying an
-/// attempt reproduces exactly the same set of keys and the UNIQUE index on
-/// `payments.idempotency_key` closes the race.
-///
-/// No attempt id means no guard, which keeps legacy callers and CLI imports
-/// working unchanged.
-pub fn stamp_attempt_split_keys(attempt_id: Option<&str>, splits: &mut [PaymentSplitArg]) {
-    if let Some(attempt) = attempt_id {
-        for (i, split) in splits.iter_mut().enumerate() {
-            split.idempotency_key = Some(format!("{attempt}:{i}"));
-        }
-    }
-}
-
-/// Stamp ADR-64 tender states onto checkout splits when not explicitly supplied.
-///
-/// Under ADR-64 D4:
-/// - Cash is the only method written `settled` at record time.
-/// - Any uncorroborated electronic tender recorded without gateway confirmation is `unconfirmed`.
-/// - Deferred methods (e.g. `open_bill`, `pay_later`, `credit`) default to `pending`.
-pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
-    for split in splits.iter_mut() {
-        if split.gateway_status.is_none() {
-            split.gateway_status = Some(split.effective_gateway_status());
-        }
-    }
-}
+// The split-stamping helpers live in `modules_sales::pos_helpers`;
+// re-exported here so `pos::stamp_attempt_split_keys` and the sibling
+// tests' `super::checkout::stamp_tender_states` paths are unchanged.
+pub use modules_sales::pos_helpers::{stamp_attempt_split_keys, stamp_tender_states};
 
 /// Lock the store connection, naming a poisoned lock as the Internal
 /// fault it is. Every checkout lock site spells this the same way; one
@@ -235,23 +208,13 @@ use replay::{
     validated_attempt_id,
 };
 
-/// The cart total handed to plugin hooks, refusing an unpriceable cart.
-///
-/// `Cart::total()` is `Option` on purpose: it is `None` when a persisted line has
-/// `qty <= 0`, when `unit_price * qty` overflows, or when the lines disagree on
-/// currency — every case where the cart cannot be priced. The hook calls used
-/// `unwrap_or(0)`, which turned that fail-closed answer into a ZERO total, so a
-/// plugin's `validate_order` (age gates and house rules keyed on the amount) and
-/// `before_complete` were shown a sale of 0.00 for a cart the till refuses to
-/// price. The preview had the same shape, and a preview that predicts a sale the
-/// checkout rejects is the defect PREVIEW-SKIPS-ORDER-VALIDATION-01 was about.
+/// The cart total handed to plugin hooks, refusing an unpriceable
+/// cart. Delegates to
+/// [`modules_sales::pos_helpers::cart_total_minor_for_plugins`].
 pub fn cart_total_minor_for_plugins(cart: &kasirmu_core::Cart) -> Result<i64, BridgeError> {
-    cart.total().map(|m| m.minor_units).ok_or_else(|| {
-        BridgeError::Invalid(
-            "cart cannot be priced (a line has quantity <= 0, its total overflows, or the lines disagree on currency); plugin hooks are not run with a zero total"
-                .into(),
-        )
-    })
+    Ok(modules_sales::pos_helpers::cart_total_minor_for_plugins(
+        cart,
+    )?)
 }
 
 /// A single cart line reconstructed by the frontend for the second command.
@@ -283,24 +246,18 @@ pub struct CartLineData {
 }
 
 /// Resolve the unit price for a reconstructed shortfall line
-/// (FRONTEND-03 follow-up). Mirrors
-/// [`line_unit_price`](crate::pos::cart::line_unit_price): the line's own
-/// currency crosses the IPC boundary so a mismatch is rejected instead of
-/// silently re-stamped to the sale currency.
+/// (FRONTEND-03 follow-up). Delegates to
+/// [`modules_sales::pos_helpers::shortfall_line_unit_price`] over the
+/// DTO's primitive fields.
 pub fn shortfall_line_unit_price(
     line_data: &CartLineData,
     sale_currency: Currency,
 ) -> Result<Money, BridgeError> {
-    let currency = match line_data.unit_price_currency.as_deref() {
-        Some(s) => s
-            .parse::<Currency>()
-            .map_err(|_| BridgeError::Invalid(format!("invalid unit price currency: {s}")))?,
-        None => sale_currency,
-    };
-    Ok(Money {
-        minor_units: line_data.unit_price_minor,
-        currency,
-    })
+    Ok(modules_sales::pos_helpers::shortfall_line_unit_price(
+        line_data.unit_price_minor,
+        line_data.unit_price_currency.as_deref(),
+        sale_currency,
+    )?)
 }
 
 /// Arguments for completing a sale with resolved shortfalls (split fulfillment).

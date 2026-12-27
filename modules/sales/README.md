@@ -43,13 +43,14 @@ The Sales module is the core point-of-sale vertical. It owns the entire sale pip
 
 ## Currently Owns
 
+- **POS helpers** — pure helpers behind the bridge POS doors (`modules/sales/src/pos_helpers.rs`, moved from `kasirmu-bridge` 2026-12-28; the bridge keeps the session-scoped doors, DTOs and wrappers)
 - **Backend** — Sales CRUD and business logic (`crates/kasirmu-core/src/db/sales.rs`)
 - **Commands** — POS pipeline Tauri commands (`apps/desktop-tauri/src/commands/pos.rs`)
 - **Frontend** — Sale screens (`ui/src/features/sales/`)
 - **API** — TypeScript API client (`ui/src/api/sales.ts`)
 - **Locale** — Fluent translation strings (`shared-ui/locales/sales.ftl`)
 
-In the current phase the runtime sale pipeline still runs through the files above (notably `crates/kasirmu-core/src/db/sales.rs`). The crate now also carries a parity-tested mirror — `repository.rs` (`SalesRepository`) and `service.rs` (`SalesService`) — pinned by `tests/boundary_contract.rs`, but these are **not yet wired into the runtime** (the lifecycle hooks below are stubs). A subsequent phase will move the implementation fully into `modules/sales/`.
+In the current phase the runtime sale pipeline still runs through the files above (notably `crates/kasirmu-core/src/db/sales.rs`). The pure POS helpers in `pos_helpers.rs` are wired into the runtime behind the bridge doors. The crate also carries a parity-tested mirror — `repository.rs` (`SalesRepository`) and `service.rs` (`SalesService`) — pinned by `tests/boundary_contract.rs`, but these are **not yet wired into the runtime** (the lifecycle hooks below are stubs). A subsequent phase will move the implementation fully into `modules/sales/`.
 
 ## Lifecycle
 

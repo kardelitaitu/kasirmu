@@ -1,0 +1,567 @@
+//! Pure POS helpers behind the bridge's session-scoped POS doors.
+//!
+//! Moved from `kasirmu-bridge` (`pos.rs`, `pos/cart.rs`,
+//! `pos/checkout.rs`, `pos/preview.rs`, `pos/hold_orders.rs`) in the
+//! bridge ceiling bank, following the tax/history precedent: the
+//! bridge keeps the session-scoped doors, gate/lock order, the
+//! Specta DTOs and thin wrappers/re-exports preserving every public
+//! path, while the session-free bodies live here over `kasirmu-core`
+//! and `foundation` types only. Failures are [`PosHelperError`],
+//! which the bridge maps arm-for-arm onto the exact `BridgeError`
+//! variant and message each body produced before the move.
+
+use serde_json::Value;
+
+use kasirmu_core::db::Store;
+use kasirmu_core::{Cart, CartId, Currency, LineId, Money, PaymentSplitArg, Sku};
+
+/// Failure of a pure POS helper, shaped for the bridge's arm-for-arm
+/// mapping: caller-named refusals stay `Invalid`, corrupt stored
+/// payloads stay `Internal`, and core failures keep their typed
+/// discriminator through `Core`.
+#[derive(Debug, thiserror::Error)]
+pub enum PosHelperError {
+    /// Invalid request/argument (the bridge's `Invalid` arm).
+    #[error("{0}")]
+    Invalid(String),
+    /// Catch-all internal fault (the bridge's `Internal` arm).
+    #[error("{0}")]
+    Internal(String),
+    /// A core failure, carried typed so its discriminator survives.
+    #[error("{0}")]
+    Core(#[from] kasirmu_core::CoreError),
+}
+
+/// The settings key under which the workspace topology runtime plan is stored.
+///
+/// The bridge's `pos` module re-exports this one constant so its own
+/// readers, the desktop topology commands and the sibling kds module
+/// keep resolving the same path unchanged, and the
+/// "oz-pos/topology-runtime" string keeps exactly one definition.
+pub const TOPOLOGY_RUNTIME_SETTING_KEY: &str = "oz-pos/topology-runtime";
+
+/// The tax scope for a sale rung up at `location_id` right now.
+///
+/// `as_of` is the STORE-LOCAL business date (ADR #48 Decision 3), resolved by
+/// applying the location's IANA zone to the current instant — not the raw UTC
+/// date. It matters because `effective_to` is exclusive, so a boundary day must
+/// have exactly one answer: a 00:30 WIB sale is that local day, and resolving it
+/// in UTC would look up yesterday's rate while the receipt shows today's date.
+///
+/// A missing or corrupt `locations.timezone` falls back to UTC inside
+/// [`kasirmu_core::timezone::business_date_in_zone`], which is the old behaviour
+/// and never resolves a wrong day rather than guessing an offset.
+pub fn tax_scope_now(store: &Store, location_id: &str) -> kasirmu_core::TaxSaleScope {
+    // ADR #48 (Decision 3): as_of is the location business date, so resolve it in
+    // the store's IANA zone, not raw UTC. The instant stays Utc::now(); only the
+    // zone applied before formatting changes. A missing/corrupt timezone falls
+    // back to UTC, which is the old behaviour and never resolves a wrong day.
+    let timezone = store
+        .get_location_profile(location_id)
+        .ok()
+        .flatten()
+        .map(|p| p.timezone)
+        .unwrap_or_else(|| "UTC".to_string());
+    kasirmu_core::TaxSaleScope {
+        location_id: location_id.to_string(),
+        as_of: kasirmu_core::timezone::business_date_in_zone(chrono::Utc::now(), &timezone),
+    }
+}
+
+/// Select every distinct warehouse target from validated POS stock routes.
+///
+/// Runtime-plan order is the allocation priority: the first route is the
+/// preferred warehouse, and later routes fill the remaining quantity.
+pub fn runtime_stock_target_instances(plan: &Value, source_instance_id: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    if let Some(routes) = plan.get("routes").and_then(Value::as_array) {
+        for route in routes {
+            let is_stock_route = route.get("source_instance_id").and_then(Value::as_str)
+                == Some(source_instance_id)
+                && route.get("from_port_id").and_then(Value::as_str) == Some("stock-out")
+                && route.get("to_port_id").and_then(Value::as_str) == Some("stock-in")
+                && route.get("relationship_type").and_then(Value::as_str) == Some("stock-routing");
+            // A Retail POS → Warehouse Operation edge is the warehouse's
+            // one primary input. The compiler annotates its target kind so
+            // it can also serve as the stock-deduction target without
+            // confusing Restaurant POS → KDS operation feeds with stock.
+            let is_retail_operation_route = route.get("source_instance_id").and_then(Value::as_str)
+                == Some(source_instance_id)
+                && route.get("from_port_id").and_then(Value::as_str) == Some("operation-out")
+                && route.get("to_port_id").and_then(Value::as_str) == Some("operation-in")
+                && route.get("relationship_type").and_then(Value::as_str) == Some("generic")
+                && route.get("target_node_kind").and_then(Value::as_str) == Some("warehouse");
+            let Some(target) = (is_stock_route || is_retail_operation_route)
+                .then(|| route.get("target_instance_id").and_then(Value::as_str))
+                .flatten()
+            else {
+                continue;
+            };
+            if !targets.iter().any(|existing| existing == target) {
+                targets.push(target.to_owned());
+            }
+        }
+    }
+    targets
+}
+
+/// All warehouse target instances for a source POS instance, in runtime-plan
+/// (allocation-priority) order. An empty plan means no topology routing is set.
+///
+/// # Errors
+///
+/// Returns [`PosHelperError::Core`] when the settings read fails and
+/// [`PosHelperError::Internal`] when a stored plan does not parse — a
+/// corrupt plan is never silently the legacy no-routing path.
+pub fn resolve_runtime_stock_targets(
+    conn: &rusqlite::Connection,
+    store_id: &str,
+    source_instance_id: &str,
+) -> Result<Vec<String>, PosHelperError> {
+    let key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{store_id}");
+    let Some(json) = kasirmu_core::Settings::get(conn, &key)? else {
+        return Ok(Vec::new());
+    };
+    let plan: Value = serde_json::from_str(&json)
+        .map_err(|e| PosHelperError::Internal(format!("parse topology runtime plan: {e}")))?;
+    Ok(runtime_stock_target_instances(&plan, source_instance_id))
+}
+
+/// The preferred warehouse target for a source POS instance, if any.
+///
+/// # Errors
+///
+/// Propagates [`resolve_runtime_stock_targets`]'s failures unchanged.
+pub fn resolve_runtime_stock_target(
+    conn: &rusqlite::Connection,
+    store_id: &str,
+    source_instance_id: &str,
+) -> Result<Option<String>, PosHelperError> {
+    Ok(
+        resolve_runtime_stock_targets(conn, store_id, source_instance_id)?
+            .into_iter()
+            .next(),
+    )
+}
+
+/// Discriminator for checkout payment state.
+///
+/// ADR #20 (payment-capture ordering) stores the canonical marker string
+/// [`PaymentKind::SPLIT_MARKER`] in the `sales.payment_method` column
+/// whenever the sale is settled via multiple tenders. This enum wraps the
+/// marker so the code path no longer references a bare string literal (L-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaymentKind {
+    /// Sale settled via a single payment method (cash, card, QRIS, etc.).
+    /// The wire value is the user-supplied `payment_method` argument.
+    Single,
+    /// Sale settled via multiple payment methods (split-tender).
+    /// The wire value is the canonical marker [`PaymentKind::SPLIT_MARKER`].
+    Split,
+}
+
+impl PaymentKind {
+    /// Canonical wire-format string for split-tender sales. Persisted
+    /// in `sales.payment_method` and roundtripped through the IPC DTO.
+    pub const SPLIT_MARKER: &'static str = "split";
+
+    /// Resolve this payment kind to the wire-format string stored in
+    /// `sales.payment_method`. Both variants earn their place: `Single`
+    /// returns the user-supplied method verbatim; `Split` returns the
+    /// canonical ADR #20 marker.
+    ///
+    /// Instance method (not associated function) so the type system
+    /// forces callers to construct a `PaymentKind` value — keeps the
+    /// enum's variants from going orphan.
+    pub fn wire_method(&self, single_method: &str) -> String {
+        match self {
+            Self::Single => single_method.to_string(),
+            Self::Split => Self::SPLIT_MARKER.to_string(),
+        }
+    }
+
+    /// The `sales.payment_method` stamp for one checkout submission
+    /// (ADR-73 D1): the [`Self::SPLIT_MARKER`] whenever the caller supplied
+    /// a non-empty `payment_splits`, the header rail (lowercased, as every
+    /// door already stored it) otherwise. ONE definition for all four
+    /// checkout doors — bridge and tablet, main and shortfall-retry —
+    /// because the tablet stamping the raw header while the bridge stamped
+    /// the marker is the divergence ADR-73 exists to close. An explicit
+    /// one-leg split still stamps the marker: the splits were supplied, so
+    /// they are the per-rail truth. `None`/empty splits are a single tender
+    /// whose synthesized leg the caller builds from the header.
+    pub fn stamped_method<T>(header_method: &str, payment_splits: Option<&[T]>) -> String {
+        let kind = if payment_splits.is_some_and(|splits| !splits.is_empty()) {
+            Self::Split
+        } else {
+            Self::Single
+        };
+        kind.wire_method(&header_method.to_ascii_lowercase())
+    }
+}
+
+/// Stamp one idempotency key per split from a checkout attempt id.
+///
+/// The index is required, not cosmetic: a split tender whose rows all carried
+/// the same key would collide with itself on the second row and reject a
+/// legitimate first sale. `{attempt}:{n}` is deterministic, so replaying an
+/// attempt reproduces exactly the same set of keys and the UNIQUE index on
+/// `payments.idempotency_key` closes the race.
+///
+/// No attempt id means no guard, which keeps legacy callers and CLI imports
+/// working unchanged.
+pub fn stamp_attempt_split_keys(attempt_id: Option<&str>, splits: &mut [PaymentSplitArg]) {
+    if let Some(attempt) = attempt_id {
+        for (i, split) in splits.iter_mut().enumerate() {
+            split.idempotency_key = Some(format!("{attempt}:{i}"));
+        }
+    }
+}
+
+/// Stamp ADR-64 tender states onto checkout splits when not explicitly supplied.
+///
+/// Under ADR-64 D4:
+/// - Cash is the only method written `settled` at record time.
+/// - Any uncorroborated electronic tender recorded without gateway confirmation is `unconfirmed`.
+/// - Deferred methods (e.g. `open_bill`, `pay_later`, `credit`) default to `pending`.
+pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
+    for split in splits.iter_mut() {
+        if split.gateway_status.is_none() {
+            split.gateway_status = Some(split.effective_gateway_status());
+        }
+    }
+}
+
+/// The cart total handed to plugin hooks, refusing an unpriceable cart.
+///
+/// `Cart::total()` is `Option` on purpose: it is `None` when a persisted line has
+/// `qty <= 0`, when `unit_price * qty` overflows, or when the lines disagree on
+/// currency — every case where the cart cannot be priced. The hook calls used
+/// `unwrap_or(0)`, which turned that fail-closed answer into a ZERO total, so a
+/// plugin's `validate_order` (age gates and house rules keyed on the amount) and
+/// `before_complete` were shown a sale of 0.00 for a cart the till refuses to
+/// price. The preview had the same shape, and a preview that predicts a sale the
+/// checkout rejects is the defect PREVIEW-SKIPS-ORDER-VALIDATION-01 was about.
+///
+/// # Errors
+///
+/// Returns [`PosHelperError::Invalid`] naming the unpriceable cart.
+pub fn cart_total_minor_for_plugins(cart: &Cart) -> Result<i64, PosHelperError> {
+    cart.total().map(|m| m.minor_units).ok_or_else(|| {
+        PosHelperError::Invalid(
+            "cart cannot be priced (a line has quantity <= 0, its total overflows, or the lines disagree on currency); plugin hooks are not run with a zero total"
+                .into(),
+        )
+    })
+}
+
+/// Resolve a wire unit price against its fallback currency (FRONTEND-03).
+///
+/// The line's own currency crosses the IPC boundary so a cross-currency
+/// line is rejected by `Cart::add_line` instead of being silently re-stamped
+/// to the fallback currency. `None` preserves the legacy fallback.
+fn wire_unit_price(
+    unit_price_minor: i64,
+    unit_price_currency: Option<&str>,
+    fallback_currency: Currency,
+) -> Result<Money, PosHelperError> {
+    let currency = match unit_price_currency {
+        Some(s) => s
+            .parse::<Currency>()
+            .map_err(|_| PosHelperError::Invalid(format!("invalid unit price currency: {s}")))?,
+        None => fallback_currency,
+    };
+    Ok(Money {
+        minor_units: unit_price_minor,
+        currency,
+    })
+}
+
+/// Resolve the unit price for an `add_line` request (FRONTEND-03), from
+/// the primitive fields of the bridge's `AddLineArgs` DTO.
+///
+/// # Errors
+///
+/// Returns [`PosHelperError::Invalid`] on an unparseable wire currency.
+pub fn line_unit_price(
+    unit_price_minor: i64,
+    unit_price_currency: Option<&str>,
+    cart_currency: Currency,
+) -> Result<Money, PosHelperError> {
+    wire_unit_price(unit_price_minor, unit_price_currency, cart_currency)
+}
+
+/// Resolve the unit price for a reconstructed shortfall line
+/// (FRONTEND-03 follow-up), from the primitive fields of the bridge's
+/// `CartLineData` DTO. Mirrors [`line_unit_price`]: the line's own
+/// currency crosses the IPC boundary so a mismatch is rejected instead of
+/// silently re-stamped to the sale currency.
+///
+/// # Errors
+///
+/// Returns [`PosHelperError::Invalid`] on an unparseable wire currency.
+pub fn shortfall_line_unit_price(
+    unit_price_minor: i64,
+    unit_price_currency: Option<&str>,
+    sale_currency: Currency,
+) -> Result<Money, PosHelperError> {
+    wire_unit_price(unit_price_minor, unit_price_currency, sale_currency)
+}
+
+/// The catalog price a SKU is supposed to be sold at: its variant price when the SKU
+/// is a variant, otherwise the product price. `None` when the catalog does not know
+/// the SKU (free-text/service lines), which keeps the legacy behaviour for those.
+///
+/// # Errors
+///
+/// Returns [`PosHelperError::Core`] when a catalog read fails.
+pub fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>, PosHelperError> {
+    if let Some(variant) = store.get_product_variant(sku)? {
+        if let Some(price) = variant.price {
+            return Ok(Some(price));
+        }
+        // An unpriced variant sells at the parent price
+        // (a NULL variant price means "use parent price").
+        // Looking the variant SKU up as a product found nothing, so the
+        // line read as free-text and any price passed without the
+        // override privilege.
+        return Ok(store
+            .get_product(&variant.parent_sku)?
+            .map(|product| product.product.price));
+    }
+    Ok(store.get_product(sku)?.map(|product| product.product.price))
+}
+
+/// Load an active cart or refuse naming it. Shared by every cart door
+/// that loads one, including `add_line`'s second load — the cart the
+/// first phase just read can only vanish by racing it, so that copy of
+/// the refusal was unreachable without the sharing.
+///
+/// # Errors
+///
+/// Returns [`PosHelperError::Invalid`] when no active cart carries the
+/// id, and [`PosHelperError::Core`] when the read itself fails.
+pub fn load_cart_or_refuse(store: &Store<'_>, cart_id: &CartId) -> Result<Cart, PosHelperError> {
+    store
+        .load_active_cart(cart_id)?
+        .ok_or_else(|| PosHelperError::Invalid(format!("cart not found: {cart_id}")))
+}
+
+/// The cart/line mutation behind the bridge's override-line-price door,
+/// with no permission check of its own (the gate runs in the caller,
+/// verbatim order).
+///
+/// # Errors
+///
+/// Returns [`PosHelperError::Invalid`] for a negative price, a missing
+/// cart or line, or a refused override, and [`PosHelperError::Core`]
+/// when a store read or write fails.
+pub fn run_override_line_price_unchecked(
+    db: &rusqlite::Connection,
+    cart_id: &CartId,
+    line_id: &LineId,
+    new_price_minor: i64,
+) -> Result<(), PosHelperError> {
+    // The cart model never allows a negative price: `add_line`
+    // refuses one at creation and the tax door refuses one in a preview,
+    // so an override must not be the one door that mints a negative-priced
+    // line. Zero stays legitimate (a comped line), as at add time.
+    if new_price_minor < 0 {
+        return Err(PosHelperError::Invalid(format!(
+            "new price must be >= 0, got {new_price_minor}"
+        )));
+    }
+    let store = Store::new(db);
+    let mut cart = load_cart_or_refuse(&store, cart_id)?;
+
+    let currency = cart.currency();
+    let new_price = Money {
+        minor_units: new_price_minor,
+        currency,
+    };
+
+    let line = cart
+        .lines_mut()
+        .iter_mut()
+        .find(|l| l.id == *line_id)
+        .ok_or_else(|| PosHelperError::Invalid(format!("line not found: {line_id}")))?;
+
+    line.set_overridden_price(new_price)
+        .map_err(|e| PosHelperError::Invalid(e.to_string()))?;
+
+    store.save_active_cart(&cart, None)?;
+
+    tracing::info!(%cart_id, %line_id, new_price_minor, "line price overridden");
+    Ok(())
+}
+
+/// The cart/line mutation behind the bridge's set-line-course door,
+/// with no permission check of its own (the gate runs in the caller,
+/// verbatim order).
+///
+/// # Errors
+///
+/// Returns [`PosHelperError::Invalid`] for a missing cart or line, and
+/// [`PosHelperError::Core`] when a store read or write fails.
+pub fn run_set_line_course_unchecked(
+    db: &rusqlite::Connection,
+    cart_id: &CartId,
+    line_id: &LineId,
+    course: Option<&str>,
+    coursing_status: Option<&str>,
+) -> Result<(), PosHelperError> {
+    let store = Store::new(db);
+    let mut cart = load_cart_or_refuse(&store, cart_id)?;
+
+    let (assigned_course, assigned_status) = {
+        let line = cart
+            .lines_mut()
+            .iter_mut()
+            .find(|l| l.id == *line_id)
+            .ok_or_else(|| PosHelperError::Invalid(format!("line not found: {line_id}")))?;
+        line.set_course(course);
+        if line.course.is_none() {
+            // Clearing the course clears the status even when a status is
+            // sent alongside: a fired status must not outlive its course.
+            line.set_coursing_status(None);
+        } else if let Some(status) = coursing_status {
+            line.set_coursing_status(Some(status));
+        } else if line.coursing_status.is_none() {
+            line.set_coursing_status(Some("hold"));
+        }
+        (line.course.clone(), line.coursing_status.clone())
+    };
+
+    store.save_active_cart(&cart, None)?;
+
+    tracing::info!(%cart_id, %line_id, course = ?assigned_course, coursing_status = ?assigned_status, "line course assigned");
+    Ok(())
+}
+
+/// Narrow a wire `discount_percent` (`i64`) to the `Percentage` the cart takes.
+///
+/// The ONE place this narrowing happens, because the two doors that need it
+/// disagreed and the disagreement moved money. `as u8` TRUNCATES rather than
+/// clamps — 300 becomes 44, 256 becomes 0 — and `Percentage::new` then accepts
+/// the truncated value, so an out-of-range request became a valid-but-wrong
+/// discount instead of a refusal. The preview door had always clamped with
+/// `.min(100)`; the shortfall checkout door had not, so a cart previewed at
+/// 100% was charged at 44%.
+///
+/// Clamping is the right resolution of the two candidate behaviours: the
+/// preview door's `.min(100)` is the one already shipped and already tested,
+/// and `Percentage`'s own ceiling is 100, so "everything above the maximum
+/// means the maximum" is the reading the type already commits to.
+#[must_use]
+pub fn checkout_discount_percent(discount_percent: i64) -> i64 {
+    discount_percent.clamp(0, 100)
+}
+
+/// One cart line for the lines-based promotion preview, in the primitive
+/// shape the bridge's `PreviewLineArgs` DTO adapts into.
+#[derive(Debug, Clone)]
+pub struct PreviewCartLine {
+    /// Product SKU.
+    pub sku: String,
+    /// Quantity.
+    pub qty: i64,
+    /// Unit price in minor units.
+    pub unit_price_minor: i64,
+    /// ISO-4217 code of the unit price currency.
+    pub unit_price_currency: String,
+}
+
+/// Build an in-memory cart mirroring the client's displayed cart for the
+/// lines-based promotion preview (no persistence, no cart id needed).
+///
+/// # Errors
+///
+/// Returns [`PosHelperError::Invalid`] for an empty line set, a blank
+/// SKU, a negative unit price, a non-positive quantity, an unparseable
+/// currency, or a line the cart refuses.
+pub fn build_preview_cart(
+    lines: &[PreviewCartLine],
+    discount_percent: i64,
+) -> Result<Cart, PosHelperError> {
+    let first = lines
+        .first()
+        .ok_or_else(|| PosHelperError::Invalid("cannot preview an empty cart".into()))?;
+    let parse_currency = |code: &str| -> Result<Currency, PosHelperError> {
+        code.parse()
+            .map_err(|_| PosHelperError::Invalid(format!("invalid currency code: {code}")))
+    };
+    let mut cart = Cart::new(parse_currency(&first.unit_price_currency)?);
+    for l in lines {
+        // The same caller-line guards the shortfall checkout
+        // reconstruction applies: a blank SKU must refuse here
+        // instead of panicking in `Sku::new` below (the F08 shape),
+        // and a negative unit price must refuse as Invalid at the
+        // door instead of previewing a payable below the goods.
+        if l.sku.trim().is_empty() {
+            return Err(PosHelperError::Invalid("sku must not be empty".into()));
+        }
+        if l.unit_price_minor < 0 {
+            return Err(PosHelperError::Invalid(format!(
+                "unit price must be >= 0, got {}",
+                l.unit_price_minor
+            )));
+        }
+        // F08 (round 109): qty is the caller's, and `CartLine::new` asserts it.
+        if l.qty <= 0 {
+            return Err(PosHelperError::Invalid(format!(
+                "qty must be positive, got {}",
+                l.qty
+            )));
+        }
+        cart.add_line(kasirmu_core::CartLine::new(
+            Sku::new(l.sku.clone()),
+            l.qty,
+            Money {
+                minor_units: l.unit_price_minor,
+                currency: parse_currency(&l.unit_price_currency)?,
+            },
+        ))
+        .map_err(|e| PosHelperError::Invalid(format!("cart line rejected: {e}")))?;
+    }
+    if discount_percent > 0
+        && let Some(pct) =
+            foundation::Percentage::new(checkout_discount_percent(discount_percent) as u8)
+    {
+        cart.set_discount(pct, None);
+    }
+    Ok(cart)
+}
+
+/// The `bill_type` value marking a held cart as an open bill.
+pub const BILL_TYPE_OPEN_BILL: &str = "open_bill";
+
+/// True when the session is bound to the Restaurant POS workspace vertical.
+///
+/// The vertical is read from `session.type_key` — validated by `create_session`
+/// against the licence's `allowed_types` and fixed for the session's lifetime —
+/// which is what makes it a sound basis for an authorization decision, unlike
+/// the request's `bill_type`, which arrives afresh on every call and was
+/// previously trusted exactly as sent.
+///
+/// Named `…_workspace`, not `is_restaurant_pos`, to keep it distinct from
+/// `SessionContext::restaurant_pos_id`: that field is a **terminal id** (the
+/// ADR #40 peer-terminal binding used to resolve the effective store), not a
+/// vertical. The two are unrelated and only the name distinguishes them.
+///
+/// An open bill is a Restaurant POS concept: its only reader, the
+/// bridge's list-open-bills door, is reached from the restaurant terminal
+/// alone, and the shared `PaymentModal` offers it as the "Open Bill"
+/// tender. Every other vertical — [`kasirmu_core::workspace_type::STORE_POS`],
+/// `kds`, `warehouse`, `admin` — is refused.
+pub fn is_restaurant_pos_workspace(session: &kasirmu_core::session::SessionContext) -> bool {
+    kasirmu_core::workspace_type::is_restaurant_pos_type(&session.type_key)
+}
+
+/// Serde default for the held-cart `bill_type`: a plain hold, not an open bill.
+pub fn default_bill_type() -> String {
+    "hold".to_string()
+}
+
+#[cfg(test)]
+#[path = "pos_helpers_tests.rs"]
+mod tests;

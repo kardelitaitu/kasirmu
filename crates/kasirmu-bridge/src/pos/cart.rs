@@ -21,6 +21,8 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 use super::checkout::lock_store_db;
+use modules_sales::pos_helpers::load_cart_or_refuse;
+
 use super::{resolve_runtime_stock_target, tax_scope_now};
 
 /// Open the session store's connection, naming a failed open as the
@@ -35,16 +37,6 @@ fn open_store_conn(
     ctx.db_manager
         .open_store(store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))
-}
-
-/// Load an active cart or refuse naming it. Shared by every cart door
-/// that loads one, including `add_line_scoped`'s second load — the
-/// cart the first phase just read can only vanish by racing it, so
-/// that copy of the refusal was unreachable without the sharing.
-fn load_cart_or_refuse(store: &Store<'_>, cart_id: &CartId) -> Result<Cart, BridgeError> {
-    store
-        .load_active_cart(cart_id)?
-        .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {cart_id}")))
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,41 +241,20 @@ pub struct AddLineResult {
 }
 
 /// Resolve the unit price for an `add_line` request (FRONTEND-03).
-///
-/// The line's own currency crosses the IPC boundary so a cross-currency
-/// line is rejected by `Cart::add_line` instead of being silently re-stamped
-/// to the cart's currency. `None` preserves the legacy fallback.
+/// Delegates to [`modules_sales::pos_helpers::line_unit_price`] over
+/// the DTO's primitive fields.
 pub fn line_unit_price(args: &AddLineArgs, cart_currency: Currency) -> Result<Money, BridgeError> {
-    let currency = match args.unit_price_currency.as_deref() {
-        Some(s) => s
-            .parse::<Currency>()
-            .map_err(|_| BridgeError::Invalid(format!("invalid unit price currency: {s}")))?,
-        None => cart_currency,
-    };
-    Ok(Money {
-        minor_units: args.unit_price_minor,
-        currency,
-    })
+    Ok(modules_sales::pos_helpers::line_unit_price(
+        args.unit_price_minor,
+        args.unit_price_currency.as_deref(),
+        cart_currency,
+    )?)
 }
 
-/// The catalog price a SKU is supposed to be sold at: its variant price when the SKU
-/// is a variant, otherwise the product price. `None` when the catalog does not know
-/// the SKU (free-text/service lines), which keeps the legacy behaviour for those.
+/// The catalog price a SKU is supposed to be sold at. Delegates to
+/// [`modules_sales::pos_helpers::catalog_unit_price`].
 pub fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>, BridgeError> {
-    if let Some(variant) = store.get_product_variant(sku)? {
-        if let Some(price) = variant.price {
-            return Ok(Some(price));
-        }
-        // An unpriced variant sells at the parent price
-        // (a NULL variant price means "use parent price").
-        // Looking the variant SKU up as a product found nothing, so the
-        // line read as free-text and any price passed without the
-        // override privilege.
-        return Ok(store
-            .get_product(&variant.parent_sku)?
-            .map(|product| product.product.price));
-    }
-    Ok(store.get_product(sku)?.map(|product| product.product.price))
+    Ok(modules_sales::pos_helpers::catalog_unit_price(store, sku)?)
 }
 
 /// Add a line to an active cart in the store resolved from a session token. ADR #7.
@@ -430,45 +401,23 @@ pub async fn override_line_price_scoped(
     run_override_line_price_unchecked(&db, &args.cart_id, &args.line_id, args.new_price_minor)
 }
 
-/// The cart/line mutation behind override_line_price_scoped, with no permission
-/// check of its own (the gate runs in the caller, verbatim order).
+/// The cart/line mutation behind override_line_price_scoped, with no
+/// permission check of its own. Delegates to
+/// [`modules_sales::pos_helpers::run_override_line_price_unchecked`].
 pub fn run_override_line_price_unchecked(
     db: &rusqlite::Connection,
     cart_id: &CartId,
     line_id: &LineId,
     new_price_minor: i64,
 ) -> Result<(), BridgeError> {
-    // The cart model never allows a negative price: `add_line_scoped`
-    // refuses one at creation and the tax door refuses one in a preview,
-    // so an override must not be the one door that mints a negative-priced
-    // line. Zero stays legitimate (a comped line), as at add time.
-    if new_price_minor < 0 {
-        return Err(BridgeError::Invalid(format!(
-            "new price must be >= 0, got {new_price_minor}"
-        )));
-    }
-    let store = Store::new(db);
-    let mut cart = load_cart_or_refuse(&store, cart_id)?;
-
-    let currency = cart.currency();
-    let new_price = Money {
-        minor_units: new_price_minor,
-        currency,
-    };
-
-    let line = cart
-        .lines_mut()
-        .iter_mut()
-        .find(|l| l.id == *line_id)
-        .ok_or_else(|| BridgeError::Invalid(format!("line not found: {line_id}")))?;
-
-    line.set_overridden_price(new_price)
-        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
-
-    store.save_active_cart(&cart, None)?;
-
-    tracing::info!(%cart_id, %line_id, new_price_minor, "line price overridden");
-    Ok(())
+    Ok(
+        modules_sales::pos_helpers::run_override_line_price_unchecked(
+            db,
+            cart_id,
+            line_id,
+            new_price_minor,
+        )?,
+    )
 }
 
 // ── Set Line Course ────────────────────────────────────────────────
@@ -518,8 +467,9 @@ pub async fn set_line_course_scoped(
     )
 }
 
-/// The cart/line mutation behind set_line_course_scoped, with no permission
-/// check of its own (the gate runs in the caller, verbatim order).
+/// The cart/line mutation behind set_line_course_scoped, with no
+/// permission check of its own. Delegates to
+/// [`modules_sales::pos_helpers::run_set_line_course_unchecked`].
 pub fn run_set_line_course_unchecked(
     db: &rusqlite::Connection,
     cart_id: &CartId,
@@ -527,32 +477,13 @@ pub fn run_set_line_course_unchecked(
     course: Option<&str>,
     coursing_status: Option<&str>,
 ) -> Result<(), BridgeError> {
-    let store = Store::new(db);
-    let mut cart = load_cart_or_refuse(&store, cart_id)?;
-
-    let (assigned_course, assigned_status) = {
-        let line = cart
-            .lines_mut()
-            .iter_mut()
-            .find(|l| l.id == *line_id)
-            .ok_or_else(|| BridgeError::Invalid(format!("line not found: {line_id}")))?;
-        line.set_course(course);
-        if line.course.is_none() {
-            // Clearing the course clears the status even when a status is
-            // sent alongside: a fired status must not outlive its course.
-            line.set_coursing_status(None);
-        } else if let Some(status) = coursing_status {
-            line.set_coursing_status(Some(status));
-        } else if line.coursing_status.is_none() {
-            line.set_coursing_status(Some("hold"));
-        }
-        (line.course.clone(), line.coursing_status.clone())
-    };
-
-    store.save_active_cart(&cart, None)?;
-
-    tracing::info!(%cart_id, %line_id, course = ?assigned_course, coursing_status = ?assigned_status, "line course assigned");
-    Ok(())
+    Ok(modules_sales::pos_helpers::run_set_line_course_unchecked(
+        db,
+        cart_id,
+        line_id,
+        course,
+        coursing_status,
+    )?)
 }
 
 // ── Publish Course Fired ───────────────────────────────────────────

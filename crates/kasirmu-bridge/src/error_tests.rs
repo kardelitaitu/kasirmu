@@ -113,3 +113,29 @@ fn staff_policy_error_maps_arm_for_arm() {
                 && message == "permission denied: no"
     ));
 }
+
+#[test]
+fn pos_helper_error_maps_arm_for_arm() {
+    use super::BridgeError;
+    use modules_sales::pos_helpers::PosHelperError;
+    // The POS helpers moved to modules-sales; every arm must land on
+    // the exact BridgeError variant and message it produced in the
+    // bridge, including the typed core discriminator.
+    assert!(matches!(
+        BridgeError::from(PosHelperError::Invalid("cart not found: x".into())),
+        BridgeError::Invalid(msg) if msg == "cart not found: x"
+    ));
+    assert!(matches!(
+        BridgeError::from(PosHelperError::Internal("parse topology runtime plan: e".into())),
+        BridgeError::Internal(msg) if msg == "parse topology runtime plan: e"
+    ));
+    assert!(matches!(
+        BridgeError::from(PosHelperError::Core(
+            kasirmu_core::CoreError::PermissionDenied("nope".into())
+        )),
+        BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::PermissionDenied,
+            message
+        } if message.contains("nope")
+    ));
+}

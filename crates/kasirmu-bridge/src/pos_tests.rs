@@ -1143,12 +1143,16 @@ fn every_held_cart_command_carries_the_workspace_gate() {
 
     // AND THE DENOMINATOR: count the scoped commands in the module and compare. A sixth
     // command cannot arrive ungraded, because it would raise this count above the list.
-    let declared = flat.matches("pub async fn ").count()
-        + flat.matches("pub fn is_restaurant_pos_workspace").count();
-    assert!(
-        declared > commands.len(),
-        "the module declares {declared} public functions but this list grades {} command(s) \
-         plus the predicate. A new command needs its gate AND an entry above.",
+    // The workspace predicate itself now lives in
+    // `modules_sales::pos_helpers` and is re-exported here, so the
+    // denominator is the scoped commands alone: a sixth command
+    // raises this count above the graded list.
+    let declared = flat.matches("pub async fn ").count();
+    assert_eq!(
+        declared,
+        commands.len(),
+        "the module declares {declared} scoped command(s) but this list grades {}. \
+         A new command needs its gate AND an entry above.",
         commands.len()
     );
 }
