@@ -1456,3 +1456,173 @@ fn a_first_key_rotation_installs_no_previous_key() {
         "no parked entry is created or left behind"
     );
 }
+
+/// The store guard checks that the three tables EXIST, not that they carry
+/// the columns the walk reads. A store-shaped file from a partial migration
+/// (or a hand-made copy) must refuse at the walk, naming the table it could
+/// not read — walking past a shape it cannot see would retire the outgoing
+/// key over rows that were never swept.
+#[test]
+fn the_walk_refuses_a_store_shape_it_cannot_read() {
+    for (ddl, table) in [
+        ("CREATE TABLE settings (key TEXT)", SETTINGS_TABLE),
+        (
+            "CREATE TABLE settings (key TEXT, value TEXT); \
+             CREATE TABLE users (id TEXT)",
+            USERS_TABLE,
+        ),
+        (
+            "CREATE TABLE settings (key TEXT, value TEXT); \
+             CREATE TABLE users (id TEXT, national_id TEXT, monthly_take_home_minor TEXT); \
+             CREATE TABLE payment_gateways (id TEXT)",
+            PAYMENT_GATEWAYS_TABLE,
+        ),
+    ] {
+        let conn = Connection::open_in_memory().expect("an in-memory db");
+        conn.execute_batch(ddl).expect("seed a partial store");
+        let mut visited = 0;
+        let err = walk_at_rest_rows(&conn, |_, _| {
+            visited += 1;
+            Ok(VisitOutcome::Skip)
+        })
+        .expect_err("a shape the walk cannot read must refuse");
+        assert!(
+            format!("{err:#}").contains(&format!("reading the {table} table")),
+            "the refusal names the unreadable table, got: {err:#}"
+        );
+        assert_eq!(visited, 0, "no row is visited past an unreadable shape");
+    }
+}
+
+/// A sealed value stored as a BLOB (type corruption, a bad restore, a writer
+/// that bound bytes) is not a row the walk may skip: skipping it counts the
+/// store as swept while that row still depends on the outgoing key. Each
+/// shape refuses, naming its table, before any visitor runs.
+#[test]
+fn the_walk_refuses_a_row_whose_sealed_value_is_not_text() {
+    // settings whole-value shape.
+    let conn = fresh_db();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, x'00ff')",
+        params![keys::SYNC_API_KEY],
+    )
+    .expect("seed a blob settings value");
+    let mut visited = 0;
+    let err = walk_at_rest_rows(&conn, |_, _| {
+        visited += 1;
+        Ok(VisitOutcome::Skip)
+    })
+    .expect_err("a blob settings value must refuse");
+    assert!(
+        format!("{err:#}").contains("reading the settings table"),
+        "got: {err:#}"
+    );
+    assert_eq!(visited, 0);
+
+    // users profile-column shape.
+    let conn = fresh_db();
+    conn.execute(
+        "INSERT OR IGNORE INTO roles (id, name) VALUES ('role-test', 'test-role')",
+        [],
+    )
+    .expect("seed the test role");
+    conn.execute(
+        "INSERT INTO users \
+         (id, username, pin_hash, display_name, role_id, national_id, monthly_take_home_minor) \
+         VALUES ('u-blob', 'u-blob', 'x', 'Test User', 'role-test', x'00ff', NULL)",
+        [],
+    )
+    .expect("seed a blob profile column");
+    let mut visited = 0;
+    let err = walk_at_rest_rows(&conn, |_, _| {
+        visited += 1;
+        Ok(VisitOutcome::Skip)
+    })
+    .expect_err("a blob profile column must refuse");
+    assert!(
+        format!("{err:#}").contains("reading the users table"),
+        "got: {err:#}"
+    );
+    assert_eq!(visited, 0);
+
+    // payment_gateways whole-column shape.
+    let conn = fresh_db();
+    conn.execute(
+        "INSERT INTO payment_gateways (id, tenant_id, name, is_active, config_json) \
+         VALUES ('gw-blob', 'default', 'gw-blob', 1, x'00ff')",
+        [],
+    )
+    .expect("seed a blob gateway config");
+    let mut visited = 0;
+    let err = walk_at_rest_rows(&conn, |_, _| {
+        visited += 1;
+        Ok(VisitOutcome::Skip)
+    })
+    .expect_err("a blob gateway config must refuse");
+    assert!(
+        format!("{err:#}").contains("reading the payment_gateways table"),
+        "got: {err:#}"
+    );
+    assert_eq!(visited, 0);
+}
+
+/// A write the store refuses mid-walk (a trigger, a constraint, a read-only
+/// page) must propagate naming the row it could not rewrite, and the row
+/// keeps its old ciphertext. Counting it rewritten — or swallowing the
+/// error and moving on — would retire the outgoing key over a row still
+/// sealed under it.
+#[test]
+fn a_write_failure_mid_walk_propagates_and_leaves_the_row_unchanged() {
+    // settings whole-value shape.
+    let conn = seeded_store();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_settings_write BEFORE UPDATE ON settings \
+         BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+    )
+    .expect("arm the write refusal");
+    let err = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Write("replacement".into())))
+        .expect_err("a refused settings write must propagate");
+    assert!(
+        format!("{err:#}").contains("rewriting the settings row for sync_api_key"),
+        "got: {err:#}"
+    );
+    assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "sealed-row-value");
+
+    // users profile-column shape.
+    let conn = fresh_db();
+    add_user(&conn, "u-1", Some("sealed-id"), None);
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_users_write BEFORE UPDATE ON users \
+         BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+    )
+    .expect("arm the write refusal");
+    let err = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Write("replacement".into())))
+        .expect_err("a refused profile write must propagate");
+    assert!(
+        format!("{err:#}").contains("rewriting users.national_id"),
+        "got: {err:#}"
+    );
+    assert_eq!(
+        read_profile(&conn, "u-1", "national_id"),
+        Some("sealed-id".to_string())
+    );
+
+    // payment_gateways whole-column shape.
+    let conn = fresh_db();
+    add_gateway(&conn, "gw-1", "a-sealed-gateway-config");
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_gateway_write BEFORE UPDATE ON payment_gateways \
+         BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+    )
+    .expect("arm the write refusal");
+    let err = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Write("replacement".into())))
+        .expect_err("a refused gateway write must propagate");
+    assert!(
+        format!("{err:#}").contains("rewriting the payment_gateways row for gw-1"),
+        "got: {err:#}"
+    );
+    assert_eq!(
+        read_gateway_config(&conn, "gw-1"),
+        "a-sealed-gateway-config"
+    );
+}
