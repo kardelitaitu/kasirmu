@@ -232,12 +232,12 @@ pub use checkout::{
 // reaches it through `use super::*` to pin the re-key and validation rules
 // directly. Gated to the test build so the library keeps them internal.
 #[cfg(test)]
-use checkout::invoice_number_best_effort;
-#[cfg(test)]
 use checkout::replay::{
     ReplayVerdict, count_rekey_settlements, rekey_stem, replay_on_unique_collision, replay_verdict,
     shortfall_basket_key, validated_attempt_id,
 };
+#[cfg(test)]
+use checkout::{invoice_number_best_effort, lock_store_db, resolve_stock_locations};
 
 mod preview;
 pub use preview::{

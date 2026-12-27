@@ -1110,6 +1110,58 @@ fn empty_stock_variance_is_an_empty_json_array() {
     assert!(stderr(&out).is_empty(), "stderr: {}", stderr(&out));
 }
 
+/// The JSON row shape the module doc promises is frozen here: a non-empty
+/// report must emit exactly the five documented keys per row, with the
+/// signed difference (stored - ledger) and rows ordered by absolute
+/// difference descending, so the worst disagreement is first in JSON too.
+#[test]
+fn stock_variance_json_rows_carry_the_frozen_key_set_and_signed_difference() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO inventory_locations (id, name, type, created_at, updated_at)
+             VALUES ('loc-main', 'Main', 'store', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+             ('item-over', 'SV-OVER', 'Over', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('item-under', 'SV-UNDER', 'Under', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO stock_movements (id, item_id, location_id, delta, reason, created_at) VALUES
+             ('mv-1', 'item-over', 'loc-main', 10, 'sale', '2025-01-01T00:00:00.000Z'),
+             ('mv-2', 'item-over', 'loc-main', -6, 'sale', '2025-01-01T00:00:00.000Z'),
+             ('mv-3', 'item-under', 'loc-main', 7, 'sale', '2025-01-01T00:00:00.000Z');
+         INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
+             ('item-over', 'loc-main', 8, '2025-01-01T00:00:00.000Z'),
+             ('item-under', 'loc-main', 1, '2025-01-01T00:00:00.000Z');",
+    )
+    .expect("seed divergent pairs");
+    drop(conn);
+
+    let out = store.run(&["stock-variance", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert!(stderr(&out).is_empty(), "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!([
+            {
+                "item_id": "item-under",
+                "location_id": "loc-main",
+                "stored_qty": 1,
+                "ledger_qty": 7,
+                "difference": -6
+            },
+            {
+                "item_id": "item-over",
+                "location_id": "loc-main",
+                "stored_qty": 8,
+                "ledger_qty": 4,
+                "difference": 4
+            }
+        ]),
+        "exact key set, signed difference, absolute-difference order"
+    );
+}
+
 #[test]
 fn migrate_check_never_creates_the_file_it_inspects() {
     let store = Store::new();

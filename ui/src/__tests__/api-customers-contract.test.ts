@@ -29,6 +29,7 @@ import {
   createCustomerScoped,
   updateCustomerScoped,
   deleteCustomerScoped,
+  getCustomerScoped,
 } from '@/api/customers';
 
 describe('customers.ts scoped mutation IPC contract', () => {
@@ -82,5 +83,17 @@ describe('customers.ts scoped mutation IPC contract', () => {
   it('propagates backend errors', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('permission denied'));
     await expect(deleteCustomerScoped('session-1', 'cust-1')).rejects.toThrow('permission denied');
+  });
+
+  it('getCustomerScoped reads one customer and can answer null', async () => {
+    mockInvoke.mockResolvedValue(null);
+    const customer = await getCustomerScoped('session-1', 'cust-1');
+    // The generated parameter order is (id, sessionToken): the reverse of the
+    // wrapper's, and both are strings, so a swap would still compile.
+    expect(mockInvoke).toHaveBeenCalledWith('get_customer_scoped', {
+      id: 'cust-1',
+      sessionToken: 'session-1',
+    });
+    expect(customer).toBeNull();
   });
 });

@@ -1155,19 +1155,34 @@ fn bounded_conflict_client() -> reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .unwrap_or_else(|e| {
-                    tracing::error!(
-                        error = %e,
-                        "could not build bounded HTTP client for sync conflicts; falling back to an unbounded client"
-                    );
-                    reqwest::Client::new()
-                })
+            or_unbounded_conflict_client(
+                reqwest::Client::builder()
+                    .connect_timeout(std::time::Duration::from_secs(10))
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build(),
+            )
         })
         .clone()
+}
+
+/// The bounded client, or — when the builder itself fails (a TLS
+/// backend that will not initialise) — a plain client rather than a
+/// panic inside a UI command. The fallback loses the timeouts, which
+/// is why it is logged at error level; it keeps the conflict queue
+/// reachable on a machine whose TLS stack is broken in a way the
+/// bounded builder trips over. Split out as a free function so the
+/// failure arm the production builder never takes in tests is the
+/// arm the tests pin (the `probe_resolved_sync_url` pattern).
+fn or_unbounded_conflict_client<E: std::fmt::Display>(
+    built: Result<reqwest::Client, E>,
+) -> reqwest::Client {
+    built.unwrap_or_else(|e| {
+        tracing::error!(
+            error = %e,
+            "could not build bounded HTTP client for sync conflicts; falling back to an unbounded client"
+        );
+        reqwest::Client::new()
+    })
 }
 
 /// The configured sync server URL and API key, from the database the

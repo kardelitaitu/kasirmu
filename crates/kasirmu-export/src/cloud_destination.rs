@@ -202,23 +202,32 @@ pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";
 pub fn seal_cloud_export_credentials(
     config: &CloudExportConfig,
 ) -> Result<CloudExportConfig, ExportError> {
+    seal_cloud_export_credentials_with(config, kasirmu_crypto::encrypt_cloud_export_secret)
+}
+
+/// [`seal_cloud_export_credentials`] with the encryptor injected.
+///
+/// The seam exists for the failure arm: the real encryptor only fails
+/// when key derivation does, which no test can force, and that arm is
+/// the one that must never degrade — a sealing failure refuses, it
+/// never hands the plaintext credential onward to be persisted.
+fn seal_cloud_export_credentials_with<E: std::fmt::Display>(
+    config: &CloudExportConfig,
+    encrypt: impl Fn(&str) -> Result<String, E>,
+) -> Result<CloudExportConfig, ExportError> {
     let mut sealed = config.clone();
     match &mut sealed.destination {
         ExportDestination::BigQuery(cfg) => {
-            cfg.service_account_key_b64 = kasirmu_crypto::encrypt_cloud_export_secret(
-                &cfg.service_account_key_b64,
-            )
-            .map_err(|e| {
+            cfg.service_account_key_b64 = encrypt(&cfg.service_account_key_b64).map_err(|e| {
                 ExportError::Internal(format!(
                     "failed to encrypt BigQuery service-account key: {e}"
                 ))
             })?;
         }
         ExportDestination::Snowflake(cfg) => {
-            cfg.password =
-                kasirmu_crypto::encrypt_cloud_export_secret(&cfg.password).map_err(|e| {
-                    ExportError::Internal(format!("failed to encrypt Snowflake password: {e}"))
-                })?;
+            cfg.password = encrypt(&cfg.password).map_err(|e| {
+                ExportError::Internal(format!("failed to encrypt Snowflake password: {e}"))
+            })?;
         }
     }
     Ok(sealed)

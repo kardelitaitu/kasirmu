@@ -266,6 +266,22 @@ impl LoopbackListener {
         handoff: BrowserHandoff,
         expected_state: &str,
     ) -> Result<Self, LoopbackError> {
+        Self::bind_at_with(addr, handoff, expected_state, TcpListener::local_addr)
+    }
+
+    /// [`Self::bind_at`] with the bound-address read injected, so
+    /// its fault arm is reachable through the bind itself: a
+    /// healthy listener does not fail `local_addr` on demand, and
+    /// a failed read must refuse the bind rather than hand out a
+    /// listener whose redirect URI names a guessed port. A plain
+    /// fn pointer, because the read is a stateless OS call.
+    #[doc(hidden)]
+    pub fn bind_at_with(
+        addr: std::net::SocketAddr,
+        handoff: BrowserHandoff,
+        expected_state: &str,
+        local_addr: fn(&TcpListener) -> std::io::Result<SocketAddr>,
+    ) -> Result<Self, LoopbackError> {
         if expected_state.is_empty() {
             return Err(LoopbackError::Invalid(
                 "the device-link state must not be empty".to_string(),
@@ -279,7 +295,7 @@ impl LoopbackListener {
         let listener = TcpListener::bind(addr).map_err(|e| {
             LoopbackError::Internal(format!("could not bind the loopback listener: {e}"))
         })?;
-        let port = bound_port(listener.local_addr())?;
+        let port = bound_port(local_addr(&listener))?;
         Ok(Self {
             listener,
             port,
@@ -307,9 +323,31 @@ impl LoopbackListener {
     /// asks for `/favicon.ico` immediately after the redirect and consuming the one-shot
     /// accept on that request would hang the user's sign-in.
     pub fn wait_for_callback(self, timeout: Duration) -> Result<LinkCallback, LoopbackError> {
+        self.wait_for_callback_with(
+            timeout,
+            |listener| listener.set_nonblocking(true),
+            TcpListener::accept,
+        )
+    }
+
+    /// [`Self::wait_for_callback`] with the listener setup and the
+    /// accept step injected, so their fault arms are reachable
+    /// through the wait itself: a healthy listener neither refuses
+    /// non-blocking setup nor produces a fatal accept error on
+    /// demand, and each fault must refuse the wait as itself —
+    /// never block past the deadline, and never report a timeout
+    /// that did not happen. Plain fn pointers, because both steps
+    /// are stateless OS calls.
+    #[doc(hidden)]
+    pub fn wait_for_callback_with(
+        self,
+        timeout: Duration,
+        setup: fn(&TcpListener) -> std::io::Result<()>,
+        accept: fn(&TcpListener) -> std::io::Result<(TcpStream, SocketAddr)>,
+    ) -> Result<LinkCallback, LoopbackError> {
         let deadline = callback_deadline(timeout);
         // Non-blocking so the deadline is honoured without a second thread.
-        listener_setup(self.listener.set_nonblocking(true))?;
+        listener_setup(setup(&self.listener))?;
         // Each accepted connection is served on its own thread: serving
         // serially let one local connection that sent half a request line
         // and went silent (slowloris) hold the whole wait past its deadline
@@ -331,7 +369,7 @@ impl LoopbackListener {
                     "timed out waiting for the browser to return".to_string(),
                 ));
             }
-            match accept_step(self.listener.accept()) {
+            match accept_step(accept(&self.listener)) {
                 AcceptStep::Serve(stream) => {
                     if active.load(Ordering::SeqCst) >= MAX_CONCURRENT_CALLBACK_CONNECTIONS {
                         // At capacity: close unserved rather than queue
@@ -459,7 +497,7 @@ pub fn serve(
         remaining,
         expected_state,
         |s| s.set_nonblocking(false),
-        |s| s.try_clone(),
+        TcpStream::try_clone,
     )
 }
 
@@ -468,20 +506,17 @@ pub fn serve(
 /// `set_nonblocking(false)` nor `try_clone` fails on a healthy
 /// accepted socket, and both must answer `None` — a junk
 /// connection that cannot even be prepared never ends the wait
-/// and never receives a page claiming an outcome.
+/// and never receives a page claiming an outcome. Plain fn
+/// pointers, because both steps are stateless OS calls.
 #[doc(hidden)]
-pub fn serve_with<F, G>(
+pub fn serve_with(
     mut stream: TcpStream,
     handoff: BrowserHandoff,
     remaining: Duration,
     expected_state: &str,
-    set_blocking: F,
-    clone_stream: G,
-) -> Option<LinkCallback>
-where
-    F: FnOnce(&TcpStream) -> std::io::Result<()>,
-    G: FnOnce(&TcpStream) -> std::io::Result<TcpStream>,
-{
+    set_blocking: fn(&TcpStream) -> std::io::Result<()>,
+    clone_stream: fn(&TcpStream) -> std::io::Result<TcpStream>,
+) -> Option<LinkCallback> {
     // The listener is non-blocking so the deadline is honoured; whether an accepted socket
     // inherits that is platform-defined, so say it explicitly — otherwise `read_line` can
     // return early on a request that has not arrived yet and the callback is lost.

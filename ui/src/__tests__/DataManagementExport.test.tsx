@@ -555,4 +555,19 @@ describe('DataManagement — Export', () => {
     const selectAll = screen.getByLabelText('Select all / none') as HTMLInputElement;
     expect(selectAll.checked).toBe(true);
   });
+
+  it('reveals and re-hides the export password from the eye toggle', async () => {
+    const user = userEvent.setup();
+    render(<DataManagementScreen />);
+    await waitFor(() => expect(screen.getByText('Next: Encryption')).toBeInTheDocument());
+    await user.click(screen.getByText('Next: Encryption'));
+    await waitFor(() => expect(screen.getByText('Set encryption password')).toBeInTheDocument());
+    const input = document.getElementById('export-password') as HTMLInputElement;
+    expect(input.type).toBe('password');
+    const toggle = document.querySelector('.data-mgmt-password-toggle') as HTMLElement;
+    await user.click(toggle);
+    expect(input.type, 'the eye reveals the password').toBe('text');
+    await user.click(toggle);
+    expect(input.type, 'and hides it again').toBe('password');
+  });
 });

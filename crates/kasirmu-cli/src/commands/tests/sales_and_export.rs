@@ -1046,3 +1046,256 @@ fn run_product_create_stores_the_given_category_and_barcode() {
 //    (`create` always wrote the core default `retail`, `update` passed
 //    `None`), so a restaurant menu item or service created through the CLI
 //    was always a stock-tracking retail product.
+
+// ── Product command arms the black-box suite exercises only in a
+//    subprocess (invisible to per-crate coverage) or not at all: the
+//    unparseable-default-currency fallback, update refusals, an explicit
+//    category move, the bundle-held delete refusal, and text rendering of
+//    stocked vs stockless rows. Each pin asserts the observable state, not
+//    just that the call returned.
+
+/// A stored `currency.default` that does not parse (legacy row, hand-edited
+/// settings) must not price the new product in that garbage code nor refuse
+/// the create: the documented fallback is USD. A lowercase, padded but valid
+/// code normalises to the canonical code instead of falling back.
+#[test]
+fn product_create_without_currency_falls_back_when_the_default_is_unparseable() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    kasirmu_core::Settings::set_default_currency(&conn, "NOPE").unwrap();
+    let store = make_store(&conn);
+
+    let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-BADDEF", "Kopi", "15000"])
+        .expect("product create parses without --currency");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-BADDEF").unwrap().unwrap();
+    assert_eq!(p.product.price.minor_units, 15000);
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "USD",
+        "an unparseable stored default must fall back to USD, not be stored verbatim"
+    );
+
+    kasirmu_core::Settings::set_default_currency(&conn, " idr ").unwrap();
+    let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-LOWDEF", "Teh", "8000"])
+        .expect("product create parses without --currency");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-LOWDEF").unwrap().unwrap();
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "IDR",
+        "a padded lowercase stored default must normalise, not fall back to USD"
+    );
+}
+
+/// An explicit but invalid `--currency` (or `--product-type`) on update is a
+/// validation refusal that writes nothing — it must not silently keep the
+/// old unit or reset the type while applying the name/price edit.
+#[test]
+fn product_update_refuses_invalid_currency_and_type_without_writing() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_product_create(
+        &store,
+        "SKU-UC",
+        "Widget",
+        1000,
+        "IDR",
+        None,
+        None,
+        Some("restaurant"),
+    )
+    .unwrap();
+
+    let err = run_product_update(
+        &store,
+        "SKU-UC",
+        "Changed",
+        2000,
+        Some("NOPE"),
+        None,
+        None,
+        None,
+    )
+    .expect_err("an invalid update currency must be refused");
+    assert!(
+        format!("{err:#}").contains("invalid currency code: NOPE"),
+        "the refusal must name the bad code: {err:#}"
+    );
+
+    let err = run_product_update(
+        &store,
+        "SKU-UC",
+        "Changed",
+        2000,
+        None,
+        None,
+        None,
+        Some("wizard"),
+    )
+    .expect_err("an unknown update product type must be refused");
+    assert!(
+        format!("{err:#}").contains("retail, restaurant, service"),
+        "the refusal must name the accepted types: {err:#}"
+    );
+
+    let p = store.get_product("SKU-UC").unwrap().unwrap();
+    assert_eq!(p.product.name, "Widget", "a refused update writes nothing");
+    assert_eq!(p.product.price.minor_units, 1000);
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "IDR"
+    );
+}
+
+/// Naming a category on update moves the product there (the omitted-flag
+/// preservation and explicit-empty clearing arms are pinned elsewhere); the
+/// barcode the operator did not mention rides along unchanged.
+#[test]
+fn product_update_moves_the_product_to_an_explicitly_named_category() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    store
+        .create_category("cat-1", "Drinks", "#fff", "")
+        .unwrap();
+    store.create_category("cat-2", "Food", "#000", "").unwrap();
+    run_product_create(
+        &store,
+        "SKU-MOVE",
+        "Kopi",
+        15000,
+        "IDR",
+        Some("cat-1"),
+        Some("BAR-MOVE"),
+        None,
+    )
+    .unwrap();
+
+    run_product_update(
+        &store,
+        "SKU-MOVE",
+        "Kopi",
+        15000,
+        None,
+        Some("cat-2"),
+        None,
+        None,
+    )
+    .unwrap();
+
+    let p = store.get_product("SKU-MOVE").unwrap().unwrap();
+    assert_eq!(
+        p.product.category_id.as_deref(),
+        Some("cat-2"),
+        "an explicit --category-id must move the product"
+    );
+    assert_eq!(
+        p.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("BAR-MOVE"),
+        "the unmentioned barcode must be preserved across the move"
+    );
+}
+
+/// Deleting a product held by a bundle is a named validation refusal, not
+/// the not-found arm and not a raw foreign-key fault; the product survives.
+#[test]
+fn product_delete_refuses_a_bundle_component_and_names_the_bundle() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_product_create(&store, "COMP-1", "Component", 500, "USD", None, None, None).unwrap();
+    run_product_create(&store, "B-GIFT", "Gift Box", 0, "USD", None, None, None).unwrap();
+    let bundle = kasirmu_core::ProductBundle {
+        id: "bundle-gift".into(),
+        bundle_sku: "B-GIFT".into(),
+        name: "Gift Box".into(),
+        description: String::default(),
+        bundle_price_minor: Some(500),
+        currency: "USD".into(),
+        active: true,
+        created_at: "2026-12-27T00:00:00.000Z".into(),
+        updated_at: "2026-12-27T00:00:00.000Z".into(),
+    };
+    let item = kasirmu_core::BundleItem {
+        id: "bundle-item-1".into(),
+        bundle_id: bundle.id.clone(),
+        sku: "COMP-1".into(),
+        qty: 1,
+        unit_price_minor: None,
+    };
+    store.create_bundle(&bundle, &[item]).unwrap();
+
+    let err = run_product_delete(&store, "COMP-1")
+        .expect_err("deleting a bundle component must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("B-GIFT") && msg.contains("bundle"),
+        "the refusal must name the bundle holding the product: {msg}"
+    );
+    assert!(
+        !msg.to_ascii_lowercase().contains("not found"),
+        "a bundle-held product exists; this is not the not-found arm: {msg}"
+    );
+    assert!(
+        store.get_product("COMP-1").unwrap().is_some(),
+        "a refused delete must leave the product in place"
+    );
+}
+
+/// Text-mode list/get render both stock shapes: a stocked retail row (a
+/// numeric quantity) and a stockless service row (no inventory). Rendering
+/// is read-only — the rows and their stock are unchanged afterwards, and a
+/// page cut short by `--limit` still succeeds.
+#[test]
+fn product_list_and_get_render_stocked_and_stockless_rows() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_product_create(
+        &store,
+        "SKU-STOCKED",
+        "Widget",
+        1000,
+        "USD",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    run_product_create(
+        &store,
+        "SKU-SERVICE",
+        "Haircut",
+        5000,
+        "USD",
+        None,
+        None,
+        Some("service"),
+    )
+    .unwrap();
+
+    let stocked = store.get_product("SKU-STOCKED").unwrap().unwrap();
+    assert_eq!(stocked.stock_qty, Some(0), "retail rows carry a quantity");
+    let service = store.get_product("SKU-SERVICE").unwrap().unwrap();
+    assert_eq!(service.stock_qty, None, "service rows carry no inventory");
+
+    run_product_list(&store, None, None).expect("text list of both rows renders");
+    run_product_list(&store, Some(1), None).expect("a truncated text page renders");
+    run_product_get(&store, "SKU-SERVICE").expect("text get of a stockless row renders");
+    run_product_get(&store, "SKU-STOCKED").expect("text get of a stocked row renders");
+
+    assert_eq!(
+        store.list_products().unwrap().len(),
+        2,
+        "rendering must not mutate the catalog"
+    );
+}

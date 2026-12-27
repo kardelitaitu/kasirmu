@@ -344,7 +344,7 @@ pub fn session_keepalive(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<SessionKeepaliveResult, BridgeError> {
-    session_keepalive_with_clock(ctx, session_token, now_ts)
+    session_keepalive_with_clock(ctx, session_token, &now_ts)
 }
 
 /// [`session_keepalive`] with the clock read injected, so the
@@ -353,10 +353,20 @@ pub fn session_keepalive(
 /// happens at the same point in the sequence: after the unknown /
 /// expired token refusals, which keep their `InvalidSession` answer
 /// (and the eviction) even when the clock is unreadable.
+///
+/// The seam is a trait object, not a generic `impl FnOnce`, on
+/// purpose: a generic seam monomorphises a second copy of the door
+/// for every test closure, and the production copy's refusal arms
+/// (unreadable clock, faulting verifier, poisoned mint) then read
+/// as uncovered lines no test can reach. One shared body means the
+/// arms the tests drive are the arms production runs. The same
+/// applies to the switch and impersonation seams below. `+ Sync`
+/// is load-bearing: the async doors' futures must stay `Send`
+/// for the Tauri command handlers that await them.
 pub(super) fn session_keepalive_with_clock(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
-    now_ts: impl FnOnce() -> Option<i64>,
+    now_ts: &(dyn Fn() -> Option<i64> + Sync),
 ) -> Result<SessionKeepaliveResult, BridgeError> {
     let mut store = ctx
         .sessions
@@ -437,7 +447,7 @@ pub async fn switch_organization(
     org_id: &str,
     pin: &str,
 ) -> Result<CreateSessionResult, BridgeError> {
-    switch_organization_with_clock(ctx, session_token, org_id, pin, now_ts).await
+    switch_organization_with_clock(ctx, session_token, org_id, pin, &now_ts).await
 }
 
 /// [`switch_organization`] with the clock read injected, so the
@@ -451,7 +461,7 @@ pub(super) async fn switch_organization_with_clock(
     session_token: &str,
     org_id: &str,
     pin: &str,
-    now_ts: impl FnOnce() -> Option<i64>,
+    now_ts: &(dyn Fn() -> Option<i64> + Sync),
 ) -> Result<CreateSessionResult, BridgeError> {
     switch_organization_with_clock_and_verifier(
         ctx,
@@ -476,7 +486,7 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
     session_token: &str,
     org_id: &str,
     pin: &str,
-    now_ts: impl FnOnce() -> Option<i64>,
+    now_ts: &(dyn Fn() -> Option<i64> + Sync),
     verifier: &dyn PinVerifier,
 ) -> Result<CreateSessionResult, BridgeError> {
     // 1. Resolve + authenticate the current session.
@@ -645,7 +655,7 @@ pub async fn impersonate_user_scoped(
     session_token: &str,
     target_user_id: &str,
 ) -> Result<CreateSessionResult, BridgeError> {
-    impersonate_user_scoped_with_clock(ctx, session_token, target_user_id, now_ts).await
+    impersonate_user_scoped_with_clock(ctx, session_token, target_user_id, &now_ts).await
 }
 
 /// [`impersonate_user_scoped`] with the clock read injected, so the
@@ -658,7 +668,7 @@ pub(super) async fn impersonate_user_scoped_with_clock(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     target_user_id: &str,
-    now_ts: impl FnOnce() -> Option<i64>,
+    now_ts: &(dyn Fn() -> Option<i64> + Sync),
 ) -> Result<CreateSessionResult, BridgeError> {
     // 1. Resolve and authenticate the operator's own session.
     let operator = ctx.resolve_session(session_token)?;

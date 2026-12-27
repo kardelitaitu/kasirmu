@@ -101,3 +101,77 @@ describe('useKdsTabIndicator WAAPI under prefers-reduced-motion', () => {
     expect(animateSpy).not.toHaveBeenCalled();
   });
 });
+
+// ── The two dark arms: a tab that is not mounted yet, and the resize re-measure
+//
+// The first effect returns at its first line while the tab refs are empty
+// (the screen commits the pill before the tab markup exists on a cold mount),
+// and the second effect's handler had never run at all: the pill only ever
+// moved because of a tab CHANGE, so a window resize left it on the old tab.
+describe('useKdsTabIndicator — unarmed tab refs and the resize re-measure', () => {
+  function Host2({
+    activeTab,
+    showTabs,
+  }: {
+    activeTab: 'open' | 'completed';
+    showTabs: boolean;
+  }) {
+    const { tabIndicator, tabsTrackRef, tabOpenRef, tabCompletedRef, tabIndicatorRef } =
+      useKdsTabIndicator({ activeTab, orderCount: 1 });
+    return (
+      <div ref={tabsTrackRef as unknown as DomRef<HTMLDivElement>}>
+        {showTabs && (
+          <>
+            <button type="button" ref={tabOpenRef as unknown as DomRef<HTMLButtonElement>}>Open</button>
+            <button type="button" ref={tabCompletedRef as unknown as DomRef<HTMLButtonElement>}>Completed</button>
+          </>
+        )}
+        <span
+          data-testid="pill"
+          ref={tabIndicatorRef as unknown as DomRef<HTMLSpanElement>}
+          style={{ left: tabIndicator.left, width: tabIndicator.width }}
+        />
+      </div>
+    );
+  }
+
+  it('measures nothing while the tabs are unmounted, then re-measures on resize', () => {
+    const view = render(<Host2 activeTab="completed" showTabs={false} />);
+    const pill = () => view.getByTestId('pill');
+
+    // Both effects return early: no tab ref, so the pill keeps its seed.
+    expect(pill().style.left).toBe('3px');
+    expect(pill().style.width).toBe('0px');
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(pill().style.width).toBe('0px');
+
+    // Mount the tabs, then let the window resize land on a laid-out button.
+    view.rerender(<Host2 activeTab="completed" showTabs />);
+    const completed = view.getByRole('button', { name: 'Completed' });
+    Object.defineProperty(completed, 'offsetLeft', { configurable: true, value: 42 });
+    Object.defineProperty(completed, 'offsetWidth', { configurable: true, value: 96 });
+
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(pill().style.left).toBe('42px');
+    expect(pill().style.width).toBe('96px');
+  });
+
+  it('re-measures the OPEN tab on resize too', () => {
+    const view = render(<Host2 activeTab="open" showTabs />);
+    const open = view.getByRole('button', { name: 'Open' });
+    Object.defineProperty(open, 'offsetLeft', { configurable: true, value: 12 });
+    Object.defineProperty(open, 'offsetWidth', { configurable: true, value: 64 });
+
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(view.getByTestId('pill').style.left).toBe('12px');
+    expect(view.getByTestId('pill').style.width).toBe('64px');
+  });
+
+});
+

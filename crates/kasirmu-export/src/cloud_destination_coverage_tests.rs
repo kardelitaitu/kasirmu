@@ -1,7 +1,7 @@
 //! Coverage pins for cloud_destination: NDJSON shaping, identifier
 //! boundaries, seal/unseal refusal paths, corrupt stored configs, and
 //! the warehouse login/batch/classify orchestration over a scripted
-//! transport. Only the reqwest socket shell itself stays uncovered.
+//! transport, and the reqwest socket shell over a loopback server.
 
 use super::*;
 use crate::test_support::FakeSettings;
@@ -1632,4 +1632,243 @@ fn gcp_token_non_2xx_without_an_error_code_names_only_the_status() {
     ))
     .unwrap_err();
     assert_eq!(err, "token endpoint returned 503 Service Unavailable");
+}
+
+// ── Seal failure refusal (injectable encryptor seam) ─────────────────────
+
+#[test]
+fn a_sealing_failure_refuses_instead_of_returning_plaintext() {
+    // The one failure that must never degrade silently: if sealing
+    // fails, the credential must not travel onward as plaintext to be
+    // persisted by save_cloud_export_config. The real encryptor only
+    // fails when key derivation does, which a test cannot force, so
+    // the refusal is pinned through the seam.
+    for (cfg, secret, destination) in [
+        (
+            bq_config("c2VjcmV0LWtleQ=="),
+            "c2VjcmV0LWtleQ==",
+            "BigQuery",
+        ),
+        (sf_config("hunter2-secret"), "hunter2-secret", "Snowflake"),
+    ] {
+        let err = seal_cloud_export_credentials_with(&cfg, |_| {
+            Err::<String, &str>("key derivation unavailable")
+        })
+        .unwrap_err();
+        assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+        assert!(
+            err.to_string().contains(destination),
+            "error must name the destination: {err}"
+        );
+        assert!(
+            !err.to_string().contains(secret),
+            "error must not echo the credential: {err}"
+        );
+    }
+}
+
+#[test]
+fn sealing_transforms_only_the_credential_field() {
+    // Identifiers stay legible in the stored JSON; only the secret
+    // field passes through the encryptor, exactly once.
+    let seen = std::cell::RefCell::new(Vec::new());
+    let sealed = seal_cloud_export_credentials_with(&sf_config("hunter2"), |plain| {
+        seen.borrow_mut().push(plain.to_string());
+        Ok::<String, &str>(format!("sealed:{plain}"))
+    })
+    .unwrap();
+    assert_eq!(seen.borrow().as_slice(), ["hunter2"]);
+    match sealed.destination {
+        ExportDestination::Snowflake(cfg) => {
+            assert_eq!(cfg.password, "sealed:hunter2");
+            assert_eq!(cfg.username, "svc_user");
+            assert_eq!(cfg.account_url, "https://acct.snowflakecomputing.com");
+        }
+        _ => panic!("expected Snowflake"),
+    }
+}
+
+// ── Reqwest socket shell over loopback ───────────────────────────────────
+//
+// The scripted transports above pin the orchestration; these pin the
+// one implementation that opens a socket: the bearer actually travels
+// as an Authorization header (and only when a token exists), form
+// fields are url-encoded (the GCP assertion is a signed credential and
+// must arrive byte-identical after decoding), a non-JSON body reads as
+// Null rather than an error, and a transport failure never echoes the
+// credential it was carrying.
+
+/// Serve one HTTP response on loopback; returns the URL and a handle
+/// yielding the raw captured request.
+fn serve_once(
+    status_line: &str,
+    content_type: &str,
+    body: &str,
+) -> (String, std::thread::JoinHandle<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let response = format!(
+        "HTTP/1.1 {status_line}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+            .unwrap();
+        let mut captured = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            captured.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&captured).to_lowercase();
+            if let Some(header_end) = text.find("\r\n\r\n") {
+                let content_length: usize = text[..header_end]
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse().ok())
+                    .unwrap_or(0);
+                if captured.len() >= header_end + 4 + content_length {
+                    break;
+                }
+            }
+        }
+        stream.write_all(response.as_bytes()).unwrap();
+        String::from_utf8_lossy(&captured).into_owned()
+    });
+    (format!("http://{addr}/endpoint"), handle)
+}
+
+/// A loopback URL nothing listens on: connect is refused immediately.
+fn closed_loopback_url() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{addr}/endpoint")
+}
+
+#[tokio::test]
+async fn reqwest_post_json_sends_bearer_and_parses_the_json_response() {
+    let (url, server) = serve_once("201 Created", "application/json", r#"{"ok":true}"#);
+    let http = ReqwestWarehouseHttp(http_client().unwrap());
+    let (status, body) = http
+        .post_json(&url, Some("tok-secret"), &serde_json::json!({"rows": [1]}))
+        .await
+        .unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(body, serde_json::json!({"ok": true}));
+    let request = server.join().unwrap().to_lowercase();
+    assert!(
+        request.contains("authorization: bearer tok-secret"),
+        "bearer must travel as a header: {request}"
+    );
+    assert!(request.contains("accept: application/json"), "{request}");
+    assert!(request.contains(r#"{"rows":[1]}"#), "{request}");
+}
+
+#[tokio::test]
+async fn reqwest_post_json_without_a_bearer_sends_no_authorization() {
+    // The Snowflake login POST carries the password in the body and
+    // must not invent an Authorization header; a non-JSON error body
+    // (proxy/SSO page) reads as Null with the status intact, so the
+    // caller's status-first refusal still decides.
+    let (url, server) = serve_once("502 Bad Gateway", "text/plain", "upstream exploded");
+    let http = ReqwestWarehouseHttp(http_client().unwrap());
+    let (status, body) = http
+        .post_json(&url, None, &serde_json::json!({"data": {}}))
+        .await
+        .unwrap();
+    assert_eq!(status, 502);
+    assert_eq!(body, serde_json::Value::Null);
+    let request = server.join().unwrap().to_lowercase();
+    assert!(!request.contains("authorization:"), "{request}");
+}
+
+#[tokio::test]
+async fn reqwest_post_json_transport_error_echoes_no_credential() {
+    let http = ReqwestWarehouseHttp(http_client().unwrap());
+    let err = http
+        .post_json(
+            &closed_loopback_url(),
+            Some("tok-secret-marker"),
+            &serde_json::json!({"PASSWORD": "hunter2-marker"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.contains("tok-secret-marker"), "{err}");
+    assert!(!err.contains("hunter2-marker"), "{err}");
+}
+
+#[tokio::test]
+async fn reqwest_post_form_url_encodes_the_assertion() {
+    let (url, server) = serve_once("200 OK", "application/json", r#"{"access_token":"tok-1"}"#);
+    let http = ReqwestWarehouseHttp(http_client().unwrap());
+    let fields = [
+        ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+        ("assertion", "a+b/c=d e"),
+    ];
+    let (status, body) = http.post_form(&url, &fields).await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body["access_token"], "tok-1");
+    let request = server.join().unwrap().to_lowercase();
+    assert!(
+        request.contains("content-type: application/x-www-form-urlencoded"),
+        "{request}"
+    );
+    // Every reserved character in the signed assertion is encoded, so
+    // the endpoint decodes the exact bytes that were signed.
+    assert!(request.contains("assertion=a%2bb%2fc%3dd+e"), "{request}");
+}
+
+#[tokio::test]
+async fn reqwest_post_form_non_json_body_reads_as_null() {
+    let (url, server) = serve_once("503 Service Unavailable", "text/html", "<html>down</html>");
+    let http = ReqwestWarehouseHttp(http_client().unwrap());
+    let (status, body) = http
+        .post_form(&url, &[("grant_type", "jwt-bearer")])
+        .await
+        .unwrap();
+    assert_eq!(status, 503);
+    assert_eq!(body, serde_json::Value::Null);
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn reqwest_post_form_transport_error_echoes_no_assertion() {
+    let http = ReqwestWarehouseHttp(http_client().unwrap());
+    let err = http
+        .post_form(
+            &closed_loopback_url(),
+            &[("assertion", "signed-assertion-marker")],
+        )
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("token request:"), "{err}");
+    assert!(!err.contains("signed-assertion-marker"), "{err}");
+}
+
+#[tokio::test]
+async fn snowflake_export_to_an_unreachable_account_refuses_without_echoing_the_password() {
+    // The production shell end to end — dispatch, client construction,
+    // login POST — against an https loopback port nothing listens on.
+    // The refusal must name the auth phase and must not carry the
+    // password that the login body was transporting.
+    let mut cfg = sf_config("hunter2-marker");
+    let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+        panic!("expected Snowflake")
+    };
+    inner.account_url = closed_loopback_url().replacen("http://", "https://", 1);
+    let err = CloudExporter::export(&full_bundle(), &cfg)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+    assert!(
+        err.to_string().contains("Snowflake auth request failed"),
+        "got: {err}"
+    );
+    assert!(!err.to_string().contains("hunter2-marker"), "got: {err}");
 }

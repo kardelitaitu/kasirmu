@@ -11,9 +11,10 @@
 //! move without touching those scans.
 //!
 //! The package-read band (`read_package_file`, `read_opened_package_file`,
-//! `warn_if_header_unauthenticated`) split out of `data.rs` on 2026-12-27 to
-//! bring that file back under the 1,000-line per-file budget; it carries the
-//! same scan-free property as the rest of this file (no `pub async fn`, no
+//! `read_package_reader`, `warn_if_header_unauthenticated`) split out of
+//! `data.rs` on 2026-12-27 to bring that file back under the 1,000-line
+//! per-file budget; it carries the same scan-free property as the rest of
+//! this file (no `pub async fn`, no
 //! `tx.execute(`), so the two `data_tests.rs` source scans needed no widening.
 //!
 //! Main items: [`exportable_settings_rows`], [`gate_import_product_batch`],
@@ -511,8 +512,6 @@ pub(super) fn read_opened_package_file(
     path: &str,
     file: std::fs::File,
 ) -> Result<Vec<u8>, BridgeError> {
-    use std::io::Read;
-
     let metadata = file
         .metadata()
         .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
@@ -521,11 +520,28 @@ pub(super) fn read_opened_package_file(
             "reading file: {path} is not a regular file"
         )));
     }
+    read_package_reader(path, file, metadata.len())
+}
+
+/// The bounded read itself, over any reader: at most one byte past
+/// the cap is materialised, a mid-read fault refuses by name, and
+/// the size check runs on the bytes actually read — a file that
+/// grows between the stat and the read is refused here, not
+/// trusted from its earlier metadata. Split from the opened-file
+/// door so both faults are schedulable in a fixture.
+pub(super) fn read_package_reader(
+    path: &str,
+    reader: impl std::io::Read,
+    capacity_hint: u64,
+) -> Result<Vec<u8>, BridgeError> {
+    use std::io::Read;
+
     let cap = kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES;
-    let mut data = Vec::with_capacity(metadata.len().min(cap) as usize);
-    file.take(cap + 1)
+    let mut data = Vec::with_capacity(capacity_hint.min(cap) as usize);
+    reader
+        .take(cap + 1)
         .read_to_end(&mut data)
-        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+        .map_err(|e| BridgeError::Internal(format!("reading file '{path}': {e}")))?;
     kasirmu_core::kasirpkg::check_package_size(data.len() as u64)?;
     Ok(data)
 }

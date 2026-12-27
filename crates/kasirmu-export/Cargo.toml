@@ -36,3 +36,5 @@ reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]
 kasirmu-test-support = { path = "../kasirmu-test-support" }
+# Loopback tests for the reqwest warehouse transport shell.
+tokio = { workspace = true }

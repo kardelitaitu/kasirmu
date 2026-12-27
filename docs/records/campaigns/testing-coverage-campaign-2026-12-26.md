@@ -9151,3 +9151,293 @@ Verification: 75 tests green across the six files; UI typecheck at exactly the
 26 production errors (three TS2359/TS2352 slips on the generated arg types were
 fixed before commit — ReceiptLayoutArgs is mm-suffixed, QrisAutoChargeArgs keys
 on saleId, CreateInstanceRequest needs id/type_key/store_id); ESLint exit 0.
+
+## Round 167 — the last six API doors, and four small components nobody clicked
+
+**Date:** 2026-12-27. **Scope:** close the API layer's remaining reachable statements and drive the small components whose only dark code was a handler no suite had ever pressed. No production change.
+
+### Part A — the API layer's last doors
+
+The round-142 sweep left ten dark statements in `ui/src/api/`. Six were reachable and are now closed; four are ceilings with proof (see the round-142 section). Each of the six is a distinct backend door, and each carries an argument-order or shape risk that a green screen suite cannot see:
+
+| File | Door | The risk it pins |
+|---|---|---|
+| `api/customers.ts` | `getCustomerScoped` (:69) | The generated signature is `(id, sessionToken)` — the REVERSE of the wrapper's `(sessionToken, id)`, and both are strings, so a swap still compiles. |
+| `api/memos.ts` | `listAuthoredMemosScoped` (:126) | Desktop-only management read, separate from the store-wide banner list; a missing binding throws only on this path. |
+| `api/shifts.ts` | `createCashPayoutScoped` (:71) | The wire carries ONE `args` object (`shiftId`/`amountMinor`/`reason`), not four positional fields. |
+| `api/offline.ts` | `testSyncConnectionScoped` (:228) | The scoped twin of the sync probe; the unscoped one is what suites used. |
+| `api/image-pick.ts` | `if (!source) return null` (:106) | `multiple: false` does not stop a shell answering `[]`; without this guard the empty string travels on as a path. |
+| `api/local-payment.ts` | `writeStaticQrPayload` non-object guard (:118) | A scalar or array `parameters` bag is handed back UNTOUCHED so the backend refuses it, instead of the UI silently replacing whatever the operator stored. |
+
+Cases went into the existing contract suites (`api-customers-contract`, `api-memos-contract`, `api-shifts-contract`, `api-offline-contract`, `api-local-payment-contract`, `imagePick`), never a parallel file.
+
+### Part B — four components, five seams
+
+Measured against their own suites before writing anything (the union-versus-own-suite rule from rounds 111/112/129/130 held again: `ContextMenu` showed 76% on the board and 13/17 in its own suite, `SplitBillModal` 63/69):
+
+| File | Before | After | What had never run |
+|---|---|---|---|
+| `ui/src/components/ContextMenu.tsx` | 13/17 | **16/17** | The whole viewport-clamp effect (`:20-:29`): a menu pinned past the right/bottom edge was never clamped, and the once-only guard was never exercised. |
+| `ui/src/features/kds/KdsScreenFooter.tsx` | 28/33 | **33/33 = 100%** | The 30s clock tick (`:45`), the minutes/hours rungs of the last-sync readout (`:72-:74`), and `formatClock`'s Intl catch (`:19`). |
+| `ui/src/features/sales/components/SplitBillModal.tsx` | 63/69 | **68/69** | The row's Enter/Space keyboard twin (`:231-:233`), the `committed === false` keep-open arm (`:168`), and the closed render (`:176`). |
+| `ui/src/features/settings/components/SettingsFooter.tsx` | 16/21 | **21/21 = 100%** | `useClock`'s aligned first tick, its 60s interval, and the teardown (`:44-:56`) — the clock could have stopped after the first render and every suite would stay green. |
+| `ui/src/features/locations/topologyToolRack.tsx` | 16/21 | own suite 11/21, `:163` closed | The Share panel's template-save POPOVER: typing, Enter saving the current draft, Escape clearing it, and the Save button (`:163`'s four arrows). No editor suite had ever typed into it. |
+
+Two new files: `ui/src/__tests__/settingsFooterClock.test.tsx` (2 cases, fake timers, boundary at 10:15:30) and `ui/src/__tests__/topologyToolRackFlows.test.tsx` (4 cases; the rack takes its localizer as a PROP, so the suite hands it a stub that answers message IDs while the component's own copy still resolves through `<Localized>` against the real `multi-location.ftl`).
+
+### Findings worth keeping
+
+1. **`SplitBillModal` auto-selects the first line at 1** (seeding effect at `SplitBillModal.tsx:67-70`), so a keyboard toggle starts from `[1, 3]`, not `[0, 3]`; my first assertion was wrong and the suite corrected it.
+2. **`ContextMenu` positions itself ONCE.** A later menu position is not re-clamped — the second assertion pins the coordinates it was given (`950px`), not the clamp.
+3. **`formatClock` has a real fallback.** `Intl.DateTimeFormat('en_US')` throws (underscore is not BCP-47) and the footer must still print a clock rather than throw inside render.
+4. **A generic import splice is a footgun.** My helper inserted new names by replacing the first `} from` in the file, which is the `vitest` import: five files came out as `import { describe, it, expect, vi, beforeEach   getCustomerScoped,
+} from 'vitest';`. Repaired with a module-targeted regex before any test ran. The helper now names the module.
+
+### Ceilings (measured, not assumed)
+
+- `ui/src/components/ContextMenu.tsx:22` — `if (!el) return;`. React attaches child refs before a parent's layout effects run, and the element is this component's own child, so the ref is always set by the time the effect executes.
+- `ui/src/features/sales/components/SplitBillModal.tsx:153` — `if (selectedLines.length === 0) return;` sits behind `disabled={selectedLines.length === 0}` on the confirm button, and a disabled React button never dispatches a click.
+
+### Verification
+
+- 447 tests across the 11 touched suites plus the four guard suites (`errorPolicyCompliance`, `featureCommentPaths`, `screenExtraction`, `mockFactorySurface`), all green.
+- UI typecheck at the standing baseline of exactly 26 production errors; ESLint exit 0.
+- Commit `3008fbd97` — 11 files, 361 insertions, 2 new test files.
+
+## Round 168 — every registered route chunk resolved, and three data-management arrows
+
+**Date:** 2026-12-27. **Scope:** the route-splitting layer (`ui/src/features/*/register.tsx`) and three handler arrows in `DataManagementScreen.tsx`. No production change.
+
+### Part A — the register layer, from 74.5% to 100%
+
+Each feature module registers its screens through `lazy(() => import('./Screen'))`. Those arrows are the ONLY code that turns a registered route into a module, and nothing had ever executed one: a screen suite imports its screen DIRECTLY, so a wrong path, a renamed file or a broken default export inside a `register.tsx` could only be discovered by a user opening that route.
+
+New suite `ui/src/__tests__/featureRegistrationsResolve.test.ts` (3 cases):
+
+1. `import.meta.glob('../features/*/register.tsx')` loads all 27 register modules; each module's `register*` functions are called and every page they add is checked for a non-empty route, label and component.
+2. Every registered page's lazy chunk is RESOLVED. React's lazy payload exposes the constructor, so `payload._init(payload._payload)` starts the real dynamic import (it rethrows the pending thenable, hence the try/catch), and the resolved module must carry a renderable `default`. A page registered as a plain component is allowed through the `typeof` check instead.
+3. No route is registered by two features with different components. `registerPage` is last-write-wins by design, so a collision silently removes the loser from the nav; the assertion prints the colliding routes rather than a count.
+
+| | Before (round-141 board) | After |
+|---|---|---|
+| `ui/src/features/*/register.tsx` (27 files) | 143 / 192 statements (74.5%) | **192 / 192 = 100%** |
+
+49 statements closed; the 45 `lazy(() => import(...))` arrows are among them.
+
+### Part B — DataManagementScreen, 21/26 to 26/26
+
+Three JSX arrows had never been invoked, all of them controls an operator uses on a real data migration:
+
+- the import confirmation dialog's `onCancel` (`DataManagementScreen.tsx:124`),
+- the export wizard's password reveal toggle (`:171`),
+- the import wizard's password reveal toggle (`:183`).
+
+Cases went into the existing suites: `DataManagementExport.test.tsx` gained the reveal/hide pair (asserting the input's `type` flips `password` -> `text` -> `password` on `#export-password`), `DataManagementImport.test.tsx` gained the same on `#import-password` plus a cancel-the-confirmation case that reaches the preview step, clicks Start import, cancels, and proves `importData` was not called. Result: **26/26 statements = 100%** across the five data-management suites (89 tests).
+
+### Harness facts worth keeping
+
+1. **The lazy payload is reachable without rendering.** `lazy()` returns `{ $$typeof, _payload: { _status, _result }, _init }`; after `_init`, `_payload._result` is the import promise. Rendering the page would need every screen's contexts and IPC surface; awaiting the module does not.
+2. **`import.meta.glob` paths are relative to the TEST FILE**, so a suite in `ui/src/__tests__` needs `../features/...`; with `./features/...` the glob quietly returns `{}` and the suite fails on a count, not on a path.
+3. **A suite that mocks `@/components/Button` loses every `data-testid` the real button carries.** `DataManagementImport.test.tsx` does exactly that, so `confirm-dialog-cancel` does not exist there; the dialog's footer is addressed with `within(document.querySelector('.modal-overlay'))` and the label text instead. The panel's own Cancel sits at the same step, so an unscoped `getByText('Cancel')` matches two elements.
+
+### Verification
+
+- 462 tests across the 7 touched suites plus the guard group (`errorPolicyCompliance`, `featureCommentPaths`, `screenExtraction`, `mockFactorySurface`, `AppShell`), all green.
+- UI typecheck at the standing baseline of exactly 26 production errors; ESLint exit 0.
+- Commit `99495b03c` - 3 files, 178 insertions, 1 new test file.
+
+## Round 169 — the UI floors ratcheted onto a fresh identical pair (98.43/97.17/97.49/89.75)
+
+**Date:** 2026-12-27. **Scope:** `scripts/coverage-floors.json` only. The floors had not moved since round 151 (measured 98.08/96.52/96.48/89.10 against floors 96.0/94.5/94.4/87.1); seventeen rounds of gains sat unpaid, which is the exact defect this lane exists to prevent.
+
+### Protocol (the `_measurement_protocol` rule)
+
+1. `git archive HEAD` (354e0cc0b) extracted to `/tmp/head145`, re-inited as its own repo and committed, so `ui/src/build-id.node.ts` computes a real sha (a bare export stamps `unknown` and three footer suites fail). `ui/node_modules` symlinked to the checkout.
+2. TWO sequential full runs on that one tree, no edits between, each `--coverage.reporter=json --coverage.reporter=json-summary` into `/tmp/cov145a` and `/tmp/cov145b`.
+3. **998 test files, 16,322 passed | 3 skipped | 1 todo (16,326), EXIT 0 both.** Identical denominators both runs (lines 37,055; statements 42,325; functions 11,246; branches 29,422); covered counts identical except ONE branch, so every candidate used the LOWER run.
+
+### Measurement and the act
+
+| Metric | Round-151 measured | This pair (lower) | Old floor | New floor |
+|---|---|---|---|---|
+| lines | 98.08 | **98.43** | 96.0 | **96.4** |
+| statements | 96.52 | **97.17** | 94.5 | **95.1** |
+| functions | 96.48 | **97.49** | 94.4 | **95.4** |
+| branches | 89.10 | **89.75** | 87.1 | **87.7** |
+
+All four are RAISES; no floor was lowered. **72 per-area metrics moved across 25 of the 34 areas** (rule unchanged: measurement minus 2, floored to one decimal, raised only where it cleared the existing floor by more than 0.05). Biggest movers: `features/inventory` branches 86.5 -> 90.6, `features/audit` branches 90.1 -> 94.0 and functions 94.4 -> 98.0, `features/audit` statements 93.7 -> 97.2, `features/inventory` functions 94.4 -> 97.0.
+
+Recorded as `_ratchet_ui_2026_12_27_round10` with a refreshed `_measured_ui` (`files_measured` 717, covered/total vectors for all four metrics). Manifest edit is TEXT SURGERY on the hand-compacted arrays with `json.loads` as the guard - a `json.dump` round trip reflows every array.
+
+Gate: `python3.12 scripts/verify/verify-ui-coverage-floors.py` exits 0 (self-test + 4 aggregates + 34 areas) on `coverage/ui/coverage-summary.json` seeded from run A. Narrowest margins after: `features/tables` branches 81.09/79.0, `features/terminals` 82.53/80.5, `shared/small` lines 94.33/92.3.
+
+### Fresh board (for the next rounds)
+
+Ranking from `/tmp/cov145a/coverage-final.json` (dark statements; percentage):
+
+| Target | Dark | Statements |
+|---|---|---|
+| `features/retail/RetailPosScreen.tsx` | 141 | 88.28% |
+| `features/sales/PosScreen.tsx` | 87 | 88.54% |
+| `features/sales/PaymentModal.tsx` | 54 | 92.19% |
+| `features/tables/TableManagementScreen.tsx` | 53 | 94.64% |
+| `features/locations/TopologyScreen.tsx` | 24 | 94.57% |
+| `features/settings/SettingsPage.tsx` | 21 | 86.96% (19 are the dead `handleRevert`) |
+| `features/restaurant/RestaurantMenu.tsx` | 20 | 94.19% |
+| `i18n/barePlaceholderScan.ts` | 17 | 93.70% |
+| `features/sales/SalesHistoryScreen.tsx` | 17 | 96.41% |
+| `features/warehouse/WarehouseConsole.tsx` | 15 | 94.00% |
+
+Weakest percentages with at least four dark statements: `topologyMigrationDialog.tsx` 42.86 (4), `analytics/cards/VoidsCard.tsx` 78.95 (4), `sales/components/CourseSelectorBar.tsx` 80.00 (4), `analytics/cards/TablesCard.tsx` 83.33 (4), `kds/useKdsTabIndicator.ts` 84.00 (4), `hooks/useTerminalProfile.ts` 88.57 (4), `hooks/useKeyboardAvoidance.ts` 88.64 (5), `sync/SyncConflictReviewScreen.tsx` 89.13 (5).
+
+Two permanently-dark files remain as recorded: `build-id.node.ts` (0%, 15 - a design ceiling: `ui/vite.config.ts:5` imports it at config-evaluation time) and `utils/action-log.ts` (0%, 13 - a dead module nothing imports).
+
+Commit `00dcef99a` - one file, 50 insertions, 44 deletions.
+
+## Round 170 — the five smallest dark files on the board, all five to 100%
+
+**Scope:** test files only; no production file changed. **Commit:** 49083c7d8 (4 files, +468).
+
+Selection came from the round-145 board, ordering by PERCENTAGE rather than mass: `topologyMigrationDialog.tsx` 42.86%, `VoidsCard.tsx` 78.95%, `CourseSelectorBar.tsx` 80.00%, `TablesCard.tsx` 83.33%, `useKdsTabIndicator.ts` 84.00%. Each had four dark statements, so the cheap-looking band was really five separate behaviour holes.
+
+| File | Statements | Functions | Branches |
+|---|---|---|---|
+| `features/locations/topologyMigrationDialog.tsx` | 3/7 -> **7/7** | 3/6 -> **6/6** | 0/2 -> **2/2** |
+| `features/analytics/cards/VoidsCard.tsx` | 15/19 -> **19/19** | 5/7 -> **7/7** | 10/18 -> **18/18** |
+| `features/analytics/cards/TablesCard.tsx` | 20/24 -> **24/24** | 5/8 -> **8/8** | 23/34 -> **34/34** |
+| `features/sales/components/CourseSelectorBar.tsx` | 15/20 -> **20/20** | 6/7 -> **7/7** | 13/19 -> **19/19** |
+| `features/kds/useKdsTabIndicator.ts` | 20/25 -> **25/25** | 4/5 -> **5/5** | 10/15 -> **15/15** |
+
+### What was actually dark
+
+- **The migration dialog** was reached by the editor suites for its MARKUP only. The two behaviours the extraction moved out of `NodeTopologyEditor.tsx` had never run: the container's `onMouseDown` stopper (`:66`) - without it a press inside the dialog starts a canvas marquee - and the select's `onChange` (`:91-92`), which is the single writer of the parent's choice map and carries the `'delete'` literal versus `Number(value)` split. The dialog owns no state and registers no hooks, so mounting it directly cannot disturb the editor's hook order.
+- **The two analytics cards** were mounted only against healthy data. Their dark arms were the FAILED read (`CardError`, which must print the localized fallback and never the IPC text), the in-flight read (`CardLoading`), the empty answer (`CardEmpty`), `rowDeltas`' previous-period mapping, and the two `active.length` predicates that decide whether a peak/low pair or a period delta is computed at all. The one that matters: `TablesCard` averages ACTIVE buckets only (`value > 0`), so a zero-filled no-order day is not a 0-minute turn - and with a single data shape only the reduce's TRUE arm had ever run.
+- **CourseSelectorBar's three gates** moved here from `CartPanel` on 2026-10-19 and the component's own suite only ever passed the permissive shape. An empty cart, a non-restaurant workspace and `courseFiringEnabled === false` each render nothing; `hideWhenEmpty` is opt-in and the bare component keeps its documented empty bar for an all-fired cart.
+- **The KDS tab pill** had two unarmed paths: the measure effect returns while the tab refs are empty (a cold mount commits the pill before the tab markup), and the `resize` handler had never executed at all because the pill only ever moved on a tab CHANGE.
+
+### Harness notes
+
+- The cards' suite mocks `@fluent/react` (`getString` returns the id, plus `:n` when an argument is supplied), mocks `useCardDataCompare` through `importOriginal` so the real `rowDeltas` still runs, and replaces `TablesTrendChart` with a probe. `VoidsCard`'s card-level pill is gated on `compare`; the ROW delta is `RankedList`'s own, so the two are asserted separately and the first draft's `200.0%` assertion was corrected to the row's `100.0%`.
+- The dialog suite mocks only `@fluent/react` and drives it through a Harness holding the choice map in `useState`, so a select change is proved by the re-rendered value rather than by a spy.
+- Both new files are new pathspecs, so the commit used the `git add -- <paths> && git commit -- <paths>` chain; the hook prints four harmless `--staged-only path outside .../kasirmu-commit-tree` warnings for `ui/src/__tests__` and exits 0.
+
+### Verification
+
+34 tests green across the four suites; the five files measured at 100% statements/functions/branches with `/tmp/c146c/coverage-final.json` over the six suites that mount them; UI typecheck at the standing EXACTLY 26 production errors; ESLint exit 0; guard group (`errorPolicyCompliance`, `featureCommentPaths`, `screenExtraction`, `mockFactorySurface`) 363/363.
+
+### Ceilings
+
+None. Every branch in all five files is now reachable from a test, which is why they were worth doing before another 90%-plus screen.
+
+## Round 171 — the settings modal's trap, the KDS ticker and the keyboard-avoidance listeners
+
+**Scope:** test files only. **Commit:** 01507c374 (4 files, +449/-3).
+
+| File | Statements | Functions | Branches |
+|---|---|---|---|
+| `features/kds/hooks/useTicketSla.ts` | 47/52 -> **52/52** | 10/13 -> **13/13** | 15/22 -> **22/22** |
+| `hooks/useKeyboardAvoidance.ts` | 37/44 -> **44/44** | 6/7 -> **7/7** | 17/29 -> **28/29** |
+| `features/settings/WorkspaceSettingsModal.tsx` | 37/41 -> **40/41** | 10/12 -> **12/12** | 36/44 -> **43/44** |
+| `hooks/useTerminalProfile.ts` | 31/35 -> **32/35** | 6/6 | 12/16 -> **15/16** |
+
+### What was dark, and why
+
+- **`useTicketSla`'s shared 1 Hz ticker was completely unmeasured.** Every case in the suite used REAL timers, so the interval callback (`:137`) and the prev-comparison inside its updater (`:226-228`) had never executed - the whole reason PERF-KDS-01 replaced thirty per-card intervals with one was untested. Fake timers plus a mocked `Date.now` now prove the exact second, that a frozen clock republishes the SAME object, that a second card JOINS the running interval instead of starting another, and that only the last unsubscribe clears it.
+- **`useKeyboardAvoidance`** was tested with the container always attached and `window.visualViewport` always undefined. So the no-container return, the `scrollBy` call itself (the element sat below the fold but jsdom has no `scrollBy`, so the `typeof` guard took its FALSE arm), and the `visualViewport` resize listener - the mobile path the hook exists for - had never run. The resize case also pins the precedence: `visibleBottom` is `min(containerBottom, visualViewport.height)`, so the keyboard height wins and the shortfall was 256px, not the 156px the container alone would predict.
+- **`WorkspaceSettingsModal`** - its own suite replaces the focus-trap hook with a bare `vi.fn()`, so the Escape callback it is handed never ran, and it never touches the nested-depth tracker. The new file keeps the REAL trap, the REAL depth tracker and the real exit animation, and proves: Escape closes, a backdrop press closes while a press on the panel does not, and `enterNestedModal()` suspends the trap so an Escape aimed at the inner dialog cannot also dismiss the outer one.
+- **`useTerminalProfile`** - the empty-token guard (`:41`) had never run because every case passed a token, and neither cancellation arm (`:64`, `:68`) had been taken because the one cancellation case unmounts before the profile read is even issued.
+
+### Findings recorded, not fixed from this lane
+
+- **The empty-token guard's comment contradicts its code.** The comment says the hook stays in the loading state, but the guard sits INSIDE the try, so the `finally` still runs and the hook settles at `loading: false` with a null profile. Harmless today - `AppShell.tsx:100` reads only `isKdsKiosk`, false either way - but a consumer that gated a spinner on `loading` would flash the empty state. Retrieved as a documented measurement in the case, not edited.
+- **`useWorkspaceOptional`'s catch is dead.** Its only trigger is `useWorkspace()` throwing with no provider - but the modal mounts its own `SettingsProvider`, and that provider calls `useWorkspace` itself, so with no provider the CHILD throws first and the tree dies regardless of the fallback. Measured: with the workspace module left real and no provider, all four cases failed inside `SettingsContext.tsx:280`, never inside the modal.
+
+### Ceilings (4 arms, each proved)
+
+- `WorkspaceSettingsModal.tsx:95` - the dead catch above.
+- `WorkspaceSettingsModal.tsx:148` - `workspaceCtx?.setActiveWorkspace`'s nullish arm; the only mounted shape has a context (the no-context shape is the dead case).
+- `useKeyboardAvoidance.ts:61` - `style.scrollMargin ?? ''`; `CSSStyleDeclaration.scrollMargin` is always a string, never nullish.
+- `useTerminalProfile.ts:57-60` - `if (!activeTerminal)`: above it, `terminals.find(...) ?? terminals[0]` is non-null whenever `terminals.length > 0`, so the guard cannot fire.
+
+### Verification
+
+79 tests green across the six suites; the four files measured from `/tmp/c147c`; UI typecheck at the standing EXACTLY 26 production errors (one `afterEach` import error caught by that count and fixed before the commit); ESLint exit 0; guard group 363/363.
+
+---
+
+## Round 172 - the apply dialog's PIN loop, and the KDS filter options behind their labels
+
+Two presentational components whose handlers had never been driven. Both were
+picked from the round-145 pair (/tmp/cov145a) rather than a stale board, and
+both were re-measured against the suites that actually mount them.
+
+### ui/src/features/locations/TopologyApplyConfirm.tsx
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 37 / 54 (68.52%) | 53 / 54 (98.15%) |
+| functions | 13 / 17 | 17 / 17 (100%) |
+| branches | 43 / 52 | 50 / 52 (96.15%) |
+
+The characterization suite pins the diff summary, the store-scope warning and
+the empty state. Everything the operator DOES in the dialog was dark: typing a
+change note, pressing Enter in the PIN field, the rejected-PIN branch (which
+clears the field, paints the error and re-focuses the input after 50 ms), the
+remember-PIN checkbox, and the overlay's onMouseDown stopper.
+
+New suite ui/src/__tests__/topologyApplyConfirmPin.test.tsx (11 cases) mounts a
+Harness that owns the open flag so Cancel and the rejection re-open are both
+real state changes. Facts worth keeping:
+
+- Apply is enabled only at four digits, and the counter under the note renders
+only while the note is non-empty (the count and the 500 cap come from the
+bundle, so the assertion reads the counter node, not a literal sentence).
+- A rejected PIN is the ONLY path that re-focuses the input, and the focus
+lands after FOCUS_DELAY_MS = 50 - fake timers advance past it before
+  document.activeElement is read.
+- Console of the whole dialog: the PIN is forwarded with the remember flag and
+  the note, and an ACCEPTED apply clears the note (it was consumed) while a
+  dismissal clears it too (it was abandoned).
+
+Ceiling, argued in the suite footer: :122 the '|| pinVerifying' operand of the
+submit guard (every reachable control refuses while it is set), and :135 the
+'if (!accepted)' whose false arm is unreachable because the accepted branch
+returns ten lines above it.
+
+### ui/src/features/kds/components/KdsHeaderLeft.tsx
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 33 / 51 (64.71%) | 51 / 51 (100%) |
+| functions | 15 / 20 | 20 / 20 (100%) |
+| branches | 34 / 45 | 45 / 45 (100%) |
+
+kdsScreenActionFlows replaces this component with a probe and the a11y suite
+only renders it, so none of the six option onClicks, the filter button's
+toggle updater or five of the six label states had ever run.
+
+New suite ui/src/__tests__/kdsHeaderLeftFilter.test.tsx (10 cases) holds all
+six pieces of filter state in a Harness and asserts the interactions the screen
+relies on:
+
+- the button toggles through its own updater and flips kds-btn--filter--open
+  plus aria-expanded;
+- choosing a Completed option (All / Dine in / Takeaway) sets the filter AND
+  closes the panel, and the button label follows the choice;
+- switching Open to Prepared and back to All;
+- a zone chip sets filterMode back to 'all', one chip prints its name while two
+  print the count form, and un-ticking the last one collapses the set to null
+  (the 'all categories' state) rather than to an empty Set;
+- an empty zones list renders the modes without the grid;
+- the caller's backAriaLabel overrides the bundle label on the picker button.
+
+Trap that cost one run: choosing ANY option closes the panel, so the option
+node is gone by the time the selection is asserted. Prove it by re-opening the
+panel through the filter button, never by re-querying the unmounted node.
+
+### Verification
+
+- new suites 22 / 22 green; 385 / 385 with errorPolicyCompliance,
+  featureCommentPaths, screenExtraction and mockFactorySurface
+- UI typecheck at the standing 26 production errors, ESLint clean
+- commit 399861b70 (both files, create mode)

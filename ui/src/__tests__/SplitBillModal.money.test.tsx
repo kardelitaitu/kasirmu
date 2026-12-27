@@ -230,4 +230,53 @@ describe('SplitBillModal — the split conserves the bill', () => {
     expect(remaining[0]!.qty).toBe(2);
     expect(remaining[0]!.dispatchedQty).toBe(2);
   });
+
+  it('renders nothing while closed', () => {
+    const view = render(withFluent((<SplitBillModal isOpen={false} onClose={vi.fn()} lines={[line('l1', 'Nasi Goreng', 1, 25000)]} currency="IDR" tableNumber="Table 7" onConfirmSplit={makeConfirmSplit()} />) as ReactElement, salesFtl));
+    expect(view.container.querySelector('.pos-split-bill-modal')).toBeNull();
+    expect(screen.queryByTestId('pos-split-bill-modal')).toBeNull();
+  });
+
+  // This file's earlier mounts stay in the document, so the two cases below
+  // scope every query to the modal they just opened (the LAST one).
+  function latestModal(): HTMLElement {
+    const all = document.querySelectorAll('.pos-split-modal');
+    return all[all.length - 1] as HTMLElement;
+  }
+
+  function pairIn(modal: HTMLElement, name: string): [number, number] {
+    const row = within(modal).getByText(name).closest('.pos-split-item-row') as HTMLElement;
+    const text = within(row).getByText(/\d+\s*\/\s*\d+/).textContent ?? '';
+    const [sel, ord] = text.split('/').map((s) => Number(s.trim()));
+    return [sel!, ord!];
+  }
+
+  it('toggles a line from the keyboard, and only for Enter or Space', () => {
+    renderModal([line('l1', 'Nasi Goreng', 3, 25000)]);
+    const modal = latestModal();
+    const info = within(modal).getByText('Nasi Goreng').closest('.pos-split-item-info') as HTMLElement;
+    // The modal opens with the first line auto-selected at 1 (the seeding effect
+    // at SplitBillModal.tsx:67-70), which is what shows the operator the gesture.
+    expect(pairIn(modal, 'Nasi Goreng')).toEqual([1, 3]);
+    fireEvent.keyDown(info, { key: 'a' });
+    expect(pairIn(modal, 'Nasi Goreng'), 'other keys leave the split alone').toEqual([1, 3]);
+    fireEvent.keyDown(info, { key: 'Enter' });
+    expect(pairIn(modal, 'Nasi Goreng'), 'Enter takes the whole line').toEqual([3, 3]);
+    fireEvent.keyDown(info, { key: ' ' });
+    expect(pairIn(modal, 'Nasi Goreng'), 'Space releases it again').toEqual([0, 3]);
+  });
+
+  it('stays open when the parent answers an explicit false', async () => {
+    const onClose = vi.fn();
+    const confirmed = vi.fn(async () => false);
+    render(withFluent((<SplitBillModal isOpen onClose={onClose} lines={[line('l1', 'Nasi Goreng', 1, 25000)]} currency="IDR" tableNumber="Table 7" onConfirmSplit={confirmed} />) as ReactElement, salesFtl));
+    const modal = latestModal();
+    fireEvent.click(within(modal).getByLabelText('Increase Nasi Goreng'));
+    fireEvent.click(within(modal).getByTestId('pos-split-modal-confirm-btn'));
+    await vi.waitFor(() => expect(confirmed).toHaveBeenCalled());
+    // Only an explicit false keeps it open: a parent that merely has no return
+    // value must still close, which every other case in this file relies on.
+    expect(onClose).not.toHaveBeenCalled();
+    expect(latestModal()).toBeTruthy();
+  });
 });
