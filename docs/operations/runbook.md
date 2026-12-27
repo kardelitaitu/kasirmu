@@ -1707,10 +1707,10 @@ role presets (`platform/core/src/rbac_presets.rs`), the roles that carry `SETTIN
 
 | Role | `SETTINGS_EDIT`? | Evidence |
 |---|---|---|
-| **Owner** | yes — via the `["*"]` wildcard grant | `rbac_presets.rs:75` |
-| **Manager** | yes, explicitly | `rbac_presets.rs:109` |
-| **Admin** | yes, explicitly | `rbac_presets.rs:249` |
-| Staff | **no** — the preset grants neither key | `rbac_presets.rs:169-202` |
+| **Owner** | yes — via the `["*"]` wildcard grant | `permissions: &["*"]` at `rbac_presets.rs:75` |
+| **Manager** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:109` |
+| **Admin** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:249` |
+| Staff | **no** — the preset grants neither key | `builtin_roles::STAFF` at `rbac_presets.rs:169-202` |
 | Auditor | **no** — `SETTINGS_READ` only, deliberately | `rbac_presets.rs:327` |
 
 **COORDINATES RE-MEASURED 2026-10-25 (round 223).** Every line reference in the table above was
