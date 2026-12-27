@@ -487,6 +487,35 @@ pub fn validate_semantic_json(
         return Ok(());
     }
 
+    // Every wire must reference nodes that exist in the graph. The
+    // semantic-connection gate below skips wires whose endpoints do not
+    // resolve, so without this gate a non-location wire pointing at a
+    // ghost id validated silently whenever the rest of the graph was
+    // sound and round-tripped to Apply referencing nothing. Endpoint
+    // resolution is structural integrity, independent of relationship
+    // type, and runs before the ownership gates: a missing node is more
+    // fundamental than a wrong connection. This mirrors the frontend
+    // contract's `unknown-wire-endpoint` guard (topologyContract.ts),
+    // whose tier table ranks it above the ownership codes. Legacy
+    // geometric payloads returned above, so they stay readable.
+    for wire in wires {
+        for endpoint in ["from_node_id", "to_node_id"] {
+            let node_id = value_string(wire, endpoint);
+            if node_id.is_none_or(|id| !node_by_id.contains_key(id)) {
+                return Err(topology_validation(
+                    "unknown-wire-endpoint",
+                    node_id,
+                    value_string(wire, "id"),
+                    None,
+                    format!(
+                        "wire {} references a node that is not in the graph",
+                        value_string(wire, "id").unwrap_or("<unknown>")
+                    ),
+                ));
+            }
+        }
+    }
+
     let branch_id = check_branch_location(nodes)?;
 
     let workspace_ids: Vec<&str> = nodes
