@@ -1246,3 +1246,438 @@ fn topo15_validate_diagram_payloads_rejects_malformed_wires() {
         "ghost endpoint must be named"
     );
 }
+
+// ── Slice 29c: persistence fault arms and save atomicity ────────────
+//
+// The topo15 cluster pins the recovery happy paths and refusals, but
+// the fault arms underneath them — a settings write that aborts
+// mid-save, a journal clear that faults after a committed Apply, a
+// compensation delete that faults — could silently half-commit and
+// no test would notice. Each fault below must leave every database
+// exactly as it was, so the operation stays retryable.
+
+fn s29c_block_settings_write(conn: &rusqlite::Connection, name: &str, key: &str) {
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER {name}_insert BEFORE INSERT ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 's29c {name} blocked'); END; \
+         CREATE TRIGGER {name}_update BEFORE UPDATE ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 's29c {name} blocked'); END;"
+    ))
+    .unwrap();
+}
+
+fn s29c_block_settings_delete(conn: &rusqlite::Connection, name: &str, key: &str) {
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER {name} BEFORE DELETE ON settings \
+         WHEN OLD.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 's29c {name} blocked'); END;"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn s29c_template_doors_fault_on_dropped_settings_never_absent() {
+    // A corrupt template VALUE reads as absent by design; a missing
+    // settings TABLE is a fault and must not impersonate absence —
+    // the panel would show an empty template list and a save would
+    // report success into the void.
+    let conn = topo15_conn();
+    let key = topology_setting_key(Some("main")).unwrap();
+    let payload = serde_json::json!({"nodes": []});
+    template_save(&conn, &key, "Weekend", &payload).unwrap();
+    conn.execute_batch("DROP TABLE settings").unwrap();
+
+    assert!(template_save(&conn, &key, "Weekend", &payload).is_err());
+    assert!(
+        template_load(&conn, &key, "Weekend").is_err(),
+        "a dropped table is not an absent template"
+    );
+    assert!(template_list(&conn, &key).is_err());
+    assert!(
+        template_delete(&conn, &key, "Weekend").is_err(),
+        "a dropped table is not a successful delete of nothing"
+    );
+}
+
+#[test]
+fn s29c_restore_persist_clear_faults_preserve_prior_state() {
+    // Restore (Some): the write faults, the current diagram stays.
+    let conn = topo15_conn();
+    kasirmu_core::Settings::set(&conn, TOPOLOGY_SETTING_KEY, "current").unwrap();
+    s29c_block_settings_write(&conn, "s29c_restore", TOPOLOGY_SETTING_KEY);
+    assert!(restore_topology_setting(&conn, TOPOLOGY_SETTING_KEY, Some("previous")).is_err());
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("current"),
+        "a faulted restore must not half-replace the diagram"
+    );
+
+    // Restore (None): the delete faults, the diagram stays.
+    let conn = topo15_conn();
+    kasirmu_core::Settings::set(&conn, TOPOLOGY_SETTING_KEY, "current").unwrap();
+    s29c_block_settings_delete(&conn, "s29c_restore_none", TOPOLOGY_SETTING_KEY);
+    assert!(restore_topology_setting(&conn, TOPOLOGY_SETTING_KEY, None).is_err());
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("current")
+    );
+
+    // Persist journal: the write faults, no journal appears — Apply
+    // must not proceed believing compensation is recorded.
+    let conn = topo15_conn();
+    s29c_block_settings_write(&conn, "s29c_persist", TOPOLOGY_APPLY_RECOVERY_KEY);
+    let recovery = topo15_recovery("default", vec![], vec![], None, None);
+    assert!(persist_topology_recovery(&conn, &recovery).is_err());
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap(),
+        None
+    );
+
+    // Clear journal: the delete faults, the journal is retained for
+    // the next recovery attempt.
+    let conn = topo15_conn();
+    persist_topology_recovery(&conn, &recovery).unwrap();
+    s29c_block_settings_delete(&conn, "s29c_clear", TOPOLOGY_APPLY_RECOVERY_KEY);
+    assert!(clear_topology_recovery(&conn).is_err());
+    assert!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY)
+            .unwrap()
+            .is_some(),
+        "a faulted clear retains the journal"
+    );
+}
+
+#[test]
+fn s29c_save_faults_roll_back_envelope_runtime_ledger_and_journal() {
+    // Runtime-plan write faults after the envelope write inside the
+    // same transaction: neither may survive.
+    let conn = topo15_conn();
+    s29c_block_settings_write(&conn, "s29c_runtime", TOPOLOGY_RUNTIME_SETTING_KEY);
+    let err = save_topology_json_at_key_with_registries(
+        &conn,
+        vec![topo15_store_node("n1")],
+        vec![],
+        TOPOLOGY_SETTING_KEY,
+        &[],
+        None,
+        None,
+        &[&conn],
+        None,
+    )
+    .unwrap_err();
+    assert!(format!("{err}").contains("s29c_runtime"), "got {err:?}");
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY).unwrap(),
+        None,
+        "the envelope rolls back with the faulted runtime plan"
+    );
+
+    // Ledger write faults: envelope, runtime plan and ledger all roll
+    // back, and the recovery journal the save would have cleared is
+    // retained — the Apply is still owed compensation.
+    let conn = topo15_conn();
+    kasirmu_core::Settings::set(&conn, TOPOLOGY_APPLY_RECOVERY_KEY, "journal").unwrap();
+    s29c_block_settings_write(
+        &conn,
+        "s29c_ledger",
+        "oz-pos/topology/apply-request/req-s29c",
+    );
+    assert!(
+        save_topology_json_at_key_with_registries(
+            &conn,
+            vec![topo15_store_node("n1")],
+            vec![],
+            TOPOLOGY_SETTING_KEY,
+            &[],
+            None,
+            Some(("oz-pos/topology/apply-request/req-s29c", "fp")),
+            &[&conn],
+            None,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY).unwrap(),
+        None
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_RUNTIME_SETTING_KEY).unwrap(),
+        None
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("journal"),
+        "a faulted save must not clear the recovery journal"
+    );
+
+    // Revision-row insert faults: the envelope it would have recorded
+    // must not commit without its history row (ADR #46 §3).
+    let conn = topo15_conn();
+    conn.execute_batch(
+        "CREATE TRIGGER s29c_revision BEFORE INSERT ON topology_revisions \
+         BEGIN SELECT RAISE(ABORT, 's29c revision blocked'); END;",
+    )
+    .unwrap();
+    let ctx = TopologyRevisionContext::new("note", "user-1", 0, 0, 0);
+    assert!(
+        save_topology_json_at_key_with_registries(
+            &conn,
+            vec![topo15_store_node("n1")],
+            vec![],
+            TOPOLOGY_SETTING_KEY,
+            &[],
+            None,
+            None,
+            &[&conn],
+            Some(&ctx),
+        )
+        .is_err()
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY).unwrap(),
+        None,
+        "no envelope without its revision row"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_RUNTIME_SETTING_KEY).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn s29c_snapshot_and_compensate_poisoned_lock_refuse_internal() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    topo15_seed_store_workspace(&tb, "ws-s29c", "Seeded");
+    // Control: both helpers answer before the poison.
+    assert!(
+        snapshot_workspace_rows(ctx.db_manager, "default", &[], &["ws-s29c".to_string()])
+            .await
+            .is_ok()
+    );
+
+    let conn = tb.db_manager().open_store("default").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("s29c deliberate poison");
+    });
+    assert!(poisoner.join().is_err());
+
+    let err = snapshot_workspace_rows(ctx.db_manager, "default", &[], &["ws-s29c".to_string()])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(message) if message.contains("store db lock for compensation")),
+        "snapshot on a poisoned lock must refuse Internal, got {err:?}"
+    );
+    let err = compensate_workspace_diff(
+        ctx.db_manager,
+        "default",
+        &[topo15_creation("ws-s29c")],
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(message) if message.contains("store db lock for rollback")),
+        "compensate on a poisoned lock must refuse Internal, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s29c_recover_clear_fault_after_commit_retains_journal_and_creations() {
+    // Crash after the global commit, and the journal clear itself
+    // faults: recovery must report the fault and retain the journal —
+    // never compensate the committed Apply on the retry either.
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    {
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&db, TOPOLOGY_SETTING_KEY, "desired-json").unwrap();
+        persist_topology_recovery(
+            &db,
+            &topo15_recovery(
+                "default",
+                vec![topo15_creation("ws-created")],
+                vec![],
+                Some("previous-json".into()),
+                Some("desired-json".into()),
+            ),
+        )
+        .unwrap();
+        s29c_block_settings_delete(&db, "s29c_recover_clear", TOPOLOGY_APPLY_RECOVERY_KEY);
+    }
+    assert!(
+        recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+            .await
+            .is_err(),
+        "a faulted journal clear is a reported fault, not a silent success"
+    );
+    {
+        let db = ctx.db.lock().await;
+        assert!(
+            kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY)
+                .unwrap()
+                .is_some(),
+            "the journal survives for the retry"
+        );
+        assert_eq!(
+            kasirmu_core::Settings::get(&db, TOPOLOGY_SETTING_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("desired-json")
+        );
+        db.execute_batch("DROP TRIGGER s29c_recover_clear").unwrap();
+    }
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "ws-created", "name").as_deref(),
+        Some("Created"),
+        "the committed Apply's creations are never compensated"
+    );
+    // Retry once the fault clears: only the journal is finalised.
+    recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+        .await
+        .unwrap();
+    let db = ctx.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn s29c_recover_compensation_fault_retains_journal_and_diagram() {
+    // The workspace compensation delete faults: recovery must stop
+    // before restoring the previous diagram or clearing the journal,
+    // so the whole compensation can be retried as one unit.
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s29c_compensate BEFORE DELETE ON workspace_instances \
+             BEGIN SELECT RAISE(ABORT, 's29c compensate blocked'); END;",
+        )
+        .unwrap();
+    }
+    {
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&db, TOPOLOGY_SETTING_KEY, "half-written").unwrap();
+        persist_topology_recovery(
+            &db,
+            &topo15_recovery(
+                "default",
+                vec![topo15_creation("ws-created")],
+                vec![],
+                Some("previous-json".into()),
+                Some("desired-json".into()),
+            ),
+        )
+        .unwrap();
+    }
+    assert!(
+        recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+            .await
+            .is_err()
+    );
+    {
+        let db = ctx.db.lock().await;
+        assert!(
+            kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY)
+                .unwrap()
+                .is_some(),
+            "journal retained while compensation is still owed"
+        );
+        assert_eq!(
+            kasirmu_core::Settings::get(&db, TOPOLOGY_SETTING_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("half-written"),
+            "the previous diagram is not restored ahead of compensation"
+        );
+    }
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "ws-created", "name").as_deref(),
+        Some("Created")
+    );
+
+    // Fault cleared: the retry compensates and restores as one unit.
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TRIGGER s29c_compensate").unwrap();
+    }
+    recover_pending_topology_apply(ctx.db, ctx.db_manager, "default")
+        .await
+        .unwrap();
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "ws-created", "name"),
+        None
+    );
+    let db = ctx.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("previous-json")
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn s29c_semantic_ownership_empty_and_broken_registries_refuse() {
+    let nodes = vec![
+        serde_json::json!({
+            "id": "branch", "type": "branch-location",
+            "name": "branch", "x": 0.0, "y": 0.0,
+            "store_profile_id": "default"
+        }),
+        serde_json::json!({
+            "id": "ws-1", "type": "workspace", "name": "ws-1", "x": 0.0, "y": 0.0
+        }),
+    ];
+    let wires = vec![serde_json::json!({
+        "id": "wire-1", "from_node_id": "branch", "to_node_id": "ws-1",
+        "direction": "one-way", "from_port_id": "location-out",
+        "to_port_id": "location-in", "relationship_type": "location"
+    })];
+
+    // Control: the seeded registry vouches for "default".
+    let conn = topo15_conn();
+    validate_semantic_ownership_in(&[&conn], &nodes, &wires).unwrap();
+
+    // No registry at all can vouch for nothing: unknown branch, never
+    // a vacuous pass.
+    let err = validate_semantic_ownership_in(&[], &nodes, &wires).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::TopologyValidation { code, .. } if code == "unknown-branch-location"),
+        "an empty registry set must refuse, got {err:?}"
+    );
+
+    // A registry whose locations table is gone faults as a DB error,
+    // not as "unknown branch" — the two send the operator to very
+    // different repairs.
+    let broken = topo15_conn();
+    broken
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE locations")
+        .unwrap();
+    let err = validate_semantic_ownership_in(&[&broken], &nodes, &wires).unwrap_err();
+    assert!(
+        !matches!(&err, BridgeError::TopologyValidation { .. }),
+        "a broken registry is a fault, not an unknown branch: {err:?}"
+    );
+}

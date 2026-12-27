@@ -1830,3 +1830,317 @@ fn push_dim_row_decision_table() {
     );
     assert_eq!(rows[4].severity, OverQuotaSeverity::Over);
 }
+
+// ── Slice 29c: per-location fault skips, report faults, grant order ──
+//
+// The fan-out's three skip arms (unopenable store, poisoned lock,
+// uncountable store) are documented as "one unreadable location must
+// not hide the others" but had no pin: aborting the whole report on
+// the first bad store would have passed every existing test.
+
+fn s29c_seed_instances(
+    manager: &StoreDatabaseManager,
+    sid: &str,
+    instances: &[(&str, &str, &str)],
+) {
+    let conn = manager.open_store(sid).unwrap();
+    let db = conn.lock().unwrap();
+    let store = Store::new(&db);
+    store
+        .create_location_profile(&kasirmu_core::LocationProfile {
+            id: sid.into(),
+            name: format!("Store {sid}"),
+            address: String::default(),
+            tax_id: String::default(),
+            currency: "IDR".into(),
+            timezone: "UTC".into(),
+            is_primary: true,
+            created_at: "2026-07-01T00:00:00Z".into(),
+            updated_at: "2026-07-01T00:00:00Z".into(),
+        })
+        .unwrap();
+    for (id, type_key, status) in instances {
+        store
+            .create_workspace_instance(id, type_key, sid, id, "", None)
+            .unwrap();
+        if *status != "active" {
+            db.execute(
+                "UPDATE workspace_instances SET status = ?1 WHERE id = ?2",
+                rusqlite::params![status, id],
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn s29c_healthy_kds_store(manager: &StoreDatabaseManager, tag: &str) -> String {
+    let sid = b3_store_id(tag);
+    s29c_seed_instances(
+        manager,
+        &sid,
+        &[
+            (&format!("{sid}-kds-1"), "kds", "active"),
+            (&format!("{sid}-kds-2"), "kds", "active"),
+        ],
+    );
+    sid
+}
+
+#[test]
+fn s29c_per_location_faulty_stores_skip_without_hiding_healthy_rows() {
+    // (a) A store file that exists but cannot be opened (corrupt bytes):
+    // skipped, and the healthy store's at-cap KDS row still reports.
+    let (manager, scratch) = b3_manager();
+    let healthy = s29c_healthy_kds_store(&manager, "s29c-healthy-a");
+    let corrupt = b3_store_id("s29c-corrupt");
+    std::fs::write(
+        scratch.path().join(format!("store-{corrupt}.sqlite")),
+        b"not a sqlite database",
+    )
+    .unwrap();
+    assert!(manager.store_db_exists(&corrupt));
+    let rows = per_location_over_quota_rows(
+        &[
+            (corrupt.clone(), "Corrupt".into()),
+            (healthy.clone(), "Healthy".into()),
+        ],
+        &manager,
+        &SubscriptionTier::Pro,
+    )
+    .unwrap();
+    assert!(
+        rows.iter().all(|r| r.resource_id != corrupt),
+        "the corrupt store contributes no invented rows: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.resource_id == healthy && r.dimension == QuotaDimension::KdsScreens),
+        "one unreadable location must not hide the others: {rows:?}"
+    );
+
+    // (b) A poisoned store lock: same skip, same healthy row.
+    let (manager, _scratch) = b3_manager();
+    let healthy = s29c_healthy_kds_store(&manager, "s29c-healthy-b");
+    let poisoned = b3_store_id("s29c-poisoned");
+    s29c_seed_instances(
+        &manager,
+        &poisoned,
+        &[(&format!("{poisoned}-kds-1"), "kds", "active")],
+    );
+    let conn = manager.open_store(&poisoned).unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("s29c deliberate poison");
+    });
+    assert!(poisoner.join().is_err());
+    let rows = per_location_over_quota_rows(
+        &[
+            (poisoned.clone(), "Poisoned".into()),
+            (healthy.clone(), "Healthy".into()),
+        ],
+        &manager,
+        &SubscriptionTier::Pro,
+    )
+    .unwrap();
+    assert!(rows.iter().all(|r| r.resource_id != poisoned), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.resource_id == healthy && r.dimension == QuotaDimension::KdsScreens),
+        "{rows:?}"
+    );
+
+    // (c) A store whose instance table is gone: the count fault skips
+    // that store only.
+    let (manager, _scratch) = b3_manager();
+    let healthy = s29c_healthy_kds_store(&manager, "s29c-healthy-c");
+    let broken = b3_store_id("s29c-broken");
+    s29c_seed_instances(
+        &manager,
+        &broken,
+        &[(&format!("{broken}-kds-1"), "kds", "active")],
+    );
+    {
+        let conn = manager.open_store(&broken).unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE workspace_instances")
+            .unwrap();
+    }
+    let rows = per_location_over_quota_rows(
+        &[
+            (broken.clone(), "Broken".into()),
+            (healthy.clone(), "Healthy".into()),
+        ],
+        &manager,
+        &SubscriptionTier::Pro,
+    )
+    .unwrap();
+    assert!(rows.iter().all(|r| r.resource_id != broken), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.resource_id == healthy && r.dimension == QuotaDimension::KdsScreens),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn s29c_per_location_premium_unlimited_and_pro_over_rows() {
+    // Premium: every per-location cap is unlimited, so even suspended
+    // instances produce no row through the real fan-out (the topology
+    // aggregate limit is None, not a sum of zero finite caps).
+    let (manager, _scratch) = b3_manager();
+    let sid = b3_store_id("s29c-premium");
+    s29c_seed_instances(
+        &manager,
+        &sid,
+        &[
+            (&format!("{sid}-kds-1"), "kds", "active"),
+            (&format!("{sid}-kds-2"), "kds", "active"),
+            (&format!("{sid}-kds-3"), "kds", "active"),
+            (&format!("{sid}-wh-1"), "warehouse", "active"),
+            (&format!("{sid}-kds-4"), "kds", "quota_suspended"),
+        ],
+    );
+    let rows = per_location_over_quota_rows(
+        &[(sid.clone(), "Premium".into())],
+        &manager,
+        &SubscriptionTier::Premium,
+    )
+    .unwrap();
+    assert!(
+        rows.is_empty(),
+        "an all-unlimited tier has no honest per-location row: {rows:?}"
+    );
+
+    // Pro: 3 active KDS is Over (not merely At), and one warehouse on a
+    // zero cap is Over with limit 0 — the un-included-dimension skip
+    // only applies when the dimension is also empty.
+    let rows = per_location_over_quota_rows(
+        &[(sid.clone(), "Pro".into())],
+        &manager,
+        &SubscriptionTier::Pro,
+    )
+    .unwrap();
+    let kds = rows
+        .iter()
+        .find(|r| r.dimension == QuotaDimension::KdsScreens)
+        .expect("kds over row");
+    assert_eq!(kds.severity, OverQuotaSeverity::Over);
+    assert_eq!(kds.current, 3);
+    assert_eq!(kds.limit, Some(2));
+    let warehouse = rows
+        .iter()
+        .find(|r| r.dimension == QuotaDimension::Warehouses)
+        .expect("warehouse over row");
+    assert_eq!(warehouse.severity, OverQuotaSeverity::Over);
+    assert_eq!(warehouse.current, 1);
+    assert_eq!(warehouse.limit, Some(0));
+    assert_eq!(warehouse.resource_type, "warehouse");
+}
+
+#[tokio::test]
+async fn s29c_over_quota_report_faults_refuse_on_both_twins() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::permissions;
+
+    // The synchronous body: a missing marker table faults the refresh
+    // instead of reporting a clean bill of health.
+    let conn = fresh_db();
+    conn.execute_batch("DROP TABLE over_quota_markers").unwrap();
+    assert!(matches!(
+        load_over_quota_report(&conn),
+        Err(BridgeError::Core { .. })
+    ));
+
+    // Both async twins surface the same fault as Core.
+    let bridge = TestBridge::new().with_conn(fresh_db());
+    let reader = bridge.token_granting(permissions::SETTINGS_READ).await;
+    {
+        let db = bridge.ctx().db.lock().await;
+        db.execute_batch("DROP TABLE over_quota_markers").unwrap();
+    }
+    for denied in [
+        get_over_quota_report(&bridge.ctx(), &reader).await,
+        get_over_quota_report_scoped(&bridge.ctx(), &reader).await,
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::Core { .. })),
+            "a broken marker table must fault, not report fine: {denied:?}"
+        );
+    }
+}
+
+#[test]
+fn s29c_verdict_assignment_fault_refuses_instead_of_explaining() {
+    // The scope axis reads the assignment tables; if they are gone the
+    // verdict must fault (Core) rather than explain with an invented
+    // scope answer.
+    let conn = fresh_db();
+    let _ = verdict_with_owner(&conn, "supports_qris");
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE assignments")
+        .unwrap();
+    assert!(matches!(
+        load_feature_verdict(
+            &conn,
+            "user-owner",
+            "supports_qris",
+            "default",
+            "retail-pos"
+        ),
+        Err(BridgeError::Core { .. })
+    ));
+}
+
+#[test]
+fn s29c_explicit_payload_withhold_outranks_the_analytics_addon() {
+    // The add-on answers the TIER question for analytics on Plus; it
+    // must not also erase an explicit signed `features: false`, which
+    // server_grant_for documents as the server speaking about THIS
+    // feature. A payload carrying both is a withhold, not a grant.
+    let conn = fresh_db();
+    seed_tier(&conn, "plus");
+    seed_payload(
+        &conn,
+        r#"{"features":{"supports_analytics":false},"addons":["advanced_analytics"]}"#,
+    );
+    let v = verdict_with_owner(&conn, "supports_analytics");
+    assert!(
+        !v.available,
+        "an explicit withhold must not be overridden by the add-on: {v:?}"
+    );
+    if seeded_row_reaches_a_paid_tier() {
+        assert_eq!(v.reason_code(), Some("server_policy"));
+    } else {
+        assert_seeded_row(&conn, "plus");
+        assert_verdict_fail_closed(&v);
+    }
+}
+
+#[test]
+fn s29c_pos_instances_server_grant_reads_both_pos_types() {
+    // Neither POS type allowed: server_policy, in both profiles (the
+    // bootstrap Free row verifies everywhere; debug's tier promotion
+    // does not rewrite the loaded row's allowed types).
+    let conn = fresh_db();
+    conn.execute(
+        "UPDATE tenant_subscription SET allowed_types_json = '[\"kds\"]' \
+         WHERE tenant_id = 'default'",
+        [],
+    )
+    .unwrap();
+    let v = verdict_with_owner(&conn, "pos_instances");
+    assert!(!v.available, "no POS type allowed must deny: {v:?}");
+    assert_eq!(v.reason_code(), Some("server_policy"));
+
+    // Restaurant POS alone clears the server axis (the second arm of
+    // the producer's OR): zero terminals is under every cap.
+    let conn = fresh_db();
+    conn.execute(
+        "UPDATE tenant_subscription SET allowed_types_json = '[\"restaurant-pos\"]' \
+         WHERE tenant_id = 'default'",
+        [],
+    )
+    .unwrap();
+    let v = verdict_with_owner(&conn, "pos_instances");
+    assert!(v.available, "restaurant-pos alone must clear: {v:?}");
+    assert_eq!(v.reason_code(), None);
+}

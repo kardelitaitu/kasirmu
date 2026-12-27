@@ -1306,3 +1306,284 @@ async fn scoped_bad_session_matrix_and_validation_gate_order() {
         Err(BridgeError::Invalid(_))
     ));
 }
+
+// ── Slice 29c: poisoned lock, dropped-table reads, padded SKU ───────
+//
+// The happy/refusal matrices above never fault the store itself: every
+// scoped door's `conn.lock()` map_err arm, and every unscoped read's
+// store-error arm, could answer Ok(empty)/Ok(None) and no test would
+// notice. A fault must refuse, never masquerade as "nothing there" —
+// an empty supplier list on a broken DB invites re-creating suppliers
+// that already exist.
+
+#[tokio::test]
+async fn s29c_poisoned_store_lock_refuses_every_scoped_purchasing_door() {
+    let tb = crate::testing::TestBridge::new();
+    let view = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_VIEW)
+        .await;
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let ctx = tb.ctx();
+
+    // Control: the same doors answer before the poison.
+    let supplier = create_supplier_scoped(&ctx, &supplier_args(), &manage)
+        .await
+        .unwrap();
+    assert_eq!(list_suppliers_scoped(&ctx, &view).await.unwrap().len(), 1);
+
+    let conn = ctx.db_manager.open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("s29c deliberate poison");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    for (door, denied) in [
+        (
+            "list_suppliers_scoped",
+            list_suppliers_scoped(&ctx, &view).await.map(|_| ()),
+        ),
+        (
+            "get_supplier_scoped",
+            get_supplier_scoped(&ctx, &supplier.id, &view)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create_supplier_scoped",
+            create_supplier_scoped(&ctx, &supplier_args(), &manage)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update_supplier_scoped",
+            update_supplier_scoped(&ctx, &update_args(&supplier.id, None), &manage)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_purchase_orders_scoped",
+            list_purchase_orders_scoped(&ctx, &manage).await.map(|_| ()),
+        ),
+        (
+            "get_purchase_order_scoped",
+            get_purchase_order_scoped(&ctx, "x", &view)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create_purchase_order_scoped",
+            create_purchase_order_scoped(&ctx, &po_args(&supplier.id), &manage)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update_po_status_scoped",
+            update_po_status_scoped(
+                &ctx,
+                &UpdatePoStatusArgs {
+                    id: "x".into(),
+                    status: "approved".into(),
+                },
+                &manage,
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "receive_purchase_order_scoped",
+            receive_purchase_order_scoped(&ctx, "x", &manage)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "receive_purchase_order_with_lines_scoped",
+            receive_purchase_order_with_lines_scoped(&ctx, "x", &[], &manage)
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(&denied, Err(BridgeError::Internal(message)) if message.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal, got {denied:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29c_dropped_tables_fault_unscoped_reads_never_empty_or_none() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    let supplier = create_supplier(&ctx, &supplier_args()).await.unwrap();
+    assert_eq!(list_suppliers(&ctx).await.unwrap().len(), 1);
+    assert!(list_purchase_orders(&ctx).await.unwrap().is_empty());
+
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF; DROP TABLE purchase_order_lines; \
+             DROP TABLE purchase_orders; DROP TABLE suppliers;",
+        )
+        .unwrap();
+    }
+
+    // Each read faults: Ok(vec![]) / Ok(None) here would tell the UI the
+    // supplier book is empty when the table is simply gone.
+    for (door, denied) in [
+        ("list_suppliers", list_suppliers(&ctx).await.map(|_| ())),
+        (
+            "get_supplier",
+            get_supplier(&ctx, &supplier.id).await.map(|_| ()),
+        ),
+        (
+            "create_supplier",
+            create_supplier(&ctx, &supplier_args()).await.map(|_| ()),
+        ),
+        (
+            "list_purchase_orders",
+            list_purchase_orders(&ctx).await.map(|_| ()),
+        ),
+        (
+            "get_purchase_order",
+            get_purchase_order(&ctx, "x").await.map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::Core { .. })),
+            "{door} on a dropped table must fault as Core, got {denied:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s29c_duplicate_supplier_code_refuses_and_preserves_both_rows() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    let first = create_supplier(&ctx, &supplier_args()).await.unwrap();
+    let mut second_args = supplier_args();
+    second_args.code = "SUP-OTHER".into();
+    second_args.name = "Other Co".into();
+    let second = create_supplier(&ctx, &second_args).await.unwrap();
+
+    // Re-using a live code refuses; the original row is untouched.
+    assert!(create_supplier(&ctx, &supplier_args()).await.is_err());
+    assert_eq!(list_suppliers(&ctx).await.unwrap().len(), 2);
+    assert_eq!(
+        get_supplier(&ctx, &first.id).await.unwrap().unwrap().name,
+        "Slice Four Co"
+    );
+
+    // Renaming the second supplier onto the first's code refuses too,
+    // and neither row moves.
+    let mut steal = update_args(&second.id, None);
+    steal.code = first.code.clone();
+    assert!(update_supplier(&ctx, &steal).await.is_err());
+    assert_eq!(
+        get_supplier(&ctx, &second.id).await.unwrap().unwrap().code,
+        "SUP-OTHER"
+    );
+    assert_eq!(
+        get_supplier(&ctx, &first.id).await.unwrap().unwrap().code,
+        first.code
+    );
+}
+
+#[tokio::test]
+async fn s29c_padded_po_line_sku_is_stored_trimmed_and_receivable() {
+    // The store validates the TRIMMED sku against the catalog but used
+    // to persist the raw padded text; receiving then resolves the
+    // padded sku, finds no product, and the order is permanently
+    // unreceivable — the exact trap PO-FREE-TEXT-SKU-01 closed for
+    // typo'd SKUs, reopened by whitespace. The bridge boundary trims
+    // the sku it hands the store, on both create doors.
+    let tb = crate::testing::TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let ctx = tb.ctx();
+
+    // Unscoped door (global catalog).
+    let supplier = create_supplier(&ctx, &supplier_args()).await.unwrap();
+    {
+        let db = ctx.lock_global().await;
+        kasirmu_core::db::Store::new(&db)
+            .create_product(
+                "SKU-S4",
+                "Widget",
+                foundation::Money {
+                    minor_units: 2000,
+                    currency: "IDR".parse().unwrap(),
+                },
+                None,
+                None,
+                0,
+                None,
+            )
+            .unwrap();
+    }
+    let mut args = po_args(&supplier.id);
+    args.lines[0].sku = "  SKU-S4  ".into();
+    let po = create_purchase_order(&ctx, &args).await.unwrap();
+    assert_eq!(
+        po.lines[0].sku, "SKU-S4",
+        "the stored line sku must be the catalog sku, not the padded input"
+    );
+    update_po_status(
+        &ctx,
+        &UpdatePoStatusArgs {
+            id: po.id.clone(),
+            status: "approved".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let received = receive_purchase_order(&ctx, &po.id).await.unwrap();
+    assert_eq!(received.status, "received");
+    assert_eq!(received.lines[0].received_qty, 3);
+
+    // Scoped twin (store catalog).
+    let scoped_supplier = create_supplier_scoped(&ctx, &supplier_args(), &manage)
+        .await
+        .unwrap();
+    {
+        let conn = ctx.db_manager.open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::db::Store::new(&db)
+            .create_product(
+                "SKU-S4",
+                "Widget",
+                foundation::Money {
+                    minor_units: 2000,
+                    currency: "IDR".parse().unwrap(),
+                },
+                None,
+                None,
+                0,
+                None,
+            )
+            .unwrap();
+    }
+    let mut scoped_args = po_args(&scoped_supplier.id);
+    scoped_args.po_number = "PO-S29C-PADDED".into();
+    scoped_args.lines[0].sku = "\tSKU-S4 ".into();
+    let scoped_po = create_purchase_order_scoped(&ctx, &scoped_args, &manage)
+        .await
+        .unwrap();
+    assert_eq!(scoped_po.lines[0].sku, "SKU-S4");
+    update_po_status_scoped(
+        &ctx,
+        &UpdatePoStatusArgs {
+            id: scoped_po.id.clone(),
+            status: "approved".into(),
+        },
+        &manage,
+    )
+    .await
+    .unwrap();
+    let scoped_received = receive_purchase_order_scoped(&ctx, &scoped_po.id, &manage)
+        .await
+        .unwrap();
+    assert_eq!(scoped_received.status, "received");
+}
