@@ -1554,3 +1554,108 @@ async fn pg_list_products_page_same_name_tiebreak_vanished_cursor_and_clamp() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// Stock precedence when the two stores DIVERGE, which no earlier test
+/// forces: `stock_summary` rows win over the legacy `inventory.qty`
+/// aggregate even when the aggregate disagrees, a summary that sums to
+/// zero reports `Some(0)` rather than falling back to a stale aggregate,
+/// and only with no summary rows at all does the aggregate answer.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_product_stock_summary_wins_over_divergent_inventory_aggregate() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_stock_prec").await else {
+        return;
+    };
+    let created = create_product(
+        &pool,
+        "tenant-a",
+        "PREC-1",
+        "Precedence",
+        usd(100),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create product");
+    {
+        let client = pool.get().await.unwrap();
+        // Legacy aggregate says 99; two locations say 2 + 3.
+        client
+            .execute(
+                "INSERT INTO inventory (product_id, qty) VALUES ($1, 99)",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO inventory_locations (id, name) VALUES ('loc-a', 'A'), ('loc-b', 'B')",
+                &[],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO stock_summary (item_id, location_id, qty) \
+                 VALUES ($1, 'loc-a', 2), ($1, 'loc-b', 3)",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+    }
+    let fetched = get_product(&pool, "tenant-a", "PREC-1")
+        .await
+        .expect("get")
+        .expect("product exists");
+    assert_eq!(
+        fetched.stock_qty,
+        Some(5),
+        "location rows sum and win over the divergent aggregate"
+    );
+
+    // Shelves emptied at every location: zero is the answer, the stale
+    // aggregate must not resurrect 99 units.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "UPDATE stock_summary SET qty = 0 WHERE item_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+    }
+    let fetched = get_product(&pool, "tenant-a", "PREC-1")
+        .await
+        .expect("get zeroed")
+        .expect("product exists");
+    assert_eq!(
+        fetched.stock_qty,
+        Some(0),
+        "zeroed locations report zero, not the aggregate"
+    );
+
+    // Summary rows gone entirely: only now does the aggregate answer.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "DELETE FROM stock_summary WHERE item_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+    }
+    let fetched = get_product(&pool, "tenant-a", "PREC-1")
+        .await
+        .expect("get fallback")
+        .expect("product exists");
+    assert_eq!(
+        fetched.stock_qty,
+        Some(99),
+        "no location rows: the aggregate answers"
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
