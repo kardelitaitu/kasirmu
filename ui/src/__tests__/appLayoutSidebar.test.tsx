@@ -266,7 +266,10 @@ describe('AppLayout — the section accordion', () => {
   });
 
   it('survives a storage that refuses to be read', async () => {
-    const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation((key: string) => {
+    // Storage.prototype, not the instance: jsdom Storage named-property
+    // assignment stores a key instead of shadowing the method, so an
+    // instance spy would never be called (see useCardLayout.test.ts).
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation((key: string) => {
       if (key === LEGACY_KEY || key === EXPANDED_KEY) throw new Error('storage unavailable');
       return null;
     });
