@@ -3291,6 +3291,70 @@ async fn harness_snapshot_fetch_failure_retains_anchor_then_retry_recovers() {
     assert_eq!(count, 1, "the retry imports the snapshot product");
 }
 
+/// Pending-count-unknown through a whole PG tick: the offline queue
+/// table is unreadable, so both the read phase and the end-of-tick
+/// queue-depth read fail. Status must report PENDING_COUNT_UNKNOWN,
+/// never a drained-looking 0 — `pg_sync_status` feeds the operator's
+/// backlog indicator, and a broken terminal claiming an empty queue
+/// hides a growing backlog. The dead-letter read (its table intact)
+/// still reports a real 0, proving unknown is per-read, not a blanket
+/// failure value. No transport may be attempted and the anchor must
+/// not move. (The HTTP lane pins the same contract in
+/// `http_harness_read_phase_failure_surfaces_and_attempts_nothing`.)
+#[tokio::test]
+async fn harness_pg_unreadable_queue_reports_pending_unknown_not_zero() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE offline_queue;").unwrap();
+    }
+    // Answers that WOULD succeed: any call into them is the failure.
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    assert!(script.pushed_ids().is_empty(), "no push attempted");
+    assert!(script.pull_calls().is_empty(), "no pull attempted");
+    assert_eq!(script.snapshot_calls(), 0, "no snapshot attempted");
+    let s = status.read().await;
+    assert_eq!(
+        s.pending_count, PENDING_COUNT_UNKNOWN,
+        "an unreadable queue reports unknown depth, never a drained 0"
+    );
+    assert_eq!(
+        s.dead_letter_count, 0,
+        "the readable dead-letter count still reports its real zero"
+    );
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(s.idle_reason, None, "a failed read is not deliberate idle");
+    assert!(
+        s.last_error.is_some(),
+        "the read failure surfaces on daemon status"
+    );
+    assert!(s.last_sync_at.is_some(), "the failed cycle still stamps");
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed read must not move the durable anchor"
+    );
+}
+
 /// An UNREADABLE `pg_sync.enabled` is not a deliberate OFF. The read
 /// used to collapse to `false`, so a settings-table failure reported
 /// the explicit PgSyncDisabled idle state — clean, error-free, and
