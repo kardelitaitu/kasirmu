@@ -2208,3 +2208,48 @@ describe('RetailPosScreen — a held cart records what the cart quotes', () => {
   });
 });
 
+// ── Round 181: the scan-flash timer and the IPC fallback ──────────────────
+//
+// The single-scan case above lands on line 1023 but leaves two v8 statements at
+// zero: the "clear the previous flash timer" arm (only reached by a SECOND scan
+// inside the 300 ms window) and the timer callback that resets scanFlash. The
+// IPC fallback at :1026 is a separate arm -- the local list never contains the
+// scanned code, and the shared products mock resolves null by default.
+describe('RetailPosScreen — the scan flash timer and the IPC barcode fallback', () => {
+  beforeEach(async () => {
+    mockedBarcode.reset();
+    const sp = await import('@/features/sales/usePosState');
+    vi.mocked(sp.usePosState).mockReset();
+    vi.mocked(sp.usePosState).mockReturnValue(createUsePosStateMock());
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('adds the product a remote barcode lookup finds, and restarts the flash timer on a second scan', async () => {
+    const productsApi = await import('@/api/products');
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValue({
+      sku: 'REMOTE-BC', name: 'Remote Barcode Product', category: null,
+      price: { minor_units: 7000, currency: 'IDR' }, barcode: 'REMOTE-CODE-181',
+      in_stock: true, stock_qty: 5, tax_rate_ids: [], created_at: '',
+      price_updated_at: '', product_type: 'retail',
+    });
+    const addProduct = vi.fn();
+    vi.mocked((await import('@/features/sales/usePosState')).usePosState)
+      .mockReturnValue(createUsePosStateMock({ addProduct }));
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(mockedBarcode.useBarcodeScanner).toHaveBeenCalled());
+
+    act(() => { mockedBarcode.triggerScan('REMOTE-CODE-181'); });
+    await waitFor(() => expect(addProduct).toHaveBeenCalledWith(expect.objectContaining({ sku: 'REMOTE-BC' })));
+
+    // Second scan inside the 300 ms window: the handler clears the timer the
+    // first scan left behind before arming a new one.
+    act(() => { mockedBarcode.triggerScan('REMOTE-CODE-181'); });
+    // Let the surviving timer fire so its callback (reset scanFlash, drop the ref) runs.
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
+
+    expect(addProduct).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/No product or bundle matches this barcode/)).not.toBeInTheDocument();
+  });
+});

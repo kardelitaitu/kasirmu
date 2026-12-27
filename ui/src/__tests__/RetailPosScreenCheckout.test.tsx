@@ -148,6 +148,42 @@ describe('RetailPosScreen — checkout & navigation', () => {
     await waitFor(() => expect(screen.getByText(/Payment/)).toBeInTheDocument());
   });
 
+  // ── Round 181: the tender presets a cashier's own shelf carries ───────────
+  it('fills the quick-tender row from the presets stored on this terminal', async () => {
+    // The memo parses this key on mount; the shared test environment clears
+    // localStorage between files, so no other suite can leak it in.
+    localStorage.setItem('retail-tender-presets', JSON.stringify([50000, 100000, 0]));
+    const posState = await import('@/features/sales/usePosState');
+    vi.mocked(posState.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [{ id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: '', qty: 1, unit_price: { minor_units: 3500, currency: 'IDR' } }],
+      total: { minor_units: 3500, currency: 'IDR' },
+      subtotal: { minor_units: 3500, currency: 'IDR' },
+    }));
+    const shiftsApi = await import('@/api/shifts');
+    vi.mocked(shiftsApi.getActiveShiftScoped).mockResolvedValueOnce({
+      id: 'shift-1', userId: 'user-1', terminalId: null,
+      openedAt: '2026-07-05T08:00:00Z', closedAt: null,
+      openingBalanceMinor: 100000, closingBalanceMinor: null,
+      expectedCashMinor: null, cashDifferenceMinor: null,
+      totalSalesMinor: 0, totalCashMinor: 0, totalCardMinor: 0,
+      totalOtherMinor: 0, totalVoidsMinor: 0, totalRefundsMinor: 0,
+      totalPayoutsMinor: 0, notes: '', status: 'open',
+      createdAt: '2026-07-05T08:00:00Z', updatedAt: '2026-07-05T08:00:00Z',
+    });
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await userEvent.click(await screen.findByRole('button', { name: /^pay$/i }));
+    await waitFor(() => expect(screen.getByText(/^Complete$/)).toBeInTheDocument());
+
+    const quick = Array.from(document.querySelectorAll('.payment-quick-btn')).map((b) => b.textContent ?? '');
+    // Exact + the two positive presets. The stored 0 is filtered out by the memo,
+    // which is the arm this case exists to drive.
+    expect(quick).toHaveLength(3);
+    expect(quick.some((t) => /50\.000/.test(t))).toBe(true);
+    expect(quick.some((t) => /100\.000/.test(t))).toBe(true);
+    localStorage.removeItem('retail-tender-presets');
+  });
+
   it('completes full checkout flow with cash payment: add items → pay → tender → complete sale', async () => {
     const posState = await import('@/features/sales/usePosState');
     const addProduct = vi.fn();
