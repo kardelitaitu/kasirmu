@@ -108,6 +108,16 @@ impl From<foundation::topology_envelope::TopologyEnvelopeError> for BridgeError 
     }
 }
 
+impl From<foundation::audit_dto::AuditInputError> for BridgeError {
+    fn from(e: foundation::audit_dto::AuditInputError) -> Self {
+        // The one arm is the caller-named input refusal the audit
+        // helpers produced before they moved to foundation.
+        match e {
+            foundation::audit_dto::AuditInputError::Invalid(message) => Self::Invalid(message),
+        }
+    }
+}
+
 impl From<kasirmu_core::CoreError> for BridgeError {
     fn from(e: kasirmu_core::CoreError) -> Self {
         Self::Core {

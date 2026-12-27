@@ -61,6 +61,7 @@ live work.
 //!
 //! # Contents
 //!
+//! - [`audit_dto`] — audit wire DTOs/args, cursor/review/date rules, CSV rows
 //! - [`memo`] — memo lifecycle/delivery state machines and duration rules
 //! - [`money`] — [`Money`] and [`Currency`] primitives
 //! - [`sku`] — [`Sku`] and [`LineId`] identifiers
@@ -79,6 +80,7 @@ live work.
 #![deny(unsafe_code)]
 
 pub mod audit;
+pub mod audit_dto;
 pub mod audit_security;
 pub mod barcode;
 pub mod cart;
