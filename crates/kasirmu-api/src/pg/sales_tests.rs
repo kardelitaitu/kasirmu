@@ -1042,3 +1042,52 @@ async fn pg_sales_update_status_void_path_and_version_bumps() {
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// Storage failure must fail closed on every sale door, never read as
+/// an answer: a dead pool is not "no such sale" (`Ok(None)` /
+/// `NotFound` would tell a client its receipt never existed), not a
+/// held idempotency slot (the caller would write a sale it does not
+/// own the key for), and not a successful release or unguarded record
+/// (a retry would then resolve to a sale that was never written, or
+/// the bookkeeping row would silently never land). Each door must
+/// surface `PgError::Db` so the REST layer answers a retryable 5xx.
+#[tokio::test]
+async fn sale_doors_fail_closed_on_storage_errors() {
+    let pool = unreachable_pool().await;
+
+    assert!(
+        matches!(
+            get_sale(&pool, "tenant-test", "sale-1").await,
+            Err(PgError::Db(_))
+        ),
+        "get_sale on a dead pool must be a storage error, not Ok(None)"
+    );
+    assert!(
+        matches!(
+            update_sale_status(&pool, "tenant-test", "sale-1", SaleStatus::Voided).await,
+            Err(PgError::Db(_))
+        ),
+        "update_sale_status on a dead pool must be a storage error, not NotFound"
+    );
+    assert!(
+        matches!(
+            claim_sale_idempotency(&pool, "tenant-test", "key-1", "sale-1").await,
+            Err(PgError::Db(_))
+        ),
+        "a claim that never reached storage must not read as Held or Replay"
+    );
+    assert!(
+        matches!(
+            release_sale_idempotency(&pool, "tenant-test", "key-1", "sale-1").await,
+            Err(PgError::Db(_))
+        ),
+        "a release that never reached storage must not report success"
+    );
+    assert!(
+        matches!(
+            record_unguarded_sale(&pool, "tenant-test", "sale-1").await,
+            Err(PgError::Db(_))
+        ),
+        "an unguarded record that never reached storage must not report success"
+    );
+}
