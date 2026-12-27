@@ -147,3 +147,7 @@ pub async fn verify_terminal_credentials(
     // Transaction drops here → rollback (read-only) → GUC and role reset.
     result
 }
+
+#[cfg(test)]
+#[path = "terminals_tests.rs"]
+mod tests;
