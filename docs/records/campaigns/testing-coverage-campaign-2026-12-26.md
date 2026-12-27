@@ -11123,3 +11123,27 @@ Commit: 7c14eb3e0 (3 cases, 79 insertions). Suite 129/129. Nothing pushed.
 
 Open objectives: keep improving test coverage.
 
+
+## Round 210 — the pointer seam's foreign press, stale pan and missing canvas (2026-12-27, UI)
+
+`ui/src/features/locations/nodeTopologyEditorPointer.ts` — three arms that were dark in the
+round-181 full-run artifact (425 of 436 statements) are now driven, taking the union to **428 of
+436 (98.17%)**. The hook's own suite went to **27 tests**.
+
+- **:816** — `handleNodeMouseDown` with `button !== 0`. The right button is the context-menu
+  channel; the case proves it arms no drag (`beginDrag` uncalled, `dragStartRef` empty).
+- **:1068** — the document-level pan listener after the pan flag has been cleared by some other
+  channel. Dispatching a move then must not keep panning: `setPan`'s call count is unchanged.
+- **:941** — a connection drag with **no canvas element**: there is no rect to subtract, so the
+  nearest-port search cannot run and `setPreviewCursor` is never written. `setup({ noCanvas: true,
+  connectingFromNodeId })` reaches it; the harness already had the `noCanvas` option for the wheel
+  guard, and this arm is its sibling.
+
+A reminder the numbers make again: the hook's own suite reports 397 of 436 while the union reads
+428, because a dozen editor suites mount the same hook. Single-suite figures are for locating
+arms, never for reporting progress.
+
+Commit: 476eb13b8 (3 cases, 37 insertions). Suite 27/27. Nothing pushed.
+
+Open objectives: keep improving test coverage.
+
