@@ -1445,3 +1445,58 @@ fn s31c_publish_failure_logs_its_error_and_success_is_silent() {
     assert_eq!(errors.len(), 1, "exactly one failure event: {errors:?}");
     assert!(errors[0].contains("s31c publish failure"), "{errors:?}");
 }
+
+/// The expired-eviction double-check: a session removed or
+/// refreshed between `resolve_session`'s read and the write lock
+/// must NOT be evicted by the stale expiry verdict, a still-expired
+/// one must be, and a poisoned map faults as Internal. Through the
+/// public door these arms are a race; the named door pins them.
+#[test]
+fn s35c_evict_expired_session_double_check() {
+    let sessions: Arc<RwLock<HashMap<String, SessionContext>>> =
+        Arc::new(RwLock::new(HashMap::new()));
+
+    // Already gone: not an error, nothing invented.
+    evict_expired_session(&sessions, 0, "s35c-gone-token").unwrap();
+    assert!(sessions.read().unwrap().is_empty());
+
+    // Refreshed under the same token (no expiry now): the stale
+    // verdict must not evict the live session.
+    sessions.write().unwrap().insert(
+        "s35c-refreshed-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    evict_expired_session(&sessions, 0, "s35c-refreshed-token").unwrap();
+    assert!(
+        sessions
+            .read()
+            .unwrap()
+            .contains_key("s35c-refreshed-token"),
+        "a refreshed session survives the stale expiry verdict"
+    );
+
+    // Still expired: evicted, and only that token.
+    sessions.write().unwrap().insert(
+        "s35c-expired-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", Some(1)),
+    );
+    evict_expired_session(&sessions, 0, "s35c-expired-token").unwrap();
+    let store = sessions.read().unwrap();
+    assert!(!store.contains_key("s35c-expired-token"));
+    assert!(store.contains_key("s35c-refreshed-token"));
+    drop(store);
+
+    // Poisoned map: Internal fault, never a silent Ok that leaves
+    // the expired session resolving.
+    s31c_poison(sessions.clone(), |m| {
+        let _guard = m.write().unwrap();
+        std::panic::panic_any("s35c");
+    });
+    assert!(
+        matches!(
+            evict_expired_session(&sessions, 0, "s35c-refreshed-token"),
+            Err(BridgeError::Internal(m)) if m.contains("session store lock poisoned")
+        ),
+        "poisoned eviction must refuse as Internal"
+    );
+}

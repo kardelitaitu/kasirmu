@@ -129,17 +129,23 @@ pub async fn send_test_report(
                 .body(report_email.html_body.clone()),
         );
 
-    let total = mailboxes.len();
-    for (idx, mailbox) in mailboxes.into_iter().enumerate() {
-        use lettre::AsyncTransport;
-
-        let msg = finish_report_message(
+    // Build EVERY message before the first send, mirroring the
+    // parse-every-recipient rule above: a build refusal on a later
+    // recipient must not strand earlier deliveries.
+    let builders: Vec<lettre::message::MessageBuilder> = mailboxes
+        .into_iter()
+        .map(|mailbox| {
             lettre::Message::builder()
                 .from(from.clone())
                 .to(mailbox)
-                .subject(&report_email.subject),
-            multipart.clone(),
-        )?;
+                .subject(&report_email.subject)
+        })
+        .collect();
+    let messages = report_messages(builders, multipart)?;
+
+    let total = messages.len();
+    for (idx, msg) in messages.into_iter().enumerate() {
+        use lettre::AsyncTransport;
 
         transport.send(msg).await.map_err(|e| {
             BridgeError::Internal(format!("SMTP send to recipient #{}: {e}", idx + 1))
@@ -162,6 +168,24 @@ fn finish_report_message(
     builder
         .multipart(multipart)
         .map_err(|e| BridgeError::Internal(format!("Failed to build email: {e}")))
+}
+
+/// Finish every report message before any is sent: one incomplete
+/// builder refuses the whole batch, so no recipient is delivered
+/// to ahead of a later build fault. The production builders always
+/// set from/to/subject, so lettre cannot refuse them today; taking
+/// the builders as input keeps that refusal — and the
+/// all-or-nothing order — pinned by test instead of dead in the
+/// send loop. Private, like [`finish_report_message`]: header
+/// construction stays in [`send_test_report`].
+fn report_messages(
+    builders: Vec<lettre::message::MessageBuilder>,
+    multipart: lettre::message::MultiPart,
+) -> Result<Vec<lettre::Message>, BridgeError> {
+    builders
+        .into_iter()
+        .map(|builder| finish_report_message(builder, multipart.clone()))
+        .collect()
 }
 
 /// Get the current report schedule configuration.

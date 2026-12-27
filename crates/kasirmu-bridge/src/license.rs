@@ -647,6 +647,16 @@ pub async fn check_license_status(
 /// Fetch, cryptographically verify, and apply the latest Certificate/Licence Revocation List (ADR #58 §2.1/§2.2).
 ///
 /// Returns `true` if this tenant or device is revoked in the CRL.
+///
+/// The verified half of this door is unreachable in tests BY DESIGN:
+/// `verify_crl_signature` checks against the embedded public key
+/// whose private half is absent from this checkout, so no fixture
+/// can mint a payload it accepts, and no verification seam may be
+/// added to the trust path to change that. Everything past the
+/// verification — identity resolution and the propagate-don't-
+/// swallow apply policy — is pinned through `finish_crl_refresh`
+/// and `apply_verified_crl` instead; the one line joining them
+/// here stays uncovered rather than forced.
 pub async fn refresh_license_crl(ctx: &BridgeCtx<'_>) -> Result<bool, BridgeError> {
     let crl_resp = fetch_license_crl(None)
         .await

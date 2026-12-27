@@ -426,3 +426,22 @@ async fn s29e_create_bundle_with_matching_provided_currency_and_no_description()
     assert_eq!(made.bundle.currency, "IDR");
     assert_eq!(made.bundle.description, "");
 }
+
+/// A bundle item priced in non-UTF-8 currency bytes refuses as an
+/// internal fault: the catalog parser admits only ASCII letters,
+/// so this arm is unreachable through a stored row today, but the
+/// public byte field must never be lossy-rendered into a code a
+/// cart would silently disagree with.
+#[test]
+fn s35c_bundle_item_currency_refuses_non_utf8_bytes() {
+    assert_eq!(
+        bundle_item_currency(kasirmu_core::Currency(*b"IDR")).unwrap(),
+        "IDR"
+    );
+    let err = bundle_item_currency(kasirmu_core::Currency([0xff, 0xfe, 0xfd]))
+        .expect_err("non-UTF-8 currency bytes must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("invalid currency")),
+        "got {err:?}"
+    );
+}
