@@ -1182,3 +1182,215 @@ fn existing_weak_passphrase_still_derives_v2_material() {
         PskV2Config::generate("hunter2").expect("weak stored passphrase still derives");
     assert_eq!(public_hex.len(), 64);
 }
+
+// -- v2 handshake refusal matrix (production paths) ------------------
+
+/// Spawn the production v2 responder and consume its salt announcement,
+/// returning the peer end and the responder handle.
+async fn v2_responder_awaiting_msg1() -> (
+    tokio::io::DuplexStream,
+    tokio::task::JoinHandle<std::io::Result<(snow::TransportState, Option<[u8; 32]>)>>,
+) {
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let responder =
+        tokio::spawn(async move { noise_handshake_responder_v2(&mut server, &host).await });
+    let salt = read_frame(&mut client).await.expect("salt announcement");
+    assert_eq!(salt.len(), LAN_PSK_SALT_LEN);
+    (client, responder)
+}
+
+#[tokio::test]
+async fn v2_responder_salt_write_to_vanished_peer_is_broken_pipe() {
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let (client, mut server) = tokio::io::duplex(64);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let err = noise_handshake_responder_v2(&mut server, &host)
+        .await
+        .expect_err("salt write to a vanished peer");
+    assert_eq!(err.kind(), ErrorKind::BrokenPipe, "got {err}");
+}
+
+#[tokio::test]
+async fn v2_responder_eof_before_msg1_is_unexpected_eof() {
+    let (client, responder) = v2_responder_awaiting_msg1().await;
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let err = responder.await.unwrap().expect_err("EOF before v2 msg1");
+    assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "got {err}");
+}
+
+#[tokio::test]
+async fn v2_responder_garbage_msg1_is_refused() {
+    // A well-formed frame carrying garbage is a cryptographic refusal,
+    // not an EOF: no session, and the step is named for the peer log.
+    let (mut client, responder) = v2_responder_awaiting_msg1().await;
+    write_frame(&mut client, &[0xaa; 10]).await.unwrap();
+    let err = responder.await.unwrap().expect_err("garbage v2 msg1");
+    assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
+    assert!(err.to_string().contains("v2 msg1"), "got {err}");
+    // An empty msg1 frame is refused the same way, not read as EOF.
+    let (mut client, responder) = v2_responder_awaiting_msg1().await;
+    write_frame(&mut client, &[]).await.unwrap();
+    let err = responder.await.unwrap().expect_err("empty v2 msg1");
+    assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
+}
+
+#[tokio::test]
+async fn v2_responder_msg2_write_to_vanished_peer_is_broken_pipe() {
+    // A genuine msg1 (built from the announced salt), then the peer
+    // vanishes before msg2 can be written.
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let salt_hex = host.salt_hex();
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let responder =
+        tokio::spawn(async move { noise_handshake_responder_v2(&mut server, &host).await });
+    let _salt = read_frame(&mut client).await.expect("salt announcement");
+    let tablet = PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("tablet");
+    let mut hs = v2_initiator_state(&tablet).expect("initiator state");
+    let mut buf = vec![0u8; NOISE_MAX_FRAME];
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut client, &buf[..n]).await.unwrap();
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let err = responder
+        .await
+        .unwrap()
+        .expect_err("msg2 write to a vanished peer");
+    assert_eq!(err.kind(), ErrorKind::BrokenPipe, "got {err}");
+}
+
+#[tokio::test]
+async fn v2_responder_eof_before_msg3_is_unexpected_eof() {
+    // Genuine msg1/msg2 exchange, then the peer vanishes instead of
+    // sending the PSK-authenticating msg3: no session is handed back.
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let salt_hex = host.salt_hex();
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let responder =
+        tokio::spawn(async move { noise_handshake_responder_v2(&mut server, &host).await });
+    let _salt = read_frame(&mut client).await.expect("salt announcement");
+    let tablet = PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("tablet");
+    let mut hs = v2_initiator_state(&tablet).expect("initiator state");
+    let mut buf = vec![0u8; NOISE_MAX_FRAME];
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut client, &buf[..n]).await.unwrap();
+    let msg2 = read_frame(&mut client).await.expect("msg2");
+    let mut pt = vec![0u8; msg2.len()];
+    hs.read_message(&msg2, &mut pt).unwrap();
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let err = responder.await.unwrap().expect_err("EOF before v2 msg3");
+    assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "got {err}");
+}
+
+#[tokio::test]
+async fn v2_passphrase_initiator_refuses_malformed_salt_announcement() {
+    // The tablet shape: selector out, then the responder's salt frame
+    // decides derivation. A short or long frame must refuse by name
+    // rather than derive a PSK from padded/truncated salt.
+    for announced in [
+        vec![0x11; LAN_PSK_SALT_LEN - 1],
+        vec![0x11; LAN_PSK_SALT_LEN + 1],
+    ] {
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let initiator = tokio::spawn(async move {
+            noise_handshake_initiator_v2_passphrase(&mut client, V2_PASS, &fresh_secret_hex(), None)
+                .await
+        });
+        let mut sel = [0u8; 1];
+        server.read_exact(&mut sel).await.unwrap();
+        assert_eq!(sel[0], NOISE_V2_MAGIC_BYTE);
+        write_frame(&mut server, &announced).await.unwrap();
+        let err = match initiator.await.unwrap() {
+            Ok(_) => panic!("malformed salt announcement must refuse"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
+        assert!(
+            err.to_string().contains(&format!(
+                "expected {LAN_PSK_SALT_LEN} salt bytes, got {}",
+                announced.len()
+            )),
+            "got {err}"
+        );
+    }
+    // EOF instead of a salt frame is a vanished peer, not a refusal
+    // to derive: UnexpectedEof, so the caller can tell them apart.
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let initiator = tokio::spawn(async move {
+        noise_handshake_initiator_v2_passphrase(&mut client, V2_PASS, &fresh_secret_hex(), None)
+            .await
+    });
+    let mut sel = [0u8; 1];
+    server.read_exact(&mut sel).await.unwrap();
+    drop(server); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    assert_eq!(err_kind(initiator.await.unwrap()), ErrorKind::UnexpectedEof);
+    // And a peer that is already gone refuses the selector write itself.
+    let (mut client, server) = tokio::io::duplex(64);
+    drop(server); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let outcome =
+        noise_handshake_initiator_v2_passphrase(&mut client, V2_PASS, &fresh_secret_hex(), None)
+            .await;
+    assert_eq!(err_kind(outcome), ErrorKind::BrokenPipe);
+}
+
+#[tokio::test]
+async fn v2_initiator_msg3_write_to_vanished_peer_is_broken_pipe() {
+    // Genuine salt + msg2 from a hand-driven responder, then the peer
+    // vanishes before the PSK-authenticating msg3 is written.
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let salt_hex = host.salt_hex();
+    let tablet = PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("tablet");
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let initiator =
+        tokio::spawn(async move { noise_handshake_initiator_v2(&mut client, &tablet).await });
+    let mut sel = [0u8; 1];
+    server.read_exact(&mut sel).await.unwrap();
+    assert_eq!(sel[0], NOISE_V2_MAGIC_BYTE);
+    write_frame(&mut server, &host.material.salt).await.unwrap();
+    let msg1 = read_frame(&mut server).await.expect("msg1");
+    let mut hs = v2_responder_state(&host).expect("responder state");
+    let mut buf = vec![0u8; NOISE_MAX_FRAME];
+    hs.read_message(&msg1, &mut buf).unwrap();
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut server, &buf[..n]).await.unwrap();
+    drop(server); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let err = initiator
+        .await
+        .unwrap()
+        .expect_err("msg3 write to a vanished peer");
+    assert_eq!(err.kind(), ErrorKind::BrokenPipe, "got {err}");
+}
+
+#[test]
+fn sealed_material_with_unsupported_version_is_refused() {
+    // A blob sealed by a newer build (v3) must refuse by version, not
+    // be misread as v2 shape; a version past u8 (258) must not wrap
+    // around to 2 and open either.
+    for (version, expected) in [(3u64, 3u8), (258, 0)] {
+        let payload = serde_json::json!({
+            "v": version,
+            "salt": hex::encode(salt_of(0x66)),
+            "static_secret": hex::encode([7u8; 32]),
+        });
+        let sealed = kasirmu_core::crypto::encrypt_lan_psk(&payload.to_string())
+            .expect("seal foreign-version payload");
+        assert!(
+            matches!(
+                PskV2Config::unseal(V2_PASS, &sealed),
+                Err(PskV2Error::UnsupportedVersion(v)) if v == expected
+            ),
+            "version {version} must refuse as UnsupportedVersion({expected})"
+        );
+    }
+}
+
+#[test]
+fn pinned_peers_hex_reports_the_folded_set_for_the_startup_log() {
+    let (config, _) = PskV2Config::generate(V2_PASS).expect("config");
+    assert!(config.pinned_peers_hex().is_empty());
+    let pinned = config.with_pinned_peers([[0xabu8; 32], [0x01u8; 32], [0xabu8; 32]]);
+    assert_eq!(
+        pinned.pinned_peers_hex(),
+        vec![hex::encode([0xabu8; 32]), hex::encode([0x01u8; 32])],
+        "duplicates fold, order is kept, hex is lowercase"
+    );
+}
