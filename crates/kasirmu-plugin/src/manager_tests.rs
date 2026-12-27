@@ -1746,3 +1746,29 @@ fn script_swapped_after_signature_verification_does_not_execute() {
          post-verification swap; got validate_order errors: {errors:?}"
     );
 }
+
+/// The pending-discount queue is capped at 64 entries: the VM memory
+/// limit does not bound Rust-side growth, so a plugin looping
+/// `oz.apply_discount` must be refused past the cap instead of growing
+/// the queue (and the eventual discount list) without bound. Exactly
+/// 64 queued discounts remain legitimate and drain intact.
+#[test]
+fn oz_apply_discount_queue_cap_refuses_the_65th() {
+    let lua = r#"
+for _ = 1, 64 do
+    oz.apply_discount("cart", 1)
+end
+local ok, err = pcall(oz.apply_discount, "cart", 1)
+assert(not ok, "the 65th queued discount must be refused")
+assert(
+    string.find(tostring(err), "queue is full", 1, true),
+    "refusal must name the full queue, got: " .. tostring(err)
+)
+"#;
+    let (_dir, root) = create_plugin_dir("queue-cap", lua, &["cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let discounts = mgr.drain_pending_discounts();
+    assert_eq!(discounts.len(), 64, "the 64 legitimate discounts drain");
+    assert!(discounts.iter().all(|d| d.plugin_id == "queue-cap"));
+}
