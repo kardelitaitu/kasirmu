@@ -515,6 +515,50 @@ fn refund_payload_refuses_whitespace_bearing_refund_and_line_ids() {
     );
 }
 
+/// `processed_by` is the staff identity refund attribution matches
+/// verbatim (`refunds.processed_by = ?` in shift totals): a
+/// padded/blank/control-bearing value attributes the refund to a
+/// user who can never match, silently dropping it from that user's
+/// totals. It is a required user id on the producer, never an
+/// optional — refuse the garbled spelling, never trim.
+#[test]
+fn refund_payload_refuses_garbled_processed_by() {
+    fn refund() -> RefundSalePayload {
+        RefundSalePayload {
+            id: "refund-1".to_string(),
+            sale_id: "sale-1".to_string(),
+            total_minor: 50_000,
+            currency: "IDR".to_string(),
+            reason: "wrong item".to_string(),
+            note: String::new(),
+            processed_by: "user-1".to_string(),
+            created_at: "2026-12-25T04:00:00.000Z".to_string(),
+            lines: Vec::new(),
+        }
+    }
+    assert!(validate_refund_sale_payload(&refund()).is_ok());
+    for bad in [
+        " user-1",
+        "user-1 ",
+        "user 1",
+        "user\t1",
+        "user\u{7}1",
+        "",
+        "   ",
+    ] {
+        let mut payload = refund();
+        payload.processed_by = bad.to_string();
+        assert_eq!(
+            validate_refund_sale_payload(&payload),
+            Err(RederiveError::InvalidIdentity {
+                field: "processed_by",
+                line: None
+            }),
+            "processed_by {bad:?} must be refused"
+        );
+    }
+}
+
 /// `customer_id` and `market_profile.location_id` are identities the
 /// materializer stores verbatim: a padded/blank/control-bearing
 /// customer id would link the sale to a customer row that can never

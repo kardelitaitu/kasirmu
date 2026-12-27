@@ -257,7 +257,8 @@ pub(crate) enum RederiveError {
     /// miss) the real sale instead of naming it.
     BlankSaleId,
     /// An identity (`customer_id`, `market_profile.location_id`, a
-    /// refund `id`, or a refund line's `id` / `sale_line_id`) is
+    /// refund `id` / `processed_by`, or a refund line's `id` /
+    /// `sale_line_id`) is
     /// empty or bears whitespace/control characters; each is stored
     /// or matched verbatim, so a padded id would materialize beside
     /// (or miss) the real customer, location, refund, line, or sale
@@ -392,7 +393,8 @@ fn check_sale_id(sale_id: &str) -> Result<(), RederiveError> {
 
 /// The shared identity rule for every non-sale identity the
 /// materializer stores or matches verbatim (`customer_id`,
-/// `market_profile.location_id`, the refund's own id and each
+/// `market_profile.location_id`, the refund's own id /
+/// `processed_by` and each
 /// line's `id` / `sale_line_id`): non-blank and free of whitespace
 /// and control characters, never trimmed into an identity the
 /// payload did not name. No producer pads or embeds a control in an
@@ -410,7 +412,7 @@ fn check_identity(field: &'static str, line: Option<usize>, id: &str) -> Result<
 
 /// Validate a parsed [`RefundSalePayload`] before materialize. Today
 /// this is the identity rules ([`check_sale_id`] plus
-/// [`check_identity`] over the refund and line ids);
+/// [`check_identity`] over the refund, `processed_by`, and line ids);
 /// money/line re-derivation lands with the slice-3 dispatch wiring
 /// and belongs here, so no caller can materialize a refund this
 /// seat refused.
@@ -419,6 +421,7 @@ pub(crate) fn validate_refund_sale_payload(
 ) -> Result<(), RederiveError> {
     check_sale_id(&payload.sale_id)?;
     check_identity("id", None, &payload.id)?;
+    check_identity("processed_by", None, &payload.processed_by)?;
     for (line, item) in payload.lines.iter().enumerate() {
         check_identity("lines.id", Some(line), &item.id)?;
         check_identity("lines.sale_line_id", Some(line), &item.sale_line_id)?;
