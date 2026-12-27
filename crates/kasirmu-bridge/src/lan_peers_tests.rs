@@ -780,3 +780,177 @@ async fn s28d_broken_settings_table_refuses_instead_of_reading_empty() {
         );
     }
 }
+
+// ── Slice 33b: LAN peer fault doors ─────────────────────────────────
+
+/// The pin-list serialiser fault maps to the approve door's
+/// `Internal` shape, naming the operation — never to an `Invalid`
+/// that would blame the operator's key for a server-side fault. The
+/// production serialiser (a list of hex strings) cannot fail, so the
+/// fault is supplied through the private seam.
+#[test]
+fn s33b_pinned_serialiser_fault_is_internal_and_named() {
+    let pinned = vec![key_hex(51), key_hex(52)];
+    assert_eq!(
+        serialize_pinned_peers(&pinned).unwrap(),
+        format!(r#"["{}","{}"]"#, key_hex(51), key_hex(52)),
+        "the stored form is the plain JSON list the loader parses"
+    );
+    assert_eq!(serialize_pinned_peers(&[]).unwrap(), "[]");
+    let refused =
+        serialize_pinned_peers_with(&pinned, |_| Err::<String, _>("s33b serialiser exploded"));
+    assert!(
+        matches!(&refused, Err(BridgeError::Internal(m))
+            if m == "serialising pin list: s33b serialiser exploded"),
+        "a serialiser fault is Internal and named, got {refused:?}"
+    );
+}
+
+/// Decisions are structured-logged with the acting user and the
+/// CANONICAL peer key: an operator searching the log by the pinned
+/// (lowercase) key must find the approval even when the door was
+/// handed a padded uppercase spelling, and the already-pinned
+/// idempotent arm must say so rather than read as a fresh install.
+/// A thread-scoped capturing subscriber is also what makes the
+/// tracing macros evaluate their fields at all.
+#[tokio::test]
+async fn s33b_decision_logs_carry_actor_and_canonical_peer_key() {
+    type CapturedEvents = Vec<Vec<(String, String)>>;
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<CapturedEvents>>);
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _m: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn event(&self, ev: &tracing::Event<'_>) {
+            struct V(Vec<(String, String)>);
+            impl tracing::field::Visit for V {
+                fn record_debug(&mut self, f: &tracing::field::Field, val: &dyn std::fmt::Debug) {
+                    self.0.push((f.name().to_string(), format!("{val:?}")));
+                }
+                fn record_str(&mut self, f: &tracing::field::Field, val: &str) {
+                    self.0.push((f.name().to_string(), val.to_string()));
+                }
+            }
+            let mut v = V(Vec::new());
+            ev.record(&mut v);
+            self.0.lock().unwrap().push(v.0);
+        }
+        fn new_span(&self, _s: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _i: &tracing::span::Id, _v: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _i: &tracing::span::Id, _f: &tracing::span::Id) {}
+        fn enter(&self, _i: &tracing::span::Id) {}
+        fn exit(&self, _i: &tracing::span::Id) {}
+    }
+
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let now = now_secs();
+    seed_pending(&tb, &[pending(51, now), pending(52, now), pending(53, now)]).await;
+    s28d_seed_pinned_raw(&tb, &format!(r#"["{}"]"#, key_hex(53))).await;
+    let ctx = tb.ctx();
+    let actor = ctx.resolve_session(&token).unwrap().user_id;
+
+    let capture = Capture::default();
+    {
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        // Fresh approval, handed the padded uppercase spelling.
+        approve_lan_peer_scoped(
+            &ctx,
+            &token,
+            LanPeerKeyArgs {
+                key: format!("  {}  ", key_hex(51).to_uppercase()),
+            },
+        )
+        .await
+        .unwrap();
+        // Rejection, same spelling trap.
+        reject_lan_peer_scoped(
+            &ctx,
+            &token,
+            LanPeerKeyArgs {
+                key: format!("\t{}\n", key_hex(52).to_uppercase()),
+            },
+        )
+        .await
+        .unwrap();
+        // Idempotent re-approve of the already-pinned key.
+        approve_lan_peer_scoped(&ctx, &token, LanPeerKeyArgs { key: key_hex(53) })
+            .await
+            .unwrap();
+        // A refused approval of a key that is not pending.
+        assert!(
+            approve_lan_peer_scoped(
+                &ctx,
+                &token,
+                LanPeerKeyArgs {
+                    key: format!(" {} ", key_hex(54).to_uppercase()),
+                },
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    let events = capture.0.lock().unwrap().clone();
+    let decisions: Vec<&Vec<(String, String)>> = events
+        .iter()
+        .filter(|fields| fields.iter().any(|(k, _)| k == "peer_key"))
+        .collect();
+    assert_eq!(
+        decisions.len(),
+        4,
+        "one decision log per door call: {events:?}"
+    );
+    let field = |fields: &Vec<(String, String)>, name: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    };
+    for (index, fields) in decisions.iter().enumerate() {
+        assert_eq!(
+            field(fields, "actor").as_deref(),
+            Some(actor.as_str()),
+            "decision {index} names the acting user: {fields:?}"
+        );
+    }
+    assert_eq!(
+        field(decisions[0], "peer_key").as_deref(),
+        Some(key_hex(51).as_str()),
+        "the approval log carries the canonical key, not the padded input"
+    );
+    assert_eq!(
+        field(decisions[0], "already_pinned").as_deref(),
+        Some("false"),
+        "a fresh install is not already-pinned"
+    );
+    assert_eq!(
+        field(decisions[1], "peer_key").as_deref(),
+        Some(key_hex(52).as_str()),
+        "the rejection log carries the canonical key"
+    );
+    assert_eq!(
+        field(decisions[2], "peer_key").as_deref(),
+        Some(key_hex(53).as_str())
+    );
+    assert_eq!(
+        field(decisions[2], "already_pinned").as_deref(),
+        Some("true"),
+        "the idempotent arm must say nothing new was installed"
+    );
+    assert_eq!(
+        field(decisions[3], "peer_key").as_deref(),
+        Some(key_hex(54).as_str()),
+        "even a refusal logs the canonical key it refused"
+    );
+    assert!(
+        field(decisions[3], "error").is_some_and(|e| !e.is_empty()),
+        "the refusal log carries its error: {:?}",
+        decisions[3]
+    );
+}

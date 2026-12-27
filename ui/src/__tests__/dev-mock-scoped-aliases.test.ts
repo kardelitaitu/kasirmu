@@ -56,7 +56,9 @@ const OBSERVED_MAY_BE_NULL = ['get_setting_scoped'];
 // control was wrong: get_brand_settings_scoped
 // is registered directly -- it passed against the broken code and proved nothing.
 // 115 such gaps exist on the current tree; this asserts one.
-const UNLISTED_CONTROL = 'check_license_status_scoped';
+// (Was check_license_status_scoped until gate-debt batch 2 deleted the
+// unscoped base and the mock handler took the scoped name directly.)
+const UNLISTED_CONTROL = 'get_machine_id_scoped';
 
 // Every pair the curated SCOPED_ALIASES list used to hold, transcribed before it was
 // deleted. These are the regression net for that deletion: they passed via the list
@@ -1058,6 +1060,7 @@ describe("dev-mock registry alias integrity (real registry, not a fixture)", () 
     const settingsTwins = SITES.filter((s) => s.file === "handlers/settings.ts" && s.name.endsWith("_scoped"))
       .map((s) => s.name).sort();
     expect(settingsTwins).toEqual([
+      "check_license_status_scoped",
       "get_brand_settings_scoped", "get_pg_sync_settings_scoped",
       "get_receipt_settings_scoped", "get_store_settings_scoped", "pg_sync_start_scoped",
       "pg_sync_status_scoped", "pg_sync_stop_scoped", "renew_license_scoped", "set_brand_logo_path_scoped",

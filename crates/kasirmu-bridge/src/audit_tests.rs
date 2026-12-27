@@ -1609,3 +1609,193 @@ fn slice22d_dto_and_args_doors() {
     assert_eq!(default_limit(), 100);
     assert_eq!(default_limit_u64(), 100);
 }
+
+// ── Slice 33b: audit fault doors ────────────────────────────────────
+
+#[test]
+fn s33b_normalize_day_bound_signed_years_refuse_not_invert() {
+    // Chrono parses years outside 0000..=9999 only in signed form, so
+    // these spellings reach the range guard the unsigned "10000-01-01"
+    // never does (that one dies in the parser). Each must refuse as
+    // out of range: a five-digit bound sorts before every real
+    // timestamp, a negative bound before the epoch form, and either
+    // would silently invert the export window.
+    for (day, end) in [
+        ("+10000-01-01", false),
+        ("+10000-01-01", true),
+        ("-0001-01-01", false),
+        // The successor rolls into year 0000, but the day the operator
+        // named is still out of range.
+        ("-0001-12-31", true),
+    ] {
+        let refused = normalize_day_bound(day, end);
+        assert!(
+            matches!(&refused, Err(BridgeError::Invalid(m)) if m.contains("date out of range")),
+            "{day} end={end} must refuse out of range, got {refused:?}"
+        );
+    }
+    // The last representable day has no successor at all. No spelling
+    // of it survives the parser, so the refusal is pinned at the
+    // parsed-day seam the door delegates to.
+    for end in [true, false] {
+        let refused = normalize_parsed_day_bound("last-day", chrono::NaiveDate::MAX, end);
+        assert!(
+            matches!(&refused, Err(BridgeError::Invalid(m)) if m.contains("date out of range")),
+            "the last representable day end={end} must refuse, got {refused:?}"
+        );
+    }
+    // The edges of the representable window still work, in the
+    // fixed-width form the string comparison relies on.
+    assert_eq!(
+        normalize_day_bound("0000-01-01", false).unwrap(),
+        "0000-01-01T00:00:00.000Z"
+    );
+    assert_eq!(
+        normalize_day_bound("0000-12-31", true).unwrap(),
+        "0001-01-01T00:00:00.000Z"
+    );
+}
+
+/// A checkpoint exists, then the audit table breaks: the status door
+/// must fault on the unreviewed count rather than report a badge
+/// computed from nothing. The no-checkpoint arm of the same count is
+/// pinned by the broken-table test above; this is the checkpoint arm,
+/// where a swallowed fault would read as "all reviewed".
+#[tokio::test]
+async fn s33b_review_status_count_fault_refuses_not_zero() {
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    s22d_seed_store(
+        &bridge,
+        &[(
+            "a-1",
+            "sale.completed",
+            None,
+            None,
+            "{}",
+            "success",
+            "2026-01-01T10:00:00.000Z",
+        )],
+    );
+    {
+        let conn = s22d_store_conn(&bridge);
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .save_review_checkpoint(&kasirmu_core::AuditReviewCheckpoint {
+                id: "cp-s33b".into(),
+                store_id: "default".into(),
+                reviewer_user_id: "user-owner".into(),
+                reviewed_at: "2026-01-01T12:00:00.000Z".into(),
+                reviewed_through_created_at: "2026-01-01T09:00:00.000Z".into(),
+                reviewed_through_id: "a-0".into(),
+            })
+            .unwrap();
+        // The checkpoint table stays readable; only the count's table
+        // goes, so the fault lands in the checkpoint arm specifically.
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE audit_log;")
+            .unwrap();
+    }
+    let ctx = bridge.ctx();
+    s22d_assert_db_or_tier(
+        get_audit_review_status_scoped(&ctx, "tok").await,
+        "status with checkpoint but no audit_log",
+    );
+    // The fault consumed nothing: the checkpoint is still the latest.
+    let conn = s22d_store_conn(&bridge);
+    let db = conn.lock().unwrap();
+    let checkpoint = Store::new(&db)
+        .latest_review_checkpoint()
+        .unwrap()
+        .expect("the checkpoint survives the refused status read");
+    assert_eq!(checkpoint.id, "cp-s33b");
+}
+
+/// The export handoff row is part of the export: if recording it
+/// fails, the export refuses instead of handing over a CSV whose
+/// handoff was never audited. A trigger that aborts only the
+/// `system.export` insert stands in for the write fault, so the read
+/// half demonstrably succeeded first. The recorded filter scope is
+/// pinned exactly, including a query that needs JSON escaping.
+#[tokio::test]
+async fn s33b_export_handoff_write_fault_refuses_the_export() {
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    s22d_seed_store(
+        &bridge,
+        &[(
+            "r-1",
+            "sale.completed",
+            Some("sale"),
+            Some("s-1"),
+            "{}",
+            "success",
+            "2026-01-01T09:00:00.000Z",
+        )],
+    );
+    let ctx = bridge.ctx();
+    let args = || ExportAuditLogArgs {
+        outcome: Some("success".into()),
+        query: Some("sale".into()),
+    };
+    let first = export_audit_log_scoped(&ctx, "tok", args()).await;
+    {
+        let conn = s22d_store_conn(&bridge);
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s33b_block_handoff
+             BEFORE INSERT ON audit_log
+             WHEN NEW.action = 'system.export'
+             BEGIN SELECT RAISE(ABORT, 's33b handoff blocked'); END;",
+        )
+        .unwrap();
+    }
+    let second = export_audit_log_scoped(&ctx, "tok", args()).await;
+    if seeded_row_reaches_a_paid_tier() {
+        let first = first.expect("the first export lands its handoff");
+        assert_eq!(first.row_count, 1);
+        match second {
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                message,
+                ..
+            }) => assert!(
+                message.contains("s33b handoff blocked"),
+                "the refusal names the write fault: {message}"
+            ),
+            other => panic!("an unrecordable handoff must refuse the export, got {other:?}"),
+        }
+        // Exactly one handoff row — the refused export added none —
+        // and it records the filter scope verbatim.
+        let conn = s22d_store_conn(&bridge);
+        let db = conn.lock().unwrap();
+        let details: Vec<String> = {
+            let mut stmt = db
+                .prepare("SELECT details FROM audit_log WHERE action = 'system.export'")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            details,
+            [r#"{"outcome":"success","query":"sale","row_count":1}"#.to_string()],
+            "one handoff, with its exact filter scope"
+        );
+    } else {
+        for res in [first.map(|_| ()), second.map(|_| ())] {
+            assert!(
+                matches!(res, Err(BridgeError::PermissionDenied(_))),
+                "release denies at the tier gate: {res:?}"
+            );
+        }
+        let conn = s22d_store_conn(&bridge);
+        let db = conn.lock().unwrap();
+        let handoffs: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'system.export'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(handoffs, 0, "a denied export records no handoff");
+    }
+}

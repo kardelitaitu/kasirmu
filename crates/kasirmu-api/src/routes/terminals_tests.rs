@@ -496,3 +496,54 @@ async fn revoke_terminal_refuses_without_admin_key() {
         assert_eq!(body_json(response).await["error"], "invalid_admin_key");
     }
 }
+
+/// Route level, PG arm: registration over a dead pool must answer a
+/// retryable 500 and issue NO device secret — a 200 here would hand
+/// the operator a credential the store never recorded, and the
+/// terminal's first client-credentials mint would 401 with no
+/// diagnosable cause.
+#[tokio::test]
+async fn register_terminal_pg_storage_failure_is_500_and_issues_no_secret() {
+    use std::str::FromStr;
+    let config = tokio_postgres::Config::from_str("postgres://nobody@127.0.0.1:1/none")
+        .expect("valid postgres URL");
+    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let pool = deadpool_postgres::Pool::builder(manager)
+        .max_size(1)
+        .build()
+        .expect("pool build");
+    let mut state = state_with_admin_key(None);
+    state.pg = Some(pool);
+    let response =
+        register_terminal_handler(State(state), HeaderMap::new(), Json(register_request()))
+            .await
+            .into_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a dead PG pool cannot register a terminal"
+    );
+    let json = body_json(response).await;
+    assert_eq!(json["error"], "terminal registration failed");
+    assert!(
+        json.get("device_secret").is_none(),
+        "no secret may be issued for a registration that did not persist: {json}"
+    );
+}
+
+/// A storage failure while verifying credentials is an error, not
+/// "unknown terminal": collapsing the two would make a corrupt or
+/// half-migrated store indistinguishable from bad credentials, and
+/// the mint path could not tell an operator-actionable outage from
+/// an authentication refusal. Dropping the table manufactures the
+/// storage failure on a throwaway in-memory database.
+#[test]
+fn verify_terminal_credentials_storage_failure_is_an_error_not_unknown() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute("DROP TABLE sync_terminals", []).unwrap();
+    let result = verify_terminal_credentials(&conn, "term-1", "any-secret");
+    assert!(
+        result.is_err(),
+        "a missing sync_terminals table must surface as Err, not Ok(None): {result:?}"
+    );
+}

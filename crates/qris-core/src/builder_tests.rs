@@ -410,3 +410,115 @@ fn clear_amount_and_clear_tip_return_to_static() {
     assert!(payload.amount.is_none());
     assert!(payload.tip.is_none());
 }
+
+#[test]
+fn builder_refuses_oversize_amount_and_over_hundred_percent_fee() {
+    // An all-digit amount past u64 is wire-shaped but unrepresentable:
+    // build must refuse it, not emit a payload whose amount no reader
+    // can parse back to the same rupiah value. A percentage fee is
+    // capped at exactly 100; the boundary builds and round-trips.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(matches!(
+        base().amount("18446744073709551616").build(),
+        Err(QrisError::InvalidAmount(_))
+    ));
+    assert!(matches!(
+        base().amount("50000").tip_percent("100.01").build(),
+        Err(QrisError::InvalidAmount(_))
+    ));
+    let raw = base()
+        .amount("50000")
+        .tip_percent("100.00")
+        .build()
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    assert_eq!(
+        QrisPayload::parse(&raw).unwrap().tip,
+        Some(crate::payload::Tip::Percentage {
+            percent: "100.00".to_string()
+        })
+    );
+}
+
+#[test]
+fn builder_refuses_empty_pan_or_criteria_in_extra_account() {
+    // The empty-optional refusal applies to extra merchant slots too:
+    // an empty PAN/criteria sub-tag in slot 27-51 is indistinguishable
+    // from absent for a reader, so it refuses at build naming the slot.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    let account = |merchant_pan: Option<&str>, criteria: Option<&str>| MerchantAccountInfo {
+        tag: 51,
+        guid: "ID.CO.QRIS.WWW".to_string(),
+        merchant_pan: merchant_pan.map(str::to_string),
+        nmid: "ID1023269910700".to_string(),
+        criteria: criteria.map(str::to_string),
+        extra_sub_tags: Vec::new(),
+    };
+    assert!(matches!(
+        base()
+            .extra_merchant_account(account(Some(""), None))
+            .build(),
+        Err(QrisError::InvalidTagValue { tag: 51, .. })
+    ));
+    assert!(matches!(
+        base()
+            .extra_merchant_account(account(None, Some("")))
+            .build(),
+        Err(QrisError::InvalidTagValue { tag: 51, .. })
+    ));
+    // The same slot with both fields populated builds.
+    assert!(
+        base()
+            .extra_merchant_account(account(Some("936001140000088872"), Some("UKE")))
+            .build()
+            .is_ok()
+    );
+}
+
+#[test]
+fn from_payload_without_merchant_account_needs_an_nmid() {
+    // A payload constructed in code can carry no merchant slot at all
+    // (parse never produces one). Rebuilding it must refuse for the
+    // missing NMID rather than panic or invent a slot, and supplying
+    // an NMID recovers a payload that round-trips through parse.
+    let orphan = QrisPayload {
+        initiation: InitiationMethod::Static,
+        merchant_accounts: Vec::new(),
+        merchant_category_code: "5812".to_string(),
+        currency: "360".to_string(),
+        amount: None,
+        tip: None,
+        country_code: "ID".to_string(),
+        merchant_name: "Test".to_string(),
+        merchant_city: "Jakarta".to_string(),
+        postal_code: None,
+        additional_data: None,
+        extra: Vec::new(),
+    };
+    assert!(matches!(
+        QrisBuilder::from_payload(orphan.clone()).build(),
+        Err(QrisError::MissingNmid)
+    ));
+    let raw = QrisBuilder::from_payload(orphan)
+        .nmid("ID1020001234567")
+        .build()
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    let parsed = QrisPayload::parse(&raw).unwrap();
+    assert_eq!(parsed.nmid(), "ID1020001234567");
+    assert_eq!(parsed.merchant_name, "Test");
+}

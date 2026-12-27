@@ -131,3 +131,72 @@ fn the_canonical_forms_still_parse() {
     assert_eq!(parse_amount("0").unwrap(), 0);
     assert!(is_valid_amount_str("50000.00"));
 }
+
+#[test]
+fn wire_percent_boundary_is_exactly_one_hundred() {
+    // Tag 57 is a percentage of the transaction amount: 100 is the
+    // largest legitimate value, and only an all-zero fraction may
+    // accompany it. Anything above must refuse rather than emit a
+    // fee larger than the sale itself.
+    for ok in [
+        "0", "0.0001", "2.5", "99.9999", "100", "100.0", "100.00", "100.0000",
+    ] {
+        assert!(
+            is_valid_wire_percent(ok),
+            "{ok:?} must be a valid wire percent"
+        );
+    }
+    for bad in [
+        "100.0001", "100.01", "100.1", "101", "999", ".5", "1.", "", " 2.5", "+2.5", "2.50000",
+    ] {
+        assert!(!is_valid_wire_percent(bad), "{bad:?} must be refused");
+    }
+}
+
+#[test]
+fn percent_str_validation_matches_the_fee_parser() {
+    // is_valid_percent_str is the public predicate for the same grammar
+    // calculate_percentage_fee accepts: API forms such as ".5" and "1."
+    // are valid here even though the wire format refuses them, while
+    // signs, exponents, excess precision, and magnitudes the exact
+    // parser cannot represent are not.
+    for ok in ["0", "0.01", "2.5", ".5", "1.", "100", "150"] {
+        assert!(is_valid_percent_str(ok), "{ok:?} must be a valid percent");
+    }
+    for bad in ["", "  ", "-0.5", "+0.5", "1e3", "0.00001", "1.2.3", "abc"] {
+        assert!(!is_valid_percent_str(bad), "{bad:?} must be refused");
+    }
+    // A percent whose scaled numerator overflows u64 is refused, never
+    // wrapped into a small plausible fee.
+    assert!(!is_valid_percent_str("99999999999999999999"));
+    assert!(calculate_percentage_fee(100_000, "99999999999999999999").is_err());
+}
+
+#[test]
+fn percentage_fee_overflow_refuses_instead_of_wrapping() {
+    // The fee is computed in u128, so the only overflow left is the
+    // final narrowing to u64: a fee past u64::MAX must refuse as an
+    // invalid amount rather than wrap or saturate into a chargeable
+    // figure. The exact boundary stays legitimate.
+    assert_eq!(calculate_percentage_fee(u64::MAX, "100").unwrap(), u64::MAX);
+    assert!(matches!(
+        calculate_percentage_fee(u64::MAX, "100.0001"),
+        Err(QrisError::InvalidAmount(_))
+    ));
+    assert!(matches!(
+        calculate_percentage_fee(u64::MAX, "10000"),
+        Err(QrisError::InvalidAmount(_))
+    ));
+    assert_eq!(calculate_percentage_fee(u64::MAX, "0").unwrap(), 0);
+}
+
+#[test]
+fn oversize_amount_refuses_instead_of_wrapping() {
+    // More digits than u64 can hold is an invalid amount, not a
+    // truncated or wrapped rupiah value.
+    assert!(matches!(
+        parse_amount("18446744073709551616"),
+        Err(QrisError::InvalidAmount(_))
+    ));
+    assert_eq!(parse_amount("18446744073709551615").unwrap(), u64::MAX);
+}

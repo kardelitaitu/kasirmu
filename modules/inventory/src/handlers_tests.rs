@@ -822,3 +822,192 @@ fn handler_refuses_an_incoherent_bom_quantity() {
         .unwrap();
     assert_eq!(qty, 10, "a refused sale must not move stock");
 }
+
+fn inventory_qty(db: &Arc<Mutex<Connection>>, product_id: &str) -> i64 {
+    let conn = db.lock().unwrap();
+    conn.query_row(
+        "SELECT qty FROM inventory WHERE product_id = ?1",
+        [product_id],
+        |x| x.get(0),
+    )
+    .unwrap()
+}
+
+/// A non-positive recipe amount is not a recipe: deducting
+/// `qty * -2` would ADD ingredient stock on every sale, and
+/// `qty * 0` would settle the sale while deducting nothing. The
+/// schema CHECKs `quantity_required > 0`, so forge the row with
+/// SQLite's escape hatch — the shape a value written outside the
+/// constraint (external edit, restored database file) actually
+/// takes — and require the handler to refuse it anyway, the same
+/// defence the non-positive sale quantity already gets.
+#[test]
+fn handler_refuses_a_non_positive_bom_quantity_required() {
+    for bad in [0, -2] {
+        let db = fresh_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_product(&conn); // COFFEE p1, qty 10
+            conn.execute_batch(
+                "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+                 VALUES ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+                 INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p2', 5, '2025-01-01T00:00:00.000Z');
+                 PRAGMA ignore_check_constraints = ON;",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+                 VALUES ('r1', 'p2', 'p1', ?1)",
+                [bad],
+            )
+            .unwrap();
+        }
+        let handler = InventoryStockHandler::new(db.clone());
+        let r = handler.handle(&sale_event("CAKE", 2));
+        assert!(
+            r.is_err(),
+            "quantity_required {bad} must refuse, got: {r:?}"
+        );
+        assert_eq!(
+            inventory_qty(&db, "p1"),
+            10,
+            "a refused sale must not move ingredient stock"
+        );
+        assert_eq!(
+            inventory_qty(&db, "p2"),
+            5,
+            "a refused sale must not move composite stock"
+        );
+    }
+}
+
+/// A product row that cannot decode is not an unknown SKU. The
+/// lookup used to collapse every error into `None`, so a row whose
+/// `product_type` could not be read as text took the
+/// "product not found, skip the line" arm and the sale settled
+/// with no deduction at all. Only a genuinely absent row may skip.
+#[test]
+fn handler_refuses_an_undecodable_product_row_rather_than_skipping_the_line() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        // A blob in the TEXT column: SQLite column affinity keeps
+        // it a blob, so reading it as Option<String> fails. The
+        // product_type CHECK must be bypassed to forge the row.
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        conn.execute(
+            "UPDATE products SET product_type = x'00ff' WHERE id = 'p1'",
+            [],
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let r = handler.handle(&sale_event("COFFEE", 3));
+    assert!(
+        r.is_err(),
+        "an undecodable product row must refuse, got: {r:?}"
+    );
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "a refused sale must not move stock"
+    );
+}
+
+/// A database failure during the deduction UPDATE is not
+/// "insufficient stock": collapsing the error into the no-row arm
+/// refuses the sale (fail-closed) but mislabels an infrastructure
+/// fault as a stock shortage, sending the operator to count
+/// shelves instead of reading the real error. Both deduction arms
+/// (simple product and BOM ingredient) must surface the cause.
+#[test]
+fn handler_surfaces_a_deduction_write_failure_rather_than_calling_it_insufficient_stock() {
+    // Simple-product arm.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch(
+            "CREATE TRIGGER forbid_inventory_update
+             BEFORE UPDATE ON inventory
+             BEGIN SELECT RAISE(ABORT, 'forced inventory write failure'); END;",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 3))
+        .expect_err("a failed deduction write must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("forced inventory write failure"),
+        "the refusal must name the real cause, got: {msg}"
+    );
+    assert_eq!(inventory_qty(&db, "p1"), 10);
+
+    // BOM-ingredient arm.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p2', 5, '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p1', 2);
+             CREATE TRIGGER forbid_inventory_update
+             BEFORE UPDATE ON inventory
+             BEGIN SELECT RAISE(ABORT, 'forced inventory write failure'); END;",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("CAKE", 1))
+        .expect_err("a failed ingredient write must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("forced inventory write failure"),
+        "the refusal must name the real cause, got: {msg}"
+    );
+    assert_eq!(inventory_qty(&db, "p1"), 10);
+    assert_eq!(inventory_qty(&db, "p2"), 5);
+}
+
+/// The handler is constructed nowhere in production, so it must
+/// keep classifying itself as an internal helper rather than
+/// claiming a cross-module seam category it does not exercise
+/// (scripts/handler-classification.json records the same fact).
+#[test]
+fn stock_handler_classifies_itself_as_an_internal_helper() {
+    let handler = InventoryStockHandler::new(fresh_db());
+    assert!(matches!(
+        handler.handler_type(),
+        HandlerType::InternalHelper
+    ));
+}
+
+/// A poisoned database lock must refuse the deduction with the
+/// lock failure named, not panic the handler or settle the sale
+/// without deducting.
+#[test]
+fn handler_refuses_when_the_db_lock_is_poisoned() {
+    let db = fresh_db();
+    let poisoner = db.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoner.lock().unwrap();
+        panic!("poison the inventory db lock");
+    })
+    .join();
+    let handler = InventoryStockHandler::new(db);
+    let err = handler
+        .handle(&sale_event("COFFEE", 1))
+        .expect_err("a poisoned lock must refuse");
+    assert!(
+        format!("{err:#}").contains("db lock failed"),
+        "the refusal must name the lock failure, got: {err:#}"
+    );
+}

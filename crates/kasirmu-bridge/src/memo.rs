@@ -413,17 +413,7 @@ pub async fn resolve_ack_client_credentials(
         "pos-terminal",
     )
     .await;
-    if !registration.ok {
-        tracing::info!(
-            status = %registration.status,
-            "memo ack: terminal registration refused — falling back to the stored API key"
-        );
-        return Ok(None);
-    }
-    let (Some(client_id), Some(client_secret)) =
-        (registration.terminal_id, registration.device_secret)
-    else {
-        tracing::warn!("memo ack: registration answered ok without credentials — ignoring it");
+    let Some((client_id, client_secret)) = registration_credentials(registration) else {
         return Ok(None);
     };
 
@@ -446,6 +436,32 @@ pub async fn resolve_ack_client_credentials(
         Settings::set_sync_terminal_secret(store.conn(), &client_secret)?;
     }
     Ok(Some((client_id, client_secret)))
+}
+
+/// The pairing a registration answer actually carries, if any. Split
+/// from [`resolve_ack_client_credentials`] so the ok-without-
+/// credentials refusal is a reachable decision: the sync client only
+/// reports `ok` with both fields present today, so that arm could
+/// otherwise only fire if the client's contract diverged — and
+/// pairing with half a credential would mint a claim no recipient
+/// row can answer for.
+fn registration_credentials(
+    registration: sync_client::TerminalRegistrationResult,
+) -> Option<(String, String)> {
+    if !registration.ok {
+        tracing::info!(
+            status = %registration.status,
+            "memo ack: terminal registration refused — falling back to the stored API key"
+        );
+        return None;
+    }
+    match (registration.terminal_id, registration.device_secret) {
+        (Some(client_id), Some(client_secret)) => Some((client_id, client_secret)),
+        _ => {
+            tracing::warn!("memo ack: registration answered ok without credentials — ignoring it");
+            None
+        }
+    }
 }
 
 /// List every memo authored by the session user, newest first — the

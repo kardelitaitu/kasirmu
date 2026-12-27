@@ -266,7 +266,10 @@ mod debt;
 /// GATED on `settings:edit` in `kasirmu_bridge::lan_peers`, so no
 /// ceiling, class count or ledger row moves; this equality is the
 /// only leg that sees them land.
-const REGISTERED_FLOOR: usize = 504;
+/// The 504 -> 503 step, 2026-12-27 (gate-debt batch 2): unscoped
+/// `license::check_license_status` deregistered and deleted; the
+/// settings screen uses the SETTINGS_READ-gated scoped twin.
+const REGISTERED_FLOOR: usize = 503;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is
@@ -1523,7 +1526,7 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "staff::bootstrap_owner",
         "unauthenticated-justified",
-        "first-run owner creation; refused once any user exists",
+        "first-run owner creation; refused once any non-trashed user exists (all-trashed recovery semantics flagged for owner ruling)",
     ),
     (
         "currencies::currency_info",
@@ -1728,12 +1731,12 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "license::activate_license",
         "unauthenticated-justified",
-        "license activation creates the entitlement; pre-session by necessity",
+        "license activation creates the entitlement; pre-session by necessity, stored api_key proves re-activation and the server refuses a machine bound to another tenant (tenant-switch on a bound install flagged for owner ruling)",
     ),
     (
         "desktop_link::link_device_google",
         "unauthenticated-justified",
-        "device-link account step before any staff session; device credentials authenticate",
+        "device-link account step before any staff session; credential store refused for a foreign tenant on a bound install and the device secret is stripped from the IPC reply (gate-debt batch 1)",
     ),
     (
         "desktop_link::link_device_email_request",
@@ -1743,7 +1746,7 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "desktop_link::link_device_email_consume",
         "unauthenticated-justified",
-        "device-link emailed code consume, pre-session",
+        "device-link emailed code consume, pre-session; stored api_key plus emailed code authenticate, credential store tenant-bound as link_device_google",
     ),
     (
         "desktop_link::request_email_login_code",
@@ -1768,7 +1771,7 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "desktop_link::poll_device_pairing",
         "unauthenticated-justified",
-        "device pairing poll on activation screen, pre-session",
+        "device pairing poll on activation screen, pre-session; poll token authenticates, credential store refused for a foreign tenant on a bound install and the device secret is stripped from the IPC reply (gate-debt batch 1)",
     ),
     (
         "license::get_machine_id",
@@ -1776,39 +1779,14 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "machine id shown on activation screen",
     ),
     (
-        "license::get_machine_id_scoped",
-        "session-justified",
-        "machine id, session form",
-    ),
-    (
         "license::get_hardware_fingerprint",
         "unauthenticated-justified",
         "fingerprint shown on activation screen",
     ),
     (
-        "license::get_hardware_fingerprint_scoped",
-        "session-justified",
-        "fingerprint, session form",
-    ),
-    (
         "license::get_license_status",
         "unauthenticated-justified",
         "boot license gate reads local status before login",
-    ),
-    (
-        "license::get_license_status_scoped",
-        "session-justified",
-        "license status, session form",
-    ),
-    (
-        "license::check_license_status",
-        "unauthenticated-justified",
-        "boot gate server status check with stored device credential",
-    ),
-    (
-        "license::check_license_status_scoped",
-        "session-justified",
-        "license status check, session form",
     ),
     (
         "license::test_auth_connection",
@@ -1828,17 +1806,17 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "topology::load_topology",
         "session-justified",
-        "topology editor read; session required by ruling, write is separately gated",
+        "topology editor read; session required by ruling, named branch refused outside caller assignment (gate-debt batch 2), write separately gated",
     ),
     (
         "topology::load_topology_template",
         "session-justified",
-        "template read; session required, write separately gated",
+        "template read; session required, named branch refused outside caller assignment (gate-debt batch 2), write separately gated",
     ),
     (
         "topology::list_topology_templates",
         "session-justified",
-        "template name list for editor",
+        "template name list for editor; named branch refused outside caller assignment (gate-debt batch 2)",
     ),
     (
         "offline::offline_queue_status_summary_scoped",

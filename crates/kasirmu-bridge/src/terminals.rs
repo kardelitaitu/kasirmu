@@ -36,6 +36,19 @@ type HmacSha256 = Hmac<Sha256>;
 /// Keyring name for the device binding HMAC secret.
 pub const DEVICE_BINDING_KEYRING_NAME: &str = "oz-pos/device-binding-hmac-key";
 
+/// The binding HMAC, keyed by the keyring secret.
+///
+/// INVARIANT: HMAC accepts a key of ANY length — RFC 2104 defines no
+/// minimum or maximum, and the hmac crate's `new_from_slice` returns
+/// Err only for algorithms with a fixed-size key (e.g. SipHash). The
+/// signer and verifier used to map that impossible error to
+/// `Internal`, two arms no input could reach; the expect states the
+/// invariant where a maintainer would look, as `workspaces.rs` and
+/// `picker.rs` already do for the same construction.
+fn binding_mac(secret: &str) -> HmacSha256 {
+    HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC-SHA256 accepts any key length")
+}
+
 /// Compute an HMAC-SHA256 signature for a device binding.
 ///
 /// The signature covers `{terminal_id}:{bound_store_id}:{bound_instance_id}`
@@ -62,8 +75,7 @@ fn sign_binding(
         }
     };
 
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .map_err(|e| BridgeError::Internal(format!("HMAC init failed: {e}")))?;
+    let mut mac = binding_mac(&secret);
     mac.update(terminal_id.as_bytes());
     mac.update(b":");
     mac.update(store_id.as_bytes());
@@ -113,8 +125,7 @@ fn verify_binding(
         return Ok(false);
     };
 
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .map_err(|e| BridgeError::Internal(format!("HMAC init failed: {e}")))?;
+    let mut mac = binding_mac(&secret);
     mac.update(terminal_id.as_bytes());
     mac.update(b":");
     mac.update(store_id.as_bytes());
@@ -808,8 +819,19 @@ pub(crate) fn binding_keyring() -> Result<Box<dyn kasirmu_security::Keyring>, Br
     if let Some(keyring) = TEST_BINDING_KEYRING.with(|c| c.borrow_mut().take()) {
         return Ok(keyring);
     }
-    kasirmu_security::default_keyring()
-        .map_err(|e| BridgeError::Internal(format!("keyring unavailable: {e}")))
+    binding_keyring_from(kasirmu_security::default_keyring())
+}
+
+/// The error mapping behind [`binding_keyring`], split out so the
+/// unavailable-keyring arm is driven in tests on hosts that HAVE a
+/// keyring: a platform credential store that cannot be opened is an
+/// Internal fault naming the keyring, never a silent in-memory
+/// substitute whose signatures no later boot could verify. Mirrors
+/// `security.rs::default_keyring_from`.
+fn binding_keyring_from(
+    keyring: Result<Box<dyn kasirmu_security::Keyring>, kasirmu_security::SecurityError>,
+) -> Result<Box<dyn kasirmu_security::Keyring>, BridgeError> {
+    keyring.map_err(|e| BridgeError::Internal(format!("keyring unavailable: {e}")))
 }
 
 /// Read the store-registered terminal a binding command names.

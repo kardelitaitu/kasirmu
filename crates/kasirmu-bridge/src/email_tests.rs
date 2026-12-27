@@ -496,3 +496,247 @@ async fn low15_send_test_report_fallback_recipient_and_smtp_rejection() {
     assert!(!err.contains("owner@example.com"), "{err}");
     assert!(stub.low15_captured().is_empty());
 }
+
+// ── Slice 33a: corrupt-blob, generation, build and save faults ────
+
+/// Write one raw settings row, bypassing the typed config writers —
+/// the shape a corrupt or hand-edited settings table presents.
+async fn s33a_set_raw_setting(tb: &TestBridge, key: &str, value: &str) {
+    let ctx = tb.ctx();
+    let conn = ctx.db.lock().await;
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params![key, value],
+    )
+    .unwrap();
+}
+
+async fn s33a_exec(tb: &TestBridge, sql: &str) {
+    let ctx = tb.ctx();
+    let conn = ctx.db.lock().await;
+    conn.execute_batch(sql).unwrap();
+}
+
+/// A corrupt SMTP blob and a corrupt schedule blob each refuse by
+/// the name of the config that failed to load, and neither error
+/// echoes the stored blob (the SMTP blob can carry a sealed
+/// password; the schedule blob carries recipient addresses).
+#[tokio::test]
+async fn s33a_corrupt_smtp_and_schedule_blobs_refuse_without_echo() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    s33a_set_raw_setting(&tb, "smtp_config", "{broken s33a-smtp-marker").await;
+    let err = send_test_report(&tb.ctx(), &token)
+        .await
+        .expect_err("a corrupt SMTP blob must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("Failed to load SMTP config")),
+        "got {err:?}"
+    );
+    assert!(!err.to_string().contains("s33a-smtp-marker"), "{err}");
+
+    // Valid SMTP, corrupt schedule: the send door and both schedule
+    // reads name the schedule load, still without echoing the blob.
+    let tb = TestBridge::new();
+    let reports_token = tb
+        .token_granting(kasirmu_core::permissions::REPORTS_SCHEDULE)
+        .await;
+    let token = low15_seed_report(
+        &tb,
+        low15_smtp(2525, "sender@example.com"),
+        vec!["owner@example.com".into()],
+    )
+    .await;
+    s33a_set_raw_setting(&tb, "report_schedule", "{broken s33a-schedule-marker").await;
+
+    let err = send_test_report(&tb.ctx(), &token)
+        .await
+        .expect_err("a corrupt schedule blob must refuse the send");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("Failed to load report schedule")),
+        "got {err:?}"
+    );
+    assert!(!err.to_string().contains("s33a-schedule-marker"), "{err}");
+    assert!(!err.to_string().contains("owner@example.com"), "{err}");
+
+    let err = get_report_schedule(&tb.ctx())
+        .await
+        .expect_err("a corrupt schedule blob must refuse the gate-free read");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("Failed to load report schedule")),
+        "got {err:?}"
+    );
+    let err = get_report_schedule_scoped(&tb.ctx(), &reports_token)
+        .await
+        .expect_err("a corrupt schedule blob must refuse the scoped read");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("Failed to load report schedule")),
+        "got {err:?}"
+    );
+}
+
+/// Report generation reads the analytics aggregates before any
+/// transport work: when that read faults, the send refuses by name
+/// and nothing reaches the SMTP server. The control send delivers
+/// first, so the refusal is the fault, not the configuration.
+#[tokio::test]
+async fn s33a_report_generation_fault_refuses_before_transport() {
+    let stub = Low15SmtpStub::low15_start();
+    let tb = TestBridge::new();
+    let token = low15_seed_report(
+        &tb,
+        low15_smtp(stub.port, "sender@example.com"),
+        vec!["owner@example.com".into()],
+    )
+    .await;
+    let message = send_test_report(&tb.ctx(), &token).await.unwrap();
+    assert_eq!(message, "Test report sent to 1 recipient(s)");
+    assert_eq!(stub.low15_captured().len(), 1);
+
+    s33a_exec(&tb, "PRAGMA foreign_keys = OFF; DROP TABLE sales;").await;
+    let err = send_test_report(&tb.ctx(), &token)
+        .await
+        .expect_err("a faulting analytics read must refuse the send");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("Failed to generate report")),
+        "got {err:?}"
+    );
+    assert_eq!(
+        stub.low15_captured().len(),
+        1,
+        "the faulting send delivered nothing"
+    );
+}
+
+/// The store name rides the Subject header, so a name carrying
+/// CRLF is the header-injection shape. Lettre encoded-words the
+/// subject, so the send is safe: no injected header line reaches
+/// the wire and the envelope recipient is still only the schedule
+/// recipient. The build-error mapping itself is pinned at the
+/// private seam, since the production builder always sets
+/// from/to/subject and lettre cannot refuse it.
+#[tokio::test]
+async fn s33a_report_message_build_fault_and_crlf_subject_encoding() {
+    let multipart = || {
+        lettre::message::MultiPart::alternative().singlepart(
+            lettre::message::SinglePart::builder()
+                .header(lettre::message::header::ContentType::TEXT_PLAIN)
+                .body("report".to_string()),
+        )
+    };
+    let from: lettre::message::Mailbox = "sender@example.com".parse().unwrap();
+    let to: lettre::message::Mailbox = "owner@example.com".parse().unwrap();
+
+    // Missing originator and missing recipient both refuse by name.
+    for builder in [
+        lettre::Message::builder().to(to.clone()).subject("Report"),
+        lettre::Message::builder()
+            .from(from.clone())
+            .subject("Report"),
+    ] {
+        let err = finish_report_message(builder, multipart())
+            .expect_err("an incomplete builder must refuse");
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("Failed to build email")),
+            "got {err:?}"
+        );
+    }
+    // The complete builder the production path uses builds, with
+    // the envelope naming exactly the from/to mailboxes.
+    let msg = finish_report_message(
+        lettre::Message::builder()
+            .from(from)
+            .to(to)
+            .subject("Report"),
+        multipart(),
+    )
+    .unwrap();
+    assert_eq!(
+        msg.envelope().from().map(ToString::to_string).as_deref(),
+        Some("sender@example.com")
+    );
+    assert_eq!(msg.envelope().to().len(), 1);
+    assert_eq!(msg.envelope().to()[0].to_string(), "owner@example.com");
+
+    // CRLF in the store name: encoded in the subject, never a
+    // header line of its own, and no extra envelope recipient.
+    let stub = Low15SmtpStub::low15_start();
+    let tb = TestBridge::new();
+    let token = low15_seed_report(
+        &tb,
+        low15_smtp(stub.port, "sender@example.com"),
+        vec!["owner@example.com".into()],
+    )
+    .await;
+    s33a_set_raw_setting(&tb, "store.name", "Store\r\nBcc: victim@example.com").await;
+    let message = send_test_report(&tb.ctx(), &token).await.unwrap();
+    assert_eq!(message, "Test report sent to 1 recipient(s)");
+    let captured = stub.low15_captured();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].rcpt_to, ["owner@example.com"]);
+    let headers = captured[0].data.split("\r\n\r\n").next().unwrap();
+    assert!(
+        !headers.lines().any(|line| line.starts_with("Bcc:")),
+        "no injected Bcc header may reach the wire: {headers}"
+    );
+    assert!(
+        headers.contains("Subject:"),
+        "the subject still rides the message: {headers}"
+    );
+}
+
+/// A write fault on the schedule row surfaces by name and leaves
+/// the stored schedule untouched; once the fault clears, the same
+/// save lands.
+#[tokio::test]
+async fn s33a_save_schedule_write_fault_preserves_stored_schedule() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+    let weekly = kasirmu_core::export::ReportScheduleConfig {
+        enabled: true,
+        cadence: "weekly".into(),
+        ..Default::default()
+    };
+    save_report_schedule(&ctx, &token, weekly.clone())
+        .await
+        .unwrap();
+
+    s33a_exec(
+        &tb,
+        "CREATE TRIGGER s33a_block_schedule_insert \
+         BEFORE INSERT ON settings WHEN NEW.key = 'report_schedule' \
+         BEGIN SELECT RAISE(ABORT, 's33a injected'); END; \
+         CREATE TRIGGER s33a_block_schedule_update \
+         BEFORE UPDATE ON settings WHEN NEW.key = 'report_schedule' \
+         BEGIN SELECT RAISE(ABORT, 's33a injected'); END;",
+    )
+    .await;
+    let mut monthly = weekly.clone();
+    monthly.cadence = "monthly".into();
+    let err = save_report_schedule(&ctx, &token, monthly.clone())
+        .await
+        .expect_err("a faulting schedule write must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("Failed to save report schedule")),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_report_schedule(&ctx).await.unwrap().cadence,
+        "weekly",
+        "the refused save changed nothing"
+    );
+
+    s33a_exec(
+        &tb,
+        "DROP TRIGGER s33a_block_schedule_insert; \
+         DROP TRIGGER s33a_block_schedule_update;",
+    )
+    .await;
+    save_report_schedule(&ctx, &token, monthly).await.unwrap();
+    assert_eq!(get_report_schedule(&ctx).await.unwrap().cadence, "monthly");
+}

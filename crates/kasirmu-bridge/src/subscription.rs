@@ -561,13 +561,13 @@ async fn compute_over_quota_report(ctx: &BridgeCtx<'_>) -> Result<OverQuotaRepor
             .into_iter()
             .map(|l| (l.id, l.name))
             .collect();
-        Ok::<_, BridgeError>((report, tier, locations))
-    }?;
+        (report, tier, locations)
+    };
     report.markers.extend(per_location_over_quota_rows(
         &locations,
         ctx.db_manager,
         &tier,
-    )?);
+    ));
     Ok(report)
 }
 
@@ -638,16 +638,17 @@ pub fn load_over_quota_report(
 /// quota-suspended. Read-computed marker only — it is never persisted and
 /// the creation gates refuse the dimension.
 ///
-/// # Errors
-///
 /// An unreadable or unopenable store is skipped with a warning rather than
 /// aborting the whole report, preventing TOCTOU races where a store database file
-/// is removed between existence check and opening.
+/// is removed between existence check and opening. That skip-every-fault
+/// contract is why this returns the rows directly: there is no error left
+/// for a caller to handle, and a vestigial `Result` only invites a `?`
+/// whose arm no store state can reach.
 pub fn per_location_over_quota_rows(
     locations: &[(String, String)],
     manager: &StoreDatabaseManager,
     tier: &SubscriptionTier,
-) -> Result<Vec<OverQuotaMarker>, BridgeError> {
+) -> Vec<OverQuotaMarker> {
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut rows = Vec::new();
     for (store_id, _name) in locations {
@@ -733,7 +734,7 @@ pub fn per_location_over_quota_rows(
             suspended,
         );
     }
-    Ok(rows)
+    rows
 }
 
 /// Emit one per-location marker row when `current` is over or exactly at a

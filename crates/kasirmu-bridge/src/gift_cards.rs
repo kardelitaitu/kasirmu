@@ -142,15 +142,21 @@ pub async fn redeem_gift_card_scoped(
     // The caller supplies the currency it entered amount_minor in, and the store
     // refuses a mismatch (round 247): a bare minor-unit integer means different
     // money on a 0-exponent currency than on a 3-exponent one.
-    let result = store.redeem_gift_card_with_actor(
-        card_number_or_id,
-        amount_minor,
-        sale_id,
-        Some(currency),
-        &session.user_id,
-    )?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(result)
+    // ADR-82: the standalone lane refuses unconditionally today, so a
+    // `let result = ...?; drop(db); Ok(result)` tail would be dead
+    // lines no fixture can reach. Returning the mapped result
+    // directly keeps the refusal (and a future success, if the core
+    // lane ever reopens) on the one line every call executes; the
+    // lock guard lives until the call returns either way.
+    store
+        .redeem_gift_card_with_actor(
+            card_number_or_id,
+            amount_minor,
+            sale_id,
+            Some(currency),
+            &session.user_id,
+        )
+        .map_err(BridgeError::from)
 }
 
 /// Add value (top up) to an existing gift card (scoped).

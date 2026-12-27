@@ -276,3 +276,30 @@ fn sanitize_redacts_before_truncating() {
     assert!(!out.contains("hunter2"), "secret survived truncation");
     assert!(out.ends_with("…[truncated]"));
 }
+
+#[test]
+fn sanitize_redacts_passphrase_psk_credential_and_one_time_code_keys() {
+    // The LAN passphrase / PSK, stored credentials and one-time codes are
+    // secrets of exactly the kind AUD-06 exists to keep out of the audit
+    // table, but none of their key spellings tokenised to a listed word,
+    // so a details payload naming them persisted verbatim. The same held
+    // for the `*_key` compounds other than api/private/card.
+    let out = sanitize_details(
+        r#"{"lan_passphrase":"pp-secret","psk":"psk-secret","credential":"cred-secret","credentials":"creds-secret","otp":"otp-secret","totp":"totp-secret","encryption_key":"enc-secret","signing_key":"sign-secret","access_key":"acc-secret","note":"ok"}"#,
+    );
+    for secret in [
+        "pp-secret",
+        "psk-secret",
+        "cred-secret",
+        "creds-secret",
+        "otp-secret",
+        "totp-secret",
+        "enc-secret",
+        "sign-secret",
+        "acc-secret",
+    ] {
+        assert!(!out.contains(secret), "{secret} leaked in {out}");
+    }
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["note"], "ok");
+}

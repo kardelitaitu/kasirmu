@@ -18,7 +18,7 @@ import type { TopologyHeaderProps } from '@/features/locations/topologyHeader';
 // the screen's Apply gate must agree with the editor's live gate. The screen
 // reads the tier from `caps` (the same local source the backend quota gate
 // uses), so `mockLicenseTier` now flows through the default caps rather than a
-// separate `checkLicenseStatus` probe. `maxLocations: null` keeps the store-limit
+// separate `checkLicenseStatusScoped` probe. `maxLocations: null` keeps the store-limit
 // gate inactive by default, matching the previous `caps === null` behaviour;
 // tests that want the limit set caps explicitly.
 let mockLicenseTier: string = 'plus';
@@ -29,7 +29,7 @@ const { mockCheckLicenseStatus } = vi.hoisted(() => ({
   mockCheckLicenseStatus: vi.fn(() => Promise.resolve({ tier: 'plus' })),
 }));
 vi.mock('@/api/license', () => ({
-  checkLicenseStatus: mockCheckLicenseStatus,
+  checkLicenseStatusScoped: mockCheckLicenseStatus,
 }));
 
 const mockListStores = vi.fn();
@@ -1855,7 +1855,7 @@ describe('TopologyScreen', () => {
   // ── Tier badge must agree with the quota gate ──────────────────
 
   it('takes the tier badge from subscription caps, not the license probe', async () => {
-    // The badge used to call `checkLicenseStatus`, a network probe to the license
+    // The badge used to call `checkLicenseStatusScoped`, a network probe to the license
     // server. With no activated license that rejects, the `catch` fell back to
     // 'free', and the header read FREE while the backend quota gate
     // (`commands/subscription.rs`) was treating the same debug build as Premium.

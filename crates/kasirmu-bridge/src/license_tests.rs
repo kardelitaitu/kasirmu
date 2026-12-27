@@ -1165,9 +1165,11 @@ async fn slice5_activate_refuses_a_key_sealed_to_another_machine() {
 // BOOTSTRAP_FREE sentinel (release rejects it at signature verify), so
 // those arms fork by profile in one body, as the slice-5 cases do. The
 // CRL success arm has no sentinel at all (verify_crl_signature takes no
-// debug shortcut), so refresh_license_crl is pinned on its two error
-// arms only; its revoked-success arm stays parked with the release
-// Expired arm documented above.
+// debug shortcut), so the fetch+verify halves are pinned on their error
+// arms here and the post-verification halves — identity resolution and
+// the two error policies — are pinned through the private
+// finish/opportunistic helpers in the slice-33b tests below. No test
+// substitutes the verifier itself.
 
 fn slice17_invalid<T: std::fmt::Debug>(result: Result<T, BridgeError>) -> String {
     match result {
@@ -1328,10 +1330,19 @@ async fn slice17_settings_failure_propagates_from_the_local_doors() {
 }
 
 #[tokio::test]
-async fn slice17_scoped_read_doors_require_a_session_but_no_permission() {
+async fn slice17_scoped_read_doors_require_settings_read() {
+    // Gate-debt batch 2: the scoped license reads were session-only, so
+    // any authenticated role could read the stable machine id / hardware
+    // fingerprint (minting+persisting them on first read) and the signed
+    // license payload. They now ride SETTINGS_READ, the settings-screen
+    // gate; the unscoped twins stay for the pre-session activation/boot
+    // screens that cannot present a session.
     let app = crate::testing::TestBridge::new();
     let viewer = app
         .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let reader = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     let editor = app
         .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
@@ -1356,24 +1367,38 @@ async fn slice17_scoped_read_doors_require_a_session_but_no_permission() {
         );
     }
 
-    // Read doors need a session only: a viewer passes all three local
-    // ones (the auth probe's success arm rides the stub test below).
-    assert_eq!(
-        get_machine_id_scoped(&ctx, &viewer)
+    // A session without settings:read is refused on all three local
+    // reads (the auth probe stays session-only: reachability metadata,
+    // no stored key, and its success arm rides the stub test below).
+    for denied in [
+        get_machine_id_scoped(&ctx, &viewer).await.map(|_| ()),
+        get_hardware_fingerprint_scoped(&ctx, &viewer)
             .await
-            .expect("viewer machine")
+            .map(|_| ()),
+        get_license_status_scoped(&ctx, &viewer).await.map(|_| ()),
+        check_license_status_scoped(&ctx, &viewer).await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "{denied:?}"
+        );
+    }
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &reader)
+            .await
+            .expect("reader machine")
             .len(),
         15
     );
     assert!(
-        get_hardware_fingerprint_scoped(&ctx, &viewer)
+        get_hardware_fingerprint_scoped(&ctx, &reader)
             .await
-            .expect("viewer fingerprint")
+            .expect("reader fingerprint")
             .starts_with("hw_")
     );
-    let dto = get_license_status_scoped(&ctx, &viewer)
+    let dto = get_license_status_scoped(&ctx, &reader)
         .await
-        .expect("viewer status");
+        .expect("reader status");
     assert_eq!(dto.is_active, cfg!(debug_assertions), "{dto:?}");
 
     // Gate order on the mutating door: permission is judged before the
@@ -1819,8 +1844,13 @@ async fn slice17_child_sequence() {
     } else {
         slice17_internal(renewed);
     }
-    // Pre-rename wire: only max_stores, no device verdict fields.
-    let status = check_license_status_scoped(&ctx, &editor)
+    // Pre-rename wire: only max_stores, no device verdict fields. The
+    // scoped check rides SETTINGS_READ since gate-debt batch 2, so it
+    // takes a reader token rather than the editor's.
+    let reader = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let status = check_license_status_scoped(&ctx, &reader)
         .await
         .expect("scoped status");
     assert!(status.active);
@@ -2509,8 +2539,10 @@ async fn s23d_child_sequence() {
     let ctx = app.ctx();
 
     // 1: control — an active, hardware-verified verdict drops nobody.
+    // The liveness probe below is get_machine_id_scoped, which rides
+    // SETTINGS_READ since gate-debt batch 2.
     let survivor = app
-        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     let status = check_license_status(&ctx).await.expect("control status");
     assert!(status.active && !status.device_revoked, "{status:?}");
@@ -3177,7 +3209,7 @@ async fn s24d_verified_crl_application_drops_sessions_only_when_revoked() {
     let ctx = app.ctx();
 
     let survivor = app
-        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
     let revoked = apply_verified_crl(
         &ctx,
@@ -3623,5 +3655,217 @@ async fn s24d_server_doors_tenant_normalisation_and_tx_refusals() {
             "POST /api/v1/license/activate HTTP/1.1",
         ],
         "every queued response was consumed in order"
+    );
+}
+
+// ── Slice 33b: CRL post-verification doors ──────────────────────────
+
+/// The refresh door's post-verification half: the verified list is
+/// matched against the SERVER tenant from Settings (never the
+/// "default" row key), a revocation drops live sessions at once, and
+/// identity/cache faults propagate — on this door the CRL is the
+/// whole request, so a fault must not read as "not revoked".
+#[tokio::test]
+async fn s33b_crl_refresh_finish_matches_server_tenant_and_propagates_faults() {
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s33b").expect("seed machine");
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s33b").expect("seed tenant");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+
+    // A list naming somebody else — including the row key a naive
+    // identity would match — revokes nobody here.
+    let survivor = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let revoked = finish_crl_refresh(&ctx, &s24d_crl(&["default", "tenant-else"], &[]))
+        .await
+        .expect("finish clean crl");
+    assert!(!revoked, "the row key is not this device's tenant");
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &survivor)
+            .await
+            .expect("a clean CRL keeps live sessions"),
+        "machine-s33b"
+    );
+
+    // The server tenant named: revoked, sessions dropped at once.
+    let victim = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let revoked = finish_crl_refresh(&ctx, &s24d_crl(&["tenant-s33b"], &[]))
+        .await
+        .expect("finish revoked crl");
+    assert!(
+        revoked,
+        "a tenant revocation must fire through the refresh half"
+    );
+    assert!(matches!(
+        get_machine_id_scoped(&ctx, &victim).await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // An unreadable tenant row propagates instead of matching as
+    // nobody, and the previously cached list is left in place.
+    let survivor = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    {
+        let conn = ctx.lock_global().await;
+        s24d_blob_row(&conn, keys::LICENSE_TENANT_ID);
+    }
+    assert!(
+        finish_crl_refresh(&ctx, &s24d_crl(&[], &[])).await.is_err(),
+        "an identity fault must propagate, not read as not-revoked"
+    );
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &survivor)
+            .await
+            .expect("a refused refresh drops no session"),
+        "machine-s33b"
+    );
+    {
+        let conn = ctx.lock_global().await;
+        assert!(
+            Settings::get(&conn, keys::CRL_CACHE_JSON)
+                .expect("read")
+                .is_some_and(|json| json.contains("tenant-s33b")),
+            "the last verified list stays cached after a refused refresh"
+        );
+        // Restore the identity, then block the cache write itself.
+        Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s33b").expect("restore tenant");
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s33b_block_crl_cache
+               BEFORE INSERT ON settings
+               WHEN NEW.key = '{}'
+               BEGIN SELECT RAISE(ABORT, 's33b crl cache blocked'); END;
+             CREATE TRIGGER s33b_block_crl_cache_update
+               BEFORE UPDATE ON settings
+               WHEN NEW.key = '{}'
+               BEGIN SELECT RAISE(ABORT, 's33b crl cache blocked'); END;",
+            keys::CRL_CACHE_JSON,
+            keys::CRL_CACHE_JSON
+        ))
+        .expect("install triggers");
+    }
+    let message = slice17_internal(finish_crl_refresh(&ctx, &s24d_crl(&[], &[])).await);
+    assert!(
+        message.contains("s33b crl cache blocked"),
+        "a cache fault propagates on the refresh door: {message}"
+    );
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &survivor)
+            .await
+            .expect("a cache-refused refresh drops no session"),
+        "machine-s33b"
+    );
+}
+
+/// The status door's opportunistic half, the mirror policy: only a
+/// verified list applies (matched against the tenant the status
+/// response named), an unverified/absent list applies nothing, and a
+/// cache fault is swallowed — the operator asked for a status read,
+/// and a CRL fault must never fail it or drop sessions on a list
+/// that was never cached.
+#[tokio::test]
+async fn s33b_crl_opportunistic_apply_swallows_faults_and_skips_unverified() {
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s33b").expect("seed machine");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+
+    // No verified list: nothing cached, nobody dropped.
+    let survivor = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    apply_crl_opportunistically(&ctx, None, "tenant-s33b", "machine-s33b").await;
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::CRL_CACHE_JSON).expect("read"),
+            None,
+            "an unverified list must never reach the cache"
+        );
+    }
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &survivor)
+            .await
+            .expect("no list, no sweep"),
+        "machine-s33b"
+    );
+
+    // A verified clean list caches and keeps sessions.
+    apply_crl_opportunistically(
+        &ctx,
+        Some(&s24d_crl(&["tenant-else"], &[])),
+        "tenant-s33b",
+        "machine-s33b",
+    )
+    .await;
+    {
+        let conn = ctx.lock_global().await;
+        assert!(
+            Settings::get(&conn, keys::CRL_CACHE_JSON)
+                .expect("read")
+                .is_some_and(|json| json.contains("tenant-else")),
+            "the verified list is cached for offline checks"
+        );
+    }
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &survivor)
+            .await
+            .expect("a clean list keeps sessions"),
+        "machine-s33b"
+    );
+
+    // A verified list naming the response tenant drops sessions.
+    let victim = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    apply_crl_opportunistically(
+        &ctx,
+        Some(&s24d_crl(&["tenant-s33b"], &[])),
+        "tenant-s33b",
+        "machine-s33b",
+    )
+    .await;
+    assert!(matches!(
+        get_machine_id_scoped(&ctx, &victim).await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // A cache fault is swallowed: the call returns, and because the
+    // list was never cached the session sweep does not run either.
+    let survivor = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    {
+        let conn = ctx.lock_global().await;
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s33b_block_opp_crl_cache
+               BEFORE INSERT ON settings
+               WHEN NEW.key = '{}'
+               BEGIN SELECT RAISE(ABORT, 's33b opp crl cache blocked'); END;
+             CREATE TRIGGER s33b_block_opp_crl_cache_update
+               BEFORE UPDATE ON settings
+               WHEN NEW.key = '{}'
+               BEGIN SELECT RAISE(ABORT, 's33b opp crl cache blocked'); END;",
+            keys::CRL_CACHE_JSON,
+            keys::CRL_CACHE_JSON
+        ))
+        .expect("install triggers");
+    }
+    apply_crl_opportunistically(
+        &ctx,
+        Some(&s24d_crl(&[], &["machine-s33b"])),
+        "tenant-s33b",
+        "machine-s33b",
+    )
+    .await;
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &survivor)
+            .await
+            .expect("a swallowed cache fault drops no session"),
+        "machine-s33b"
     );
 }

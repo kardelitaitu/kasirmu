@@ -376,7 +376,7 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             // Subscription screen renders on this shell too). Activation
             // and billing management stay desktop-only.
             commands::license::get_license_status,
-            commands::license::check_license_status,
+            commands::license::check_license_status_scoped,
             // Primary-location read: the shared Business Defaults cards
             // (regional / local-payment / receipt-format) resolve it first.
             commands::locations::get_primary_location_scoped,

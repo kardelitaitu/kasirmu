@@ -208,8 +208,7 @@ pub async fn queue_pre_update_restore_candidate(
         candidate_sha256: kasirmu_core::db::candidate_sha256(candidate)?,
     };
     let request_path = restore_request_path(db_path);
-    let bytes = serde_json::to_vec_pretty(&request)
-        .map_err(|e| BridgeError::Internal(format!("encoding the restore request: {e}")))?;
+    let bytes = encode_restore_request(&request)?;
     std::fs::write(&request_path, bytes).map_err(|e| {
         BridgeError::Internal(format!(
             "writing the restore request '{}': {e}",
@@ -575,6 +574,36 @@ async fn export_data_direct(
         size_bytes,
         types: data_types_for_result,
     })
+}
+
+// Merge note: main moved the package-read doors to `data/helpers.rs`
+// while the local slice extracted the verdict below from
+// `read_opened_package_file` so the metadata fault arm is reachable in
+// a test. It is kept `#[cfg(test)]` here so `data_tests.rs` still
+// names it through `use super::*`; the production door in helpers
+// carries the same checks inline until the extraction is ported
+// there and wired through it.
+
+/// The opened handle's verdict: its length when it is a regular
+/// file, a named refusal otherwise. Split from the opened-file door
+/// so the metadata fault arm is reachable in a test — `fstat` on a
+/// live handle cannot be made to fail by a fixture, but the
+/// decision over its result is pure, and swallowing the fault as
+/// length 0 would hand the bounded reader a capacity hint that
+/// lies about the package it is about to read.
+#[cfg(test)]
+fn opened_package_len(
+    path: &str,
+    metadata: std::io::Result<std::fs::Metadata>,
+) -> Result<u64, BridgeError> {
+    let metadata =
+        metadata.map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
+    if !metadata.is_file() {
+        return Err(BridgeError::Internal(format!(
+            "reading file: {path} is not a regular file"
+        )));
+    }
+    Ok(metadata.len())
 }
 
 /// Import preview.
@@ -1605,7 +1634,7 @@ pub use restore::{list_restore_candidates, restore_prepare, restore_status};
 // The path/name helpers are private to the data MODULE (they take paths, not a
 // context), so the remaining command bodies import them rather than
 // re-exporting — `pub(super)` items cannot be re-exported (`E0364`).
-use restore::{candidate_store_name, restore_request_path, verdict_name};
+use restore::{candidate_store_name, encode_restore_request, restore_request_path, verdict_name};
 // `data_tests.rs` names `RESTORE_REQUEST_SUFFIX` through `use super::*` to check
 // the derived file name directly; the production boot reader is in
 // `data/restore.rs`, so an unconditional import here would be unused.

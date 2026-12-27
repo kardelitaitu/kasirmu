@@ -304,11 +304,24 @@ pub async fn try_auto_print_kds_chit_jobs(
     emitter: Option<&Arc<dyn EventSink>>,
 ) {
     let jobs = build_kds_chit_jobs(orders, kds_instance_ids, plan);
+    print_kds_chit_jobs(&jobs, orders, registry, emitter).await;
+}
+
+/// Print a built job list against the orders it was built from. Split
+/// from [`try_auto_print_kds_chit_jobs`] so the ghost-job skip is a
+/// reachable decision: jobs built there always name an order in the
+/// same slice, so the skip could only fire if the two lists diverged.
+async fn print_kds_chit_jobs(
+    jobs: &[KdsChitJob],
+    orders: &[KdsOrder],
+    registry: &kasirmu_hal::DriverRegistry,
+    emitter: Option<&Arc<dyn EventSink>>,
+) {
     let order_map: std::collections::HashMap<&str, &KdsOrder> = orders
         .iter()
         .map(|order| (order.id.as_str(), order))
         .collect();
-    for job in &jobs {
+    for job in jobs {
         let Some(order) = order_map.get(job.order_id.as_str()) else {
             continue;
         };

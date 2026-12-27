@@ -538,3 +538,437 @@ fn seed_primary_store_seeds_promotes_and_respects_existing_primary() {
         .unwrap();
     assert_eq!(primary, "store-b");
 }
+
+// ── Session lifecycle: logout / PIN rotation / prune / poison ──────
+
+fn ctx_for(user: &str, expires_at: Option<i64>) -> SessionContext {
+    SessionContext::new(
+        user.into(),
+        "role-1".into(),
+        "term-1".into(),
+        "store-1".into(),
+        "instance-1".into(),
+        "pos".into(),
+        expires_at,
+        0,
+    )
+}
+
+fn insert_session(state: &AppState, token: &str, ctx: SessionContext) {
+    state
+        .session_store
+        .write()
+        .unwrap()
+        .insert(token.into(), ctx);
+}
+
+#[test]
+fn invalidate_session_kills_only_that_token() {
+    let state = AppState::for_test();
+    insert_session(&state, "tok-a", ctx_for("u1", None));
+    insert_session(&state, "tok-b", ctx_for("u1", None));
+
+    assert!(state.invalidate_session("tok-a"), "present token removed");
+    assert!(
+        matches!(
+            state.resolve_session("tok-a"),
+            Err(AppError::InvalidSession)
+        ),
+        "logged-out token must stay dead"
+    );
+    assert!(
+        state.resolve_session("tok-b").is_ok(),
+        "other session lives"
+    );
+    assert!(
+        !state.invalidate_session("tok-a"),
+        "second invalidation reports absent, not success"
+    );
+    assert!(!state.invalidate_session("never-existed"));
+    assert!(!state.invalidate_session(""));
+}
+
+#[test]
+fn invalidate_user_sessions_except_keeps_caller_and_other_users() {
+    let state = AppState::for_test();
+    insert_session(&state, "keep", ctx_for("u1", None));
+    insert_session(&state, "stale-1", ctx_for("u1", None));
+    insert_session(&state, "stale-2", ctx_for("u1", None));
+    insert_session(&state, "other-user", ctx_for("u2", None));
+
+    assert_eq!(state.invalidate_user_sessions_except("u1", "keep"), 2);
+    assert!(state.resolve_session("keep").is_ok());
+    assert!(matches!(
+        state.resolve_session("stale-1"),
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        state.resolve_session("stale-2"),
+        Err(AppError::InvalidSession)
+    ));
+    assert!(state.resolve_session("other-user").is_ok());
+    // Idempotent: a repeat sweep removes nothing.
+    assert_eq!(state.invalidate_user_sessions_except("u1", "keep"), 0);
+}
+
+#[test]
+fn invalidate_user_sessions_except_empty_keep_removes_all_for_user() {
+    let state = AppState::for_test();
+    insert_session(&state, "a", ctx_for("u1", None));
+    insert_session(&state, "b", ctx_for("u1", None));
+    insert_session(&state, "c", ctx_for("u2", None));
+    // An empty keep-token must not accidentally preserve a session whose
+    // token happens to be empty, nor spare the target user at all.
+    insert_session(&state, "", ctx_for("u1", None));
+
+    assert_eq!(state.invalidate_user_sessions_except("u1", ""), 3);
+    assert!(state.resolve_session("c").is_ok());
+    assert_eq!(state.session_store.read().unwrap().len(), 1);
+}
+
+#[test]
+fn prune_expired_sessions_removes_only_expired() {
+    let state = AppState::for_test();
+    insert_session(&state, "expired-1", ctx_for("u1", Some(1)));
+    insert_session(&state, "expired-2", ctx_for("u2", Some(2)));
+    insert_session(&state, "live", ctx_for("u1", Some(i64::MAX)));
+    insert_session(&state, "no-expiry", ctx_for("u1", None));
+
+    assert_eq!(state.prune_expired_sessions(), 2);
+    assert!(state.resolve_session("live").is_ok());
+    assert!(state.resolve_session("no-expiry").is_ok());
+    assert_eq!(state.prune_expired_sessions(), 0, "second sweep is a no-op");
+}
+
+fn poison_session_store(state: &AppState) {
+    let store = state.session_store.clone();
+    let handle = std::thread::spawn(move || {
+        let _guard = store.write().unwrap();
+        panic!("deliberate poison for state test");
+    });
+    assert!(handle.join().is_err(), "poisoning thread must panic");
+    assert!(state.session_store.read().is_err(), "lock is poisoned");
+}
+
+#[test]
+fn poisoned_session_store_resolve_fails_closed_removal_recovers() {
+    let state = AppState::for_test();
+    insert_session(&state, "tok-a", ctx_for("u1", None));
+    insert_session(&state, "tok-b", ctx_for("u1", None));
+    insert_session(&state, "expired", ctx_for("u2", Some(1)));
+    poison_session_store(&state);
+
+    // Resolution must NOT recover: no door hands out a session from a
+    // poisoned store.
+    assert!(matches!(
+        state.resolve_session("tok-a"),
+        Err(AppError::Internal(_))
+    ));
+    assert!(matches!(
+        state.resolve_scope("tok-a"),
+        Err(AppError::Internal(_))
+    ));
+
+    // Removal MUST recover: returning 0/false on poison left old-PIN
+    // sessions live after rotation and broke invalidate-then-mint,
+    // silently. Removal cannot grant access, so draining proceeds.
+    assert!(state.invalidate_session("tok-a"));
+    assert_eq!(state.prune_expired_sessions(), 1);
+    assert_eq!(state.invalidate_user_sessions_except("u1", "tok-b"), 0);
+    assert_eq!(state.invalidate_user_sessions_except("u1", ""), 1);
+
+    // Recovery does not clear the poison: resolution stays closed.
+    assert!(matches!(
+        state.resolve_session("tok-b"),
+        Err(AppError::Internal(_))
+    ));
+}
+
+#[test]
+fn for_test_state_has_no_implicit_session_or_identity() {
+    let state = AppState::for_test();
+    assert!(
+        state.session_store.read().unwrap().is_empty(),
+        "no implicit admin/workspace session"
+    );
+    assert_eq!(state.session_ttl_seconds, 86400);
+    assert!(
+        state.terminal_id.blocking_lock().is_none(),
+        "no implicit terminal identity"
+    );
+    assert!(!state.picker_ticket_secret.is_empty());
+    assert!(matches!(
+        state.resolve_session("admin"),
+        Err(AppError::InvalidSession)
+    ));
+}
+
+// ── resolve_scope restaurant-POS routing ───────────────────────────
+
+fn scoped_state(bound: Option<Option<&str>>) -> AppState {
+    let conn = kasirmu_core::migrations::fresh_db();
+    if let Some(bound) = bound {
+        // Plant the row exactly as a legacy/corrupt global DB could hold
+        // it, including bindings the FK would reject today.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, bound_location_id)
+             VALUES ('resto-1', 'Resto', 'dev-1', ?1)",
+            rusqlite::params![bound],
+        )
+        .unwrap();
+    }
+    let state = AppState::for_test_with_conn(conn);
+    insert_session(
+        &state,
+        "tok",
+        SessionContext::new_with_restaurant_pos(
+            "u1".into(),
+            "role-1".into(),
+            "term-1".into(),
+            "session-store".into(),
+            "instance-1".into(),
+            "kds".into(),
+            None,
+            0,
+            Some("resto-1".into()),
+        ),
+    );
+    // Probe table exists ONLY in the session store: its presence in the
+    // resolved connection proves fallback, its absence proves routing
+    // to the bound store.
+    let session_conn = state.db_manager.open_store("session-store").unwrap();
+    session_conn
+        .lock()
+        .unwrap()
+        .execute_batch("CREATE TABLE scope_probe (value TEXT NOT NULL);")
+        .unwrap();
+    state
+}
+
+fn resolved_has_probe(state: &AppState) -> bool {
+    let (_, conn) = state.resolve_scope("tok").unwrap();
+    let guard = conn.lock().unwrap();
+    let count: i64 = guard
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scope_probe'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    count > 0
+}
+
+#[test]
+fn resolve_scope_routes_to_bound_store() {
+    let state = scoped_state(Some(Some("default")));
+    assert!(
+        !resolved_has_probe(&state),
+        "bound store ('default') must win over session.store_id"
+    );
+}
+
+#[test]
+fn resolve_scope_falls_back_when_terminal_missing_or_unbound() {
+    for bound in [None, Some(None)] {
+        let state = scoped_state(bound);
+        assert!(
+            resolved_has_probe(&state),
+            "missing/unbound terminal (bound={bound:?}) falls back to session store"
+        );
+    }
+}
+
+#[test]
+fn resolve_scope_falls_back_when_binding_is_empty() {
+    // A legacy row with an empty/blank binding is "no binding", exactly
+    // like NULL: it must not reach open_store("") and hard-fail a till
+    // whose session store is perfectly usable.
+    for bound in ["", "   "] {
+        let state = scoped_state(Some(Some(bound)));
+        assert!(
+            resolved_has_probe(&state),
+            "blank binding {bound:?} falls back to session store"
+        );
+    }
+}
+
+#[test]
+fn resolve_scope_falls_back_when_global_db_busy() {
+    let state = scoped_state(Some(Some("default")));
+    let guard = state.db.blocking_lock();
+    assert!(
+        resolved_has_probe(&state),
+        "busy global DB degrades to session store, never panics"
+    );
+    drop(guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    assert!(
+        !resolved_has_probe(&state),
+        "once the DB frees up, bound routing resumes"
+    );
+}
+
+#[test]
+fn resolve_scope_rejects_unknown_and_expired_tokens() {
+    let state = AppState::for_test();
+    insert_session(&state, "expired", ctx_for("u1", Some(1)));
+    assert!(matches!(
+        state.resolve_scope("nope"),
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        state.resolve_scope("expired"),
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        state.resolve_store("nope"),
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[test]
+fn plugin_watcher_on_missing_dir_is_none_not_panic() {
+    let refused = Arc::new(AtomicU64::new(0));
+    let missing = Path::new("/nonexistent-kasirmu-state-test/plugins");
+    assert!(start_plugin_watcher(refused, missing.to_path_buf()).is_none());
+}
+
+#[test]
+fn seed_primary_store_errors_without_locations_table() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    assert!(
+        seed_primary_store(&mut conn).is_err(),
+        "persistence failure must surface, not seed silently"
+    );
+}
+
+// ── Extracted pure inners ──────────────────────────────────────────
+
+#[test]
+fn parse_session_ttl_defaults_closed_and_clamps_absurd() {
+    assert_eq!(parse_session_ttl_seconds(None), 86_400, "missing = 24h");
+    assert_eq!(parse_session_ttl_seconds(Some("")), 86_400);
+    assert_eq!(parse_session_ttl_seconds(Some("not-a-number")), 86_400);
+    assert_eq!(parse_session_ttl_seconds(Some("3600")), 3600);
+    assert_eq!(parse_session_ttl_seconds(Some(" 3600 ")), 3600);
+    // Only the deliberate 0 disables expiry. A negative also reaches
+    // the mint sites as `<= 0` ("no expiry"), so it must not pass
+    // through: a typo'd/synced negative falls back to 24h instead of
+    // silently making every session immortal.
+    assert_eq!(parse_session_ttl_seconds(Some("0")), 0);
+    assert_eq!(parse_session_ttl_seconds(Some("-5")), 86_400);
+    assert_eq!(
+        parse_session_ttl_seconds(Some("-9223372036854775808")),
+        86_400
+    );
+    // Absurd values clamp instead of overflowing `now + ttl` at mint.
+    assert_eq!(
+        parse_session_ttl_seconds(Some("9223372036854775807")),
+        MAX_SESSION_TTL_SECONDS
+    );
+    assert_eq!(
+        parse_session_ttl_seconds(Some("999999999")),
+        MAX_SESSION_TTL_SECONDS
+    );
+}
+
+#[test]
+fn resolve_session_locked_honours_refreshed_live_entry() {
+    // The refresh race: fast path saw an expired entry, another thread
+    // replaced it with a live one before the write lock. The locked
+    // decision must return the live session, not reject it.
+    let mut store: HashMap<String, SessionContext> = HashMap::new();
+    store.insert("tok".into(), ctx_for("u1", None));
+    let resolved = resolve_session_locked(&mut store, "tok").unwrap();
+    assert_eq!(resolved.user_id, "u1");
+    assert!(store.contains_key("tok"), "live entry must not be removed");
+
+    store.insert("old".into(), ctx_for("u1", Some(1)));
+    assert!(matches!(
+        resolve_session_locked(&mut store, "old"),
+        Err(AppError::InvalidSession)
+    ));
+    assert!(!store.contains_key("old"), "expired entry is removed");
+
+    assert!(matches!(
+        resolve_session_locked(&mut store, "missing"),
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[test]
+fn reconcile_default_tenant_subscription_copies_newest_only_when_missing() {
+    // No rows at all: no-op, nothing invented.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute("DELETE FROM tenant_subscription", []).unwrap();
+    assert!(!reconcile_default_tenant_subscription(&conn).unwrap());
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tenant_subscription", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // Server-assigned rows only: newest wins, copied to 'default'.
+    conn.execute_batch(
+        "INSERT INTO tenant_subscription (tenant_id, tier_key, status, max_locations, max_pos_instances, allowed_types_json, signature, updated_at)
+         VALUES ('tenant-old', 'free', 'active', 1, 1, '[]', 'sig-old', '2026-01-01T00:00:00Z');
+         INSERT INTO tenant_subscription (tenant_id, tier_key, status, max_locations, max_pos_instances, allowed_types_json, signature, updated_at)
+         VALUES ('tenant-new', 'pro', 'active', 5, 5, '[]', 'sig-new', '2026-02-01T00:00:00Z');",
+    )
+    .unwrap();
+    assert!(reconcile_default_tenant_subscription(&conn).unwrap());
+    let tier: String = conn
+        .query_row(
+            "SELECT tier_key FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tier, "pro");
+
+    // 'default' now exists: never overwritten by a later reconcile.
+    conn.execute(
+        "UPDATE tenant_subscription SET tier_key = 'bundle' WHERE tenant_id = 'default'",
+        [],
+    )
+    .unwrap();
+    assert!(!reconcile_default_tenant_subscription(&conn).unwrap());
+    let tier: String = conn
+        .query_row(
+            "SELECT tier_key FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tier, "bundle");
+}
+
+#[test]
+fn reconcile_default_tenant_subscription_surfaces_db_errors() {
+    let conn = Connection::open_in_memory().unwrap();
+    assert!(
+        reconcile_default_tenant_subscription(&conn).is_err(),
+        "missing table must error so boot can log it, not fail silently"
+    );
+}
+
+#[test]
+fn retry_bounded_stops_at_first_success_and_at_the_bound() {
+    let mut calls = 0;
+    let got = retry_bounded(5, Duration::from_millis(0), || {
+        calls += 1;
+        (calls >= 3).then_some("acquired")
+    });
+    assert_eq!(got, Some("acquired"));
+    assert_eq!(calls, 3, "no polling after success");
+
+    let mut calls = 0;
+    let got: Option<()> = retry_bounded(4, Duration::from_millis(0), || {
+        calls += 1;
+        None
+    });
+    assert_eq!(got, None);
+    assert_eq!(calls, 4, "exactly the bound, never unbounded");
+
+    let got: Option<()> = retry_bounded(0, Duration::from_millis(0), || Some(()));
+    assert_eq!(got, None, "zero retries attempts nothing");
+}

@@ -176,3 +176,659 @@ fn resolve_session_returns_clone_not_reference() {
     }
     assert_eq!(resolved.user_id, "u1");
 }
+
+// ── Stage 1c audit pins ──────────────────────────────────────────────
+
+fn ctx_for(user_id: &str, expires_at: Option<i64>) -> SessionContext {
+    SessionContext {
+        user_id: user_id.into(),
+        store_id: "store-1".into(),
+        role_id: "role-1".into(),
+        terminal_id: "term-1".into(),
+        instance_id: "inst-1".into(),
+        type_key: "pos".into(),
+        expires_at,
+        created_at: 0,
+        restaurant_pos_id: None,
+    }
+}
+
+fn insert_session(state: &AppState, token: &str, ctx: SessionContext) {
+    state
+        .session_store
+        .write()
+        .unwrap()
+        .insert(token.into(), ctx);
+}
+
+fn session_tokens(state: &AppState) -> Vec<String> {
+    let mut tokens: Vec<String> = state
+        .session_store
+        .read()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    tokens.sort();
+    tokens
+}
+
+fn scratch_dir(tag: &str) -> std::path::PathBuf {
+    let dir = super::test_scratch_root().join(format!(
+        "kasirmu-mobile-state-{tag}-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn for_test_defaults_are_the_safe_headless_ones() {
+    let state = AppState::for_test();
+    assert_eq!(state.session_ttl_seconds, 86400);
+    assert!(state.session_store.read().unwrap().is_empty());
+    assert!(state.scanner_cancel.try_lock().unwrap().is_none());
+    assert!(state.terminal_id.try_lock().unwrap().is_none());
+    assert!(state.plugins.try_lock().unwrap().is_none());
+    assert_eq!(
+        state
+            .memory_pressure_level
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    // The test secret is a known constant and must stay test-only: the
+    // production mint is `new_picker_ticket_secret`, pinned below.
+    assert_eq!(state.picker_ticket_secret, b"test-picker-ticket-secret");
+    assert!(!state.cache.is_healthy(), "tablet cache is the NoopCache");
+}
+
+#[test]
+fn picker_ticket_secret_is_fresh_16_bytes_each_mint() {
+    let a = super::new_picker_ticket_secret();
+    let b = super::new_picker_ticket_secret();
+    assert_eq!(a.len(), 16);
+    assert_eq!(b.len(), 16);
+    assert_ne!(a, b, "each boot must mint a distinct secret");
+    assert!(a.iter().any(|&byte| byte != 0));
+}
+
+#[test]
+fn invalidate_user_sessions_except_keeps_only_the_keep_token() {
+    let state = AppState::for_test();
+    insert_session(&state, "keep", ctx_for("user-1", None));
+    insert_session(&state, "stale-a", ctx_for("user-1", None));
+    insert_session(&state, "stale-b", ctx_for("user-1", None));
+    insert_session(&state, "other-user", ctx_for("user-2", None));
+
+    let removed = state.invalidate_user_sessions_except("user-1", "keep");
+
+    assert_eq!(removed, 2);
+    assert_eq!(session_tokens(&state), vec!["keep", "other-user"]);
+    // The kept session still resolves; a removed one does not.
+    assert!(state.resolve_session("keep").is_ok());
+    assert!(matches!(
+        state.resolve_session("stale-a"),
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[test]
+fn invalidate_user_sessions_except_empty_keep_removes_all_of_user() {
+    let state = AppState::for_test();
+    insert_session(&state, "a", ctx_for("user-1", None));
+    insert_session(&state, "b", ctx_for("user-1", None));
+    insert_session(&state, "c", ctx_for("user-2", None));
+
+    assert_eq!(state.invalidate_user_sessions_except("user-1", ""), 2);
+    assert_eq!(session_tokens(&state), vec!["c"]);
+    // Idempotent: a second sweep removes nothing.
+    assert_eq!(state.invalidate_user_sessions_except("user-1", ""), 0);
+}
+
+#[test]
+fn invalidate_user_sessions_except_keep_token_of_other_user_saves_nobody() {
+    let state = AppState::for_test();
+    insert_session(&state, "a", ctx_for("user-1", None));
+    insert_session(&state, "theirs", ctx_for("user-2", None));
+
+    // keep_token naming another user's session must not preserve user-1's.
+    assert_eq!(state.invalidate_user_sessions_except("user-1", "theirs"), 1);
+    assert_eq!(session_tokens(&state), vec!["theirs"]);
+}
+
+#[test]
+fn invalidate_session_removes_once_then_reports_absent() {
+    let state = AppState::for_test();
+    insert_session(&state, "tok", ctx_for("user-1", None));
+    insert_session(&state, "other", ctx_for("user-1", None));
+
+    assert!(state.invalidate_session("tok"));
+    assert!(!state.invalidate_session("tok"), "second removal is absent");
+    assert!(!state.invalidate_session("never-existed"));
+    assert_eq!(session_tokens(&state), vec!["other"]);
+    assert!(matches!(
+        state.resolve_session("tok"),
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[test]
+fn prune_expired_sessions_removes_only_expired_and_is_idempotent() {
+    let state = AppState::for_test();
+    insert_session(&state, "expired-a", ctx_for("user-1", Some(1)));
+    insert_session(&state, "expired-b", ctx_for("user-2", Some(2)));
+    insert_session(&state, "no-expiry", ctx_for("user-1", None));
+    insert_session(&state, "future", ctx_for("user-1", Some(i64::MAX)));
+
+    assert_eq!(state.prune_expired_sessions(), 2);
+    assert_eq!(session_tokens(&state), vec!["future", "no-expiry"]);
+    assert_eq!(state.prune_expired_sessions(), 0);
+}
+
+#[test]
+fn resolve_store_rejects_unknown_token() {
+    let state = AppState::for_test();
+    assert!(matches!(
+        state.resolve_store("nope"),
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[test]
+fn resolve_store_returns_the_session_store_connection() {
+    let state = AppState::for_test();
+    insert_session(&state, "tok", ctx_for("user-1", None));
+    let conn = state.resolve_store("tok").expect("valid session resolves");
+    let guard = conn.lock().unwrap();
+    let tables: i64 = guard
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 1, "store db is migrated");
+}
+
+#[test]
+fn bridge_ctx_headless_legs_are_the_documented_placeholders() {
+    let state = AppState::for_test();
+    let ctx = state.bridge_ctx();
+    assert!(ctx.media_cache_dir.is_none(), "no AppHandle, no media dir");
+    assert!(ctx.emitter.is_none(), "no AppHandle, no emitter");
+    assert!(!ctx.debug_upgrade, "tablet never enables debug upgrade");
+    assert_eq!(ctx.session_ttl_seconds, 86400);
+    assert_eq!(ctx.picker_ticket_secret, state.picker_ticket_secret);
+    assert!(
+        std::sync::Arc::ptr_eq(ctx.sessions, &state.session_store),
+        "bridge sees the same session store, not a copy"
+    );
+    assert_eq!(
+        ctx.settings_enqueue,
+        kasirmu_bridge::ctx::SettingsEnqueueTarget::GlobalQueue
+    );
+    assert_eq!(
+        ctx.sync_conflict_credentials,
+        kasirmu_bridge::ctx::SyncConflictCredentials::ScopedStore
+    );
+}
+
+#[test]
+fn drop_with_free_kernel_lock_is_prompt() {
+    let state = AppState::for_test();
+    let started = std::time::Instant::now();
+    drop(state);
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(400),
+        "uncontended drop must not burn the retry budget: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn drop_with_contended_kernel_lock_gives_up_after_the_bounded_retry() {
+    let state = AppState::for_test();
+    // Hold the kernel lock past the drop by forgetting the guard: the
+    // lock stays taken, so Drop must exhaust its 50x10ms retry budget
+    // and return (warn) instead of hanging shutdown forever.
+    let guard = state.kernel.try_lock().expect("kernel lock free");
+    std::mem::forget(guard);
+    let started = std::time::Instant::now();
+    drop(state);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= std::time::Duration::from_millis(400),
+        "contended drop should retry before giving up: {elapsed:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "contended drop must stay bounded: {elapsed:?}"
+    );
+}
+
+#[test]
+fn open_store_db_creates_migrates_and_sets_pragmas() {
+    let dir = scratch_dir("open-fresh");
+    let db_path = dir.join("nested").join("kasir.db");
+    let conn = super::open_store_db(&db_path).expect("fresh open succeeds");
+    assert!(db_path.exists(), "parent dir and db file created");
+
+    let fk: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(fk, 1, "foreign_keys ON");
+    let journal: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal.to_lowercase(), "wal");
+    let cache_size: i64 = conn
+        .query_row("PRAGMA cache_size", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(cache_size, -16384, "16MB page-cache bound for Android");
+    let busy: i64 = conn
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(busy, 5000, "5s lock tolerance");
+    for table in ["users", "products", "settings", "tenant_subscription"] {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "migration created {table}");
+    }
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_store_db_reopen_preserves_data() {
+    let dir = scratch_dir("open-reopen");
+    let db_path = dir.join("kasir.db");
+    {
+        let conn = super::open_store_db(&db_path).unwrap();
+        kasirmu_core::Settings::set(&conn, "stage1c.probe", "kept").unwrap();
+    }
+    let conn = super::open_store_db(&db_path).expect("reopen succeeds");
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, "stage1c.probe")
+            .unwrap()
+            .as_deref(),
+        Some("kept")
+    );
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_store_db_refuses_foreign_tenant_rows() {
+    let dir = scratch_dir("open-foreign-tenant");
+    let db_path = dir.join("kasir.db");
+    {
+        let conn = super::open_store_db(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, tenant_id)
+             VALUES ('foreign-user', 'foreign', 'not-used', 'Foreign', 'role-x', 'other-tenant');",
+        )
+        .unwrap();
+    }
+    let err = super::open_store_db(&db_path).expect_err("foreign tenant must refuse boot");
+    assert!(
+        matches!(&err, AppError::Internal(msg) if msg.contains("tenant integrity")),
+        "fail-loud tenant gate, got: {err:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_store_db_reconciles_default_subscription_from_tenant_row() {
+    let dir = scratch_dir("open-sub-reconcile");
+    let db_path = dir.join("kasir.db");
+    {
+        let conn = super::open_store_db(&db_path).unwrap();
+        conn.execute_batch(
+            "DELETE FROM tenant_subscription;
+             INSERT INTO tenant_subscription
+                 (tenant_id, tier_key, status, expires_at, max_locations,
+                  max_pos_instances, allowed_types_json, signature)
+             VALUES ('tenant-42', 'pro', 'active', NULL, 3, 5, '[\"store-pos\"]', 'sig-42');",
+        )
+        .unwrap();
+    }
+    let conn = super::open_store_db(&db_path).unwrap();
+    let (tier, signature): (String, String) = conn
+        .query_row(
+            "SELECT tier_key, signature FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("'default' row reconciled from the tenant row");
+    assert_eq!(tier, "pro");
+    assert_eq!(signature, "sig-42");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_store_db_restores_bootstrap_subscription_for_local_terminal() {
+    let dir = scratch_dir("open-bootstrap");
+    let db_path = dir.join("kasir.db");
+    {
+        let conn = super::open_store_db(&db_path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO provisioning (terminal_id, mode) VALUES ('t-local', 'local');
+             DELETE FROM tenant_subscription;",
+        )
+        .unwrap();
+    }
+    let conn = super::open_store_db(&db_path).unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "bootstrap Free row restored for local terminal");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_store_db_errors_when_parent_is_a_file() {
+    let dir = scratch_dir("open-parent-file");
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"not a dir").unwrap();
+    let err = super::open_store_db(&blocker.join("kasir.db"))
+        .expect_err("parent-is-file must fail closed");
+    assert!(matches!(err, AppError::Internal(_)), "got: {err:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_store_db_errors_when_db_path_is_a_directory() {
+    let dir = scratch_dir("open-db-is-dir");
+    let db_path = dir.join("kasir.db");
+    std::fs::create_dir_all(&db_path).unwrap();
+    let err = super::open_store_db(&db_path).expect_err("db-is-dir must fail closed");
+    assert!(matches!(err, AppError::Internal(_)), "got: {err:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn resolve_db_path_in_migrates_legacy_db_and_removes_plaintext_copy() {
+    let base = scratch_dir("resolve-legacy");
+    let legacy_dir = base.join("com.ozpos.tablet");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    let legacy_db = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy_db, b"legacy-db-bytes").unwrap();
+    let dir = base.join("mu.kasir.mobile");
+
+    let resolved = super::resolve_db_path_in(&dir).expect("migration succeeds");
+
+    assert_eq!(resolved, dir.join("kasir.db"));
+    assert_eq!(std::fs::read(&resolved).unwrap(), b"legacy-db-bytes");
+    assert!(!legacy_db.exists(), "legacy plaintext copy secure-deleted");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn resolve_db_path_in_leaves_legacy_alone_when_new_db_exists() {
+    let base = scratch_dir("resolve-both");
+    let legacy_dir = base.join("com.ozpos.tablet");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    let legacy_db = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy_db, b"legacy").unwrap();
+    let dir = base.join("mu.kasir.mobile");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("kasir.db"), b"current").unwrap();
+
+    let resolved = super::resolve_db_path_in(&dir).unwrap();
+
+    assert_eq!(std::fs::read(&resolved).unwrap(), b"current");
+    assert_eq!(
+        std::fs::read(&legacy_db).unwrap(),
+        b"legacy",
+        "existing install: legacy file untouched (recovery copy)"
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_db_path_in_hardens_existing_data_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = scratch_dir("resolve-harden");
+    let dir = base.join("mu.kasir.mobile");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    super::resolve_db_path_in(&dir).unwrap();
+
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "data dir repaired to owner-only every boot");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+fn migrated_conn() -> Connection {
+    let mut conn = Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    conn
+}
+
+#[test]
+fn read_session_ttl_defaults_and_parses() {
+    let conn = migrated_conn();
+    assert_eq!(super::read_session_ttl_seconds(&conn), 86400, "missing");
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "3600").unwrap();
+    assert_eq!(super::read_session_ttl_seconds(&conn), 3600);
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "0").unwrap();
+    assert_eq!(
+        super::read_session_ttl_seconds(&conn),
+        0,
+        "0 is the documented expiry-disable value"
+    );
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "garbage").unwrap();
+    assert_eq!(super::read_session_ttl_seconds(&conn), 86400, "unparseable");
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", " 60 ").unwrap();
+    assert_eq!(
+        super::read_session_ttl_seconds(&conn),
+        86400,
+        "padded value does not parse; default, never a guessed TTL"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn open_store_db_hardens_db_family_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    // Pre-existing loose install: dir 0755, db 0644 (the state every
+    // tablet boot before this fix left behind, since only the dir was
+    // ever hardened and only when it already existed).
+    let dir = scratch_dir("open-harden");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let db_path = dir.join("kasir.db");
+    std::fs::write(&db_path, b"").unwrap();
+    std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let conn = super::open_store_db(&db_path).expect("open succeeds");
+    assert_eq!(mode(&dir), 0o700, "data dir owner-only");
+    assert_eq!(mode(&db_path), 0o600, "db file owner-only");
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = dir.join(format!("kasir.db{suffix}"));
+        if sidecar.exists() {
+            assert_eq!(mode(&sidecar), 0o600, "{suffix} sidecar owner-only");
+        }
+    }
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+
+    // First boot: dir and db created by open_store_db itself must not
+    // sit at umask defaults until some later boot repairs them.
+    let base = scratch_dir("open-harden-fresh");
+    let fresh_dir = base.join("data");
+    let fresh_db = fresh_dir.join("kasir.db");
+    let conn = super::open_store_db(&fresh_db).expect("fresh open succeeds");
+    assert_eq!(mode(&fresh_dir), 0o700, "fresh data dir owner-only");
+    assert_eq!(mode(&fresh_db), 0o600, "fresh db file owner-only");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+fn poison_session_store(state: &AppState) {
+    let store = state.session_store.clone();
+    let _ = std::panic::catch_unwind(move || {
+        let _guard = store.write().unwrap();
+        panic!("poison the session store");
+    });
+    assert!(
+        state.session_store.read().is_err(),
+        "precondition: store lock is poisoned"
+    );
+}
+
+#[test]
+fn poisoned_store_resolve_session_fails_closed() {
+    let state = AppState::for_test();
+    insert_session(&state, "tok", ctx_for("user-1", None));
+    poison_session_store(&state);
+    // Never Ok, never a plain InvalidSession that a caller might treat
+    // as "just log in again": a poisoned store is an internal fault.
+    assert!(matches!(
+        state.resolve_session("tok"),
+        Err(AppError::Internal(_))
+    ));
+}
+
+#[test]
+fn poisoned_store_invalidate_user_sessions_still_removes() {
+    let state = AppState::for_test();
+    insert_session(&state, "keep", ctx_for("user-1", None));
+    insert_session(&state, "stale", ctx_for("user-1", None));
+    insert_session(&state, "other", ctx_for("user-2", None));
+    poison_session_store(&state);
+    // PIN rotation must not silently leave old-PIN sessions live just
+    // because an earlier panic poisoned the lock: removal cannot grant
+    // access, so it recovers the guard and proceeds.
+    assert_eq!(state.invalidate_user_sessions_except("user-1", "keep"), 1);
+    assert_eq!(state.invalidate_user_sessions_except("user-1", "keep"), 0);
+}
+
+#[test]
+fn poisoned_store_invalidate_session_still_removes() {
+    let state = AppState::for_test();
+    insert_session(&state, "tok", ctx_for("user-1", None));
+    poison_session_store(&state);
+    // Org-switch invalidate-then-mint ordering depends on this removal
+    // actually happening; reporting false while the token stays live
+    // breaks the guarantee silently.
+    assert!(state.invalidate_session("tok"));
+    assert!(!state.invalidate_session("tok"));
+}
+
+#[test]
+fn poisoned_store_prune_still_removes_expired() {
+    let state = AppState::for_test();
+    insert_session(&state, "expired", ctx_for("user-1", Some(1)));
+    insert_session(&state, "live", ctx_for("user-1", None));
+    poison_session_store(&state);
+    assert_eq!(state.prune_expired_sessions(), 1);
+    assert_eq!(state.prune_expired_sessions(), 0);
+}
+
+#[test]
+fn read_session_ttl_negative_falls_back_to_default() {
+    let conn = migrated_conn();
+    // The mint sites treat ttl <= 0 as "no expiry", so a negative
+    // setting (typo, bad sync payload) would silently disable session
+    // expiry forever. Only the documented 0 may do that.
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "-5").unwrap();
+    assert_eq!(super::read_session_ttl_seconds(&conn), 86400);
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "-86400").unwrap();
+    assert_eq!(super::read_session_ttl_seconds(&conn), 86400);
+}
+
+#[test]
+fn read_terminal_id_reads_persisted_identity_and_rejects_blank() {
+    let conn = migrated_conn();
+    assert_eq!(super::read_terminal_id(&conn), None, "unprovisioned");
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "android-abc123").unwrap();
+    assert_eq!(
+        super::read_terminal_id(&conn).as_deref(),
+        Some("android-abc123")
+    );
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "  android-abc123  ").unwrap();
+    assert_eq!(
+        super::read_terminal_id(&conn).as_deref(),
+        Some("android-abc123"),
+        "identity is trimmed, never keyed with padding"
+    );
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "   ").unwrap();
+    assert_eq!(super::read_terminal_id(&conn), None, "blank is absent");
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "").unwrap();
+    assert_eq!(super::read_terminal_id(&conn), None, "empty is absent");
+}
+
+#[test]
+fn open_store_db_refuses_locked_database_with_operator_message() {
+    let dir = scratch_dir("open-locked");
+    let db_path = dir.join("kasir.db");
+    let holder = super::open_store_db(&db_path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    // A second process (here: second connection) holding the write lock
+    // must fail boot closed after the busy timeout, naming both causes,
+    // instead of booting into a store it cannot write.
+    let err = super::open_store_db(&db_path).expect_err("locked db must refuse boot");
+    assert!(
+        matches!(&err, AppError::Internal(msg) if msg.contains("is not writable by this process")),
+        "operator-facing writability message, got: {err:?}"
+    );
+    holder.execute_batch("ROLLBACK;").unwrap();
+    drop(holder);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_store_db_bootstrap_reconcile_failure_is_non_fatal() {
+    let dir = scratch_dir("open-bootstrap-fail");
+    let db_path = dir.join("kasir.db");
+    {
+        let conn = super::open_store_db(&db_path).unwrap();
+        conn.execute_batch("DROP TABLE provisioning;").unwrap();
+    }
+    // The reconcile is a repair step: its failure leaves a locked
+    // terminal, and refusing to boot over it would be the worse failure.
+    let conn = super::open_store_db(&db_path).expect("boot continues without reconcile");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn resolve_db_path_in_errors_when_legacy_migration_cannot_create_dir() {
+    let base = scratch_dir("resolve-migrate-fail");
+    let legacy_dir = base.join("com.ozpos.tablet");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    std::fs::write(legacy_dir.join("oz-pos.db"), b"legacy").unwrap();
+    // The new data dir path is occupied by a regular file, so the
+    // migration cannot create it and must surface the error instead of
+    // booting against a missing database.
+    let dir = base.join("mu.kasir.mobile");
+    std::fs::write(&dir, b"not a dir").unwrap();
+
+    let err = super::resolve_db_path_in(&dir).expect_err("migration failure is fatal");
+    assert!(
+        matches!(&err, AppError::Internal(msg) if msg.contains("migrating db")),
+        "got: {err:?}"
+    );
+    assert!(
+        legacy_dir.join("oz-pos.db").exists(),
+        "legacy copy survives a failed migration"
+    );
+    let _ = std::fs::remove_dir_all(base);
+}

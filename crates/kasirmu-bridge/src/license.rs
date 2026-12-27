@@ -621,11 +621,13 @@ pub async fn check_license_status(
     // verification or cache failure must never fail the status read
     // the operator asked for. The refresh door below propagates the
     // same failures, because there the CRL is the whole request.
-    if let Ok(crl_resp) = fetch_license_crl(None).await
-        && let Ok(crl_payload) = verify_crl_signature(&crl_resp.payload, &crl_resp.signature)
-    {
-        let _ = apply_verified_crl(ctx, &crl_payload, Some(&resp.tenant_id), &machine_id).await;
-    }
+    // Only a payload that verified against the embedded key reaches
+    // the apply half; a fetch or verification failure is `None`.
+    let verified_crl = match fetch_license_crl(None).await {
+        Ok(crl_resp) => verify_crl_signature(&crl_resp.payload, &crl_resp.signature).ok(),
+        Err(_) => None,
+    };
+    apply_crl_opportunistically(ctx, verified_crl.as_ref(), &resp.tenant_id, &machine_id).await;
 
     let max_locations = resp.effective_max_locations();
 
@@ -653,12 +655,56 @@ pub async fn refresh_license_crl(ctx: &BridgeCtx<'_>) -> Result<bool, BridgeErro
     let crl_payload = verify_crl_signature(&crl_resp.payload, &crl_resp.signature)
         .map_err(|e| BridgeError::Internal(e.to_string()))?;
 
+    finish_crl_refresh(ctx, &crl_payload).await
+}
+
+/// The post-verification half of [`refresh_license_crl`]: resolve the
+/// identity this device is matched against and apply the verified
+/// list, propagating every failure — on the refresh door the CRL is
+/// the whole request, so a cache or identity fault must not read as
+/// "not revoked".
+///
+/// Private, with exactly one production caller, which verifies the
+/// signature against the embedded key before calling — this
+/// extraction is not a verification seam and adds no substitution
+/// point to the trust path. It exists so the identity resolution and
+/// the propagate-don't-swallow policy are pinned by tests, which
+/// cannot mint a signature the embedded key accepts (the private
+/// half is absent from this checkout by design).
+async fn finish_crl_refresh(
+    ctx: &BridgeCtx<'_>,
+    crl_payload: &CrlPayload,
+) -> Result<bool, BridgeError> {
     let (tenant_id, machine_id) = {
         let conn = ctx.lock_global().await;
         crl_identity(&conn)?
     };
 
-    apply_verified_crl(ctx, &crl_payload, tenant_id.as_deref(), &machine_id).await
+    apply_verified_crl(ctx, crl_payload, tenant_id.as_deref(), &machine_id).await
+}
+
+/// The status door's opportunistic CRL apply: a verified list is
+/// applied against the tenant the status response named, and every
+/// failure — including the cache write inside the apply — is
+/// swallowed, because the operator asked for a status read and a
+/// CRL fault must never fail it. `None` is a fetch or verification
+/// failure upstream and applies nothing: an unverified list must
+/// never reach the cache or the session sweep.
+///
+/// Private, with exactly one production caller, which verifies the
+/// signature against the embedded key before passing `Some` — the
+/// same no-substitution-point rule as [`finish_crl_refresh`]. The
+/// two helpers are the two error policies, named so neither door
+/// can drift into the other's.
+async fn apply_crl_opportunistically(
+    ctx: &BridgeCtx<'_>,
+    verified_crl: Option<&CrlPayload>,
+    tenant_id: &str,
+    machine_id: &str,
+) {
+    if let Some(crl_payload) = verified_crl {
+        let _ = apply_verified_crl(ctx, crl_payload, Some(tenant_id), machine_id).await;
+    }
 }
 
 /// The identity a verified CRL is matched against on this device:

@@ -59,6 +59,29 @@ fn map_topology_error(err: TopologyValidationError) -> BridgeError {
     }
 }
 
+/// Serialise a topology payload to JSON text, naming a failure with
+/// the caller's context as the Internal fault it is. Every payload
+/// these doors build is plain JSON data (values, strings, numbers)
+/// and cannot fail to serialise today, so the three call sites' own
+/// copies of this mapping were unreachable; one generic body keeps
+/// the refusal identical on all of them and pinnable with a
+/// serializer that does fail.
+fn topology_json_string<T: serde::Serialize>(
+    value: &T,
+    context: &str,
+) -> Result<String, BridgeError> {
+    serde_json::to_string(value).map_err(|e| BridgeError::Internal(format!("{context}: {e}")))
+}
+
+/// The byte twin of [`topology_json_string`], for the fingerprint
+/// hash input.
+fn topology_json_bytes<T: serde::Serialize>(
+    value: &T,
+    context: &str,
+) -> Result<Vec<u8>, BridgeError> {
+    serde_json::to_vec(value).map_err(|e| BridgeError::Internal(format!("{context}: {e}")))
+}
+
 /// Resolve the settings key for one Apply request's revision ledger.
 ///
 /// Validates the request id against the same control-char/slash length rules
@@ -109,20 +132,22 @@ pub fn topology_apply_fingerprint(
         "diagram_wires": diagram_wires,
         "resolved_issue_keys": resolved_issue_keys,
     });
-    let bytes = serde_json::to_vec(&payload)
-        .map_err(|e| BridgeError::Internal(format!("serialize topology request: {e}")))?;
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    Ok(hex::encode(hasher.finalize()))
+    topology_json_bytes(&payload, "serialize topology request").map(|bytes| {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hex::encode(hasher.finalize())
+    })
 }
 
 /// Serialise the request ledger entry (revision + fingerprint) for storage.
 pub fn topology_apply_ledger_json(revision: u64, fingerprint: &str) -> Result<String, BridgeError> {
-    serde_json::to_string(&serde_json::json!({
-        "revision": revision,
-        "fingerprint": fingerprint,
-    }))
-    .map_err(|e| BridgeError::Internal(format!("serialize topology request ledger: {e}")))
+    topology_json_string(
+        &serde_json::json!({
+            "revision": revision,
+            "fingerprint": fingerprint,
+        }),
+        "serialize topology request ledger",
+    )
 }
 
 /// Read the current revision of a stored topology envelope (`0` when absent).
@@ -161,14 +186,16 @@ pub fn topology_envelope_json(
             wire
         })
         .collect();
-    serde_json::to_string(&serde_json::json!({
-        "schema_version": TOPOLOGY_SCHEMA_VERSION,
-        "revision": revision,
-        "nodes": nodes,
-        "wires": wires,
-        "resolved_issue_keys": resolved_issue_keys,
-    }))
-    .map_err(|e| BridgeError::Internal(format!("serialize topology: {e}")))
+    topology_json_string(
+        &serde_json::json!({
+            "schema_version": TOPOLOGY_SCHEMA_VERSION,
+            "revision": revision,
+            "nodes": nodes,
+            "wires": wires,
+            "resolved_issue_keys": resolved_issue_keys,
+        }),
+        "serialize topology",
+    )
 }
 
 /// Allow a canonical legacy diagram to be read once by its matching branch.

@@ -104,6 +104,92 @@ where
     pg_decode(row.try_get(column), column)
 }
 
+/// One decoded `offline_queue` pull row, before domain mapping.
+///
+/// The seam exists because a `tokio_postgres::Row` cannot be
+/// constructed in a unit test: decoding stays at the call site
+/// (`pg_try_get` per column), and every DECISION about the decoded
+/// values lives in [`pg_pull_item`], where it is testable without a
+/// live Postgres.
+struct PgPullRow {
+    id: String,
+    action: String,
+    payload: String,
+    status: String,
+    retry_count: i64,
+    last_error: Option<String>,
+    created_at: String,
+    synced_at: Option<String>,
+    tenant_id: String,
+    origin_terminal_id: Option<String>,
+    sale_id: Option<String>,
+    v: i64,
+}
+
+/// Map one decoded pull row to the domain item.
+///
+/// Corrupt values refuse loudly as [`SyncError::Transport`], the same
+/// outcome the HTTP pull gets when serde rejects the page and the
+/// same tradeoff [`check_pg_payload_cap`] already makes: the page
+/// fails, the cursor does not advance past the row, and an operator
+/// fixes the remote row — instead of a silent default applying a
+/// mutation under a status/version this build never agreed to.
+fn pg_pull_item(row: PgPullRow) -> Result<OfflineQueueItem, SyncError> {
+    // No `_ => Pending` arm: a status this build does not know is
+    // schema drift or a foreign writer, and defaulting it to
+    // Pending applied the mutation as ordinary work. The HTTP pull
+    // fails the page on the same value (serde enum).
+    let status = match row.status.as_str() {
+        "pending" => OfflineQueueStatus::Pending,
+        "synced" => OfflineQueueStatus::Synced,
+        "failed" => OfflineQueueStatus::Failed,
+        other => {
+            return Err(SyncError::Transport(format!(
+                "pg pull row {} has unknown status {other:?}; refusing the page                  instead of applying it as pending",
+                row.id
+            )));
+        }
+    };
+    check_pg_payload_cap(&row.payload)?;
+    // Producers stamp v=1 and the column defaults to 1, so 0, a
+    // negative, or a value past u32 is corrupt — not a future
+    // envelope. A genuine future version (2..=u32::MAX) forwards
+    // opaquely and the queue quarantines it per item (G3.1);
+    // laundering corrupt values into u32::MAX mislabelled them as
+    // that future envelope, and 0 slipped through as version 1.
+    let v = u32::try_from(row.v)
+        .ok()
+        .filter(|&v| v >= 1)
+        .ok_or_else(|| {
+            SyncError::Transport(format!(
+                "pg pull row {} has corrupt envelope version {}; refusing the page",
+                row.id, row.v
+            ))
+        })?;
+    Ok(OfflineQueueItem {
+        id: row.id,
+        action: row.action,
+        payload: row.payload,
+        status,
+        retry_count: row.retry_count,
+        last_error: row.last_error,
+        created_at: row.created_at,
+        synced_at: row.synced_at,
+        tenant_id: row.tenant_id,
+        // The pull does not select the priority column (older remote
+        // tables may not carry it), so pulled items are Normal —
+        // priority orders the local push queue, not remote apply.
+        priority: kasirmu_core::offline::SyncPriority::Normal,
+        // Empty is not a terminal: the domain invariant is None or a
+        // real id, and "" must read as unknown origin (always
+        // matches the self-origin filter), never as a terminal a
+        // blank identity could suppress.
+        origin_terminal_id: row.origin_terminal_id.filter(|origin| !origin.is_empty()),
+        sale_id: row.sale_id,
+        v,
+    })
+}
+
 /// Maximum rows returned per pull page (mirrors the HTTP server's 500).
 /// The transport fetches one extra row (501) to detect whether more pages
 /// exist (P-3 pagination).
@@ -234,11 +320,16 @@ fn classify_anchor_expiry(
 ///
 /// A malformed or missing cursor yields `(None, None)` — the caller then
 /// starts from `since` (or the beginning on first sync), mirroring the
-/// HTTP server's `splitn(2, '|')` decoding.
+/// HTTP server's `splitn(2, '|')` decoding. An empty half is malformed:
+/// no row occupies the `""` resume point, and a timestamptz-typed
+/// remote rejects the empty bind outright, so honouring it would fail
+/// every pull behind the same poison cursor instead of restarting.
 fn decode_pull_cursor(cursor: Option<&str>) -> (Option<String>, Option<String>) {
     match cursor.and_then(|c| c.split_once('|')) {
-        Some((ts, id)) => (Some(ts.to_owned()), Some(id.to_owned())),
-        None => (None, None),
+        Some((ts, id)) if !ts.is_empty() && !id.is_empty() => {
+            (Some(ts.to_owned()), Some(id.to_owned()))
+        }
+        _ => (None, None),
     }
 }
 
@@ -1060,19 +1151,11 @@ impl PgTransport {
         let mut items: Vec<OfflineQueueItem> = rows
             .iter()
             .map(|row| -> Result<OfflineQueueItem, SyncError> {
-                let status_str: String = pg_try_get(row, "status")?;
-                let status = match status_str.as_str() {
-                    "synced" => OfflineQueueStatus::Synced,
-                    "failed" => OfflineQueueStatus::Failed,
-                    _ => OfflineQueueStatus::Pending,
-                };
-                let payload: String = pg_try_get(row, "payload")?;
-                check_pg_payload_cap(&payload)?;
-                Ok(OfflineQueueItem {
+                pg_pull_item(PgPullRow {
                     id: pg_try_get(row, "id")?,
                     action: pg_try_get(row, "action")?,
-                    payload,
-                    status,
+                    payload: pg_try_get(row, "payload")?,
+                    status: pg_try_get(row, "status")?,
                     retry_count: pg_try_get(row, "retry_count")?,
                     last_error: pg_try_get(row, "last_error")?,
                     created_at: pg_try_get::<String>(row, "created_at")?,
@@ -1081,11 +1164,10 @@ impl PgTransport {
                     // Option (not String) avoids an error on that first row.
                     synced_at: pg_try_get::<Option<String>>(row, "synced_at")?,
                     tenant_id: pg_try_get(row, "tenant_id")?,
-                    priority: kasirmu_core::offline::SyncPriority::Normal,
                     // NULL stays NULL: "unknown origin", never a default.
                     origin_terminal_id: pg_try_get(row, "origin_terminal_id")?,
                     sale_id: pg_try_get(row, "sale_id")?,
-                    v: u32::try_from(pg_try_get::<i64>(row, "v")?).unwrap_or(u32::MAX),
+                    v: pg_try_get::<i64>(row, "v")?,
                 })
             })
             .collect::<Result<Vec<_>, SyncError>>()?;

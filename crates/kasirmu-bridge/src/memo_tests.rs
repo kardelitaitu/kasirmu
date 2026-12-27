@@ -2272,3 +2272,45 @@ fn s27d_store_registered_terminals_faults_are_errors_not_empty() {
         "a poisoned store lock must fault as Internal, got {fault:?}"
     );
 }
+
+// ── Slice 34d: registration answers without a full pairing ─────────
+
+#[test]
+fn s34d_registration_credentials_require_ok_and_both_fields() {
+    // The pairing is only usable whole: a refused registration, or an
+    // ok answer missing either half, must fall back rather than mint
+    // a token bound to half a credential.
+    let answer = |ok: bool, terminal_id: Option<&str>, secret: Option<&str>| {
+        sync_client::TerminalRegistrationResult {
+            ok,
+            terminal_id: terminal_id.map(str::to_string),
+            device_secret: secret.map(str::to_string),
+            status: "scripted".into(),
+        }
+    };
+    assert_eq!(
+        registration_credentials(answer(true, Some("terminal-1"), Some("devsec-1"))),
+        Some(("terminal-1".into(), "devsec-1".into())),
+        "an ok answer with both fields is the pairing, in order"
+    );
+    assert_eq!(
+        registration_credentials(answer(true, Some("terminal-1"), None)),
+        None,
+        "ok without a secret is not a pairing"
+    );
+    assert_eq!(
+        registration_credentials(answer(true, None, Some("devsec-1"))),
+        None,
+        "ok without a terminal id is not a pairing"
+    );
+    assert_eq!(
+        registration_credentials(answer(true, None, None)),
+        None,
+        "ok with neither field is not a pairing"
+    );
+    assert_eq!(
+        registration_credentials(answer(false, Some("terminal-1"), Some("devsec-1"))),
+        None,
+        "a refused registration hands out nothing, fields or not"
+    );
+}

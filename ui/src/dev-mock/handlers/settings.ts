@@ -68,7 +68,7 @@ export const licenseHandlers: Record<string, MockHandler> = {
   // real command echoes SubscriptionTier::name()), unlike get_license_status
   // which reports the lowercase key. maxLocations follows the selected tier so
   // the row cannot claim Pro while the caps block reports Free.
-  'check_license_status': () => ({ tenantId: 'tenant-1', status: 'active', tier: MOCK_TIER_NAMES[getMockTier()], active: true, deviceRevoked: false, hardwareVerified: true, expiresAt: null, graceUntil: null, maxLocations: getMockTierCaps().maxLocations }),
+  'check_license_status_scoped': () => ({ tenantId: 'tenant-1', status: 'active', tier: MOCK_TIER_NAMES[getMockTier()], active: true, deviceRevoked: false, hardwareVerified: true, expiresAt: null, graceUntil: null, maxLocations: getMockTierCaps().maxLocations }),
   'get_device_id': () => 'mock-device-id-001',
   'activate_license': () => true,
   'renew_license_scoped': () => true,

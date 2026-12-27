@@ -1495,3 +1495,40 @@ describe('useTopologyEditorPointer -- duplicate-drag cluster lifecycle', () => {
     h.unmount();
   });
 });
+
+describe('useTopologyEditorPointer -- stale and foreign gestures (round 186)', () => {
+  it('ignores a non-primary press on a node', () => {
+    const h = setup({ nodes: [posOf('n-1', 10, 10)] });
+    act(() => h.api.handleNodeMouseDown(mouseEvent({ button: 2 }), 'n-1'));
+    // The right button is the context-menu channel; letting it arm a drag would
+    // start moving a node the operator only meant to right-click (:816).
+    expect(h.dup.beginDrag).not.toHaveBeenCalled();
+    expect(h.deps.dragStartRef.current.size).toBe(0);
+    h.unmount();
+  });
+
+  it('drops a pan move once the pan flag has been cleared', () => {
+    const h = setup();
+    h.startPan();
+    const before = h.setPan.mock.calls.length;
+    // The document listener stays attached until its own mouseup; if some other
+    // channel clears the flag first, the move must not keep panning (:1068).
+    h.refs.isPanningRef.current = false;
+    h.docMove(40, 40);
+    expect(h.setPan.mock.calls.length).toBe(before);
+    h.unmount();
+  });
+
+  it('skips the connection preview when the canvas has gone', () => {
+    const h = setup({
+      noCanvas: true,
+      nodes: [posOf('n-1', 0, 0)],
+      connectingFromNodeId: 'n-1',
+    });
+    h.move(50, 50);
+    // No canvas means no rect to subtract, so the nearest-port search cannot run (:941).
+    expect(h.setPreviewCursor).not.toHaveBeenCalled();
+    h.unmount();
+  });
+});
+

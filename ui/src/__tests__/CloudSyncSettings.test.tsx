@@ -109,6 +109,77 @@ const { invokeMock, defaultImpl, failCommands, lastCallArgs } = vi.hoisted(() =>
   const failCommands = new Set<string>();
   const lastCallArgs = new Map<string, unknown>();
 
+  // Default response per invoke command. Each entry is a factory so every
+  // call resolves a fresh object, exactly as the if-chain this table
+  // replaced did; scoped and legacy unscoped spellings of one command share
+  // a factory. A command absent from the table resolves undefined.
+  const storeSettings = () => ({ name: '', address: '', taxId: '', currency: 'IDR', branch: '' });
+  const receiptSettings = () => ({
+    showCurrency: false, decimalSeparator: 'dot', showTax: true, footer: '',
+    paperWidth: 'standard', showTableNumber: false,
+    marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
+  });
+  const currencies = () => [{ code: 'USD', name: 'US Dollar', minor_exponent: 2, symbol: '$' }];
+  const syncSettings = () => ({ serverUrl: null, hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' });
+  const userPreferences = () => ({ cardsize: '2', fontsize: '1', 'font-smoothing': 'antialiased' });
+  const brandSettings = () => ({ primary_colour: '#4f46e5', logo_path: null, store_name: '' });
+  const version = () => ({ name: 'kasirmu-app', version: '0.0.9', rustVersion: '1.80', target: 'x86_64' });
+  const voidResult = () => undefined;
+  const syncRun = () => ({ synced: 3, failed: 0, error: null });
+  const syncToken = () => ({
+    ok: true,
+    token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test-token',
+    status: 'Token obtained — expires in 2 hours',
+    expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+  });
+  const testConnection = () => ({ ok: true, status: 'Connected (12ms)', latencyMs: 12 });
+  const syncPlan = () => ({ ok: true, plan: 'pro', status: 'ok' });
+
+  const responses = new Map<string, () => unknown>([
+    // Scoped GET commands (used by SettingsContext with sessionToken)
+    ['get_store_settings_scoped', storeSettings],
+    ['get_receipt_settings_scoped', receiptSettings],
+    ['list_currencies_scoped', currencies],
+    ['get_default_currency', () => 'USD'],
+    ['get_sync_settings_scoped', syncSettings],
+    ['get_user_preferences_scoped', userPreferences],
+    ['get_brand_settings_scoped', brandSettings],
+    ['version_scoped', version],
+    // Support unscoped legacy commands for backward compat
+    ['get_store_settings', storeSettings],
+    ['get_receipt_settings', receiptSettings],
+    ['list_currencies', currencies],
+    ['get_user_preferences', userPreferences],
+    ['get_brand_settings', brandSettings],
+    ['version', version],
+    ['set_receipt_settings', voidResult],
+    ['set_store_settings', voidResult],
+    ['set_default_currency', voidResult],
+    ['set_user_preferences', voidResult],
+    ['set_user_preferences_scoped', voidResult],
+    ['update_sync_settings', voidResult],
+    ['update_sync_settings_scoped', voidResult],
+    ['set_brand_primary_colour', voidResult],
+    ['set_brand_store_name', voidResult],
+    ['sync_run', syncRun],
+    ['sync_run_scoped', syncRun],
+    ['request_sync_token', syncToken],
+    ['request_sync_token_scoped', syncToken],
+    ['test_sync_connection', testConnection],
+    ['test_sync_connection_scoped', testConnection],
+    ['check_license_status_scoped', () => ({ tier: 'pro', tenantId: 'tenant-1', status: 'active', active: true, expiresAt: null, maxLocations: 5 })],
+    ['offline_queue_status_summary_scoped', () => ({
+      pendingCount: 0,
+      syncedCount: 0,
+      failedCount: 0,
+      conflictCount: 0,
+      lastSyncedAt: null,
+      oldestPendingAt: null,
+    })],
+    ['get_sync_plan', syncPlan],
+    ['get_sync_plan_scoped', syncPlan],
+  ]);
+
   const impl = (cmd: string, args?: unknown): Promise<unknown> => {
     if (failCommands.has(cmd)) {
       return Promise.reject(new Error(`Mock failure: ${cmd}`));
@@ -116,102 +187,8 @@ const { invokeMock, defaultImpl, failCommands, lastCallArgs } = vi.hoisted(() =>
     if (args && typeof args === 'object') {
       lastCallArgs.set(cmd, args);
     }
-    // Scoped GET commands (used by SettingsContext with sessionToken)
-    if (cmd === 'get_store_settings_scoped') {
-      return Promise.resolve({ name: '', address: '', taxId: '', currency: 'IDR', branch: '' });
-    }
-    if (cmd === 'get_receipt_settings_scoped') {
-      return Promise.resolve({
-        showCurrency: false, decimalSeparator: 'dot', showTax: true, footer: '',
-        paperWidth: 'standard', showTableNumber: false,
-        marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
-      });
-    }
-    if (cmd === 'list_currencies_scoped') {
-      return Promise.resolve([{ code: 'USD', name: 'US Dollar', minor_exponent: 2, symbol: '$' }]);
-    }
-    if (cmd === 'get_default_currency') {
-      return Promise.resolve('USD');
-    }
-    if (cmd === 'get_sync_settings_scoped') {
-      return Promise.resolve({ serverUrl: null, hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' });
-    }
-    if (cmd === 'get_user_preferences_scoped') {
-      return Promise.resolve({ cardsize: '2', fontsize: '1', 'font-smoothing': 'antialiased' });
-    }
-    if (cmd === 'get_brand_settings_scoped') {
-      return Promise.resolve({ primary_colour: '#4f46e5', logo_path: null, store_name: '' });
-    }
-    if (cmd === 'version_scoped') {
-      return Promise.resolve({ name: 'kasirmu-app', version: '0.0.9', rustVersion: '1.80', target: 'x86_64' });
-    }
-    // Support unscoped legacy commands for backward compat
-    if (cmd === 'get_store_settings') {
-      return Promise.resolve({ name: '', address: '', taxId: '', currency: 'IDR', branch: '' });
-    }
-    if (cmd === 'get_receipt_settings') {
-      return Promise.resolve({
-        showCurrency: false, decimalSeparator: 'dot', showTax: true, footer: '',
-        paperWidth: 'standard', showTableNumber: false,
-        marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
-      });
-    }
-    if (cmd === 'list_currencies') {
-      return Promise.resolve([{ code: 'USD', name: 'US Dollar', minor_exponent: 2, symbol: '$' }]);
-    }
-    if (cmd === 'get_sync_settings_scoped') {
-      return Promise.resolve({ serverUrl: null, hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' });
-    }
-    if (cmd === 'get_user_preferences') {
-      return Promise.resolve({ cardsize: '2', fontsize: '1', 'font-smoothing': 'antialiased' });
-    }
-    if (cmd === 'get_brand_settings') {
-      return Promise.resolve({ primary_colour: '#4f46e5', logo_path: null, store_name: '' });
-    }
-    if (cmd === 'version') {
-      return Promise.resolve({ name: 'kasirmu-app', version: '0.0.9', rustVersion: '1.80', target: 'x86_64' });
-    }
-    if (
-      cmd === 'set_receipt_settings' || cmd === 'set_store_settings' ||
-      cmd === 'set_default_currency' || cmd === 'set_user_preferences' ||
-      cmd === 'set_user_preferences_scoped' ||
-      cmd === 'update_sync_settings' || cmd === 'update_sync_settings_scoped' ||
-      cmd === 'set_brand_primary_colour' ||
-      cmd === 'set_brand_store_name'
-    ) {
-      return Promise.resolve(undefined);
-    }
-    if (cmd === 'sync_run' || cmd === 'sync_run_scoped') {
-      return Promise.resolve({ synced: 3, failed: 0, error: null });
-    }
-    if (cmd === 'request_sync_token' || cmd === 'request_sync_token_scoped') {
-      return Promise.resolve({
-        ok: true,
-        token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test-token',
-        status: 'Token obtained — expires in 2 hours',
-        expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString(),
-      });
-    }
-    if (cmd === 'test_sync_connection' || cmd === 'test_sync_connection_scoped') {
-      return Promise.resolve({ ok: true, status: 'Connected (12ms)', latencyMs: 12 });
-    }
-    if (cmd === 'check_license_status') {
-      return Promise.resolve({ tier: 'pro', tenantId: 'tenant-1', status: 'active', active: true, expiresAt: null, maxLocations: 5 });
-    }
-    if (cmd === 'offline_queue_status_summary_scoped') {
-      return Promise.resolve({
-        pendingCount: 0,
-        syncedCount: 0,
-        failedCount: 0,
-        conflictCount: 0,
-        lastSyncedAt: null,
-        oldestPendingAt: null,
-      });
-    }
-    if (cmd === 'get_sync_plan' || cmd === 'get_sync_plan_scoped') {
-      return Promise.resolve({ ok: true, plan: 'pro', status: 'ok' });
-    }
-    return Promise.resolve(undefined);
+    const respond = responses.get(cmd);
+    return Promise.resolve(respond ? respond() : undefined);
   };
   return { invokeMock: vi.fn(impl), defaultImpl: impl, failCommands, lastCallArgs };
 });

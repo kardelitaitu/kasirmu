@@ -157,9 +157,8 @@ fn per_location_over_quota_rows(
     locations: &[(String, String)],
     manager: &StoreDatabaseManager,
     tier: &SubscriptionTier,
-) -> Result<Vec<OverQuotaMarker>, AppError> {
+) -> Vec<OverQuotaMarker> {
     kasirmu_bridge::subscription::per_location_over_quota_rows(locations, manager, tier)
-        .map_err(Into::into)
 }
 
 /// Adapter over [`kasirmu_bridge::subscription::push_dim_row`].

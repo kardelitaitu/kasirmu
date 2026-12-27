@@ -8979,3 +8979,173 @@ async fn s31e_checkout_cart_overflow_refuses_both_doors_and_writes_no_sale() {
     );
     assert_eq!(s25d_sales_count(&bridge, "s31e-overflow-shortfall"), 0);
 }
+
+// ── Slice 33c: cart currency fallbacks and override refusal ──────────
+//
+// The slice-32 measurement left five uncovered lines in pos/cart.rs:
+// add_line's second open, second lock and second cart load (each only
+// reachable by racing the first phase, now one shared body each with
+// the doors the s25d sweeps already fault), start_sale's no-default
+// currency fallback, and the price override's currency-mismatch
+// mapping. The last two are driven through their doors below.
+
+#[tokio::test]
+async fn s33c_start_sale_empty_currency_without_a_store_default_falls_back_to_usd() {
+    // An empty wire currency asks for the store default; with none
+    // configured the cart is denominated in USD — never a refusal,
+    // never some other store's money. Once a default IS configured
+    // the same empty request follows it, so the fallback cannot
+    // shadow the store's own currency.
+    let bridge = owner_bridge("s33c-no-default-currency");
+    {
+        let conn = bridge
+            .ctx()
+            .db_manager
+            .open_store("s33c-no-default-currency")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        assert_eq!(
+            kasirmu_core::Settings::get_default_currency(&db).unwrap(),
+            None,
+            "precondition: this store configures no default currency"
+        );
+    }
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s33c-no-default-currency", &started.cart_id)
+            .currency()
+            .to_string(),
+        "USD",
+        "no configured default falls back to USD"
+    );
+
+    {
+        let conn = bridge
+            .ctx()
+            .db_manager
+            .open_store("s33c-no-default-currency")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::Settings::set_default_currency(&db, "EUR").unwrap();
+    }
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s33c-no-default-currency", &started.cart_id)
+            .currency()
+            .to_string(),
+        "EUR",
+        "a configured default wins over the USD fallback"
+    );
+}
+
+#[tokio::test]
+async fn s33c_override_line_price_refuses_a_line_priced_in_another_currency() {
+    // The override is built in the CART's currency. A persisted line
+    // priced in another currency (corrupt or legacy row — add_line
+    // refuses to mint one) must refuse Invalid naming both codes,
+    // not silently re-denominate the line at the new price.
+    let bridge = owner_bridge("s33c-override-currency");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    {
+        let mut cart = load_cart(&bridge, "s33c-override-currency", &cart_id);
+        cart.lines_mut()[0].unit_price.currency = "EUR".parse().unwrap();
+        let conn = bridge
+            .ctx()
+            .db_manager
+            .open_store("s33c-override-currency")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = override_line_price_scoped(
+        &bridge.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: 750,
+        },
+    )
+    .await
+    .expect_err("overriding a foreign-currency line must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("currency mismatch") && m.contains("EUR") && m.contains("USD")),
+        "the refusal names the mismatch and both codes, got {err:?}"
+    );
+    let cart = load_cart(&bridge, "s33c-override-currency", &cart_id);
+    assert_eq!(
+        cart.lines()[0].overridden_price,
+        None,
+        "a refused override must not be persisted"
+    );
+    assert_eq!(cart.lines()[0].unit_price.minor_units, 1000);
+    assert_eq!(cart.lines()[0].unit_price.currency.to_string(), "EUR");
+}
+
+// ── Slice 34d: the runtime stock-plan read doors ───────────────────
+
+#[test]
+fn s34d_runtime_stock_targets_missing_corrupt_and_routeless_plans() {
+    // No stored plan is the legacy path (no topology routing), a
+    // corrupt plan is an Internal fault — never silently the legacy
+    // path, which would deduct from the POS location instead of the
+    // warehouse topology selected — and a plan without a routes
+    // array selects no warehouse.
+    let conn = crate::testing::temp_conn();
+    assert_eq!(
+        resolve_runtime_stock_targets(&conn, "store-s34d", "pos-main").unwrap(),
+        Vec::<String>::new(),
+        "a missing plan routes nowhere"
+    );
+    assert_eq!(
+        resolve_runtime_stock_target(&conn, "store-s34d", "pos-main").unwrap(),
+        None
+    );
+
+    let key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/store-s34d");
+    kasirmu_core::Settings::set(&conn, &key, "{not json").unwrap();
+    let fault = resolve_runtime_stock_targets(&conn, "store-s34d", "pos-main");
+    assert!(
+        matches!(&fault, Err(BridgeError::Internal(msg))
+            if msg.contains("parse topology runtime plan")),
+        "a corrupt plan must fault Internal naming the parse: {fault:?}"
+    );
+    assert!(
+        matches!(
+            resolve_runtime_stock_target(&conn, "store-s34d", "pos-main"),
+            Err(BridgeError::Internal(_))
+        ),
+        "the singular door propagates the same fault"
+    );
+
+    // A routeless plan (and a non-array routes value) is a plan that
+    // selects nothing, not a fault.
+    for plan in [serde_json::json!({}), serde_json::json!({"routes": "none"})] {
+        assert!(
+            runtime_stock_target_instances(&plan, "pos-main").is_empty(),
+            "routeless plan {plan} selects no warehouse"
+        );
+    }
+    kasirmu_core::Settings::set(&conn, &key, "{}").unwrap();
+    assert_eq!(
+        resolve_runtime_stock_targets(&conn, "store-s34d", "pos-main").unwrap(),
+        Vec::<String>::new()
+    );
+}

@@ -919,7 +919,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
   //
   // activate_license / get_machine_id / get_hardware_fingerprint are DESKTOP-registered
   // only (registered in apps/desktop-tauri/src/lib.rs). The tablet's commands::license
-  // surface is get_license_status / check_license_status alone — its activation path is
+  // surface is get_license_status / check_license_status_scoped alone — its activation path is
   // device pairing. Before this fix the key form was reachable on the tablet and a submit
   // hit three unknown commands, so the catch reported a generic activation failure the
   // operator could do nothing about: the same swallowed-rejection shape as C40, on the

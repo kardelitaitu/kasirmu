@@ -1133,3 +1133,68 @@ fn s26d_settlement_dto_carries_reported_total() {
     assert_eq!(dto.transaction_count, 7);
     assert_eq!(dto.batch_number.as_deref(), Some("000042"));
 }
+
+// ── Slice 33a: sync refusals for unregistrable rows ───────────────
+
+/// Rows the core writer would never store (blank address, an
+/// unpairable connection/transport) and a simulator row where
+/// simulation is not allowed must all fail closed at driver sync:
+/// any driver already registered under the row id is removed, so a
+/// card tender can never reach a stale or approving-without-an-
+/// acquirer terminal. The same simulator row registers where
+/// simulation IS allowed, proving the refusal is the gate.
+#[tokio::test]
+async fn s33a_edc_sync_refuses_blank_invalid_and_simulator_rows() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+
+    for (id, connection, transport, address) in [
+        ("blank-1", "wired", "serial", "   "),
+        ("bad-pair", "wired", "tcp", "192.168.1.50:9000"),
+    ] {
+        let stale = Arc::new(MockEdcTerminal::new());
+        stale.set_status(Some(TerminalStatus::Ready));
+        ctx.registry.register_terminal(id, stale).await;
+        assert!(ctx.registry.terminal(id).await.is_some());
+
+        sync_terminal_driver(&ctx, &s26d_row(id, connection, transport, address)).await;
+        assert!(
+            ctx.registry.terminal(id).await.is_none(),
+            "{id}: an unregistrable row must unregister its stale driver"
+        );
+        assert!(matches!(
+            edc_terminal_status(&ctx, Some(id)).await,
+            Err(BridgeError::Hardware {
+                sub_kind: HalErrorKind::NotFound,
+                ..
+            })
+        ));
+    }
+
+    // Simulator row: registers where simulation is allowed…
+    let sim = s26d_row("sim-1", "wired", "serial", "loopback://approve");
+    sync_terminal_driver_with_simulation(&ctx, &sim, true).await;
+    assert_eq!(
+        edc_terminal_status(&ctx, Some("sim-1"))
+            .await
+            .unwrap()
+            .status,
+        TerminalStatus::Ready,
+        "an allowed simulator row registers its driver"
+    );
+
+    // …and is refused (driver removed) where it is not, which is
+    // the release-build posture the production wrapper selects.
+    sync_terminal_driver_with_simulation(&ctx, &sim, false).await;
+    assert!(
+        ctx.registry.terminal("sim-1").await.is_none(),
+        "a refused simulator row must unregister its driver"
+    );
+    assert!(matches!(
+        edc_terminal_status(&ctx, Some("sim-1")).await,
+        Err(BridgeError::Hardware {
+            sub_kind: HalErrorKind::NotFound,
+            ..
+        })
+    ));
+}

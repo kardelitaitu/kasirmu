@@ -1677,10 +1677,19 @@ async fn slice11_sync_settings_scoped_crud_and_validation_refusals() {
     assert!(!initial.enabled);
     assert_ne!(initial.resolved_origin, "");
     assert_ne!(initial.resolved_origin_source, "");
-    // The two settings reads are deliberately ungated (key/password
-    // reduced to presence bools): a non-manage session still reads.
-    assert!(get_sync_settings_scoped(&ctx, &other).await.is_ok());
-    assert!(get_pg_sync_settings_scoped(&ctx, &other).await.is_ok());
+    // Gate-debt batch 2: the settings reads name the sync infra config
+    // (server URL, credential presence, PG host/database/user), so they
+    // ride SYNC_MANAGE like their update twins — the desktop shell gated
+    // them in the Wave 5 census while the bridge (and therefore the
+    // tablet) stayed session-only. A non-manage session is refused.
+    assert!(matches!(
+        get_sync_settings_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_pg_sync_settings_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
     // The settings-changed sink authenticates, then no-ops.
     settings_changed_sink_scoped(&ctx, &other, "anything", None)
         .await

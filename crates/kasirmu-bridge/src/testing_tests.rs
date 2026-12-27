@@ -402,3 +402,48 @@ fn s23a_unique_store_dirs_are_distinct_and_guarded() {
     drop(second_guard);
     assert!(!second.exists());
 }
+
+// ── Slice 34e: the seeded-row predicates' missing-row arms ──────────
+
+/// Both predicates collapse a missing row AND a missing table to
+/// `false`: the five-cause collapse their docs warn about must never
+/// read as "loads" or as a paid tier. The control pins that the same
+/// seam answers the healthy truth on a seeded connection, so the
+/// `false`s above are the absent row, not a broken predicate.
+#[test]
+fn s34e_seeded_row_predicates_fail_closed_without_a_row() {
+    let conn = temp_conn();
+    conn.execute(
+        "DELETE FROM tenant_subscription WHERE tenant_id = 'default'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !seeded_row_loads_on(&conn),
+        "no row must not read as a loading row"
+    );
+    assert!(
+        !seeded_row_reaches_a_paid_tier_on(&conn),
+        "no row must never reach a paid tier"
+    );
+
+    let conn = temp_conn();
+    conn.execute_batch("DROP TABLE tenant_subscription")
+        .unwrap();
+    assert!(
+        !seeded_row_loads_on(&conn),
+        "an unreadable table must not read as a loading row"
+    );
+    assert!(
+        !seeded_row_reaches_a_paid_tier_on(&conn),
+        "an unreadable table must never reach a paid tier"
+    );
+
+    let conn = temp_conn();
+    assert!(seeded_row_loads_on(&conn), "the seeded row loads");
+    assert_eq!(
+        seeded_row_reaches_a_paid_tier_on(&conn),
+        cfg!(debug_assertions),
+        "the paid curve still forks on the profile"
+    );
+}

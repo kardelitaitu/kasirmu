@@ -59,6 +59,32 @@ async fn require_inventory_permission(
         .map_err(map_gate_error)
 }
 
+/// Open the session store's connection, naming a failed open as the
+/// Internal fault it is. One spelling for every inventory door —
+/// including `update_inventory_location`'s quota re-open, whose fault
+/// arms a sweep can only reach by racing the promotion check's open
+/// of the same store, so the duplicated copy was unreachable.
+fn open_store_conn(
+    ctx: &BridgeCtx<'_>,
+    store_id: &str,
+) -> Result<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>, BridgeError> {
+    ctx.db_manager
+        .open_store(store_id)
+        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))
+}
+
+/// Lock an opened store connection, naming a poisoned lock as the
+/// Internal fault it is — the lock twin of [`open_store_conn`], for
+/// the same reason: the quota re-lock in `update_inventory_location`
+/// cannot fault unless the promotion check's lock of the same mutex
+/// already did.
+fn lock_store_db(
+    conn: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
+    conn.lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
+}
+
 /// Create a new inventory location.
 ///
 /// Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06) — location
@@ -104,13 +130,8 @@ pub async fn create_inventory_location(
         Entitlements::from_subscription_for_connection(&sub, &identity, UsageCounts::default()).tier
     };
 
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     store.enforce_warehouse_quota(&effective_tier, &location_type)?;
 
@@ -138,13 +159,8 @@ pub async fn list_inventory_locations(
         kasirmu_core::permissions::INVENTORY_VIEW,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let locs = store.list_inventory_locations()?;
@@ -191,13 +207,8 @@ pub async fn update_inventory_location(
     // `await_holding_lock`, and the desktop `#[tauri::command]` wrapper would
     // fail to compile on it). One short lock, drop, await, then the write lock.
     let promote_to_warehouse = if location_type == "warehouse" {
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         store
             .list_inventory_locations()?
@@ -219,24 +230,14 @@ pub async fn update_inventory_location(
             Entitlements::from_subscription_for_connection(&sub, &identity, UsageCounts::default())
                 .tier
         };
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         store.enforce_warehouse_quota(&effective_tier, "warehouse")?;
     }
 
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     store.update_inventory_location(&id, &name, &location_type, &description)?;
     Ok(())
@@ -262,13 +263,8 @@ pub async fn deactivate_inventory_location(
         kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     store.deactivate_inventory_location(&id)?;
@@ -297,13 +293,8 @@ pub async fn get_workspace_locations_scoped(
         kasirmu_core::permissions::INVENTORY_VIEW,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let binding = get_workspace_locations(&db, &instance_id, &type_key)?;
     Ok(binding)
 }
@@ -330,13 +321,8 @@ pub async fn set_workspace_inventory_locations(
         kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     store.set_workspace_inventory_locations(&instance_id, &locations)?;
@@ -363,13 +349,8 @@ pub async fn get_workspace_inventory_locations(
         kasirmu_core::permissions::INVENTORY_VIEW,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let locs = store.get_workspace_inventory_locations(&instance_id)?;
@@ -398,13 +379,8 @@ pub async fn start_inventory_shift(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let shift = store.start_inventory_shift(
@@ -436,13 +412,8 @@ pub async fn end_inventory_shift(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     store.end_inventory_shift(&shift_id)?;
@@ -468,13 +439,8 @@ pub async fn get_active_inventory_shift(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let shift = store.get_active_inventory_shift(&session.user_id)?;
@@ -500,13 +466,8 @@ pub async fn list_inventory_shifts(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let shifts = store.list_inventory_shifts()?;
@@ -537,13 +498,8 @@ pub async fn create_inventory_transaction(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let ttype = InventoryTransactionType::from_stored_str(&type_str)
@@ -578,13 +534,8 @@ pub async fn list_inventory_transactions(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let txs = store.list_inventory_transactions()?;
@@ -613,13 +564,8 @@ pub async fn list_inventory_transactions_for_shift(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let txs =
@@ -647,13 +593,8 @@ pub async fn get_inventory_transaction(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let detail = store.get_inventory_transaction(&id)?;
@@ -683,13 +624,8 @@ pub async fn set_stock_threshold(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     store.set_stock_threshold(&product_id, location_id.as_deref(), threshold, enabled)?;
@@ -716,13 +652,8 @@ pub async fn get_stock_thresholds(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let thresholds = store.get_stock_thresholds(location_id.as_deref())?;
@@ -749,13 +680,8 @@ pub async fn delete_stock_threshold(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     store.delete_stock_threshold(&id)?;
@@ -783,13 +709,8 @@ pub async fn get_low_stock_alerts_at_location_scoped(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let alerts = store.low_stock_alerts_at_location(&location_id, default_threshold)?;
@@ -816,13 +737,8 @@ pub async fn active_stock_alerts_scoped(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let alerts = store.active_stock_alerts(&location_id)?;
@@ -850,13 +766,8 @@ pub async fn acknowledge_stock_alert_scoped(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     store.acknowledge_stock_alert(&alert_id, &session.user_id)?;
@@ -883,13 +794,8 @@ pub async fn finalize_sale(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     store.finalize_sale(&sale_id)?;
@@ -916,13 +822,8 @@ pub async fn void_pending_sale(
         kasirmu_core::permissions::SALES_PROCESS,
     )
     .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     store.void_pending_sale(&sale_id)?;

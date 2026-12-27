@@ -1315,3 +1315,165 @@ fn s24b_unpinning_a_deflated_row_does_not_warn_of_pruning() {
     sweep(&conn, TOPOLOGY_REVISION_RESTORABLE_KEEP);
     assert!(!is_restorable(&conn, "", 1));
 }
+
+// ── Slice 34b: corrupt-row conversion faults, verify invariant, ───
+// ── summary/pin wire shapes ────────────────────────────────────────
+
+#[test]
+fn s34b_corrupt_row_faults_both_listings_instead_of_empty_history() {
+    // A row whose stored types no longer convert (here `node_count`
+    // holding text) must surface as a Db fault in BOTH listings.
+    // Answering an empty or partial history would tell a merchant
+    // the deploy never happened.
+    let conn = fresh_conn();
+    let tx = conn.unchecked_transaction().unwrap();
+    let signed = TopologyRevisionContext::new("signed deploy", "user-a", 0, 0, 0)
+        .with_signed_metadata(Some("org-1"), Some("actor-a"), None, None, None);
+    insert_topology_revision_scoped(&tx, "branch-s34b", "tenant-a", 1, &EMPTY_GRAPH, &signed)
+        .unwrap();
+    tx.commit().unwrap();
+    conn.execute(
+        "UPDATE topology_revisions SET node_count = 'not-a-number'
+         WHERE branch_id = 'branch-s34b' AND revision = 1",
+        [],
+    )
+    .unwrap();
+
+    for result in [
+        list_topology_revision_summaries(&conn, "branch-s34b", 10),
+        list_topology_revision_summaries_scoped(&conn, "branch-s34b", "tenant-a", "org-1", 10),
+    ] {
+        assert!(
+            matches!(
+                result,
+                Err(BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Db,
+                    ..
+                })
+            ),
+            "a corrupt row must fault, not vanish from history: {result:?}"
+        );
+    }
+
+    // Repairing the row restores both listings.
+    conn.execute(
+        "UPDATE topology_revisions SET node_count = 0
+         WHERE branch_id = 'branch-s34b' AND revision = 1",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        list_topology_revision_summaries(&conn, "branch-s34b", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        list_topology_revision_summaries_scoped(&conn, "branch-s34b", "tenant-a", "org-1", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn s34b_corrupt_row_faults_load_instead_of_not_found() {
+    // The single-revision read draws the same line: a row that
+    // exists but cannot convert is a fault, never NotFound.
+    let conn = fresh_conn();
+    apply_n_times(&conn, 1);
+    conn.execute(
+        "UPDATE topology_revisions SET contract_schema_version = 'not-a-number'
+         WHERE branch_id = '' AND revision = 1",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        load_topology_revision_row(&conn, "", 1),
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::Db,
+            ..
+        })
+    ));
+
+    conn.execute(
+        "UPDATE topology_revisions SET contract_schema_version = 2
+         WHERE branch_id = '' AND revision = 1",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        load_topology_revision_row(&conn, "", 1).unwrap(),
+        TopologyRevisionLookup::Restorable {
+            contract_schema_version: 2,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn s34b_verify_accepts_any_key_length_and_refuses_cross_key() {
+    // HMAC keys have no length limits (the invariant verify now
+    // states): a key far past the block size signs and verifies,
+    // and its signature is a refusal under any other key.
+    let payload =
+        canonical_topology_revision_payload("tenant-a", "org-1", "branch-1", 2, None, "{}");
+    let long_key = vec![b'k'; 8192];
+    let signature = sign_topology_revision_payload(&long_key, &payload);
+    assert!(verify_topology_revision_signature(
+        &long_key, &payload, &signature
+    ));
+    assert!(!verify_topology_revision_signature(
+        b"s34b-key",
+        &payload,
+        &signature
+    ));
+}
+
+#[test]
+fn s34b_summary_and_pin_wire_shapes_omit_absent_authority() {
+    // The browser consumes these two shapes beside the graph result:
+    // camelCase throughout, and absent authority metadata omitted
+    // rather than null, so presence itself is the signal.
+    let summary = TopologyRevisionSummary {
+        revision: 7,
+        change_note: "moved the kds".into(),
+        published_at: "2026-12-26T00:00:00.000Z".into(),
+        published_by: "user-rina".into(),
+        pinned: false,
+        node_count: 3,
+        wire_count: 2,
+        workspace_creations: 1,
+        workspace_updates: 0,
+        workspace_archives: 0,
+        contract_schema_version: 2,
+        restorable: true,
+        org_id: "org-1".into(),
+        actor: "user-rina".into(),
+        key_id: None,
+        signature: None,
+        base_revision: None,
+    };
+    let json = serde_json::to_value(&summary).unwrap();
+    assert_eq!(json["changeNote"], "moved the kds");
+    assert_eq!(json["publishedBy"], "user-rina");
+    assert_eq!(json["contractSchemaVersion"], 2);
+    assert_eq!(json["orgId"], "org-1");
+    for absent in ["keyId", "signature", "baseRevision"] {
+        assert!(
+            json.get(absent).is_none(),
+            "{absent} must be omitted: {json}"
+        );
+    }
+
+    let pin = TopologyRevisionPinResult {
+        status: "updated",
+        revision: 7,
+        pinned: false,
+        restorable: true,
+        pruned_by_next_sweep: true,
+    };
+    let json = serde_json::to_value(&pin).unwrap();
+    assert_eq!(json["status"], "updated");
+    assert_eq!(json["prunedByNextSweep"], true);
+}

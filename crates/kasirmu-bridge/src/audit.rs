@@ -565,12 +565,16 @@ pub async fn export_audit_log_scoped(
     // The export action itself becomes an audit event (AUD-09 handoff scope),
     // persisted to the store DB so it appears in the same audit log being
     // exported.
-    let details = format!(
-        "{{\"outcome\":{},\"query\":{},\"row_count\":{}}}",
-        serde_json::to_string(&args.outcome).unwrap_or_else(|_| "null".into()),
-        serde_json::to_string(&args.query).unwrap_or_else(|_| "null".into()),
-        entries.len(),
-    );
+    // Built with `json!` like the security export below, so the two
+    // handoff rows share one construction and neither carries an
+    // infallible-serialisation fallback that could silently record a
+    // null filter the operator never asked for.
+    let details = serde_json::json!({
+        "outcome": args.outcome,
+        "query": args.query,
+        "row_count": entries.len(),
+    })
+    .to_string();
     store.log_audit(&kasirmu_core::AuditEntry::new(
         session.user_id.clone(),
         "system.export",
@@ -614,16 +618,32 @@ fn normalize_day_bound(day: &str, end_of_day: bool) -> Result<String, BridgeErro
     let parsed = chrono::NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d").map_err(|_| {
         BridgeError::Invalid(format!("invalid date filter {day:?}: expected YYYY-MM-DD"))
     })?;
+    normalize_parsed_day_bound(day, parsed, end_of_day)
+}
+
+/// [`normalize_day_bound`] over an already-parsed day. Split out
+/// because the parser cannot produce every day the guard must
+/// refuse: the last representable day has no successor, and no
+/// spelling of it survives `%Y-%m-%d`, so without this seam the
+/// successor refusal would be dead code wearing a guard's clothes.
+fn normalize_parsed_day_bound(
+    day: &str,
+    parsed: chrono::NaiveDate,
+    end_of_day: bool,
+) -> Result<String, BridgeError> {
     // The bound is compared as a fixed-width string, so a year outside
     // 0000..=9999 — or an end bound rolling into a five-digit year, which
     // sorts before every four-digit timestamp — must refuse rather than
-    // silently invert the range.
-    {
-        use chrono::Datelike;
-        if !(0..=9999).contains(&parsed.year()) {
-            return Err(BridgeError::Invalid(format!("date out of range: {day:?}")));
-        }
-    }
+    // silently invert the range. Chrono only parses such years in signed
+    // form ("+10000-01-01", "-0001-01-01"), so the guard is what refuses
+    // them, not the parser. The successor is computed before the guard:
+    // guarding first made the `succ_opt` refusal unreachable (a parsed
+    // year inside the range always has a successor), while the
+    // last representable day has none and must refuse here rather
+    // than panic or wrap. Both years are then checked
+    // together: the parsed day itself (a negative day whose successor
+    // rolls into year 0000 is still out of range) and the bound.
+    use chrono::Datelike;
     let bound = if end_of_day {
         parsed
             .succ_opt()
@@ -631,11 +651,8 @@ fn normalize_day_bound(day: &str, end_of_day: bool) -> Result<String, BridgeErro
     } else {
         parsed
     };
-    {
-        use chrono::Datelike;
-        if bound.year() > 9999 {
-            return Err(BridgeError::Invalid(format!("date out of range: {day:?}")));
-        }
+    if !(0..=9999).contains(&parsed.year()) || bound.year() > 9999 {
+        return Err(BridgeError::Invalid(format!("date out of range: {day:?}")));
     }
     Ok(format!("{}T00:00:00.000Z", bound.format("%Y-%m-%d")))
 }

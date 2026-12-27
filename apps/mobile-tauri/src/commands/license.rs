@@ -7,10 +7,14 @@
 //! every time.
 //!
 //! READ-ONLY ON PURPOSE. `activate_license`, `renew_license`,
-//! `pause_subscription`, `resume_subscription`, `test_auth_connection` and
-//! every `*_scoped` twin stay desktop-only: activation and billing management
-//! are back-office actions, not tablet ones. What is registered here is exactly
-//! what the licence screen reaches on mount and on its poll — nothing more.
+//! `pause_subscription`, `resume_subscription` and `test_auth_connection`
+//! stay desktop-only: activation and billing management are back-office
+//! actions, not tablet ones. The one scoped twin registered here is
+//! `check_license_status_scoped` (gate-debt batch 2): the unscoped check
+//! sent the stored api_key and could drop every live session on a revoked
+//! verdict with no session presented, and its only caller — the licence
+//! screen's poll — has a session, so the door is session+SETTINGS_READ
+//! on both shells now.
 //!
 //! Each body is the same headless `kasirmu_bridge::license` call the desktop
 //! command makes, borrowing a `BridgeCtx` from `AppState` and mapping
@@ -39,7 +43,8 @@ pub async fn get_license_status(state: State<'_, AppState>) -> Result<LicenseSta
         .map_err(Into::into)
 }
 
-/// Checks the license status against the PocketBase license server.
+/// Checks the license status against the PocketBase license server
+/// (SETTINGS_READ in the bridge; see module doc).
 ///
 /// Unlike [`get_license_status`] which reads locally-stored data, this
 /// command calls the server's `/api/v1/license/status` endpoint to get
@@ -50,11 +55,12 @@ pub async fn get_license_status(state: State<'_, AppState>) -> Result<LicenseSta
 /// authentication. Returns the server's response directly.
 #[tauri::command]
 #[specta::specta]
-pub async fn check_license_status(
+pub async fn check_license_status_scoped(
+    session_token: String,
     state: State<'_, AppState>,
 ) -> Result<ServerLicenseStatusDto, AppError> {
     let ctx = state.bridge_ctx();
-    kasirmu_bridge::license::check_license_status(&ctx)
+    kasirmu_bridge::license::check_license_status_scoped(&ctx, &session_token)
         .await
         .map_err(Into::into)
 }

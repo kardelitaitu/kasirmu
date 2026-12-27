@@ -8158,3 +8158,249 @@ fn merged_stock_effect_key_canonicalises_keys_not_array_order() {
     );
     assert_eq!(inventory_qty(&store, "COFFEE"), 62, "56 + 5 + 1");
 }
+
+/// Legacy parity: the non-atomic `apply_remote` mirror runs the same
+/// `customer.erased` scrub as the atomic arm — identity gone, ledger
+/// kept, loyalty forfeited — tolerates a terminal that never had the
+/// row, and refuses a payload that names nobody instead of receipting
+/// an erasure that never happened.
+#[test]
+fn apply_remote_legacy_customer_erasure_scrubs_and_tolerates_absent() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO customers (id, name, email, phone, notes, total_spent_minor,
+                                    created_at, updated_at)
+             VALUES ('cust-legacy-1', 'Alice', 'alice@example.com', '+1-555-0101', 'Regular', 2500,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, created_at, updated_at)
+             VALUES ('la-legacy-1', 'cust-legacy-1', 40, 90,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new(
+                "customer.erased",
+                r#"{"customer_id":"cust-legacy-1","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+            ),
+        )
+        .unwrap();
+    let tombstone = store.get_customer("cust-legacy-1").unwrap().unwrap();
+    assert_eq!(tombstone.name, "Erased customer");
+    assert!(tombstone.email.is_none() && tombstone.phone.is_none());
+    assert_eq!(tombstone.total_spent_minor, 2500, "the ledger is preserved");
+    let points: i64 = store
+        .conn()
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE customer_id = 'cust-legacy-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(points, 0, "receiver forfeits the points balance");
+
+    // A receiver that never had the row: already satisfied.
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new(
+                "customer.erased",
+                r#"{"customer_id":"never-here","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+            ),
+        )
+        .unwrap();
+
+    // A payload naming nobody is drift, not a satisfied erasure.
+    assert!(
+        queue
+            .apply_remote(
+                &store,
+                &OfflineQueueItem::new("customer.erased", r#"{"customer_id":""}"#),
+            )
+            .is_err(),
+        "an empty customer_id must refuse, not receipt"
+    );
+    // A payload that is not JSON at all refuses the same way.
+    assert!(
+        queue
+            .apply_remote(
+                &store,
+                &OfflineQueueItem::new("customer.erased", "not json"),
+            )
+            .is_err(),
+        "a garbled payload must refuse, not receipt"
+    );
+}
+
+/// Legacy parity: a `refund_sale` whose sale this terminal never had
+/// still credits the returned stock exactly once through the
+/// non-atomic mirror. The effect receipt is the only thing standing
+/// between a redelivery and a second credit, because the absent-sale
+/// path writes no refunds row for the already-applied probe to find —
+/// so the replay assertions are the behaviour, not decoration. No
+/// sales or refunds row may be fabricated to make the effect fit.
+#[test]
+fn apply_remote_legacy_refund_without_the_sale_credits_once() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-legacy-orphan", "sale-not-here"),
+    );
+    queue.apply_remote(&store, &remote).unwrap();
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        51,
+        "the effect lands even with no sale row"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-legacy-orphan"), 0);
+    assert_eq!(sales_row_count(&store), 0, "no sales row may be fabricated");
+
+    // Redelivery of the same item, and the same refund under a fresh
+    // item id, both recognise the recorded effect and credit nothing.
+    queue.apply_remote(&store, &remote).unwrap();
+    let rekeyed = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-legacy-orphan", "sale-not-here"),
+    );
+    queue.apply_remote(&store, &rekeyed).unwrap();
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        51,
+        "a replayed absent-sale refund must not credit stock twice"
+    );
+
+    // A garbled payload refuses instead of crediting anything.
+    assert!(
+        queue
+            .apply_remote(&store, &OfflineQueueItem::new("refund_sale", "not json"))
+            .is_err(),
+        "a garbled refund payload must refuse"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 51);
+}
+
+/// Legacy parity: `product.deleted` through the non-atomic mirror
+/// removes the local product, a terminal that never had the sku reads
+/// the delete as already satisfied, and a payload naming no product
+/// (or a padded spelling of one) refuses instead of receipting a
+/// deletion that never happened while the product stays sellable.
+#[test]
+fn apply_remote_legacy_product_deleted_removes_and_tolerates_absent() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    assert!(store.get_product("COFFEE").unwrap().is_some());
+
+    // Padded and empty identities refuse before anything is deleted.
+    for payload in [
+        r#"{"sku":" COFFEE "}"#,
+        r#"{"sku":""}"#,
+        r#"{}"#,
+        "not json",
+    ] {
+        assert!(
+            queue
+                .apply_remote(&store, &OfflineQueueItem::new("product.deleted", payload))
+                .is_err(),
+            "product.deleted payload {payload} must refuse"
+        );
+        assert!(
+            store.get_product("COFFEE").unwrap().is_some(),
+            "a refused delete must leave the product sellable-row intact"
+        );
+    }
+
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("product.deleted", r#"{"sku":"COFFEE"}"#),
+        )
+        .unwrap();
+    assert!(
+        store.get_product("COFFEE").unwrap().is_none(),
+        "the deleted product must be gone locally"
+    );
+    assert!(
+        store.get_product("BAGEL").unwrap().is_some(),
+        "only the named product is deleted"
+    );
+
+    // Redelivery, and a delete for a sku this terminal never had, are
+    // both already satisfied.
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("product.deleted", r#"{"sku":"COFFEE"}"#),
+        )
+        .unwrap();
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("product.deleted", r#"{"sku":"NEVER-HERE"}"#),
+        )
+        .unwrap();
+}
+
+/// Legacy parity: `payment.recorded` through the non-atomic mirror
+/// inserts one tender row, recognises a redelivery under the same
+/// idempotency key (even carrying a different row id) as already
+/// applied, and consumes a payment whose sale this terminal never had
+/// without fabricating a sale or a payment row to make it fit.
+#[test]
+fn apply_remote_legacy_payment_inserts_once_and_absent_sale_is_noop() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-legacy-pay", "completed");
+
+    let payload = r#"{"id":"pay-legacy-1","sale_id":"sale-legacy-pay","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z","idempotency_key":"idem-legacy-1"}"#;
+    queue
+        .apply_remote(&store, &OfflineQueueItem::new("payment.recorded", payload))
+        .unwrap();
+    assert_eq!(payments_row_count(&store), 1);
+
+    // Same key, different row id: the key is the stronger identity.
+    let replay_payload = r#"{"id":"pay-legacy-2","sale_id":"sale-legacy-pay","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z","idempotency_key":"idem-legacy-1"}"#;
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("payment.recorded", replay_payload),
+        )
+        .unwrap();
+    assert_eq!(
+        payments_row_count(&store),
+        1,
+        "a replayed tender must not insert a second payments row"
+    );
+
+    // Absent sale: consumed, nothing fabricated.
+    let orphan = r#"{"id":"pay-legacy-orphan","sale_id":"sale-not-here","method":"CASH","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z"}"#;
+    queue
+        .apply_remote(&store, &OfflineQueueItem::new("payment.recorded", orphan))
+        .unwrap();
+    assert_eq!(payments_row_count(&store), 1);
+    assert_eq!(sales_row_count(&store), 1, "only the seeded sale exists");
+
+    // A garbled payload refuses instead of inserting anything.
+    assert!(
+        queue
+            .apply_remote(
+                &store,
+                &OfflineQueueItem::new("payment.recorded", "not json"),
+            )
+            .is_err(),
+        "a garbled payment payload must refuse"
+    );
+    assert_eq!(payments_row_count(&store), 1);
+}

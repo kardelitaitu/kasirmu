@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, fireEvent } from '@testing-library/react';
+import { screen, fireEvent, within } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluent, withFluentLocale } from '@/i18n/test-utils';
 import { TopologyValidationWidget } from '@/features/locations/topologyValidationWidget';
@@ -265,6 +265,60 @@ describe('TopologyValidationWidget — EN', () => {
     );
     expect(screen.getByText('Node A')).toBeInTheDocument();
     expect(screen.getByText('Node B')).toBeInTheDocument();
+  });
+});
+
+// ── The canvas guards and the static-row dismiss ──────────────────
+//
+// Every floating piece over the canvas stops mousedown so a click on it cannot
+// fall through to the canvas and start a marquee/pan. No case ever fired a
+// mousedown at either piece, so both guards were dark. The static graph-issue
+// row (an error with no wireId — nothing to jump to) also never had its dismiss
+// exercised: its sibling rows all carry a wireId, so they take the jumpable arm.
+
+describe('topology widget — canvas mousedown guards and static dismissal', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('swallows mousedown on the button and on the open panel', async () => {
+    // The canvas listens above the React root; a body-level listener is the
+    // closest honest stand-in for it, and stopPropagation at the piece keeps
+    // the native event from ever reaching the body. A synthetic React parent
+    // would be a no-op assertion: React's own bubble phase ends at the root,
+    // not at a component.
+    const onCanvasMouseDown = vi.fn();
+    document.body.addEventListener('mousedown', onCanvasMouseDown);
+    try {
+      await renderWithFluent(
+        <TopologyValidationWidget {...defaultProps} open={true} totalIssues={1} />,
+      );
+
+      fireEvent.mouseDown(screen.getByRole('button', { expanded: true }));
+      fireEvent.mouseDown(screen.getByRole('dialog'));
+
+      expect(onCanvasMouseDown).not.toHaveBeenCalled();
+    } finally {
+      document.body.removeEventListener('mousedown', onCanvasMouseDown);
+    }
+  });
+
+  it('dismisses a static graph issue by its message id', async () => {
+    const onDismissGraphIssue = vi.fn();
+    await renderWithFluent(
+      <TopologyValidationWidget
+        {...defaultProps}
+        open={true}
+        onDismissGraphIssue={onDismissGraphIssue}
+        graphIssues={[{ code: 'missing-location-input', messageId: 'topology-validation-missing-location-input' } as TopologyValidationError]}
+      />,
+    );
+
+    const row = document.querySelector('.topology-validation-item-static');
+    expect(row).not.toBeNull();
+    fireEvent.click(within(row as HTMLElement).getByRole('button'));
+
+    expect(onDismissGraphIssue).toHaveBeenCalledWith('topology-validation-missing-location-input');
   });
 });
 

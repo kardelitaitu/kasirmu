@@ -2473,6 +2473,102 @@ describe('TableManagementScreen', () => {
     expect(mockUpdateTableStatus).toHaveBeenCalledWith(MOCK_SESSION_TOKEN, 't-1', 'occupied');
   });
 
+  // ── QUICK SEAT: what the walk-in path does AFTER the two IPC calls ────
+  //
+  // The case above stops at holdCart + updateTableStatus. Everything the
+  // operator then feels was dark (TableManagementScreen.tsx:1520-1542): the
+  // till being handed the table, the TBL-01 fallback when the status flip is
+  // refused while the open bill ALREADY exists, and the failed-hold report.
+  // Rendered with the real ToastProvider — renderScreen's default addToast is
+  // the no-op, which would make all three indistinguishable from doing nothing.
+  const renderQuickSeat = (onSelectTable?: (tableName: string) => void) =>
+    renderWithWorkspace(
+      <LocalizationProvider l10n={l10n}>
+        <ToastProvider>
+          <TableManagementScreen {...(onSelectTable ? { onSelectTable } : {})} />
+        </ToastProvider>
+      </LocalizationProvider>,
+    );
+
+  async function openQuickSeat() {
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(await screen.findByTestId('tables-quick-seat-4'));
+  }
+
+  it('hands the quick-seated walk-in table to the till and dismisses the panel', async () => {
+    mockListTables.mockResolvedValue([makeTable({ status: 'available' })]);
+    const onSelectTable = vi.fn();
+    renderQuickSeat(onSelectTable);
+    await openQuickSeat();
+
+    // 1) The till is told to switch to this table — the point of seating a
+    //    walk-in from the floor plan (otherwise the cashier has to find it).
+    await waitFor(() => expect(onSelectTable).toHaveBeenCalledWith('Table 1'));
+
+    // 2) The held bill carries the table and the party size, so the reopened
+    //    tab prices itself the same way.
+    const held = mockHoldCart.mock.calls[0]![0] as { cart_data: string; label: string };
+    expect(JSON.parse(held.cart_data)).toMatchObject({
+      tableNumber: 'Table 1',
+      partySize: 4,
+      customerName: 'Walk-in [4p]',
+      lines: [],
+    });
+    expect(held.label).toContain('Table 1');
+
+    // 3) The floor plan is patched and the panel closes.
+    expect(mockUpdateTableStatus).toHaveBeenCalledWith(MOCK_SESSION_TOKEN, 't-1', 'occupied');
+    await waitFor(() => expect(document.querySelector('.tables-detail')).toBeNull());
+    await waitFor(() => expect(document.body.textContent).toContain('Guests seated at Table'));
+  });
+
+  it('keeps the walk-in seated when the status flip is refused after the bill was held (TBL-01)', async () => {
+    // The bill exists, so refusing to mark the table occupied must NOT undo the
+    // seating: the documented fallback leaves the table available WITH the open
+    // bill attached, and the operator still gets the success toast.
+    mockListTables.mockResolvedValue([makeTable({ status: 'available' })]);
+    mockUpdateTableStatus.mockRejectedValue(new Error('table is reserved'));
+    renderScreenWithToasts();
+    await openQuickSeat();
+
+    await waitFor(() => expect(mockHoldCart).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.body.textContent).toContain('Guests seated at Table'));
+    // A fallback that happened is not a failure to report.
+    expect(document.body.textContent).not.toContain('Could not update this table.');
+    // The flip never landed, so the floor plan still shows the table available.
+    await waitFor(() => expect(document.querySelector('.tables-table--available')).not.toBeNull());
+    expect(document.querySelector('.tables-table--occupied')).toBeNull();
+  });
+
+  it('reports a failed hold and never marks the table occupied', async () => {
+    mockListTables.mockResolvedValue([makeTable({ status: 'available' })]);
+    mockHoldCart.mockRejectedValue(new Error('open bill refused'));
+    renderScreenWithToasts();
+    await openQuickSeat();
+
+    await waitFor(() => expect(document.body.textContent).toContain('Could not update this table.'));
+    // Nothing was held, so nothing may claim the table is taken.
+    expect(mockUpdateTableStatus).not.toHaveBeenCalled();
+    expect(document.querySelector('.tables-table--occupied')).toBeNull();
+  });
+
+  it('keeps a cleaning table in cleaning when the quick clean write fails', async () => {
+    // The floor says the table is free; the write says otherwise. The catch must
+    // report it AND leave the status alone — a card that flips to available on a
+    // refused write sends the next party to a table nobody cleared.
+    mockListTables.mockResolvedValue([makeTable({ status: 'cleaning' })]);
+    mockUpdateTableStatus.mockRejectedValue(new Error('busy'));
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(await screen.findByTestId('tables-mark-cleaned-btn'));
+
+    await waitFor(() => expect(document.body.textContent).toContain('Could not update this table.'));
+    expect(document.querySelector('.tables-table--cleaning')).not.toBeNull();
+    expect(document.querySelector('.tables-table--available')).toBeNull();
+  });
+
   it('renders joined table badge on floor plan when table has joined tag in bill', async () => {
     mockListTables.mockResolvedValue([makeTable({ id: 't-2', name: 'Table 2', status: 'occupied' })]);
     mockListOpenBills.mockResolvedValue([
@@ -2980,6 +3076,23 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     expect(mockDeleteTable).not.toHaveBeenCalled();
   });
 
+  it('refuses the 1-tap quick clean once the token is gone', async () => {
+    // The twin of the quick-seat guard above and the only one of the three
+    // detail actions the sibling case does not reach: a cleaning table's
+    // Mark Cleaned button stays mounted across a token loss, so the click has
+    // to be refused rather than dispatch a write with an empty token.
+    mockListTables.mockResolvedValue([makeTable({ status: 'cleaning' })]);
+    const { loseToken } = renderLive();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+
+    act(() => loseToken());
+    await userEvent.click(screen.getByTestId('tables-mark-cleaned-btn'));
+    await waitFor(() => expect(warningCount()).toBe(1));
+    expect(mockUpdateTableStatus).not.toHaveBeenCalled();
+  });
+
   it('refuses the move and the merge once the token is gone', async () => {
     mockListTables.mockResolvedValue([
       makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' }),
@@ -3231,6 +3344,85 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     await waitFor(() => expect(document.querySelector('#tables-merge-dest-select')).not.toBeNull());
     await userEvent.click(within(modalDialog()!).getByRole('button', { name: /cancel/i }));
     await waitFor(() => expect(document.querySelector('#tables-merge-dest-select')).toBeNull());
+  });
+
+  // ── Round 185: the gestures and merges the guards above the writes refuse ──
+  it('ignores a resize move with no drag in flight and a drag on a floor plan with no box (round 185)', async () => {
+    const floorplan = await enterArrange(makeTable({ width: 8, height: 8 }));
+    const beforeLeft = tableButton().style.left;
+    const writes = mockUpdateTable.mock.calls.length;
+
+    // No pointerDown yet, so resizingTableId is null and the resize move must bail
+    // before it touches the geometry (TableManagementScreen.tsx:1368).
+    fireEvent.pointerMove(screen.getByTestId('tables-resize-handle-Table 1'), {
+      clientX: 300,
+      clientY: 300,
+      pointerId: 1,
+    });
+    expect(mockUpdateTable.mock.calls.length).toBe(writes);
+
+    // A resize START with a real box, then a move after the box collapsed.
+    const handle = screen.getByTestId('tables-resize-handle-Table 1');
+    const beforeWidth = tableButton().style.width;
+    fireEvent.pointerDown(handle, { clientX: 100, clientY: 100, pointerId: 1 });
+
+    // jsdom reports a zero box; a real browser can report one too between a rotation
+    // and the first layout, and BOTH move handlers bail before writing (:1288, :1371).
+    floorplan.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }) as DOMRect;
+    fireEvent.pointerMove(handle, { clientX: 300, clientY: 300, pointerId: 1 });
+    expect(tableButton().style.width).toBe(beforeWidth);
+    const table = tableButton();
+    fireEvent.pointerDown(table, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(table, { clientX: 300, clientY: 300, pointerId: 1 });
+    fireEvent.pointerUp(table, { clientX: 300, clientY: 300, pointerId: 1 });
+
+    expect(tableButton().style.left).toBe(beforeLeft);
+  });
+
+  it('refuses a merge whose held cart has vanished and says so (round 185)', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' }),
+      makeTable({ id: 't-2', name: 'Table 2', status: 'occupied' }),
+    ]);
+    mockListOpenBills.mockResolvedValue([
+      { id: 'bill-1', label: 'Table 1', table_name: 'Table 1', item_count: 1, total_minor: 1000, currency: 'IDR', held_at: '2026-10-12T00:00:00Z' },
+      { id: 'bill-2', label: 'Table 2', table_name: 'Table 2', item_count: 2, total_minor: 2000, currency: 'IDR', held_at: '2026-10-12T00:00:00Z' },
+    ]);
+    // The tab is listed but its payload is gone (another terminal deleted it between
+    // the list read and the confirm). Promise.all resolves [null, null] and the
+    // handler throws at :934 instead of building a merge out of nothing.
+    mockGetHeldCart.mockResolvedValue(null);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    await waitFor(() => expect(document.querySelector('#tables-merge-dest-select')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-merge-confirm-btn'));
+
+    await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
+    expect(document.querySelector('#tables-merge-dest-select')).toBeNull();
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+  });
+
+  it('reports a print-bill whose held cart has vanished instead of printing nothing (round 185)', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' })]);
+    mockListOpenBills.mockResolvedValue([
+      { id: 'bill-1', label: 'Table 1', table_name: 'Table 1', item_count: 1, total_minor: 1000, currency: 'IDR', held_at: '2026-10-12T00:00:00Z' },
+    ]);
+    mockGetHeldCart.mockResolvedValue(null);
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(document.querySelector('.tables-detail')).not.toBeNull());
+    await userEvent.click(screen.getByTestId('tables-print-bill-btn'));
+
+    // The throw at :715 becomes the localized failure toast; a silent return would
+    // leave the cashier believing a bill went to the printer.
+    await waitFor(() => expect(document.querySelector('.toast--error')).not.toBeNull());
+    expect(mockPrintSalesReceipt).not.toHaveBeenCalled();
   });
 
   // ── Round 171: the section store's rename and delete edges ─────────────

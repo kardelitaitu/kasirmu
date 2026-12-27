@@ -17,7 +17,7 @@
 #   website-visual-baselines.yml  manual-only Linux visual baseline generator
 #   cli-package-dev.yml  manual-only unsigned CLI packaging proof
 #   fuzz-nightly.yml     nightly coverage-guided fuzz runs, not a merge gate
-#   stats.yml            lines-of-code badge publish on push to main
+#   stats.yml            publishes the lines-of-code badge to the stats-badge branch on push to main
 # Count them rather than trust this comment:
 #   ls .github/workflows/*.yml
 # See docs/operations/ci-pipeline.md, which now says nine throughout.

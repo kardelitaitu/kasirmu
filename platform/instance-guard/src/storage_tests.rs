@@ -233,3 +233,138 @@ fn nul_byte_path_is_refused_not_measured_at_an_ancestor() {
         Ok(space) => panic!("a NUL-byte path must not report a measurement, got {space:?}"),
     }
 }
+
+// The `statvfs` outcome decision: success multiplies blocks by fragment
+// size, failure is an `Err` naming the OS error -- never a fabricated
+// zero-byte measurement, which would read as a full disk and refuse the
+// backup preflight this query feeds. The multiplication saturates: on an
+// enormous volume a wrapping product would report near-zero available
+// bytes and trip the low-storage refusal on a disk that is anything but
+// full. A stale errno left over from an earlier call must not turn a
+// successful query into a failure.
+#[cfg(unix)]
+#[test]
+fn statvfs_outcome_saturates_and_refuses_failure() {
+    let space = space_from_statvfs(
+        0,
+        250,
+        1_000,
+        4096,
+        std::io::Error::from_raw_os_error(libc::EIO),
+    )
+    .expect("a successful statvfs measures whatever errno was left over");
+    assert_eq!(space.available_bytes, 250 * 4096);
+    assert_eq!(space.total_bytes, 1_000 * 4096);
+
+    let huge = space_from_statvfs(
+        0,
+        u64::MAX,
+        u64::MAX,
+        4096,
+        std::io::Error::from_raw_os_error(0),
+    )
+    .expect("an enormous volume still measures");
+    assert_eq!(
+        huge.available_bytes,
+        u64::MAX,
+        "available bytes saturate instead of wrapping to near zero"
+    );
+    assert_eq!(huge.total_bytes, u64::MAX, "total bytes saturate too");
+
+    // Saturation is per-field: a merely large total must not poison a
+    // small available count, or vice versa.
+    let mixed = space_from_statvfs(0, 3, u64::MAX, 4096, std::io::Error::from_raw_os_error(0))
+        .expect("mixed magnitudes measure");
+    assert_eq!(mixed.available_bytes, 3 * 4096);
+    assert_eq!(mixed.total_bytes, u64::MAX);
+
+    match space_from_statvfs(
+        -1,
+        0,
+        0,
+        4096,
+        std::io::Error::new(std::io::ErrorKind::NotFound, "volume vanished mid-query"),
+    ) {
+        Err(reason) => {
+            assert!(
+                reason.contains("statvfs failed"),
+                "the reason must name the failed query, got: {reason}"
+            );
+            assert!(
+                reason.contains("volume vanished mid-query"),
+                "the reason must carry the underlying OS error, got: {reason}"
+            );
+        }
+        Ok(space) => panic!("a failed statvfs must not fabricate a measurement, got {space:?}"),
+    }
+}
+
+// Callers hand `get_disk_space` an existing FILE as often as a directory:
+// the diagnostics and health paths pass the database path itself. The
+// volume holding that file must measure, and it must be the same volume
+// its directory reports. The filesystem root is the other boundary
+// shape: it is its own volume directory and must measure directly.
+#[test]
+fn existing_file_and_root_measure_their_volumes() {
+    let dir = tempfile::Builder::new()
+        .prefix("kasirmu_storage_")
+        .tempdir()
+        .expect("create scratch dir");
+    let file = dir.path().join("kasir.db");
+    std::fs::write(&file, b"db").expect("write existing file");
+
+    let from_file = get_disk_space(&file).expect("an existing file measures its volume");
+    let from_dir = get_disk_space(dir.path()).expect("its directory measures");
+    assert_eq!(
+        from_file.total_bytes, from_dir.total_bytes,
+        "a file and its directory live on the same volume"
+    );
+    assert!(from_file.available_bytes <= from_file.total_bytes);
+
+    let root = get_disk_space(Path::new("/")).expect("the root measures its volume");
+    assert!(root.total_bytes > 0, "the root volume has a size");
+    assert!(root.available_bytes <= root.total_bytes);
+}
+
+// Dot-component shapes of `volume_dir`: "." and ".." exist, so they are
+// their own volume directories, and a missing leaf under either resolves
+// back to the dot component itself -- never to "" (which the platform
+// query would refuse) and never past it to some other ancestor. A missing
+// absolute path resolves to the root, the last existing ancestor.
+#[test]
+fn volume_dir_dot_components_and_missing_absolute_path() {
+    assert_eq!(volume_dir(Path::new(".")), Path::new("."));
+    assert_eq!(
+        volume_dir(Path::new("./definitely-not-created-kasirmu-probe.db")),
+        Path::new(".")
+    );
+    assert_eq!(volume_dir(Path::new("..")), Path::new(".."));
+    assert_eq!(
+        volume_dir(Path::new("../definitely-not-created-kasirmu-probe.db")),
+        Path::new("..")
+    );
+    assert_eq!(
+        volume_dir(Path::new("/definitely-not-created-kasirmu-probe/export.db")),
+        Path::new("/")
+    );
+}
+
+// The public fail-open pin: `is_storage_low` on a path that cannot be
+// measured at all (a NUL byte is refused by `get_disk_space`) reads as
+// not low. This characterizes the current behaviour through the public
+// API, matching the decision-level pin above; it is not an endorsement,
+// and whoever wires `is_storage_low` up should decide deliberately
+// whether unmeasurable should warn instead.
+#[cfg(unix)]
+#[test]
+fn is_storage_low_on_unmeasurable_path_reads_not_low() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let path = PathBuf::from(std::ffi::OsString::from_vec(
+        b"/fixtures/kasir\0db".to_vec(),
+    ));
+    assert!(
+        !is_storage_low(&path),
+        "current fail-open behaviour: an unmeasurable volume reads as not low"
+    );
+}

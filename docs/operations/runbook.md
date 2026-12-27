@@ -1461,7 +1461,7 @@ what actually shipped.
 
 The desktop and tablet stores are one SQLite file each, and **every app start runs the
 migration runner before anything else** — `migrations::run` is called from `AppState::new`
-before a UI exists (desktop `apps/desktop-tauri/src/state.rs:246`, tablet
+before a UI exists (desktop `apps/desktop-tauri/src/state.rs:329`, tablet
 `apps/mobile-tauri/src/state.rs:177`, the `Tickets` doc comment). "Upgrading" this product therefore means "opening the
 database with a newer build", and the runner is the only component that touches live data
 before the app can refuse anything.
@@ -1539,8 +1539,8 @@ first one.
 1. **Quit the app completely** — not just close the window. The snapshot is taken by the app's
    own boot path, and the runner is the only writer you want on that file.
 2. **Confirm where the store is.** The path is `resolve_db_path(app)` = Tauri's
-   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:888`, tablet
-   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:496`). The bundle identifier is `mu.kasir.app`
+   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:977`, tablet
+   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:569`). The bundle identifier is `mu.kasir.app`
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
@@ -1577,7 +1577,7 @@ through a normal business day **and** a fresh `<db>.backup.db` exists from the n
 archive it off-machine rather than deleting it.
 
 **If it failed**, the app refuses to boot — a migration error propagates out of
-`AppState::new` (`apps/desktop-tauri/src/state.rs:246-247`). Do **not** re-run the upgrade and
+`AppState::new` (`apps/desktop-tauri/src/state.rs:297`). Do **not** re-run the upgrade and
 do not keep re-opening the app. Quit it, then restore:
 
 ```bash
@@ -1606,7 +1606,7 @@ The swap therefore happens at boot, before anything opens the database.
 
 The request is a file beside the live database:
 
-- **`<db>.restore-request.json`** — writer `restore_prepare` (`crates/kasirmu-bridge/src/data/restore.rs:204`, and the struct it fills runs to `:291`)
+- **`<db>.restore-request.json`** — writer `restore_prepare` (`crates/kasirmu-bridge/src/data/restore.rs:219`, and the struct it fills runs to `:306`)
   (constant `:43`); consumers `RESTORE_REQUEST_SUFFIX` at `apps/desktop-tauri/src/recovery.rs:33` and
   `apps/mobile-tauri/src/recovery.rs:38`. The suffix exists as two copies on purpose (the
   bridge's is private) and is pinned against the **consumer's own literal** by a bridge test
@@ -1628,7 +1628,7 @@ Two mechanisms exist, and **which one is available is not the same on the two sh
 **A. In-app request — the preferred path. Registered on the DESKTOP shell only.**
 `restore_prepare` validates the candidate, checks a typed confirmation against the candidate's
 own `store.name`, requires `SETTINGS_EDIT`, and writes the request file
-(`crates/kasirmu-bridge/src/data/restore.rs:204-291`). `list_restore_candidates` lists the backup <!-- dead-ref: ok: verified 2026-12-27; cites restore_prepare's body (:204-291), not list_restore_candidates (:153) -->
+(`crates/kasirmu-bridge/src/data/restore.rs:219-306`). `list_restore_candidates` lists the backup <!-- dead-ref: ok: verified 2026-12-27; cites restore_prepare's body (:219-306), not list_restore_candidates (:168) -->
 generations with their verdicts (`:153-180`); `restore_status` reports what is pending
 (`:324-355`).
 
@@ -1682,7 +1682,7 @@ at `apps/desktop-tauri/tests/gate_audit.rs:117-121`.
 
 > ⚠️ **What the bridge functions themselves take is NOT uniform — do not generalise from the two
 > reads.** `list_restore_candidates(db_path)` and `restore_status(db_path)` take **no session
-> token by design** — they are pure reads (`list_restore_candidates` at `crates/kasirmu-bridge/src/data/restore.rs:153`, `:324`).
+> token by design** — they are pure reads (`list_restore_candidates` at `crates/kasirmu-bridge/src/data/restore.rs:168`, `:339`).
 > `restore_prepare` **does** take one: its signature is
 > `(ctx, session_token, db_path, args)` and it enforces `SETTINGS_EDIT` itself at `:210-212`.
 > So the wrapper gate on `restore_prepare` is not an independent second check — removing it still
@@ -1794,7 +1794,7 @@ A `Refused` reason always carries the verdict name and the validator's own sente
 `CandidateVerdict` (`crates/kasirmu-core/src/db/recovery.rs:124-134`) has exactly four values,
 each carrying a human-readable `reason`. The wire names are spelled out rather than derived
 from `Debug`, so a refactor cannot silently change what the file and the IPC surface say
-(`crates/kasirmu-bridge/src/data/restore.rs:86-93`).
+(`crates/kasirmu-bridge/src/data/restore.rs:99-106`).
 
 | Verdict | Meaning | Restorable? | What the boot does |
 |---|---|---|---|
@@ -1873,7 +1873,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
 3. **Fix the cause, or decide not to restore.** The common cases:
    - `Corrupt` — the candidate is unusable. Choose another generation.
      `list_restore_candidates` lists every generation that exists **including** the unusable
-     ones, precisely so you can read why (`crates/kasirmu-bridge/src/data/restore.rs:153-180`).
+     ones, precisely so you can read why (`crates/kasirmu-bridge/src/data/restore.rs:168-195`).
      `list_restore_candidates` is itself an IPC command on the desktop shell (§11.2), so you can
      read the verdicts without leaving the app.
    - `NewerThanThisBuild` — the candidate came from a **newer** build (including a same-day build, G6.2). Do not force it: run the
@@ -1919,7 +1919,7 @@ the swap directly, which is why the app must be closed.
 - `<db>.restore-request.json.done` is the consumed request. Safe to delete once you have read
   it.
 - The tablet's copies sit beside its own `kasir.db` in app-private storage
-  (`apps/mobile-tauri/src/state.rs:499`, `app_data_dir()`), which is not operator-browsable. **On that shell
+  (`apps/mobile-tauri/src/state.rs:572`, `app_data_dir()`), which is not operator-browsable. **On that shell
   the in-app request path is not merely unavailable in the UI — none of the three IPC commands
   is registered at all (§11.2)**, so the CLI in §11.8 is the only route an operator has there.
   Getting the file onto a machine where the CLI can reach it is part of the procedure.

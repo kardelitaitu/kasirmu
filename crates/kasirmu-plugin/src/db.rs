@@ -384,22 +384,25 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
         }
     }
 
-    // 4. Fail-closed: reject quoted identifiers (PLG-11).
-    ensure_no_quoted_identifiers(sql)?;
+    // 4. Fail-closed: reject quoted identifiers (PLG-11) — on the
+    // comment-stripped text, never the raw statement. A single quote inside
+    // a comment is comment text, but scanning raw SQL read it as a string
+    // opener: `-- '` plus a closing comment quote put `"sales"` "inside a
+    // string", extraction saw no table, and the core schema was reached.
+    // The same raw scan false-rejected legitimate SQL whose comments merely
+    // contained quote characters. `strip_sql_comments` leaves string
+    // literals intact, so values keep their PLG-11 invisibility.
+    ensure_no_quoted_identifiers(&stripped)?;
 
-    // 5. Strip comments before extraction (PLG-A).
+    // 5. Extract table references from that same stripped text (PLG-A).
     //
     // The extraction regexes anchor each table name to its keyword with
     // whitespace, and a comment is legal SQLite between the two:
     // `DELETE FROM/**/sales` extracted ZERO tables, so the prefix loop below
-    // had nothing to reject and the statement reached the core schema. Quoted
-    // identifiers (PLG-11) were closed; this is the same bypass with no
-    // quoting at all. Removing comments first — rather than teaching every
-    // regex the comment grammar — keeps one place that knows what a comment is.
-    let sql = strip_sql_comments(sql);
-
-    // 6. Extract all table references and validate them
-    let table_names = extract_table_references(&sql);
+    // had nothing to reject and the statement reached the core schema.
+    // Removing comments first — rather than teaching every regex the
+    // comment grammar — keeps one place that knows what a comment is.
+    let table_names = extract_table_references(&stripped);
     for tbl in &table_names {
         // Skip CTE names (they start with the CTE, no prefix enforcement)
         if !tbl.starts_with(prefix) {
@@ -681,6 +684,21 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     let update_re = UPDATE_RE.get_or_init(|| sql_regex(UPDATE_PATTERN));
     for cap in update_re.captures_iter(sql) {
         let tbl = cap[1].to_string();
+        // An UPSERT tail reads `... ON CONFLICT (...) DO UPDATE SET a = ...`:
+        // the word after UPDATE there is the SET keyword, not a table, and
+        // capturing it false-rejects every upsert. Only the DO-prefixed form
+        // is skipped, so `UPDATE set SET ...` still names its table.
+        if tbl.eq_ignore_ascii_case("SET") {
+            // INVARIANT: captures_iter yields a Captures whose group 0 is
+            // always the whole match, so get(0) cannot be None.
+            let before = sql[..cap.get(0).expect("whole match").start()].trim_end();
+            let prev_word_start = before
+                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .map_or(0, |i| i + 1);
+            if before[prev_word_start..].eq_ignore_ascii_case("DO") {
+                continue;
+            }
+        }
         tables.push(tbl);
     }
 
@@ -718,11 +736,253 @@ fn extract_table_references(sql: &str) -> Vec<String> {
         tables.push(tbl);
     }
 
+    // Pattern 9: comma-joined tables the regexes cannot see. FROM_PATTERN's
+    // comma list ends at the first alias / INDEXED BY / subquery alias /
+    // parenthesis, so `FROM plugin_test_items i, sales` named only the
+    // first table and the foreign read passed. A lexical scan of each
+    // FROM/JOIN clause names every depth-0 comma operand instead.
+    extract_comma_joined_tables(sql, &cte_names, &mut tables);
+
     // Remove duplicates while preserving order
     let mut seen = std::collections::HashSet::new();
     tables.retain(|t| seen.insert(t.clone()));
 
     tables
+}
+
+/// Name every table a FROM/JOIN clause comma-joins, including the ones
+/// the extraction regexes miss.
+///
+/// FROM_PATTERN captures a bare comma list (`FROM a, b`), but an alias,
+/// `INDEXED BY`, a subquery alias or parentheses between the first table
+/// and the comma end that capture: `FROM plugin_test_items i, sales`
+/// named only `plugin_test_items`, so the foreign table was never
+/// prefix-checked and its rows reached the plugin. The same gap hid a
+/// parenthesised table (`FROM (sales)`, `JOIN (sales) ON ...`), which
+/// no keyword regex captures at all.
+///
+/// This scan walks each FROM/JOIN clause lexically instead. A depth-0
+/// comma separates table operands; the scan stops at the first clause
+/// that carries its own depth-0 commas without naming tables (WHERE,
+/// GROUP BY, ORDER BY, HAVING, LIMIT, OFFSET, WINDOW, UNION, INTERSECT,
+/// EXCEPT, RETURNING, and the UPSERT `ON CONFLICT` tail), at a statement
+/// terminator, or at the closing paren of an enclosing subquery. Commas
+/// inside parentheses (IN lists, function arguments, USING lists,
+/// subqueries — whose own FROM clauses this scan visits separately) and
+/// inside string literals never separate tables. A parenthesised
+/// operand that is not a subquery is a parenthesised table or join
+/// clause and is scanned recursively, so `(sales, plugin_test_items)`
+/// names both. CTE names are skipped, as in the regex patterns.
+fn extract_comma_joined_tables(sql: &str, cte_names: &[String], tables: &mut Vec<String>) {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => i = skip_string_literal(bytes, i),
+            b if is_ident_start(b) => {
+                let end = ident_end(bytes, i);
+                let word = &sql[i..end];
+                if word.eq_ignore_ascii_case("FROM") || word.eq_ignore_ascii_case("JOIN") {
+                    scan_table_clause(sql, end, cte_names, tables);
+                }
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Scan one FROM/JOIN clause from just after its keyword, naming the
+/// first operand and every depth-0 comma operand that follows. Also
+/// used recursively for a parenthesised table/join operand, where the
+/// matching `)` ends the scan.
+fn scan_table_clause(sql: &str, start: usize, cte_names: &[String], tables: &mut Vec<String>) {
+    let bytes = sql.as_bytes();
+    let mut depth: i32 = 0;
+    let mut expect_operand = true;
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => i = skip_string_literal(bytes, i),
+            b'(' => {
+                if depth == 0 && expect_operand && !paren_opens_subquery(sql, i) {
+                    // Parenthesised table/join: its operands sit one
+                    // level in, where this scan's depth rule would
+                    // ignore their commas. Scan the group on its own.
+                    scan_table_clause(sql, i + 1, cte_names, tables);
+                }
+                depth += 1;
+                expect_operand = false;
+                i += 1;
+            }
+            b')' => {
+                if depth == 0 {
+                    return;
+                }
+                depth -= 1;
+                i += 1;
+            }
+            b';' if depth == 0 => return,
+            b',' if depth == 0 => {
+                expect_operand = true;
+                i += 1;
+            }
+            b if is_ident_start(b) => {
+                let end = ident_end(bytes, i);
+                let word = &sql[i..end];
+                if depth > 0 {
+                    i = end;
+                    continue;
+                }
+                if expect_operand {
+                    i = push_table_operand(sql, i, end, cte_names, tables);
+                    expect_operand = false;
+                    continue;
+                }
+                if word.eq_ignore_ascii_case("JOIN") {
+                    expect_operand = true;
+                } else if is_from_clause_terminator(sql, i, end) {
+                    return;
+                }
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Record the table operand starting at `start` (identifier ending at
+/// `end`), returning the index just past it. A schema-qualified operand
+/// (`plugin_test_main.sales`) records BOTH names: the schema alone can
+/// carry the plugin prefix while the table behind it does not, and
+/// naming only the first identifier is the hole this scan closes.
+fn push_table_operand(
+    sql: &str,
+    start: usize,
+    end: usize,
+    cte_names: &[String],
+    tables: &mut Vec<String>,
+) -> usize {
+    let bytes = sql.as_bytes();
+    let name = &sql[start..end];
+    let dot = skip_ws(bytes, end);
+    if dot < bytes.len() && bytes[dot] == b'.' {
+        let table_start = skip_ws(bytes, dot + 1);
+        if table_start < bytes.len() && is_ident_start(bytes[table_start]) {
+            let table_end = ident_end(bytes, table_start);
+            tables.push(name.to_string());
+            tables.push(sql[table_start..table_end].to_string());
+            return table_end;
+        }
+    }
+    if !cte_names.contains(&name.to_uppercase()) {
+        tables.push(name.to_string());
+    }
+    end
+}
+
+/// Whether the parenthesised operand at `open` is a subquery (whose own
+/// FROM clauses the outer scan visits) rather than a parenthesised
+/// table or join clause. Looks through nested opening parens.
+fn paren_opens_subquery(sql: &str, open: usize) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = open;
+    loop {
+        i = skip_ws(bytes, i + 1);
+        if i < bytes.len() && bytes[i] == b'(' {
+            continue;
+        }
+        break;
+    }
+    if i < bytes.len() && is_ident_start(bytes[i]) {
+        let word = &sql[i..ident_end(bytes, i)];
+        return word.eq_ignore_ascii_case("SELECT")
+            || word.eq_ignore_ascii_case("WITH")
+            || word.eq_ignore_ascii_case("VALUES");
+    }
+    false
+}
+
+/// Whether the word at `start..end` opens a clause whose own commas do
+/// not name tables, ending the comma-joined scan. `GROUP`/`ORDER` only
+/// terminate as `GROUP BY`/`ORDER BY`, and the UPSERT tail only as
+/// `ON CONFLICT` (a JOIN ... ON condition must not terminate, or a
+/// comma table after it is missed). A qualified column (`t.where`) is
+/// not a clause word, and neither is a terminator word immediately
+/// followed by a comma (`FROM plugin_test_items window, sales` — the
+/// word there is an alias, since no such clause opens with a comma).
+fn is_from_clause_terminator(sql: &str, start: usize, end: usize) -> bool {
+    let bytes = sql.as_bytes();
+    let qualified =
+        sql[..start].trim_end().ends_with('.') || sql[end..].trim_start().starts_with('.');
+    if qualified {
+        return false;
+    }
+    let word = &sql[start..end];
+    let next = skip_ws(bytes, end);
+    if next < bytes.len() && bytes[next] == b',' {
+        return false;
+    }
+    let next_word_is = |kw: &str| {
+        next < bytes.len()
+            && is_ident_start(bytes[next])
+            && sql[next..ident_end(bytes, next)].eq_ignore_ascii_case(kw)
+    };
+    if word.eq_ignore_ascii_case("WHERE")
+        || word.eq_ignore_ascii_case("HAVING")
+        || word.eq_ignore_ascii_case("LIMIT")
+        || word.eq_ignore_ascii_case("OFFSET")
+        || word.eq_ignore_ascii_case("WINDOW")
+        || word.eq_ignore_ascii_case("UNION")
+        || word.eq_ignore_ascii_case("INTERSECT")
+        || word.eq_ignore_ascii_case("EXCEPT")
+        || word.eq_ignore_ascii_case("RETURNING")
+    {
+        true
+    } else if word.eq_ignore_ascii_case("ON") {
+        next_word_is("CONFLICT")
+    } else if word.eq_ignore_ascii_case("GROUP") || word.eq_ignore_ascii_case("ORDER") {
+        next_word_is("BY")
+    } else {
+        false
+    }
+}
+
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn ident_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    i
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// Index just past the string literal opening at `start` (`''` inside
+/// is an escaped quote). An unterminated literal consumes the rest;
+/// `ensure_no_quoted_identifiers` rejects it before extraction runs.
+fn skip_string_literal(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                i += 2;
+                continue;
+            }
+            return i + 1;
+        }
+        i += 1;
+    }
+    i
 }
 
 /// Extract CTE (Common Table Expression) names from a SQL WITH clause.

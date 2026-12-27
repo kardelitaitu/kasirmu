@@ -256,6 +256,24 @@ describe('SessionLockScreen PIN entry', () => {
     expect(isDotFilled(1)).toBe(true);
   });
 
+  it('accepts 0 as a PIN digit', async () => {
+    // The 0 key sits in the pad's bottom row, between Clear and backspace
+    // (:367-380), and no case pressed it: every PIN in this file is built from
+    // 1-4. A PIN containing a zero is legal and must fill its dots like any
+    // other digit — the digit handler takes '0' through the same path.
+    const user = userEvent.setup();
+    renderScreen();
+
+    await user.click(screen.getByRole('button', { name: '0' }));
+    await user.click(screen.getByRole('button', { name: '0' }));
+
+    expect(isDotFilled(0)).toBe(true);
+    expect(isDotFilled(1)).toBe(true);
+    expect(isDotFilled(2)).toBe(false);
+    // Two digits is short of the remembered length, so nothing is submitted.
+    expect(mockStaffLogin).not.toHaveBeenCalled();
+  });
+
   it('auto-submits after 4 digits and calls staffLogin', async () => {
     const user = userEvent.setup();
     renderScreen();
@@ -440,6 +458,30 @@ describe('SessionLockScreen lockout', () => {
     const countdown = document.querySelector('.session-lock-countdown');
     expect(countdown).toBeTruthy();
     expect(countdown?.textContent).toContain('Wait');
+  });
+
+  it('honours a structured retry_after_seconds the server sends, not only its prose', async () => {
+    // parseRateLimitSeconds has two halves: the structured field (:235-238) and
+    // the legacy "Try again in Ns" prose (:240-243). The prose half has a case;
+    // the structured one did not, so a server that stops writing the sentence and
+    // sends only the number would fall through to the local MAX_PIN_ATTEMPTS
+    // fallback — locking for a shorter or longer time than the backend decided.
+    mockStaffLogin.mockRejectedValue({ message: 'rate limited', retry_after_seconds: 5 });
+    renderScreen();
+
+    await act(async () => {
+      screen.getByRole('button', { name: '1' }).click();
+      screen.getByRole('button', { name: '2' }).click();
+      screen.getByRole('button', { name: '3' }).click();
+      screen.getByRole('button', { name: '4' }).click();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+
+    expect(screen.getByRole('button', { name: '1' })).toBeDisabled();
+    const countdown = document.querySelector('.session-lock-countdown');
+    expect(countdown, 'a structured retry-after must start the countdown').toBeTruthy();
+    expect(countdown?.textContent).toContain('Wait');
+    expect(countdown?.textContent).toContain('5');
   });
 
   it('respects backend rate-limit instructions from error message', async () => {

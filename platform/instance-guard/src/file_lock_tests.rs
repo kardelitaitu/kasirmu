@@ -251,3 +251,159 @@ fn flock_outcome_classifies_would_block_apart_from_real_errors() {
         "the original errno must reach the caller unaltered"
     );
 }
+
+/// The regular-file gate's two refusals: metadata that cannot be read and
+/// a handle that is not a regular file. The first is the arm no filesystem
+/// shape reaches through the public path -- `fstat` on a live handle only
+/// fails on a genuine I/O error -- and it must be Unusable naming the path
+/// and the underlying error, never Held: Held would stand this process
+/// down quietly over a broken lock location, as if a competing process
+/// owned the claim.
+#[test]
+fn regular_file_gate_refuses_unreadable_metadata_and_non_regular_handles() {
+    let dir = scratch();
+    let path = dir.path().join("kasir.lock");
+
+    let failure = std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "inode could not be inspected",
+    );
+    match ensure_regular_file(&path, Err(failure)) {
+        Err(FileLockError::Unusable(reason)) => {
+            assert!(
+                reason.contains("cannot lock"),
+                "the reason must name the lock failure, got: {reason}"
+            );
+            assert!(
+                reason.contains(&path.display().to_string()),
+                "the reason must name the lock path {}, got: {reason}",
+                path.display()
+            );
+            assert!(
+                reason.contains("inode could not be inspected"),
+                "the reason must carry the underlying OS error, got: {reason}"
+            );
+        }
+        Err(FileLockError::Held) => {
+            panic!("unreadable lock metadata must not report Held")
+        }
+        Ok(()) => panic!("unreadable lock metadata must not pass the gate"),
+    }
+
+    // A directory handle is the non-regular shape whose metadata a test
+    // can hand the gate directly; the FIFO shape is pinned through the
+    // public path above.
+    let dir_metadata = std::fs::metadata(dir.path()).expect("stat scratch dir");
+    match ensure_regular_file(&path, Ok(dir_metadata)) {
+        Err(FileLockError::Unusable(reason)) => {
+            assert!(
+                reason.contains("not a regular file"),
+                "the reason must name the non-regular handle, got: {reason}"
+            );
+        }
+        Err(FileLockError::Held) => panic!("a non-regular handle must not report Held"),
+        Ok(()) => panic!("a non-regular handle must not pass the gate"),
+    }
+
+    std::fs::write(&path, b"lock").expect("write lock file");
+    let file_metadata = std::fs::metadata(&path).expect("stat lock file");
+    ensure_regular_file(&path, Ok(file_metadata)).expect("a regular file passes the gate");
+}
+
+/// The lock's identity is the inode, not the path string: a hard link and
+/// a symlink naming the same file contend with the original path. This is
+/// the property the single-consumer claim rests on -- two spellings of one
+/// lock location (a symlinked data directory is the realistic shape) must
+/// not both believe they hold the claim.
+#[cfg(unix)]
+#[test]
+fn aliases_of_a_locked_file_report_held() {
+    let dir = scratch();
+    let path = dir.path().join("kasir.lock");
+    let held = try_lock_exclusive(&path).expect("first lock");
+
+    let hard_alias = dir.path().join("kasir-hard.lock");
+    std::fs::hard_link(&path, &hard_alias).expect("hard link the lock file");
+    assert!(
+        matches!(try_lock_exclusive(&hard_alias), Err(FileLockError::Held)),
+        "a hard link to a locked file must report Held"
+    );
+
+    let sym_alias = dir.path().join("kasir-sym.lock");
+    std::os::unix::fs::symlink(&path, &sym_alias).expect("symlink the lock file");
+    assert!(
+        matches!(try_lock_exclusive(&sym_alias), Err(FileLockError::Held)),
+        "a symlink to a locked file must report Held"
+    );
+
+    drop(held); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let via_alias = try_lock_exclusive(&sym_alias).expect("alias locks once released");
+    drop(via_alias); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}
+
+/// A dangling symlink at the lock path creates and locks its target: the
+/// open follows the link, so the claim lands on the file the link names
+/// and a caller naming that target directly contends with it. Pinning
+/// this keeps a symlinked lock location from silently becoming a second,
+/// independent claim on a different inode than the target's callers use.
+#[cfg(unix)]
+#[test]
+fn dangling_symlink_creates_and_locks_its_target() {
+    let dir = scratch();
+    let target = dir.path().join("real.lock");
+    let link = dir.path().join("link.lock");
+    std::os::unix::fs::symlink(&target, &link).expect("dangling symlink");
+    assert!(!target.exists(), "the target must not exist yet");
+
+    let held = try_lock_exclusive(&link).expect("lock through the dangling symlink");
+    assert!(
+        target.exists(),
+        "locking through the link creates its target"
+    );
+    assert!(
+        matches!(try_lock_exclusive(&target), Err(FileLockError::Held)),
+        "the created target is the inode actually locked"
+    );
+    drop(held); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}
+
+/// A lock file that exists but cannot be opened read-write -- read-only
+/// permissions are the reachable shape -- is Unusable, not Held. Held
+/// would tell the caller another process owns the claim and it should
+/// stand down quietly; a lock file this process cannot even open is a
+/// broken installation whose failure must surface instead.
+#[cfg(unix)]
+#[test]
+fn read_only_lock_file_reports_unusable_not_held() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = scratch();
+    let path = dir.path().join("kasir.lock");
+    std::fs::write(&path, b"lock").expect("write lock file");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))
+        .expect("make the lock file read-only");
+
+    let verdict = try_lock_exclusive(&path);
+    // Restore writability before asserting so scratch cleanup never has
+    // to delete a read-only file.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+        .expect("restore lock file permissions");
+
+    match verdict {
+        Err(FileLockError::Unusable(reason)) => {
+            assert!(
+                reason.contains("cannot open lock file"),
+                "the reason must name the open failure, got: {reason}"
+            );
+            assert!(
+                reason.contains(&path.display().to_string()),
+                "the reason must name the lock path {}, got: {reason}",
+                path.display()
+            );
+        }
+        Err(FileLockError::Held) => {
+            panic!("a read-only lock file must not report Held")
+        }
+        Ok(_lock) => panic!("a read-only lock file must not be acquired"),
+    }
+}

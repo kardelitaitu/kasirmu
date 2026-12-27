@@ -237,8 +237,15 @@ pub fn temp_conn() -> Connection {
 /// together, or the fork proves nothing.
 #[must_use]
 pub fn seeded_row_loads() -> bool {
-    let conn = temp_conn();
-    let Ok(Some(sub)) = TenantSubscription::load(&conn, "default") else {
+    seeded_row_loads_on(&temp_conn())
+}
+
+/// [`seeded_row_loads`] over a caller-supplied connection: the seam that
+/// lets a test hand the predicate a database with NO seeded row (or no
+/// table at all) and pin that both collapse to `false` — the five-cause
+/// collapse the doc above warns about, exercised rather than asserted.
+pub(crate) fn seeded_row_loads_on(conn: &Connection) -> bool {
+    let Ok(Some(sub)) = TenantSubscription::load(conn, "default") else {
         return false;
     };
     sub.verify_signature().is_ok()
@@ -295,8 +302,14 @@ pub fn seeded_row_loads() -> bool {
 /// guards must be mirrored there**, because nothing in CI compares the two.
 #[must_use]
 pub fn seeded_row_reaches_a_paid_tier() -> bool {
-    let conn = temp_conn();
-    let Ok(Some(mut sub)) = TenantSubscription::load(&conn, "default") else {
+    seeded_row_reaches_a_paid_tier_on(&temp_conn())
+}
+
+/// [`seeded_row_reaches_a_paid_tier`] over a caller-supplied connection,
+/// for the same reason as [`seeded_row_loads_on`]: a missing row or a
+/// missing table must answer `false`, never a paid tier by default.
+pub(crate) fn seeded_row_reaches_a_paid_tier_on(conn: &Connection) -> bool {
+    let Ok(Some(mut sub)) = TenantSubscription::load(conn, "default") else {
         return false;
     };
     sub.tier = SubscriptionTier::Plus;
@@ -356,7 +369,7 @@ pub const FAIL_CLOSED_GATES_LOCKED: bool = false;
 /// `free`-stamped row.
 ///
 /// A command that propagates the seeded subscription row (`sub.verify_signature()?` -
-/// `staff.rs:1210`, `auth.rs:1212`, `terminals.rs:508`, `workspaces.rs:415`,
+/// `staff.rs:1210`, `auth.rs:1212`, `terminals.rs:519`, `workspaces.rs:415`,
 /// `inventory` create-location and the profile-scoped location commands) returns an
 /// ERROR when the row it reads does not verify. Since 19-09-26 that is NOT the release
 /// profile: `verify_signature` honours the bootstrap sentinel whenever `tier_key()` is

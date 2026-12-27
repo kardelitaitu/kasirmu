@@ -1582,3 +1582,75 @@ fn inventory_adjust_missing_product_is_not_found_and_writes_no_movement() {
     assert_eq!(movements_after, movements_before);
     assert!(store.get_product("NO-SKU").unwrap().is_none());
 }
+
+// -- Sale get dispatch and update-status error mapping -------------------
+// The renderer and the not-found arm were pinned, but no test drove the
+// `sale get` dispatch arm against an existing sale, and the update-status
+// not-found test called the core store directly, so the CLI's own
+// CoreError -> CliError mapping (exit 3 for a missing sale, exit 4 for an
+// invalid transition) was unexercised.
+
+#[test]
+fn sale_get_dispatch_prints_an_existing_sale_and_changes_nothing() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+
+    run_sale(
+        &conn,
+        SaleArgs {
+            action: SaleAction::Get {
+                id: "sale-1".to_string(),
+            },
+        },
+    )
+    .unwrap();
+
+    let sale = store.get_sale("sale-1").unwrap().unwrap();
+    assert_eq!(
+        sale.status,
+        SaleStatus::Active,
+        "get is a read, not a write"
+    );
+    assert_eq!(sale.line_count, 1);
+}
+
+#[test]
+fn sale_update_status_missing_sale_is_typed_not_found() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    assert_not_found(
+        run_sale_update_status(&store, "no-such-sale", "completed"),
+        "sale",
+    );
+    assert!(store.get_sale("no-such-sale").unwrap().is_none());
+}
+
+#[test]
+fn sale_update_status_invalid_transition_is_validation_and_keeps_status() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+    run_sale_update_status(&store, "sale-1", "completed").unwrap();
+
+    let error = run_sale_update_status(&store, "sale-1", "pending")
+        .expect_err("completed -> pending is not a legal transition");
+    let cli = error
+        .downcast::<CliError>()
+        .expect("the refusal must stay a typed CliError");
+    assert!(
+        matches!(cli, CliError::Validation { .. }),
+        "an invalid transition is validation, not not-found/runtime: {cli:?}"
+    );
+    assert_eq!(cli.exit_code(), 4);
+    assert!(
+        cli.to_string().contains("cannot transition"),
+        "the refusal names the transition: {cli}"
+    );
+    assert_eq!(
+        store.get_sale("sale-1").unwrap().unwrap().status,
+        SaleStatus::Completed,
+        "a refused transition must not move the sale"
+    );
+}

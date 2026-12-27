@@ -665,6 +665,84 @@ async fn slice8_template_crud_branch_isolation_and_refusals() {
 }
 
 #[tokio::test]
+async fn topology_reads_refuse_a_branch_outside_the_callers_assignment() {
+    // Gate-debt batch 2: R1 keeps topology reads session-only (no read
+    // permission exists in the family), but the branch id is
+    // caller-named and nothing checked it against the caller's
+    // assignment — a branch-scoped member could read every other
+    // branch's diagram and templates. The write doors already scope
+    // TOPOLOGY_WRITE to the named branch; reads now refuse a named
+    // branch outside the assignment's branch dimension. Global and
+    // legacy (no assignment row) callers are unchanged.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::db::Store::new(&conn)
+            .set_assignment(
+                "user-pin-audit:view",
+                "role-pin-audit:view",
+                &kasirmu_core::db::assignments::AssignmentSpec {
+                    scope_mode: kasirmu_core::db::assignments::ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["branch-a".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: kasirmu_core::db::assignments::ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    }
+    save_topology_template(
+        &ctx,
+        writer.clone(),
+        "Weekend".into(),
+        serde_json::json!({"nodes": []}),
+        Some("branch-b".into()),
+    )
+    .await
+    .unwrap();
+
+    // In-scope branch reads still work session-only.
+    assert!(
+        list_topology_templates(&ctx, auditor.clone(), Some("branch-a".into()))
+            .await
+            .is_ok()
+    );
+    // Out-of-scope branch refuses on all three read doors.
+    for denied in [
+        list_topology_templates(&ctx, auditor.clone(), Some("branch-b".into()))
+            .await
+            .map(|_| ()),
+        load_topology_template(
+            &ctx,
+            auditor.clone(),
+            "Weekend".into(),
+            Some("branch-b".into()),
+        )
+        .await
+        .map(|_| ()),
+        load_topology(&ctx, auditor.clone(), Some("branch-b".into()))
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "{denied:?}"
+        );
+    }
+    // The unscoped writer (legacy shape, no assignment row) is unchanged.
+    assert!(
+        load_topology(&ctx, writer, Some("branch-b".into()))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
 async fn slice8_load_topology_refusals_corrupt_and_legacy() {
     let bridge = crate::testing::TestBridge::new();
     let writer = slice8_writer(&bridge).await;
@@ -4114,4 +4192,243 @@ async fn s27c_audit_write_poisoned_store_lock_is_internal() {
         matches!(&err, BridgeError::Internal(m) if m.contains("store db lock")),
         "poisoned audit lock is an Internal fault, got {err:?}"
     );
+}
+
+// ── Slice 34b: revision-envelope fault + committed-revision result ──
+
+#[tokio::test]
+async fn s34b_load_revision_with_corrupt_envelope_is_internal_not_not_found() {
+    // A restorable row whose stored envelope no longer parses is a
+    // fault, not an absent or deflated revision: answering either of
+    // those would rewrite deploy history at the moment an operator is
+    // reconstructing an incident. The history listing (metadata only)
+    // must keep answering, and repairing the envelope restores the
+    // graph read.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s34b-corrupt-revision",
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET diagram = 'not-json'
+             WHERE branch_id = '' AND revision = 1",
+            [],
+        )
+        .unwrap();
+    }
+
+    let result = load_topology_revision(&ctx, auditor.clone(), None, 1).await;
+    assert!(
+        matches!(&result, Err(BridgeError::Internal(m))
+            if m.contains("invalid topology revision JSON")),
+        "a corrupt revision envelope is Internal, got {:?}",
+        result.as_ref().map(|g| g.status)
+    );
+    let history = list_topology_revisions(&ctx, auditor.clone(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1, "the record itself survives the fault");
+    assert!(history[0].restorable);
+
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET diagram = '{\"revision\":1}'
+             WHERE branch_id = '' AND revision = 1",
+            [],
+        )
+        .unwrap();
+    }
+    let graph = load_topology_revision(&ctx, auditor, None, 1)
+        .await
+        .expect("the repaired envelope reads back");
+    assert_eq!(graph.status, "restorable");
+    assert_eq!(graph.diagram.expect("diagram present")["revision"], 1);
+}
+
+#[tokio::test]
+async fn s34b_apply_reports_its_committed_revision_not_a_reread() {
+    // The save transaction returns the revision it committed. Apply
+    // must report THAT revision: re-reading the envelope afterwards
+    // can fault (or name a later writer's revision) after the deploy
+    // has already committed, telling the merchant a committed deploy
+    // failed. The trigger corrupts the envelope inside the save
+    // transaction, after the revision row lands.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER s34b_corrupt_envelope_after_revision
+             AFTER INSERT ON topology_revisions
+             BEGIN
+                 UPDATE settings SET value = 'corrupt-after-commit'
+                 WHERE key = 'oz-pos/topology';
+             END;",
+        )
+        .unwrap();
+    }
+
+    let applied = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s34b-committed-revision",
+        None,
+    )
+    .await
+    .expect("a committed Apply reports success even if a re-read would fault");
+    assert_eq!(applied.revision, 1);
+
+    // The trigger really fired, the revision row committed, and no
+    // recovery journal was left behind.
+    {
+        let conn = ctx.db.lock().await;
+        assert_eq!(
+            kasirmu_core::Settings::get(&conn, TOPOLOGY_SETTING_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("corrupt-after-commit")
+        );
+    }
+    let history = list_topology_revisions(&ctx, auditor, None, None)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].revision, 1);
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+}
+
+#[tokio::test]
+async fn s34b_save_registries_slice_matches_the_gate_shape() {
+    // The save boundary re-checks ownership against [global,
+    // session, EFFECTIVE], collapsing to two registries when the
+    // diagram names the session's own store — never a double-open
+    // or double-lock of one database.
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let global = ctx.db.lock().await;
+
+    let same = crate::topology::commands::with_topology_save_registries(
+        &ctx,
+        &global,
+        "store-pin",
+        "store-pin",
+        |registries| Ok(registries.len()),
+    )
+    .unwrap();
+    assert_eq!(same, 2, "session == effective is one registry, not two");
+
+    let distinct = crate::topology::commands::with_topology_save_registries(
+        &ctx,
+        &global,
+        "store-pin",
+        "default",
+        |registries| Ok(registries.len()),
+    )
+    .unwrap();
+    assert_eq!(distinct, 3, "a foreign effective store joins the slice");
+}
+
+#[tokio::test]
+async fn s34b_save_registries_faults_never_reach_the_save() {
+    // Each open/lock fault arm returns before the save closure
+    // runs, so Apply's compensation path — not a half-save — owns
+    // the failure. The effective-store lock arm is the one a live
+    // Apply cannot reach deterministically (CRUD holds that lock).
+    // Effective lock poisoned, session healthy.
+    {
+        let bridge = crate::testing::TestBridge::new();
+        let ctx = bridge.ctx();
+        s22b_poison_store(&bridge, "default");
+        let global = ctx.db.lock().await;
+        let ran = std::cell::Cell::new(false);
+        let err = crate::topology::commands::with_topology_save_registries(
+            &ctx,
+            &global,
+            "store-pin",
+            "default",
+            |_| {
+                ran.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("store db lock")),
+            "effective lock fault is Internal, got {err:?}"
+        );
+        assert!(!ran.get(), "the save must not run past a lock fault");
+    }
+    // Session lock poisoned.
+    {
+        let bridge = crate::testing::TestBridge::new();
+        let ctx = bridge.ctx();
+        s22b_poison_store(&bridge, "store-pin");
+        let global = ctx.db.lock().await;
+        let ran = std::cell::Cell::new(false);
+        let err = crate::topology::commands::with_topology_save_registries(
+            &ctx,
+            &global,
+            "store-pin",
+            "default",
+            |_| {
+                ran.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("store db lock")),
+            "session lock fault is Internal, got {err:?}"
+        );
+        assert!(!ran.get());
+    }
+    // Unsafe store ids fault at open, naming the store, path-free.
+    for (session_store, effective_store) in [("../evil", "default"), ("store-pin", "../evil")] {
+        let bridge = crate::testing::TestBridge::new();
+        let ctx = bridge.ctx();
+        let global = ctx.db.lock().await;
+        let ran = std::cell::Cell::new(false);
+        let err = crate::topology::commands::with_topology_save_registries(
+            &ctx,
+            &global,
+            session_store,
+            effective_store,
+            |_| {
+                ran.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Internal(m)
+                if m.contains("opening store db for topology save")
+                    && m.contains("../evil")),
+            "open fault names the store, got {err:?}"
+        );
+        assert!(!ran.get());
+    }
 }

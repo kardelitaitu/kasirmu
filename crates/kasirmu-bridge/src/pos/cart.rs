@@ -20,7 +20,32 @@ use kasirmu_core::{Cart, CartId, CartLine, Currency, LineId, Money, Sku};
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
+use super::checkout::lock_store_db;
 use super::{resolve_runtime_stock_target, tax_scope_now};
+
+/// Open the session store's connection, naming a failed open as the
+/// Internal fault it is. Every cart door spells this the same way; one
+/// helper keeps the message — and the refusal — identical on all of
+/// them, including `add_line_scoped`'s second open, which a fault can
+/// only reach by racing the first phase's open of the same store.
+fn open_store_conn(
+    ctx: &BridgeCtx<'_>,
+    store_id: &str,
+) -> Result<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>, BridgeError> {
+    ctx.db_manager
+        .open_store(store_id)
+        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))
+}
+
+/// Load an active cart or refuse naming it. Shared by every cart door
+/// that loads one, including `add_line_scoped`'s second load — the
+/// cart the first phase just read can only vanish by racing it, so
+/// that copy of the refusal was unreachable without the sharing.
+fn load_cart_or_refuse(store: &Store<'_>, cart_id: &CartId) -> Result<Cart, BridgeError> {
+    store
+        .load_active_cart(cart_id)?
+        .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {cart_id}")))
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,19 +94,12 @@ pub async fn set_cart_discount_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_DISCOUNT)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
-    let mut cart = store
-        .load_active_cart(&args.cart_id)?
-        .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
+    let mut cart = load_cart_or_refuse(&store, &args.cart_id)?;
     cart.set_discount(percent, args.label);
     store.save_active_cart(&cart, None)?;
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -129,9 +147,7 @@ pub async fn start_sale_scoped(
         let global_db = ctx.lock_global().await;
         resolve_runtime_stock_target(&global_db, &session.store_id, &session.instance_id)?
     };
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let currency: kasirmu_core::Currency = if args.currency.is_empty() {
@@ -299,17 +315,10 @@ pub async fn add_line_scoped(
     // wrapper failed to compile (`cargo check -p kasirmu-app`; the bridge's own
     // tests never build that crate).
     let (unit_price, needs_override) = {
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
-        let cart = store
-            .load_active_cart(&args.cart_id)?
-            .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
+        let cart = load_cart_or_refuse(&store, &args.cart_id)?;
         let unit_price = line_unit_price(&args, cart.currency())?;
         if unit_price.minor_units < 0 {
             return Err(BridgeError::Invalid(format!(
@@ -331,13 +340,8 @@ pub async fn add_line_scoped(
             .await?;
     }
 
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     // ADR-19 §5.1: reject add_line when the cart has no deduction location lock.
@@ -350,9 +354,7 @@ pub async fn add_line_scoped(
             ))
         })?;
 
-    let mut cart = store
-        .load_active_cart(&args.cart_id)?
-        .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
+    let mut cart = load_cart_or_refuse(&store, &args.cart_id)?;
 
     // F08 (round 109): `CartLine::new` asserts `qty > 0`; an IPC caller's bad
     // qty must be an error, not a panic. The tablet fork guarded this and the
@@ -422,14 +424,9 @@ pub async fn override_line_price_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_OVERRIDE_PRICE)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     run_override_line_price_unchecked(&db, &args.cart_id, &args.line_id, args.new_price_minor)
 }
 
@@ -451,9 +448,7 @@ pub fn run_override_line_price_unchecked(
         )));
     }
     let store = Store::new(db);
-    let mut cart = store
-        .load_active_cart(cart_id)?
-        .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {cart_id}")))?;
+    let mut cart = load_cart_or_refuse(&store, cart_id)?;
 
     let currency = cart.currency();
     let new_price = Money {
@@ -512,13 +507,8 @@ pub async fn set_line_course_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     run_set_line_course_unchecked(
         &db,
         &args.cart_id,
@@ -538,9 +528,7 @@ pub fn run_set_line_course_unchecked(
     coursing_status: Option<&str>,
 ) -> Result<(), BridgeError> {
     let store = Store::new(db);
-    let mut cart = store
-        .load_active_cart(cart_id)?
-        .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {cart_id}")))?;
+    let mut cart = load_cart_or_refuse(&store, cart_id)?;
 
     let (assigned_course, assigned_status) = {
         let line = cart
@@ -622,13 +610,8 @@ pub async fn publish_course_fired_scoped(
     // the id is correlation, but a typo'd id must fail loudly, not publish
     // an event for a sale that never happened).
     {
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let conn = open_store_conn(ctx, &session.store_id)?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         store
             .get_sale(&args.sale_id)?
@@ -685,14 +668,9 @@ pub async fn override_cart_deduction_location_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_OVERRIDE_PRICE)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     // Permission check: require sales override permission.
@@ -727,13 +705,8 @@ pub async fn compute_cart_tax_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let tax = store.compute_cart_tax_for_location(
@@ -758,9 +731,7 @@ pub async fn get_cart_deduction_location_scoped(
 ) -> Result<Option<DeductionLocationInfo>, BridgeError> {
     // ungated-ok: a read of the caller's own active cart's deduction location
     let (_session, _conn) = ctx.resolve_scope(session_token)?;
-    let db = _conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&_conn)?;
     let store = Store::new(&db);
     let result = store.get_active_cart_deduction_location_info(&cart_id)?;
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing

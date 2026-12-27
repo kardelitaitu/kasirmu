@@ -7,6 +7,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+// The URL trust guards live in the bridge (shared trust boundary); the
+// download arithmetic and digest shape come from `foundation::updater`
+// below, so they are not imported twice under one name.
+use kasirmu_bridge::updater_guard::{
+    update_redirect_policy, update_url_is_trusted, validate_expected_sha256, validate_update_url,
+};
 use kasirmu_core::permissions;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,9 +76,10 @@ pub const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::f
 // `foundation::updater`:
 // pure computation with no IO, shared-tier code rather than shell code.
 // Re-exported here so the command signatures, the specta registry and the
-// sibling tests keep naming one path. The URL trust rule stays below --
-// it parses URLs with this shell's HTTP client types -- and the wrapper
-// injects it into the foundation decision.
+// sibling tests keep naming one path. The URL trust rule lives in
+// `kasirmu_bridge::updater_guard` (it parses URLs with reqwest types
+// foundation does not carry) and the wrapper injects it into the
+// foundation decision.
 pub use foundation::updater::{
     AndroidPlatformAsset, AndroidUpdateManifest, UpdateCheckResult, detect_device_abi,
     is_below_min_supported, is_version_newer, required_backup_storage_bytes,
@@ -82,7 +89,7 @@ pub use foundation::updater::{
 // tests keep reaching it through super::* exactly as when it lived here.
 pub(crate) use foundation::updater::{
     download_ended_early, download_exceeded_expected, response_total_bytes,
-    resume_matches_requested_offset, sha256_hex_is_well_formed,
+    resume_matches_requested_offset,
 };
 // Only the sibling tests name the parsers directly; production reaches them
 // through resume_matches_requested_offset / response_total_bytes above.
@@ -229,7 +236,7 @@ async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
 /// Turn a fetched manifest into the answer the renderer acts on.
 ///
 /// The decision itself is [`foundation::updater::decide_update`]; this
-/// wrapper exists to inject this shell's URL trust rule
+/// wrapper exists to inject the bridge guard's URL trust rule
 /// (`update_url_is_trusted`, HTTPS-or-loopback) as the predicate the
 /// foundation decision filters assets by, so a plain-HTTP or
 /// malformed-digest asset is never offered as installable.
@@ -239,81 +246,6 @@ pub fn decide_update(
     device_abi: &str,
 ) -> UpdateCheckResult {
     foundation::updater::decide_update(manifest, current_version, device_abi, update_url_is_trusted)
-}
-
-/// Longest update URL accepted from the renderer or a manifest.
-const MAX_UPDATE_URL_LEN: usize = 2048;
-
-/// Whether `url` may carry an update manifest or APK.
-///
-/// The manifest carries BOTH the APK url and the sha256 the download is
-/// verified against, so the hash only proves the bytes match the manifest:
-/// if either hop rides plain HTTP, a network attacker rewrites both and the
-/// checksum verifies the attacker APK. HTTPS is required, with plain HTTP
-/// allowed only to a loopback host (a dev server on the device itself is not
-/// a network attacker). Credentials embedded in the URL are refused too --
-/// they would be sent to whatever host the URL names and logged with it.
-fn update_url_is_trusted(url: &str) -> bool {
-    if url.trim() != url || url.is_empty() || url.len() > MAX_UPDATE_URL_LEN {
-        return false;
-    }
-    let Ok(parsed) = reqwest::Url::parse(url) else {
-        return false;
-    };
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return false;
-    }
-    match parsed.scheme() {
-        "https" => parsed.host().is_some(),
-        "http" => parsed.host_str().is_some_and(|h| {
-            let h = h.trim_start_matches('[').trim_end_matches(']');
-            h == "localhost"
-                || h.parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        }),
-        _ => false,
-    }
-}
-
-/// Refuse an update URL outside the trust boundary above, by name.
-fn validate_update_url(url: &str, what: &str) -> Result<(), AppError> {
-    if update_url_is_trusted(url) {
-        Ok(())
-    } else {
-        Err(AppError::Invalid(format!(
-            "Refusing {what} URL that is not HTTPS (loopback HTTP excepted)"
-        )))
-    }
-}
-
-/// Refuse a caller-supplied digest that cannot be a SHA-256, before any
-/// network or filesystem work: a blank digest used to delete the verified
-/// APK already on disk (it cannot match) and then download 100 MB only to
-/// fail the checksum.
-fn validate_expected_sha256(digest: &str) -> Result<(), AppError> {
-    if sha256_hex_is_well_formed(digest) {
-        Ok(())
-    } else {
-        Err(AppError::Invalid(
-            "Refusing APK download without a SHA-256 hex digest".to_string(),
-        ))
-    }
-}
-
-/// Redirect policy for update fetches: follow at most five hops, and never
-/// to a URL outside the trust boundary -- an HTTPS manifest that redirects
-/// to plain HTTP would hand the manifest (and the digest in it) to the
-/// network exactly as if it had been fetched over HTTP directly.
-fn update_redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            attempt.error("too many update redirects")
-        } else if update_url_is_trusted(attempt.url().as_str()) {
-            attempt.follow()
-        } else {
-            attempt.error("update redirect left HTTPS")
-        }
-    })
 }
 
 // ── Tauri Commands ──────────────────────────────────────────────────

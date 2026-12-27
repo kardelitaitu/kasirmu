@@ -395,7 +395,7 @@
     "modules-currency": 95.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 93.4,
-    "kasirmu-bridge": 97.4,
+    "kasirmu-bridge": 97.8,
     "kasirmu-lua": 94.2,
     "kasirmu-api": 91.3,
     "kasirmu-security": 92.7,
@@ -796,6 +796,28 @@
     "floor": "97.1 -> 97.4 = measured 99.45 minus 2, rounded down. Margin above Platform/API target 85 is now 14.45 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice32 (auth/kds-routing, products/images, settings/sync, workspaces/analytics and data/staff doors) reached.",
     "next_uncovered": "security.rs 13, edc.rs 6, email.rs 6, local_payment.rs 6, audit.rs 5, lan_peers.rs 5, license.rs 5, pos/cart.rs 5, receipt_format.rs 5, receivables.rs 5, fiscal.rs 4, product_variants.rs 4, qris_auto.rs 4, regional.rs 4, topology/semantics.rs 4, diagnostics.rs 3, health.rs 3, refunds.rs 3, tax.rs 3, terminals.rs 3, topology/commands.rs 3, topology/revisions.rs 3.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. The landed tree also carries the upstream session clock-seam bound/doc change that landed after measurement (see method); targeted suites green, and any denominator movement from those comment lines is absorbed by the margin."
+  },
+  "_measured_bridge_slice33_2026_12_27": {
+    "date": "2026-12-27",
+    "method": "Canonical protocol in clean detached worktree at slice33 union tip 40eea6609 (five lane commits 3a69488cf edc/email/local-payment, cbd966ec9 audit/lan-peers/license, b8a36f6bb pos-cart/receipt-format/receivables, fc06d8eef fiscal/product-variants/qris and ef94235d2 regional/topology-semantics, based on f180296dc, cherry-picked onto 0.0.44 tip c6cdf0377 with no conflicts, plus integration fix 40eea6609 resolving wire endpoints in three branch-code fixtures after the foundation unknown-wire-endpoint gate landed upstream; no bridge files moved on the branch between lane base and union base), isolated CARGO_TARGET_DIR=/tmp/kasirmu-s33-union-target: full cargo llvm-cov clean --workspace first (phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only -- --test-threads=4, dev profile, no --ignore-run-fail; second run after clean --profraw-only. Not a quiet window (other lanes running throughout, suite times roughly 43 and 42 minutes), but isolated target/worktree prevents object-set contamination. The branch moved during measurement with no committed bridge files; the union was rebased onto 190e6428d before this ratchet with the bridge tree unchanged.",
+    "covered_total": "24511/24584",
+    "line_pct": 99.70,
+    "regions_pct": 97.68,
+    "repeatability": "Both runs byte-identical: denominators 24584 lines, 36179 regions, 87 files; 24511 covered lines, 35340 covered regions, identical JSON sha256 76999d8ab1fac555ee2f3d983d1324a0b549f8afb8f396534d92f3d599ba43c9. Both suites green without --ignore-run-fail: 3116 passed, 0 failed, 1 ignored in each run. Slice33 added 40 bridge tests over the slice32 suite (3076 -> 3116); covered lines rose 24458 -> 24511 while the denominator fell 24594 -> 24584, so uncovered lines fell 136 -> 73. edc, local_payment, audit, lan_peers, pos/cart, receipt_format, receivables, fiscal, regional and topology/semantics reached zero uncovered lines; license fell 5 -> 1 (the verified-refresh call behind the embedded signing key, by design) and email 6 -> 1.",
+    "floor": "97.4 -> 97.7 = measured 99.70 minus 2, rounded down. Margin above Platform/API target 85 is now 14.70 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice33 (edc/email/local-payment, audit/lan-peers/license, pos-cart/receipt-format/receivables, fiscal/product-variants/qris and regional/topology-semantics doors) reached.",
+    "next_uncovered": "security.rs 13 (keyring wrappers, by design), diagnostics.rs 3, health.rs 3, refunds.rs 3, tax.rs 3, terminals.rs 3, topology/commands.rs 3, topology/revisions.rs 3, then a 2-line cluster (branding, data, data/restore, gift_cards, inventory, kds, memo, pos, qris_auto, settings/core, stock_transfers, subscription, testing).",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice34_2026_12_27": {
+    "date": "2026-12-27",
+    "method": "Canonical protocol in clean detached worktree at slice34 union tip d92e672bc (five lane commits 929e3b5a3 diagnostics/health/refunds/tax, 1213588a7 terminals/topology, ed1772893 branding/data/restore/gift, 26e96ff70 inventory/kds/memo/pos and d92e672bc settings/stock/subscription/testing, based on e808ef168, cherry-picked onto 0.0.44 tip f3d8601d0 with no conflicts), isolated CARGO_TARGET_DIR=/tmp/kasirmu-s34-union-target: full cargo llvm-cov clean --workspace first (phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only -- --test-threads=4, dev profile, no --ignore-run-fail; second run after clean --profraw-only. Not a quiet window (other lanes running; suite times 2447s and 2789s), isolated target/worktree prevents contamination. The branch moved during measurement including committed bridge diagnostics/topology/sync/license/workspaces changes; the union rebased cleanly onto 1fa5e768d before this ratchet and the 31 s34 tests re-verified green there, so the measured tree differs from the landed tree only by those upstream changes.",
+    "covered_total": "24461/24506",
+    "line_pct": 99.82,
+    "regions_pct": 97.80,
+    "repeatability": "Both runs byte-identical: denominators 24506 lines, 36251 regions, 88 files; 24461 covered lines, 35453 covered regions, identical JSON sha256 7b14fb5f3d54814069919fa37b0ffb785a2dcfec14e128f98ee3062ae30314bf. Both suites green without --ignore-run-fail: 3150 passed, 0 failed, 1 ignored in each run. Slice34 added 31 s34 tests; covered lines fell 24511 -> 24461 while the denominator fell 24584 -> 24506 (dead/unreachable arms removed and shared seams consolidated), so uncovered lines fell 73 -> 45. Branding, data, data/restore, gift_cards, inventory, kds, memo, pos, stock_transfers, subscription and testing reached zero uncovered lines.",
+    "floor": "97.7 -> 97.8 = measured 99.82 minus 2, rounded down. Margin above Platform/API target 85 is now 14.82 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice34 (diagnostics/health/refunds/tax, terminals/topology, branding/data/restore/gift, inventory/kds/memo/pos and settings/stock/subscription/testing doors) reached.",
+    "next_uncovered": "security.rs 13 (keyring wrappers, by design), updater_guard.rs 8 (new at lane base e808ef168), diagnostics.rs 3, topology/commands.rs 2, topology/revisions.rs 2, qris_auto.rs 2, then a 1-line cluster (auth, bundles, ctx, email, inventory_counts, license, locations, pos/preview, product_variants, purchasing, qris_listener, settings/core, setup, tax, void).",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
     "date": "2026-12-26",
@@ -1567,46 +1589,72 @@
     "files_measured": 717,
     "previous": "The round-151 record (/tmp/head151) measured 98.08/96.52/96.48/89.10 and set the aggregate floors this block supersedes."
   },  "_policy_ui": "Same ratchet rule as the Rust floors: each floor sits 2 percentage points BELOW the measured value, so it freezes the level reached and fires on a regression without demanding work nobody has funded. Raised only by re-measuring; lowering is a deliberate, recorded act.",
+  "_ratchet_ui_2026_12_27": {
+    "date": "2026-12-27",
+    "decision": "Recorded act per _policy_ui: UI floors re-derived from a fresh pair of full runs over an immutable snapshot of HEAD 89463a3. RAISES ONLY — lines 96.6 -> 96.8, statements 95.4 -> 95.7, functions 95.8 -> 96.0, branches 88.1 -> 88.3, and 29 of the 136 area metrics raised where measured-minus-2 had passed the old floor. No floor was lowered.",
+    "method": "Two consecutive runs of 'npx vitest run --coverage' in a git-archive copy of HEAD at /tmp/uipair181 (ui/node_modules symlinked to the checkout, its own git identity so the build-id footer suite passes; the live checkout was NOT used because other lanes rewrite ui/src between runs). Runs at 19:27:27 and 19:30:06, 158.0 s and 183.4 s, 1006 files / 16,569 tests each, zero failures.",
+    "pair": {
+      "a": "lines 98.81 (36617/37055), statements 97.71 (41358/42325), functions 98.03 (11025/11246), branches 90.39 (26597/29424)",
+      "b": "lines 98.81 (36617/37055), statements 97.71 (41358/42325), functions 98.03 (11025/11246), branches 90.39 (26598/29424)",
+      "denominators": "identical in all four metrics; the only delta is ONE covered branch of 29,424, which does not move the reported percentage",
+      "area_jitter": "one area metric moved between runs: features/kds branches 92.70 -> 92.78, floor untouched at 90.7"
+    },
+    "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
+    "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_ratchet_ui_2026_12_27_pair2": {
+    "date": "2026-12-27",
+    "decision": "Recorded act per _policy_ui: UI floors re-derived from a SECOND fresh pair of full runs, taken over an immutable snapshot of HEAD 3854bd947. RAISES ONLY — lines 96.8 -> 96.9, statements 95.7 -> 95.8, functions 96.0 -> 96.1, branches 88.3 -> 88.5, plus 8 of the 34 area metrics where measured-minus-2 had passed the old floor (analytics, inventory, kds, reports, retail, sales, tables, shared/small). No floor was lowered.",
+    "method": "Two consecutive runs of 'npx vitest run --coverage' inside a git-archive copy of HEAD at /tmp/uipair191 (ui/node_modules symlinked to the checkout; its own git identity so the build-id footer suite passes; the live checkout is NOT usable because other lanes rewrite ui/src between runs). Runs at 20:24:39 and 20:28:44, 234.49 s and 229.28 s, 1009 files / 16,596 passed | 3 skipped | 1 todo each, zero failures.",
+    "pair": {
+      "a": "lines 98.90 (36651/37055), statements 97.84 (41413/42325), functions 98.15 (11039/11246), branches 90.53 (26639/29424)",
+      "b": "lines 98.90 (36651/37055), statements 97.84 (41413/42325), functions 98.15 (11039/11246), branches 90.53 (26638/29424)",
+      "denominators": "identical in all four metrics and for every one of the 1,009 files; the only delta is ONE covered branch of 29,424",
+      "area_jitter": "features/kds branches moved 93.18 -> 93.10 between runs (one file, KdsScreenFooter.tsx, 88.88 -> 85.18); the raised floor is 91.1, still two points under the LOWER run, and the gate is green on both reports"
+    },
+    "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises; --self-test green (15 measurement cases + 9 shell-ladder cases)",
+    "preceded_by": "the pair this round replaced was measured 2026-12-27 at HEAD 89463a3 (98.81/97.71/98.03/90.39); this pair is +0.09 lines, +0.13 statements, +0.12 functions, +0.14 branches, from the round 207-214 slices (build-id, expo, tables, pointer seam, shortfall invoice, retail swipe, analytics chrome, inventory wrappers, open-bills plumbing, reports gate)"
+  },
   "ui_floors": {
-    "lines": 96.6,
-    "statements": 95.4,
-    "functions": 95.8,
-    "branches": 88.1
+    "lines": 97.0,
+    "statements": 95.9,
+    "functions": 96.2,
+    "branches": 88.6
   },
   "ui_area_floors": {
     "api": { "prefixes": ["api"], "lines": 97.9, "statements": 97.8, "functions": 97.7, "branches": 88.7 },
-    "app": { "prefixes": ["app"], "lines": 95.7, "statements": 95.1, "functions": 92.6, "branches": 89.9 },
+    "app": { "prefixes": ["app"], "lines": 97.3, "statements": 96.6, "functions": 95.0, "branches": 90.5 },
     "components": { "prefixes": ["components"], "lines": 97.2, "statements": 96.3, "functions": 96.3, "branches": 92.0 },
     "contexts": { "prefixes": ["contexts"], "lines": 96.8, "statements": 95.3, "functions": 94.5, "branches": 89.2 },
-    "features/analytics": { "prefixes": ["features/analytics"], "lines": 97.0, "statements": 95.2, "functions": 95.6, "branches": 86.9 },
+    "features/analytics": { "prefixes": ["features/analytics"], "lines": 97.3, "statements": 95.4, "functions": 96.0, "branches": 87.1 },
     "features/audit": { "prefixes": ["features/audit"], "lines": 97.2, "statements": 97.2, "functions": 98.0, "branches": 94.0 },
-    "features/auth": { "prefixes": ["features/auth"], "lines": 96.2, "statements": 95.1, "functions": 95.9, "branches": 87.4 },
-    "features/categories": { "prefixes": ["features/categories"], "lines": 95.4, "statements": 94.4, "functions": 98.0, "branches": 88.9 },
+    "features/auth": { "prefixes": ["features/auth"], "lines": 97.4, "statements": 96.5, "functions": 97.3, "branches": 89.2 },
+    "features/categories": { "prefixes": ["features/categories"], "lines": 96.2, "statements": 95.2, "functions": 98.0, "branches": 89.7 },
     "features/customers": { "prefixes": ["features/customers"], "lines": 97.1, "statements": 95.5, "functions": 98.0, "branches": 90.8 },
-    "features/inventory": { "prefixes": ["features/inventory"], "lines": 97.0, "statements": 96.7, "functions": 97.0, "branches": 90.6 },
-    "features/kds": { "prefixes": ["features/kds"], "lines": 97.0, "statements": 96.1, "functions": 96.1, "branches": 90.6 },
-    "features/locations": { "prefixes": ["features/locations"], "lines": 97.2, "statements": 96.2, "functions": 96.2, "branches": 90.8 },
+    "features/inventory": { "prefixes": ["features/inventory"], "lines": 97.2, "statements": 97.0, "functions": 98.0, "branches": 90.6 },
+    "features/kds": { "prefixes": ["features/kds"], "lines": 97.3, "statements": 96.5, "functions": 96.5, "branches": 91.2 },
+    "features/locations": { "prefixes": ["features/locations"], "lines": 97.4, "statements": 96.4, "functions": 96.6, "branches": 90.9 },
     "features/memo": { "prefixes": ["features/memo"], "lines": 97.3, "statements": 96.7, "functions": 95.6, "branches": 94.9 },
     "features/products": { "prefixes": ["features/products"], "lines": 98.0, "statements": 97.5, "functions": 98.0, "branches": 90.1 },
     "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 84.8 },
-    "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 96.8, "functions": 96.7, "branches": 86.0 },
-    "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 96.8, "statements": 95.7, "functions": 96.4, "branches": 87.0 },
-    "features/retail": { "prefixes": ["features/retail"], "lines": 94.6, "statements": 90.6, "functions": 89.1, "branches": 84.0 },
-    "features/sales": { "prefixes": ["features/sales"], "lines": 95.3, "statements": 93.8, "functions": 93.2, "branches": 85.4 },
-    "features/settings": { "prefixes": ["features/settings"], "lines": 96.5, "statements": 95.8, "functions": 96.0, "branches": 89.4 },
+    "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 96.9, "functions": 96.7, "branches": 86.1 },
+    "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.2, "statements": 96.2, "functions": 96.5, "branches": 87.3 },
+    "features/retail": { "prefixes": ["features/retail"], "lines": 95.6, "statements": 93.0, "functions": 91.4, "branches": 86.0 },
+    "features/sales": { "prefixes": ["features/sales"], "lines": 95.9, "statements": 94.6, "functions": 94.1, "branches": 86.0 },
+    "features/settings": { "prefixes": ["features/settings"], "lines": 97.0, "statements": 96.3, "functions": 96.2, "branches": 89.5 },
     "features/setup": { "prefixes": ["features/setup"], "lines": 97.5, "statements": 97.1, "functions": 96.5, "branches": 92.0 },
     "features/shifts": { "prefixes": ["features/shifts"], "lines": 96.1, "statements": 94.6, "functions": 98.0, "branches": 83.2 },
     "features/staff": { "prefixes": ["features/staff"], "lines": 96.7, "statements": 96.4, "functions": 97.5, "branches": 94.7 },
     "features/stock-transfers": { "prefixes": ["features/stock-transfers"], "lines": 98.0, "statements": 96.2, "functions": 98.0, "branches": 87.3 },
-    "features/tables": { "prefixes": ["features/tables"], "lines": 96.3, "statements": 94.1, "functions": 96.8, "branches": 79.7 },
+    "features/tables": { "prefixes": ["features/tables"], "lines": 98.0, "statements": 96.3, "functions": 98.0, "branches": 81.7 },
     "features/tax": { "prefixes": ["features/tax"], "lines": 97.1, "statements": 96.1, "functions": 95.1, "branches": 83.7 },
     "features/terminals": { "prefixes": ["features/terminals"], "lines": 96.4, "statements": 94.2, "functions": 98.0, "branches": 80.5 },
     "features/warehouse": { "prefixes": ["features/warehouse"], "lines": 95.4, "statements": 94.9, "functions": 94.8, "branches": 89.3 },
     "features/workspaces": { "prefixes": ["features/workspaces"], "lines": 96.8, "statements": 95.7, "functions": 96.6, "branches": 87.3 },
     "hooks": { "prefixes": ["hooks"], "lines": 97.5, "statements": 96.2, "functions": 97.4, "branches": 89.8 },
-    "i18n": { "prefixes": ["i18n"], "lines": 93.8, "statements": 91.2, "functions": 91.1, "branches": 83.4 },
+    "i18n": { "prefixes": ["i18n"], "lines": 94.1, "statements": 91.7, "functions": 91.1, "branches": 83.9 },
     "utils": { "prefixes": ["utils"], "lines": 95.4, "statements": 94.7, "functions": 96.7, "branches": 91.7 },
     "features/small": { "prefixes": ["features/currency", "features/design", "features/gift-cards", "features/kiosk", "features/loyalty", "features/marketplace", "features/offline", "features/pos", "features/promotions", "features/sync", "features/index.ts"], "lines": 97.5, "statements": 96.9, "functions": 97.4, "branches": 90.1 },
-    "shared/small": { "prefixes": ["registries", "test-utils", "types", "App.tsx", "build-id.node.d.ts", "build-id.node.ts", "build-id.ts", "main.mobile.tsx", "main.tsx", "test-utils.tsx", "vite-env.d.ts"], "lines": 92.3, "statements": 92.6, "functions": 92.9, "branches": 94.0 }
+    "shared/small": { "prefixes": ["registries", "test-utils", "types", "App.tsx", "build-id.node.d.ts", "build-id.node.ts", "build-id.ts", "main.mobile.tsx", "main.tsx", "test-utils.tsx", "vite-env.d.ts"], "lines": 98.0, "statements": 98.0, "functions": 98.0, "branches": 95.2 }
   }
 }

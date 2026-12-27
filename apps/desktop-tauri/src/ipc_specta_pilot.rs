@@ -458,7 +458,6 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "activate_license",
     "get_machine_id",
     "get_hardware_fingerprint",
-    "check_license_status",
     "test_auth_connection",
     "get_license_status",
     "get_machine_id_scoped",

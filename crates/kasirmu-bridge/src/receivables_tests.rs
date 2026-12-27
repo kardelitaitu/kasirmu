@@ -616,3 +616,125 @@ async fn a_malformed_currency_code_is_an_invalid_request() {
         other => panic!("a malformed code is an invalid request, got {other:?}"),
     }
 }
+
+// ── Slice 33c: summary fallbacks and create defaults ────────────────
+//
+// The slice-32 measurement left five uncovered lines in
+// receivables.rs: the summary's no-default-currency fallback, its
+// foreign-bucket fallback, and create's omitted-source default.
+
+#[tokio::test]
+async fn s33c_summary_without_a_store_default_currency_reports_idr_zero() {
+    // No `currency.default` configured and nothing owed: the summary
+    // still answers, labelled IDR at zero — never a refusal and
+    // never a fabricated balance in some other currency.
+    let conn = temp_conn();
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn).unwrap(),
+        None,
+        "precondition: no default currency is configured"
+    );
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_customer(&conn, "cust-s33c");
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+
+    let summary = get_customer_receivables_summary_scoped(&bridge.ctx(), "cust-s33c", "tok")
+        .await
+        .unwrap();
+    assert_eq!(summary.customer_id, "cust-s33c");
+    assert_eq!(summary.outstanding_total.currency, "IDR");
+    assert_eq!(summary.outstanding_total.minor_units, 0);
+    assert_eq!(summary.open_count, 0);
+    assert!(!summary.has_overdue);
+}
+
+#[tokio::test]
+async fn s33c_summary_foreign_only_reports_the_largest_bucket() {
+    // The store trades rupiah but this customer owes only foreign
+    // currency: the summary reports the LARGEST foreign bucket,
+    // labelled with the currency actually owed — not zero rupiah
+    // (which would hide the debt) and not a cross-currency sum.
+    let conn = seeded_conn(); // store currency: IDR
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_customer(&conn, "cust-foreign");
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status)
+            VALUES ('sale-usd-s33c', 500, 'USD', 1, 'completed'),
+                   ('sale-eur-s33c', 900, 'EUR', 1, 'completed');",
+    )
+    .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+
+    let mut usd_args = create_args("cust-foreign", 500);
+    usd_args.sale_id = Some("sale-usd-s33c".into());
+    usd_args.amount.currency = None;
+    create_receivable_scoped(&bridge.ctx(), usd_args, "tok")
+        .await
+        .unwrap();
+    let mut eur_args = create_args("cust-foreign", 900);
+    eur_args.sale_id = Some("sale-eur-s33c".into());
+    eur_args.amount.currency = None;
+    eur_args.due_date = Some("2000-01-01".into());
+    create_receivable_scoped(&bridge.ctx(), eur_args, "tok")
+        .await
+        .unwrap();
+
+    let summary = get_customer_receivables_summary_scoped(&bridge.ctx(), "cust-foreign", "tok")
+        .await
+        .unwrap();
+    assert_eq!(
+        summary.outstanding_total.currency, "EUR",
+        "the largest foreign bucket is the one reported"
+    );
+    assert_eq!(summary.outstanding_total.minor_units, 900);
+    assert_eq!(summary.open_count, 2, "both foreign debts count as open");
+    assert!(summary.has_overdue, "the past-due EUR debt is overdue");
+}
+
+#[tokio::test]
+async fn s33c_create_without_source_reference_or_note_defaults_to_pos() {
+    // Omitted (or blank) origin fields default rather than refusing
+    // or persisting blanks: source `pos`, empty reference and note.
+    let conn = seeded_conn();
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_customer(&conn, "cust-defaults");
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+
+    let mut args = create_args("cust-defaults", 700);
+    args.source = None;
+    args.reference = None;
+    args.note = None;
+    let created = create_receivable_scoped(&bridge.ctx(), args, "tok")
+        .await
+        .unwrap();
+    assert_eq!(created.source, "pos", "an omitted source defaults to pos");
+    assert_eq!(created.reference, "");
+    assert_eq!(created.note, "");
+
+    // The defaults are what was persisted, not just what was echoed.
+    let fetched = get_receivable_scoped(&bridge.ctx(), &created.id, "tok")
+        .await
+        .unwrap()
+        .expect("the created receivable is fetchable by id");
+    assert_eq!(fetched.source, "pos");
+    let open = list_customer_receivables_scoped(
+        &bridge.ctx(),
+        "cust-defaults",
+        Some("open".into()),
+        "tok",
+    )
+    .await
+    .unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, created.id);
+
+    let mut blank = create_args("cust-defaults", 300);
+    blank.source = Some("   ".into());
+    let created = create_receivable_scoped(&bridge.ctx(), blank, "tok")
+        .await
+        .unwrap();
+    assert_eq!(created.source, "pos", "a blank source defaults to pos");
+}

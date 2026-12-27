@@ -200,3 +200,28 @@ fn lan_passphrase_entropy_is_zero_for_empty_and_control_only_input() {
         "length alone must not manufacture entropy from an empty pool"
     );
 }
+
+#[test]
+fn lan_passphrase_non_ascii_characters_carry_entropy_pool() {
+    // Twelve distinct non-ASCII characters draw from the documented
+    // 64-symbol non-ASCII pool: 12 * log2(64) = 72 bits, clearing the
+    // 50-bit floor with no ASCII class present at all. An estimator
+    // that ignored the class would read an empty pool and refuse a
+    // passphrase an operator typed on a non-English keyboard layout.
+    let varied = "éèêëàáâäùúûü";
+    assert_eq!(varied.chars().count(), 12);
+    let estimate = estimate_lan_passphrase_entropy_bits(varied);
+    assert!(
+        (estimate - 72.0).abs() < 1e-9,
+        "non-ASCII pool estimate {estimate} must be 72 bits"
+    );
+    assert_eq!(validate_lan_passphrase(varied), Ok(()));
+
+    // The repeat cap still applies inside the class: one non-ASCII
+    // character repeated is one guess, not twelve.
+    let repeated = estimate_lan_passphrase_entropy_bits("éééééééééééé");
+    assert!(
+        repeated < 50.0,
+        "repeated non-ASCII estimate {repeated} must stay under 50"
+    );
+}

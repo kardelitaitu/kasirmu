@@ -74,3 +74,83 @@ async fn pg_list_categories_orders_by_name_and_maps_fields() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// A lazily-built pool pointed at an unreachable port: nothing connects
+/// until `get()`, which then fails — the storage-error shape.
+fn unreachable_pool() -> Pool {
+    use deadpool_postgres::Manager;
+    use std::str::FromStr;
+    let config = tokio_postgres::Config::from_str("postgres://nobody@127.0.0.1:1/none")
+        .expect("valid postgres URL");
+    let manager = Manager::new(config, tokio_postgres::NoTls);
+    deadpool_postgres::Pool::builder(manager)
+        .max_size(1)
+        .build()
+        .expect("pool build")
+}
+
+/// A storage failure must never read as an empty catalogue: the POS
+/// renders this list as the category picker, so a swallowed error
+/// would present a healthy-looking empty shop instead of a retryable
+/// failure. A dead pool surfaces `PgError::Db`.
+#[tokio::test]
+async fn list_categories_fails_closed_on_storage_errors() {
+    let pool = unreachable_pool();
+    assert!(
+        matches!(list_categories(&pool).await, Err(PgError::Db(_))),
+        "list_categories on a dead pool must be a storage error, not an empty list"
+    );
+}
+
+/// The same rule one layer down: the pool connects but the table is
+/// gone (half-applied migration, restored backup). Still a storage
+/// error, never the empty-catalogue answer.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_categories_fails_closed_when_the_table_is_missing() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_categories_notable").await else {
+        return;
+    };
+    {
+        let client = pool.get().await.expect("client");
+        client
+            .execute("DROP TABLE categories CASCADE", &[])
+            .await
+            .expect("drop categories");
+    }
+    assert!(
+        matches!(list_categories(&pool).await, Err(PgError::Db(_))),
+        "list_categories without its table must be a storage error, not an empty list"
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// A corrupt stored row must refuse the whole list, not silently
+/// drop or default the row: a NULL name (schema drift — the column
+/// is `NOT NULL` in PG_INIT, relaxed inside the throwaway database
+/// only) is a storage error, so the operator sees the corruption
+/// instead of a picker quietly missing a category.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_categories_refuses_a_null_name_row() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_categories_null").await else {
+        return;
+    };
+    {
+        let client = pool.get().await.expect("client");
+        client
+            .batch_execute(
+                "ALTER TABLE categories ALTER COLUMN name DROP NOT NULL; \
+                 INSERT INTO categories (id, name) VALUES ('cat-null', NULL);",
+            )
+            .await
+            .expect("seed NULL-name category in the throwaway database");
+    }
+    assert!(
+        matches!(list_categories(&pool).await, Err(PgError::Db(_))),
+        "a NULL category name must be a storage error, not a defaulted row"
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}

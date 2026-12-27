@@ -516,7 +516,6 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::license::activate_license,
             commands::license::get_machine_id,
             commands::license::get_hardware_fingerprint,
-            commands::license::check_license_status,
             commands::license::test_auth_connection,
             commands::license::get_license_status,
             commands::license::get_machine_id_scoped,

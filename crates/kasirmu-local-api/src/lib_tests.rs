@@ -1469,6 +1469,8 @@ fn host_allow_list_is_exact_and_port_tolerant() {
         "LOCALHOST",
         "LocalHost:3099",
         "localhost.",
+        "localhost.:3099",
+        "127.0.0.1.",
         " 127.0.0.1:3099 ",
     ] {
         assert!(is_loopback_host(allowed), "{allowed:?} must be accepted");
@@ -1485,6 +1487,10 @@ fn host_allow_list_is_exact_and_port_tolerant() {
         "127.0.0.1:http",
         "127.0.0.1:",
         "[::1",
+        "[::1].",
+        "[::1]junk",
+        "[::1]:abc",
+        "[::1]:",
         "",
         " ",
     ] {
@@ -1678,4 +1684,116 @@ async fn stop_async_aborts_a_serve_task_that_ignores_shutdown() {
         aborted.is_ok(),
         "the stuck serve task must be aborted, not abandoned"
     );
+}
+
+/// A database fault while loading or rotating the signing secret must
+/// surface as an error naming the step that failed -- never as a fresh
+/// secret the caller believes is persisted, and never as a silent
+/// rotation. Renaming the settings table away fails every read and
+/// write while leaving the connection itself healthy.
+#[test]
+fn secret_load_and_rotate_surface_database_faults() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("ALTER TABLE settings RENAME TO settings_hidden;")
+        .unwrap();
+
+    let err = load_or_create_secret(&conn).expect_err("a failed secret read must not be answered");
+    assert!(
+        err.contains("reading"),
+        "the load error must name the read step, got: {err}"
+    );
+    let err = rotate_secret(&conn).expect_err("a failed rotation must not report success");
+    assert!(
+        err.contains("persisting"),
+        "the rotate error must name the persist step, got: {err}"
+    );
+}
+
+/// The mirror fault: reads answer "no secret yet" but the write that
+/// would persist the generated one fails. Returning the generated
+/// secret anyway would hand the caller a key that validates nothing
+/// after the next boot re-reads the (still empty) settings table.
+#[test]
+fn a_generated_secret_that_cannot_persist_is_not_returned() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_settings_insert BEFORE INSERT ON settings          BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+
+    let err = load_or_create_secret(&conn)
+        .expect_err("an unpersisted generated secret must not be returned");
+    assert!(
+        err.contains("persisting"),
+        "the error must name the persist step, got: {err}"
+    );
+}
+
+/// A store id is joined into a filename, so a traversal id must be
+/// refused by this door rather than opening a database outside the
+/// data directory.
+#[test]
+fn open_api_store_connection_refuses_a_traversal_store_id() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-traversal");
+    let data_dir = scratch.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let manager = platform_core::StoreDatabaseManager::new(data_dir, kasirmu_core::migrations::ALL);
+
+    let err = match open_api_store_connection(&manager, "../escape") {
+        Ok(_) => panic!("a traversal store id must be refused"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("preparing store db"),
+        "the refusal must name the step, got: {err}"
+    );
+    assert!(
+        !scratch.path().join("escape.sqlite").exists() && !scratch.path().join("store-..").exists(),
+        "no database file may be created outside the data directory"
+    );
+}
+
+/// start binds before it builds the router, so a failure after the
+/// bind (here: the image directory cannot be created because a regular
+/// file stands where its parent must be) must release the listener --
+/// the same explicit port binds cleanly on the retry instead of
+/// reporting a phantom conflict with a server that never started.
+#[tokio::test]
+async fn a_failed_start_releases_the_bound_port() {
+    let (dir, _scratch) = temp_image_dir("failed-start");
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let db = Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db()));
+    let err = match start(
+        db.clone(),
+        PathBuf::from(":memory:"),
+        blocker.join("images"),
+        "f".repeat(32),
+        port,
+    )
+    .await
+    {
+        Ok(_) => panic!("an uncreatable image dir must fail the start"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("creating image dir"),
+        "the error must name the failing step, got: {err}"
+    );
+
+    let handle = start(
+        db,
+        PathBuf::from(":memory:"),
+        dir.join("images"),
+        "f".repeat(32),
+        port,
+    )
+    .await
+    .expect("the failed start must have released the port");
+    assert_eq!(handle.port, port);
+    handle.stop_async().await;
 }

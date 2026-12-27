@@ -139,7 +139,12 @@ vi.mock('@tauri-apps/api/core', () => ({
 // attempt id must absorb. The real component's internals (QR canvas,
 // polling) are not under test here.
 vi.mock('@/components/QrisQrDisplay', () => ({
-  default: (props: { isOpen: boolean; onPaymentConfirmed: () => void; qrString?: string }) =>
+  default: (props: {
+    isOpen: boolean;
+    onPaymentConfirmed: () => void;
+    onClose?: () => void;
+    qrString?: string;
+  }) =>
     props.isOpen && props.qrString ? (
       // Auto instance: a single confirmation trigger. The real component's
       // poll/countdown/re-issue behavior is pinned in QrisQrDisplay.test;
@@ -148,15 +153,22 @@ vi.mock('@/components/QrisQrDisplay', () => ({
         qris-auto-confirm
       </button>
     ) : props.isOpen ? (
-      <button
-        type="button"
-        onClick={() => {
-          props.onPaymentConfirmed();
-          props.onPaymentConfirmed();
-        }}
-      >
-        qris-poll-double-confirm
-      </button>
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            props.onPaymentConfirmed();
+            props.onPaymentConfirmed();
+          }}
+        >
+          qris-poll-double-confirm
+        </button>
+        {/* The real display carries an X whose contract is onClose; the stub had
+            no way to fire it, which left the parent's onClose hand unexecuted. */}
+        <button type="button" onClick={() => props.onClose?.()}>
+          qris-manual-close
+        </button>
+      </>
     ) : null,
 }));
 
@@ -3766,6 +3778,82 @@ describe('PaymentModal — a points redemption cannot ride on a split or gateway
     }
   });
 
+  it('keeps the invoice door open on a shortfall retry, so the receipt can be invoiced (round 187)', async () => {
+    // The retry's onComplete had never been driven past its first statements: the
+    // two receipt cases above prove the PRINT, but nothing proved that the retry
+    // records the committed sale id (PaymentModal.tsx:2383). That id is what hands
+    // the receipt its onIssueTaxInvoice handler (:2481), so a retry that dropped it
+    // would offer no way to invoice a sale the customer had already paid for.
+    const shortfallPayload = {
+      requiresResolution: true,
+      shortfalls: [
+        {
+          sku: 'COFFEE',
+          productName: 'Coffee',
+          requestedQty: 5,
+          primaryQtyAvailable: 2,
+          deficit: 3,
+          primaryLocationId: 'main',
+          alternatives: [{ locationId: 'alt-1', qtyAvailable: 3 }],
+        },
+      ],
+    };
+    const impl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'complete_sale_scoped') {
+        return Promise.reject(
+          new Error('validation error: stock: ' + JSON.stringify(shortfallPayload)),
+        );
+      }
+      if (cmd === 'complete_sale_with_resolved_shortfalls_scoped') {
+        return Promise.resolve({ saleId: 'sale-1', total: { minorUnits: 700, currency: 'USD' }, lineCount: 1 });
+      }
+      if (cmd === 'get_sale_scoped') {
+        return Promise.resolve({
+          displayCode: 'INV-77',
+          subtotal: { minor_units: 700, currency: 'USD' },
+          taxTotal: { minor_units: 0, currency: 'USD' },
+          total: { minor_units: 700, currency: 'USD' },
+          lines: [
+            {
+              sku: 'COFFEE',
+              qty: 1,
+              unit_price: { minor_units: 700, currency: 'USD' },
+              line_total: { minor_units: 700, currency: 'USD' },
+            },
+          ],
+        });
+      }
+      return impl(cmd);
+    });
+    try {
+      await renderWithFluent(
+        <PaymentModal
+          open
+          lineItems={[lineItem()]}
+          total={usd(700)}
+          userId="test-user-id"
+          sessionToken="mock-token"
+          onComplete={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const input = screen.getByLabelText(/amount tendered/i);
+      await userEvent.type(input, '10');
+      await userEvent.click(screen.getByTestId('settle-button'));
+      await userEvent.click(await screen.findByText('Confirm & Continue'));
+
+      // THE ASSERTION: the retry's receipt offers invoicing, which can only be
+      // handed over when completedSaleId was recorded by the retry path.
+      expect(
+        await screen.findByRole('button', { name: /Issue Tax Invoice/i }),
+      ).toBeInTheDocument();
+    } finally {
+      invokeMock.mockImplementation(impl);
+    }
+  });
+
 describe('PaymentModal — checkout fan-out and payload mapping', () => {
   // The four cases below exist because these are the payloads the BACKEND acts on,
   // and until now nothing asserted them: the promotion preview feeds the figure the
@@ -5394,5 +5482,308 @@ describe('PaymentModal — the gift-card tender door (round 160)', () => {
       const shown = screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
       expect(shown, 'the gateway path reported nothing').toMatch(/kitchen/i);
     });
+  });
+});
+// ── Round 216: the gateway discount write and the single-tab gift-card split ──
+//
+// Two payload seams that only exist on their own tender paths. `buildGatewaySale`
+// writes the cart discount BEFORE it rings the lines, so a gateway (QRIS/card)
+// sale charges the discounted figure the cashier just showed the customer — the
+// direct path had a case for its discount, the gateway twin did not.
+//
+// `buildTenderSplits` has three shapes: split rows, the single gift-card tab, and
+// undefined. Only the split-row shape was graded (ADR-82's case turns split mode
+// on), so the single-tab arm — a card covering the whole cart — was unexecuted
+// even though it is the ordinary way a gift card is tendered.
+
+describe('PaymentModal — gateway discount write and the single-tab gift-card split', () => {
+  const callsOf = (cmd: string) =>
+    invokeMock.mock.calls.filter(([c]) => c === cmd) as unknown[][];
+
+  it('writes the cart discount before a gateway sale so the charge matches the shown total', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        discountPercent={10}
+        discountLabel="Member"
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+
+    // The QR display's poll confirms twice for one scan (the reason the attempt id
+    // exists), so the write is re-issued per attempt; every copy must carry the
+    // same discount, or a replay would charge a different figure than the first.
+    await waitFor(() => expect(callsOf('set_cart_discount_scoped').length).toBeGreaterThan(0));
+    for (const call of callsOf('set_cart_discount_scoped')) {
+      const args = (call[1] as { args: Record<string, unknown> }).args;
+      expect(args['percent']).toBe(10);
+      expect(args['label']).toBe('Member');
+    }
+  });
+
+  it('settles a gift card tab as one tender of its own split', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') {
+        return Promise.resolve({ features: ['gift-cards'] });
+      }
+      if (cmd === 'get_gift_card_balance_scoped') {
+        return Promise.resolve({ balance_minor: 1000, currency: 'USD', status: 'active' });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(screen.getByLabelText(/Gift Card/));
+    await userEvent.type(document.getElementById('gift-card-payment-input') as HTMLInputElement, 'GC-1000-0000-0000');
+    await userEvent.click(screen.getByRole('button', { name: 'Check' }));
+    await screen.findByText(/Available Balance/i);
+    const applyButton = screen
+      .getAllByRole('button')
+      .find((b) => /gift-cards-payment-apply-btn|Apply/i.test(b.textContent ?? '')) as HTMLButtonElement;
+    await userEvent.click(applyButton);
+
+    await userEvent.click(screen.getByTestId('settle-button'));
+    await waitFor(() => expect(callsOf('complete_sale_scoped').length).toBe(1));
+
+    const complete = (callsOf('complete_sale_scoped')[0]![1] as {
+      args: { paymentSplits?: Array<{ method: string; amountMinor: number; gatewayReference?: string }> };
+    }).args;
+    expect(complete.paymentSplits).toEqual([
+      { method: 'gift_card', amountMinor: 700, gatewayReference: 'GC-1000-0000-0000' },
+    ]);
+  });
+});
+// ── Round 217: serials on the gateway path, and the manual-QR close ──
+//
+// The serial mapping (`serialNumbers` -> SerialNumberArg[]) exists TWICE: in
+// `complete` for the direct path and again inside `buildGatewaySale` for every
+// gateway tender. Only the direct copy had a case, so a QRIS sale that recorded
+// warranty serials on the direct path could silently lose them at the gateway.
+//
+// The second case closes the manual QR display through its own X, which is the
+// only path that hands `setShowQr(false)` to `QrisQrDisplay`'s onClose — the
+// auto-charge display is wired to `handleAutoCancel` instead.
+
+describe('PaymentModal — gateway serials and the manual-QR close', () => {
+  const callsOf = (cmd: string) =>
+    invokeMock.mock.calls.filter(([c]) => c === cmd) as unknown[][];
+
+  it('carries the typed serials on a gateway sale too', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem(), lineItem({ id: 'line-2' as LineId, sku: 'TEA' as Sku, name: 'Tea' })]}
+        total={usd(1050)}
+        serialNumbers={{ 'line-1': 'SN-1', 'line-2': '   ' }}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+
+    await waitFor(() => expect(callsOf('complete_sale_scoped').length).toBeGreaterThan(0));
+    for (const call of callsOf('complete_sale_scoped')) {
+      const args = (call[1] as { args: { serialNumbers?: Array<{ sku: string; serial: string }> } }).args;
+      // Blank serials are filtered on both paths; the line lookup maps id -> sku.
+      expect(args.serialNumbers).toEqual([{ sku: 'COFFEE', serial: 'SN-1' }]);
+    }
+  });
+
+  it('closes the manual QR display from its own close button without settling', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: 'qris-manual-close' }));
+
+    // The display's onClose only clears its own flag: the payment modal must stay
+    // open and nothing may be charged by a cashier who changed their mind.
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'qris-poll-double-confirm' })).toBeNull(),
+    );
+    expect(callsOf('complete_sale_scoped')).toHaveLength(0);
+    expect(screen.getByTestId('settle-button')).toBeInTheDocument();
+  });
+});
+
+// ── A tender the terminal it moved to no longer offers (round 194) ────
+//
+// WHY THIS DESCRIBE EXISTS. Three of PaymentModal's state guards exist for the
+// cashier who CHANGES the situation under a chosen tender, and every existing
+// case mounts into the final situation instead:
+//
+//  · :409 `(!isRestaurantPos || !openBillOffered) && method === 'open_bill'` —
+//    an open bill chosen on a restaurant terminal must not survive a move to a
+//    store terminal, whose `hold_cart_scoped` refuses that bill type.
+//  · :414 `(isRestaurantPos || !payLaterOffered) && method === 'pay_later'` —
+//    the mirror: Kasbon is store-only.
+//  · :448 the credit-settings `.then`'s `cancelled` guard — a read that lands
+//    after the modal unmounted must not set state on a dead tree.
+//
+// The scope is read with `useWorkspaceScope()` during RENDER, so flipping the
+// mock is not enough on its own: the modal has to render again, which is what
+// the deferred reads below are for (a resolved promise is a state update, and a
+// state update is a render).
+describe('PaymentModal — a tender stopped by the terminal it moved to', () => {
+  type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
+  const defer = <T,>(): Deferred<T> => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  };
+
+  const setScope = (typeKey: string) =>
+    vi.mocked(useWorkspaceScope).mockReturnValue({
+      storeId: 'store-1',
+      instanceId: 'instance-1',
+      typeKey,
+    });
+
+  const TREE = (props: { selectedCustomer?: unknown } = {}) => (
+    <PaymentModal
+      open
+      sessionToken="mock-token"
+      lineItems={[lineItem()]}
+      total={usd(700)}
+      userId="test-user-id"
+      selectedCustomer={(props.selectedCustomer ?? null) as never}
+      onComplete={vi.fn()}
+      onClose={vi.fn()}
+    />
+  );
+
+  /** Mount with extra command answers layered over the file's own implementation. */
+  const mountWith = async (props: { selectedCustomer?: unknown } = {}, extra: Record<string, (cmd: string, args?: unknown) => Promise<unknown>> = {}) => {
+    const original = (invokeMock.getMockImplementation() ?? (() => Promise.resolve({}))) as (
+      cmd: string,
+      args?: unknown,
+    ) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string, args?: unknown) => {
+      const handler = extra[cmd];
+      return handler ? handler(cmd, args) : original(cmd, args);
+    });
+    const view = await renderWithFluent(TREE(props));
+    return { view, restore: () => invokeMock.mockImplementation(original) };
+  };
+
+  it('returns an open bill to Cash when the terminal stops being a restaurant', async () => {
+    setScope('restaurant-pos');
+    // The credit-settings read is the render trigger: hold it open, flip the
+    // terminal, then let it land.
+    const creditSettings = defer<unknown>();
+    const { view, restore } = await mountWith({}, {
+      get_credit_settings_scoped: () => creditSettings.promise,
+    });
+    try {
+      const openBill = await screen.findByRole('radio', { name: /open bill/i });
+      await userEvent.click(openBill);
+      await waitFor(() => expect(openBill).toBeChecked());
+
+      setScope('store-pos');
+      await act(async () => {
+        creditSettings.resolve({});
+      });
+
+      // Complete must not be armed on a tender the store terminal cannot hold.
+      await waitFor(() => expect(screen.getByRole('radio', { name: /^cash$/i })).toBeChecked());
+      expect(screen.queryByRole('radio', { name: /open bill/i })).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('returns the Kasbon tender to Cash when the modal is moved onto a restaurant terminal', async () => {
+    setScope('store-pos');
+    const summary = defer<unknown>();
+    const customer = { id: 'cust-1', name: 'Ada', phone: null, email: null, notes: '', created_at: '', updated_at: '' };
+    const { view, restore } = await mountWith({ selectedCustomer: customer }, {
+      get_local_payment_methods_scoped: () =>
+        Promise.resolve([
+          { railCode: 'pay_later', label: 'Kasbon', isEnabled: true, scope: 'location', parameters: '{}' },
+        ]),
+      get_customer_receivables_summary_scoped: () => summary.promise,
+    });
+    try {
+      await waitFor(() =>
+        expect(document.getElementById('payment-method-pay-later')).not.toBeNull(),
+      );
+      fireEvent.click(document.getElementById('payment-method-pay-later')!);
+      await waitFor(() => expect(screen.getByTestId('settle-button')).toBeEnabled());
+
+      setScope('restaurant-pos');
+      await act(async () => {
+        summary.resolve({
+          customerId: 'cust-1',
+          outstandingTotal: { minor_units: 0, currency: 'USD' },
+          openCount: 0,
+          hasOverdue: false,
+        });
+      });
+
+      await waitFor(() => expect(screen.getByRole('radio', { name: /^cash$/i })).toBeChecked());
+      expect(document.getElementById('payment-method-pay-later')).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('ignores a credit-settings read that lands after the modal has gone', async () => {
+    const creditSettings = defer<unknown>();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { view, restore } = await mountWith({}, {
+      get_credit_settings_scoped: () => creditSettings.promise,
+    });
+    try {
+      await screen.findByTestId('settle-button');
+      view.unmount();
+      // The promise still resolves — the guard, not the unmount, is what keeps it
+      // off a dead tree.
+      await act(async () => {
+        creditSettings.resolve({ enabled: true, maxLimitMinor: 0 });
+      });
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+      restore();
+    }
   });
 });

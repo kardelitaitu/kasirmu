@@ -406,9 +406,9 @@ pub(in crate::settings) fn remote_sync_admits(key: &str) -> bool {
 
 /// Warn for one key refused on the replication egress. Key and policy only.
 pub(in crate::settings) fn warn_refused_settings_key(key: &str) {
-    tracing::warn!(
-        key = %key,
-        policy = IngestPolicy::RemoteSync.label(),
-        "settings key refused by sync egress policy (not enqueued, batch continues)"
-    );
+    // Hoisted out of the macro: a field expression inside `warn!` is
+    // only evaluated when a subscriber is listening, so the label
+    // call sat on a line no test could cover without one.
+    let policy = IngestPolicy::RemoteSync.label();
+    tracing::warn!(key = %key, policy, "settings key refused by sync egress policy (not enqueued, batch continues)");
 }

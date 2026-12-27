@@ -145,6 +145,30 @@ describe('semantic topology contract', () => {
     expect(validateTopologyGraph(normalized)).toEqual([]);
   });
 
+  it('normalizes legacy Store → Warehouse geometry into an ownership scope wire', () => {
+    // The third legacy identity pair. Store → Workspace and Workspace →
+    // Warehouse both had cases; the Store → Warehouse pair (a branch owning a
+    // Stock Room with no semantic fields stored yet) did not, so the
+    // :368-375 inference was never exercised and the warehouse scope only ever
+    // arrived already semantic (warehouseScopeWire / the graph() helper).
+    const normalized = graph(
+      [branch(), warehouse('wh-1')],
+      [{ id: 'wire-legacy-wh', fromNodeId: 'branch-1', toNodeId: 'wh-1', fromPort: 'right', toPort: 'left', direction: 'one-way' }],
+      { addWarehouseScope: false },
+    );
+
+    expect(normalized.wires).toHaveLength(1);
+    expect(normalized.wires[0]).toMatchObject({
+      fromPortId: 'location-out',
+      toPortId: 'location-in',
+      relationshipType: 'location',
+      legacyInferred: true,
+    });
+    // And the inferred scope satisfies the warehouse's primary-input requirement
+    // on its own — that is the whole reason the pair exists.
+    expect(validateTopologyGraph(normalized)).toEqual([]);
+  });
+
   it('rejects ambiguous legacy workspace-to-workspace wires with a repairable error', () => {
     const normalized = graph(
       [branch(), workspace('ws-1'), workspace('ws-2')],
@@ -1446,5 +1470,77 @@ describe('topology issue-key formats', () => {
   it('pins both formats the dismissal store persists', () => {
     expect(topologyIssueKey('n1', 'm2')).toBe('node:n1:m2');
     expect(topologyGraphIssueKey('m2')).toBe('graph:m2');
+  });
+});
+
+// ── Two refusals the suite had never reached ───────────────────────────────
+//
+// Both live in validateTopologyGraph's cardinality pass and both are refusals
+// rather than repairs: a second POS feed into one KDS, and an operation feed
+// into a Stock Room from a source the pairing table does not admit. The suite
+// built the single-feed KDS case (:434) and the OUTPUT fan-out, but never the
+// over-subscribed input or the wrong-source input, so the two pushes were dark.
+
+describe('topology contract — cardinality and source refusals', () => {
+  it('rejects a second operation feed into the same KDS', () => {
+    const restoA = { ...workspace('resto-a'), metadata: { typeKey: 'restaurant-pos' } };
+    const restoB = { ...workspace('resto-b'), metadata: { typeKey: 'restaurant-pos' } };
+    const kds = { ...workspace('kds'), metadata: { typeKey: 'kds' } };
+    const errors = validateTopologyGraph(graph(
+      [branch(), restoA, restoB, kds],
+      [
+        ownershipWire('wire-a-location', 'resto-a'),
+        ownershipWire('wire-b-location', 'resto-b'),
+        {
+          id: 'wire-a-kds', fromNodeId: 'resto-a', fromPortId: 'operation-out',
+          toNodeId: 'kds', toPortId: 'operation-in', relationshipType: 'generic',
+          direction: 'one-way',
+        },
+        {
+          id: 'wire-b-kds', fromNodeId: 'resto-b', fromPortId: 'operation-out',
+          toNodeId: 'kds', toPortId: 'operation-in', relationshipType: 'generic',
+          direction: 'one-way',
+        },
+      ],
+    ));
+
+    expect(errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        code: 'multiple-operation-inputs',
+        messageId: 'topology-validation-multiple-operation',
+        nodeId: 'kds',
+        portId: 'operation-in',
+      }),
+    ]));
+  });
+
+  it('refuses a warehouse operation feed from a source that may not feed it', () => {
+    // A Stock Room's primary scope is the Branch Location or a Retail POS
+    // operation feed — a KDS is neither, and its operation-out is admitted for
+    // KDS targets only. The wire must be refused with its own code rather than
+    // silently counting as the warehouse's one primary input.
+    const kds = { ...workspace('kds'), metadata: { typeKey: 'kds' } };
+    const wh = warehouse('wh-1');
+    const errors = validateTopologyGraph(graph(
+      [branch(), kds, wh],
+      [
+        ownershipWire('wire-kds-location', 'kds'),
+        {
+          id: 'wire-kds-wh', fromNodeId: 'kds', fromPortId: 'operation-out',
+          toNodeId: 'wh-1', toPortId: 'operation-in', relationshipType: 'generic',
+          direction: 'one-way',
+        },
+      ],
+    ));
+
+    expect(errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        code: 'invalid-warehouse-operation-source',
+        messageId: 'topology-validation-invalid-warehouse-operation-source',
+        nodeId: 'wh-1',
+        wireId: 'wire-kds-wh',
+        portId: 'operation-in',
+      }),
+    ]));
   });
 });

@@ -477,6 +477,55 @@ describe('ExpoScreen', () => {
     });
   });
 
+  it('renders the empty board without touching the IPC when there is no session token (round 184)', async () => {
+    // The load effect bails at its first guard (ExpoScreen.tsx:179) so a shell that
+    // has not finished bootstrapping never fires a tokenless read. It also never
+    // clears initialLoading, which is why the board stays on the skeleton.
+    wsBox.token = null as unknown as string;
+    try {
+      renderExpo();
+      await waitFor(() => {
+        expect(document.querySelector('.kds-expo-loading')).toBeTruthy();
+      });
+      expect(mockList).not.toHaveBeenCalled();
+    } finally {
+      wsBox.token = 'tok-expo';
+    }
+  });
+
+  it('dismisses the recall dialog from the backdrop, by click and by Escape (round 184)', async () => {
+    const served = makeOrder({
+      id: 'srv-184',
+      display_number: 44,
+      status: 'served',
+      served_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+      kitchen_zone: 'grill',
+    });
+    mockList.mockResolvedValue([served]);
+    await renderExpo();
+    await screen.findByTestId('kds-expo-recall-open');
+
+    // The backdrop handler only closes when the CLICKED node IS the backdrop
+    // (ExpoScreen.tsx:545-547), so a click on the panel must leave it open.
+    fireEvent.click(screen.getByTestId('kds-expo-recall-open'));
+    await screen.findByTestId('kds-expo-recall-dialog');
+    fireEvent.click(document.querySelector('.kds-expo-modal') as HTMLElement);
+    expect(screen.getByTestId('kds-expo-recall-dialog')).toBeInTheDocument();
+
+    fireEvent.click(document.querySelector('.kds-expo-modal-backdrop') as HTMLElement);
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId('kds-expo-recall-dialog')).toBeNull();
+    });
+
+    // Escape is handled on the backdrop too (:548).
+    fireEvent.click(screen.getByTestId('kds-expo-recall-open'));
+    await screen.findByTestId('kds-expo-recall-dialog');
+    fireEvent.keyDown(document.querySelector('.kds-expo-modal-backdrop') as HTMLElement, { key: 'Escape' });
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId('kds-expo-recall-dialog')).toBeNull();
+    });
+  });
+
   it('surfaces a failed restore as a localized alert, not a raw message', async () => {
     mockUpdateStatus.mockRejectedValue(new Error('backend rejected backward move'));
     const served = makeOrder({
@@ -782,6 +831,23 @@ describe('ExpoScreen — the item ladder and its refusals (round 67)', () => {
     mockUpdateLineItem.mockRejectedValueOnce(new Error('kitchen link down'));
     await act(async () => { fireEvent.click(dish); });
     expect(await screen.findByText('Failed to update the order — try again')).toBeInTheDocument();
+  });
+
+  it('speaks the dish name when a single line reaches the pass (round 184)', async () => {
+    mockList.mockResolvedValue([
+      makeOrder({ id: 'o-3', display_number: 12, status: 'preparing', kitchen_zone: 'Grill' }),
+    ]);
+    mockLines.mockResolvedValue([
+      item({ id: 'item-9', display_name: 'Sate Padang', item_status: 'preparing' }),
+    ]);
+    mockUpdateLineItem.mockResolvedValue(undefined);
+    await renderExpo();
+
+    const dish = await screen.findByTestId('kds-order-card-12-item-item-9');
+    await act(async () => { fireEvent.click(dish); });
+    await waitFor(() => { expect(mockUpdateLineItem).toHaveBeenCalledWith('item-9', 'ready'); });
+    // The line-level TTS arm (:316) names the DISH, not the ticket.
+    await waitFor(() => { expect(mockSpeak).toHaveBeenCalledWith(expect.stringContaining('Sate Padang')); });
   });
 
   it('speaks the ticket number when a whole ticket reaches the pass', async () => {

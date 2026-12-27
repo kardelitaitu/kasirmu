@@ -1866,65 +1866,6 @@ fn decide_update_refuses_a_blank_asset_url() {
 }
 
 #[test]
-fn update_urls_must_be_https_outside_loopback() {
-    for trusted in [
-        "https://github.com/kardelitaitu/kasirmu/releases/download/v1/a.apk",
-        "https://example.com/a.apk?token=abc",
-        "http://127.0.0.1:8080/a.apk",
-        "http://localhost:8080/latest-android.json",
-        "http://[::1]:8080/a.apk",
-    ] {
-        assert!(update_url_is_trusted(trusted), "{trusted} must be trusted");
-        assert!(validate_update_url(trusted, "APK download").is_ok());
-    }
-    for refused in [
-        "http://example.com/a.apk",
-        "http://192.168.1.10/a.apk",
-        "ftp://example.com/a.apk",
-        "file:///data/local/tmp/a.apk",
-        "https://user:pass@example.com/a.apk",
-        "https://example.com/a.apk ",
-        " https://example.com/a.apk",
-        "",
-        "not a url",
-        "//example.com/a.apk",
-    ] {
-        assert!(
-            !update_url_is_trusted(refused),
-            "{refused:?} must be refused"
-        );
-        match validate_update_url(refused, "APK download") {
-            Err(AppError::Invalid(_)) => {}
-            other => panic!("expected Invalid for {refused:?}, got {other:?}"),
-        }
-    }
-    let oversized = format!("https://example.com/{}.apk", "a".repeat(MAX_UPDATE_URL_LEN));
-    assert!(
-        !update_url_is_trusted(&oversized),
-        "oversized URL must be refused"
-    );
-}
-
-#[test]
-fn expected_digest_must_be_sha256_hex() {
-    assert!(validate_expected_sha256(&"a".repeat(64)).is_ok());
-    assert!(validate_expected_sha256(&"0123456789ABCDEF".repeat(4)).is_ok());
-    for refused in [
-        "",
-        "abc",
-        &"a".repeat(63),
-        &"a".repeat(65),
-        &"g".repeat(64),
-        &"a".repeat(64).replace('a', " "),
-    ] {
-        match validate_expected_sha256(refused) {
-            Err(AppError::Invalid(_)) => {}
-            other => panic!("expected Invalid for digest {refused:?}, got {other:?}"),
-        }
-    }
-}
-
-#[test]
 fn both_update_commands_validate_their_source_before_fetching() {
     // Source pin: the pure helpers above prove the rule, this proves the
     // commands actually call them before any network/filesystem work, and
@@ -2006,19 +1947,4 @@ fn the_download_stream_is_capped_at_the_expected_size() {
         shutdown.unwrap() < remove.unwrap(),
         "the handle must shut down before the partial is removed"
     );
-}
-
-#[test]
-fn a_chunk_crossing_the_expected_size_refuses_the_download() {
-    // Exactly at the bound is the finished APK; one byte past it is not.
-    assert!(!download_exceeded_expected(900, 100, 1000));
-    assert!(download_exceeded_expected(900, 101, 1000));
-    assert!(download_exceeded_expected(1000, 1, 1000));
-    assert!(!download_exceeded_expected(1000, 0, 1000));
-    // A partial already longer than the APK is poisoned before any request.
-    assert!(download_exceeded_expected(1001, 0, 1000));
-    // No stated size: no bound to enforce, checksum stays the arbiter.
-    assert!(!download_exceeded_expected(u64::MAX - 1, 100, 0));
-    // Saturating, never wrapping back under the bound.
-    assert!(download_exceeded_expected(u64::MAX - 1, 100, 1000));
 }

@@ -875,6 +875,12 @@ impl TenantSubscription {
             return (false, None);
         };
         let is_trial = trial.is_trial.and_then(|v| v.as_bool()).unwrap_or(false);
+        if !is_trial {
+            // A date without the flag is not a trial deadline: surfacing
+            // it would put a trial end on a paid subscription in the
+            // entitlements projection, which copies this verbatim.
+            return (false, None);
+        }
         let ends_at = trial
             .trial_ends_at
             .and_then(|v| v.as_str().map(str::to_string))

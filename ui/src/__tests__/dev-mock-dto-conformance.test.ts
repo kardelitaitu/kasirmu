@@ -18,12 +18,12 @@
 //   - `start_device_pairing` answered `base_url` + `qr_payload`, fields that exist on
 //     no Rust struct, so `qr_url` was undefined and both pairing screens printed the
 //     literal Fluent pattern "…or visit {$url}" (round 26).
-//   - `check_license_status` omitted `deviceRevoked`, so the DTO did not match its own
+//   - `check_license_status_scoped` omitted `deviceRevoked`, so the DTO did not match its own
 //     declared interface (round 27).
 //
 // The ~50 `api-*-contract` suites do NOT cover this: they assert the correct IPC command
 // NAME is called, never the payload's shape. `api-license-contract.test.ts:48-51`
-// hand-writes a `check_license_status` fixture missing `deviceRevoked` and nothing
+// hand-writes a `check_license_status_scoped` fixture missing `deviceRevoked` and nothing
 // complains, because `mockResolvedValue` accepts any object.
 //
 // HOW IT WORKS. Each entry pairs a command with a fixture TYPED AS THE DTO, so `tsc`
@@ -85,7 +85,7 @@ const PREPARE: PrepareUpdateResult = {
 /** Commands this objective's flows read fields from, paired with their declared DTO. */
 const CASES: { command: string; shape: object; dto: string; args?: unknown }[] = [
   { command: 'get_license_status', shape: LICENSE, dto: 'LicenseStatusDto' },
-  { command: 'check_license_status', shape: SERVER_LICENSE, dto: 'ServerLicenseStatus' },
+  { command: 'check_license_status_scoped', shape: SERVER_LICENSE, dto: 'ServerLicenseStatus' },
   { command: 'has_users', shape: USERS, dto: 'HasUsersResult' },
   { command: 'provision_device', shape: PROVISION, dto: 'ProvisionDeviceResult' },
   // The linking commands take args; the mock ignores them and answers a linked account.

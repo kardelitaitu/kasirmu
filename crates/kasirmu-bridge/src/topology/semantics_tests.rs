@@ -430,3 +430,154 @@ fn s18a_semantic_validation_maps_foundation_error_onto_bridge_error() {
     // The empty graph is not a semantic violation at this layer.
     assert!(validate_semantic_json(&[], &[]).is_ok());
 }
+
+// ── Slice 33e: semantics doors the ranking left ─────────────────────
+//
+// The fingerprint, ledger and envelope doors each carried a serialize
+// mapping no real payload can trip (plain JSON data never fails to
+// serialise), and the revision reader's settings fault was unpinned:
+// a missing settings table must fault, never read as revision 0 and
+// let a stale Apply overwrite a newer diagram. The serialize mappings
+// are now one generic body per output shape, pinned below with a
+// serializer that does fail.
+
+struct S33eFailingSerialize;
+
+impl serde::Serialize for S33eFailingSerialize {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("s33e serialize fault"))
+    }
+}
+
+#[test]
+fn s33e_topology_json_helpers_name_serialize_faults() {
+    let err = topology_json_string(&S33eFailingSerialize, "serialize topology")
+        .expect_err("a failing serializer must fault, not yield an empty envelope");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("serialize topology") && msg.contains("s33e serialize fault")),
+        "{err:?}"
+    );
+    let err = topology_json_bytes(&S33eFailingSerialize, "serialize topology request")
+        .expect_err("a failing serializer must fault, not hash an empty fingerprint input");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("serialize topology request") && msg.contains("s33e serialize fault")),
+        "{err:?}"
+    );
+
+    // Controls: real payloads serialise to the JSON both shapes store.
+    let text =
+        topology_json_string(&serde_json::json!({"revision": 3}), "serialize topology").unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["revision"], 3);
+    let bytes = topology_json_bytes(
+        &serde_json::json!({"revision": 3}),
+        "serialize topology request",
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["revision"],
+        3
+    );
+}
+
+#[test]
+fn s33e_current_revision_settings_fault_is_not_zero() {
+    let conn = crate::testing::temp_conn();
+    kasirmu_core::Settings::set(&conn, "oz-pos/topology", r#"{"revision":9}"#).unwrap();
+    assert_eq!(
+        current_topology_revision(&conn, "oz-pos/topology").unwrap(),
+        9,
+        "control: the stored revision reads back before the fault"
+    );
+
+    conn.execute_batch("DROP TABLE settings").unwrap();
+    let result = current_topology_revision(&conn, "oz-pos/topology");
+    assert!(
+        matches!(
+            result,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db | kasirmu_core::CoreErrorKind::Platform,
+                ..
+            })
+        ),
+        "a missing settings table is a fault, not a fresh diagram at revision 0: {result:?}"
+    );
+}
+
+#[test]
+fn s33e_fingerprint_binds_diagram_nodes() {
+    // The s18a matrix varied every Apply dimension except the diagram
+    // nodes themselves; a fingerprint that ignored them would let a
+    // replayed request id smuggle a different diagram past the ledger.
+    let fingerprint = |nodes: &[Value]| {
+        topology_apply_fingerprint("store-1", Some("b1"), 4, &[], &[], &[], nodes, &[], &[])
+            .unwrap()
+    };
+    let one = fingerprint(&[serde_json::json!({"id": "n1"})]);
+    assert_eq!(one, fingerprint(&[serde_json::json!({"id": "n1"})]));
+    assert_ne!(
+        one,
+        fingerprint(&[serde_json::json!({"id": "n2"})]),
+        "a different node must change the fingerprint"
+    );
+    assert_ne!(
+        one,
+        fingerprint(&[
+            serde_json::json!({"id": "n1"}),
+            serde_json::json!({"id": "n2"})
+        ]),
+        "an added node must change the fingerprint"
+    );
+    assert_ne!(one, fingerprint(&[]), "no nodes is a different request");
+}
+
+#[test]
+fn s33e_legacy_ownership_reads_a_valid_versioned_envelope() {
+    // The s18a pins covered the unversioned shape and versioned
+    // envelopes that fail validation; a valid versioned envelope must
+    // still resolve its branch, not degrade to "belongs to nobody".
+    let envelope = serde_json::json!({
+        "schema_version": TOPOLOGY_SCHEMA_VERSION,
+        "revision": 2,
+        "nodes": [{
+            "id": "branch-a", "type": "branch-location",
+            "store_profile_id": "branch-a"
+        }],
+        "wires": [],
+        "resolved_issue_keys": []
+    });
+    assert!(legacy_topology_belongs_to_branch(&envelope, "branch-a").unwrap());
+    assert!(!legacy_topology_belongs_to_branch(&envelope, "branch-b").unwrap());
+}
+
+#[test]
+fn s33e_load_shape_refuses_non_object_nodes_and_wires() {
+    // The topology_tests load-shape pins refuse objects with unusable
+    // ids; a stored node or wire that is not an object at all is
+    // corruption of the same kind and must fault Internal naming the
+    // position, not be served to an editor that keys by id.
+    for bad in [
+        serde_json::json!("n1"),
+        serde_json::json!(7),
+        Value::Null,
+        serde_json::json!(["n1"]),
+    ] {
+        let node = validate_load_shape(std::slice::from_ref(&bad), &[]);
+        assert!(
+            matches!(&node, Err(BridgeError::Internal(msg)) if msg.contains("node must be an object")),
+            "non-object node {bad} must refuse: {node:?}"
+        );
+        let wire = validate_load_shape(&[], std::slice::from_ref(&bad));
+        assert!(
+            matches!(&wire, Err(BridgeError::Internal(msg)) if msg.contains("wire must be an object")),
+            "non-object wire {bad} must refuse: {wire:?}"
+        );
+    }
+    // Control: bare-id objects still load.
+    assert!(
+        validate_load_shape(
+            &[serde_json::json!({"id": "n1"})],
+            &[serde_json::json!({"id": "w1"})]
+        )
+        .is_ok()
+    );
+}

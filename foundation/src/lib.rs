@@ -71,6 +71,7 @@ live work.
 
 #![deny(unsafe_code)]
 
+pub mod analytics;
 pub mod audit;
 pub mod audit_security;
 pub mod barcode;
@@ -104,6 +105,7 @@ pub mod rate_limiter;
 pub mod receipt_code;
 pub mod receipt_format;
 pub mod sales;
+pub mod shift_report;
 pub mod sku;
 pub mod staff_dto;
 pub mod tax;
@@ -114,6 +116,7 @@ pub mod topology_model;
 pub mod updater;
 pub mod validation;
 pub mod webp;
+pub mod workspace_dto;
 pub mod workspace_type;
 
 pub use barcode::Barcode;

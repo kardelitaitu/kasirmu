@@ -263,6 +263,16 @@ pub async fn record_crash_report(
         .map_err(Into::into)
 }
 
+/// Clamp a reported trim level to Android's maximum
+/// (`TRIM_MEMORY_COMPLETE`, 80). The door is unauthenticated — the OS
+/// event arrives through the renderer, possibly pre-session — and the
+/// sync daemon decays the level by 5 per skipped cycle, so an
+/// unclamped 255 would starve background sync far longer than any real
+/// trim event warrants (gate-debt batch 2).
+pub(crate) fn clamped_memory_pressure(level: u8) -> u8 {
+    level.min(80)
+}
+
 #[command]
 /// Dispatched when Android OS reports memory pressure (onTrimMemory / onLowMemory).
 ///
@@ -273,6 +283,7 @@ pub async fn notify_memory_pressure(
     level: u8,
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<(), AppError> {
+    let level = clamped_memory_pressure(level);
     state
         .memory_pressure_level
         .store(level, std::sync::atomic::Ordering::Relaxed);

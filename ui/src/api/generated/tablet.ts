@@ -2298,7 +2298,8 @@ export const commands = {
 	 */
 	getLicenseStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status", undefined, options),
 	/**
-	 *  Checks the license status against the PocketBase license server.
+	 *  Checks the license status against the PocketBase license server
+	 *  (SETTINGS_READ in the bridge; see module doc).
 	 * 
 	 *  Unlike [`get_license_status`] which reads locally-stored data, this
 	 *  command calls the server's `/api/v1/license/status` endpoint to get
@@ -2308,7 +2309,7 @@ export const commands = {
 	 *  The stored API key is decrypted and sent as a Bearer token for
 	 *  authentication. Returns the server's response directly.
 	 */
-	checkLicenseStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status", undefined, options),
+	checkLicenseStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status_scoped", { sessionToken }, options),
 	/**
 	 *  List workspace instances for the pre-session workspace picker.
 	 * 

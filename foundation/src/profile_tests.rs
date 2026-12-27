@@ -216,3 +216,22 @@ fn sensitive_write_policy_defaults_to_preserving_nothing() {
     assert!(!policy.keep_identity_record);
     assert!(!policy.keep_pay);
 }
+
+#[test]
+fn blank_emergency_contact_is_missing_not_complete() {
+    // The other six required fields are shape-checked, so a blank value
+    // is refused; the emergency pair was presence-only, so `Some("")`
+    // validated and counted as complete — a profile with no reachable
+    // emergency contact presented as finished.
+    for blank in ["", "   ", "\t"] {
+        let mut p = complete();
+        p.emergency_contact_name = Some(blank.into());
+        assert!(!p.is_complete(), "blank name {blank:?} must be incomplete");
+        assert_eq!(err_field(&p), "emergency_contact_name", "{blank:?}");
+
+        let mut p = complete();
+        p.emergency_contact_phone = Some(blank.into());
+        assert!(!p.is_complete(), "blank phone {blank:?} must be incomplete");
+        assert_eq!(err_field(&p), "emergency_contact_phone", "{blank:?}");
+    }
+}

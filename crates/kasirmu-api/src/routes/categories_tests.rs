@@ -52,3 +52,26 @@ fn store_error_response_maps_unknown_to_500() {
         );
     }
 }
+
+/// Route level: with PG configured but unreachable, the handler must
+/// answer a retryable 500 — never 200 with an empty list, which the
+/// POS would render as a shop with no categories.
+#[tokio::test]
+async fn list_categories_route_pg_storage_failure_is_500_not_empty() {
+    use std::str::FromStr;
+    let config = tokio_postgres::Config::from_str("postgres://nobody@127.0.0.1:1/none")
+        .expect("valid postgres URL");
+    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let pool = deadpool_postgres::Pool::builder(manager)
+        .max_size(1)
+        .build()
+        .expect("pool build");
+    let mut state = crate::AppState::test(kasirmu_core::migrations::fresh_db());
+    state.pg = Some(pool);
+    let resp = list_categories(State(state)).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a dead PG pool is not an empty category catalogue"
+    );
+}

@@ -149,7 +149,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     ("license::get_license_status", "no_session_resolution"),
-    ("license::check_license_status", "no_session_resolution"),
     (
         "offline::pending_offline_count_scoped",
         "resolves_session_names_no_permission",
@@ -180,10 +179,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ),
     (
         "scale::read_scale_weight_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "sync::get_sync_settings_scoped",
         "resolves_session_names_no_permission",
     ),
     (
@@ -359,7 +354,13 @@ pub const REGISTERED_TOTAL: usize = 428;
 /// paid — the no-session UI fallback arm retired, the tablet door and the
 /// dead desktop twin deleted, only the session-scoped read remains. No
 /// unjustified row is left in the census.
-pub const DEBT_CEILING: usize = 72;
+/// 72 -> 71 on 2026-12-27 (gate-debt batch 2): `sync::get_sync_settings_scoped`
+/// gated on SYNC_MANAGE in the bridge, closing the divergence where the
+/// desktop shell gated it in Wave 5 and the tablet stayed session-only.
+/// 71 -> 70 same batch: unscoped `license::check_license_status`
+/// replaced by the gated `check_license_status_scoped` registration
+/// (surface count unchanged, one debt row paid).
+pub const DEBT_CEILING: usize = 70;
 
 /// Lowered from 89 by T11: `settings::set_hardware_settings` shed its row by deletion,
 /// not by gating. Its only argument beyond the DTO was a renderer-supplied `user_id` --
@@ -403,7 +404,9 @@ pub const DEBT_CEILING: usize = 72;
 /// `browser::open_product_images` gated.
 /// 39 -> 38 with the Wave5 residuals: `settings::get_hardware_settings`
 /// deleted. Partition: 38 + 34 = 72 = DEBT_CEILING.
-pub const NO_SESSION_RESOLUTION: usize = 38;
+/// 38 -> 37 on 2026-12-27 (gate-debt batch 2): unscoped license status
+/// check replaced by its gated scoped twin. Partition: 37 + 33 = 70.
+pub const NO_SESSION_RESOLUTION: usize = 37;
 
 /// Authenticate-then-assume: a session is resolved and no permission asked.
 /// 45 + 44 = 89 = `DEBT_CEILING`, as the class counts must sum to the ledger.
@@ -434,7 +437,9 @@ pub const NO_SESSION_RESOLUTION: usize = 38;
 /// 48 -> 34 with Wave5: thirteen session-only doors gated (branding x4,
 /// categories x1, products x6, offline x2) and the refund false positive
 /// reclassified as gated. Partition: 39 + 34 = 73 = DEBT_CEILING.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 34;
+/// 34 -> 33 on 2026-12-27 (gate-debt batch 2): sync settings read gated
+/// on SYNC_MANAGE in the bridge.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 33;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

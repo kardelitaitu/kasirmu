@@ -201,18 +201,13 @@ fn walk_bus(classes: &[u8], visit: &mut impl FnMut(u8, UsbDeviceInfo)) -> Result
                 }
 
                 let if_num = setting.interface_number();
-                let mut ep_in = None;
-                let mut ep_out = None;
-
-                for ep in setting.endpoint_descriptors() {
-                    if ep.direction() == rusb::Direction::In {
-                        ep_in = Some(ep.address());
-                    } else {
-                        ep_out = Some(ep.address());
-                    }
-                }
-
-                let Some(ep_in) = ep_in else { continue };
+                let Some((ep_in, ep_out)) = pick_endpoints(
+                    setting
+                        .endpoint_descriptors()
+                        .map(|ep| (ep.direction(), ep.address())),
+                ) else {
+                    continue;
+                };
 
                 let (manufacturer, product, serial) = match device.open() {
                     Ok(handle) => (
@@ -247,6 +242,29 @@ fn walk_bus(classes: &[u8], visit: &mut impl FnMut(u8, UsbDeviceInfo)) -> Result
     }
 
     Ok(())
+}
+
+/// Choose the IN/OUT endpoint pair for one interface setting.
+///
+/// An interface with no IN endpoint is not a device this crate can read
+/// from, so it yields `None` and the walk skips it rather than registering
+/// a record with a fabricated endpoint. OUT is optional: a scanner is
+/// IN-only, and its record carries `endpoint_out: None` for the write
+/// paths to refuse on. When a setting lists several endpoints in one
+/// direction the last one wins, as the inline walk always did.
+fn pick_endpoints(
+    endpoints: impl IntoIterator<Item = (rusb::Direction, u8)>,
+) -> Option<(u8, Option<u8>)> {
+    let mut ep_in = None;
+    let mut ep_out = None;
+    for (direction, address) in endpoints {
+        if direction == rusb::Direction::In {
+            ep_in = Some(address);
+        } else {
+            ep_out = Some(address);
+        }
+    }
+    ep_in.map(|ep_in| (ep_in, ep_out))
 }
 
 /// One enumerated interface setting together with the class it matched on.
@@ -488,16 +506,41 @@ pub fn open_device(
         .open()
         .map_err(|e| HalError::Usb(format!("failed to open USB device: {e}")))?;
 
-    handle
-        .claim_interface(interface)
-        .map_err(|e| HalError::Usb(format!("failed to claim interface {interface}: {e}")))?;
-
-    // On Linux, detach the kernel driver if it's attached.
-    if handle.kernel_driver_active(interface).unwrap_or(false) {
-        let _ = handle.detach_kernel_driver(interface);
-    }
+    claim_interface_in_order(
+        interface,
+        |iface| handle.kernel_driver_active(iface),
+        |iface| handle.detach_kernel_driver(iface),
+        |iface| handle.claim_interface(iface),
+    )?;
 
     Ok(handle)
+}
+
+/// Claim `interface`, detaching an attached kernel driver first.
+///
+/// On Linux a kernel driver bound to the interface (usbhid for a scanner,
+/// usblp for a printer) makes `claim_interface` fail with BUSY, so the
+/// detach has to happen BEFORE the claim — detaching afterwards is
+/// unreachable exactly when it is needed. A failed detach is not fatal on
+/// its own: the claim that follows is the operation that must succeed, and
+/// its error is the one reported. A `kernel_driver_active` error (the
+/// normal answer on macOS/Windows, where the call is unsupported) reads as
+/// "no driver attached", as it always did.
+///
+/// The three handle operations are parameters so the ordering — the whole
+/// behaviour — is testable without USB hardware.
+fn claim_interface_in_order(
+    interface: u8,
+    kernel_driver_active: impl FnOnce(u8) -> Result<bool, rusb::Error>,
+    detach_kernel_driver: impl FnOnce(u8) -> Result<(), rusb::Error>,
+    claim_interface: impl FnOnce(u8) -> Result<(), rusb::Error>,
+) -> Result<(), HalError> {
+    if kernel_driver_active(interface).unwrap_or(false) {
+        let _ = detach_kernel_driver(interface);
+    }
+    claim_interface(interface)
+        .map_err(|e| HalError::Usb(format!("failed to claim interface {interface}: {e}")))?;
+    Ok(())
 }
 
 #[cfg(test)]

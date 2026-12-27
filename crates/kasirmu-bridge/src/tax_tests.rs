@@ -1380,3 +1380,116 @@ async fn s29e_broken_identity_db_is_core_not_a_denial_at_the_tax_gate() {
         "a broken identity DB must fault as Core, not deny: {result:?}"
     );
 }
+
+// ── slice 34a: window-only routing, unassigned categories, both-set update ──
+
+/// Window args alone (no scope ids) still route to the tier-scoped
+/// write under the tenant-global arm: the window is stored, not
+/// dropped by the legacy global-arm path.
+#[test]
+fn s34a_window_only_create_and_update_keep_the_window() {
+    let conn = temp_conn();
+    let mut create = slice13_create_args("Windowed VAT", 1100);
+    create.effective_from = Some("2026-01-01".into());
+    let created = run_create_tax_rate(&conn, &create).unwrap();
+    assert_eq!(created.scope.as_ref().unwrap().scope, "global");
+    let window = created.window.as_ref().unwrap();
+    assert_eq!(window.effective_from.as_deref(), Some("2026-01-01"));
+    assert!(window.effective_to.is_none());
+
+    let mut update = slice13_update_args(&created.id, "Windowed VAT 2", 1200);
+    update.effective_to = Some("2027-01-01".into());
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+    assert_eq!(updated.scope.as_ref().unwrap().scope, "global");
+    let window = updated.window.as_ref().unwrap();
+    assert!(window.effective_from.is_none());
+    assert_eq!(window.effective_to.as_deref(), Some("2027-01-01"));
+
+    // The stored row agrees: the list join reports the same window.
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].window.as_ref().unwrap().effective_to.as_deref(),
+        Some("2027-01-01")
+    );
+}
+
+/// A category with no tax assignment is omitted from the category
+/// list (not reported with an empty rate list), while an assigned
+/// neighbour is reported with exactly its rates.
+#[test]
+fn s34a_unassigned_category_is_omitted_from_category_rates() {
+    let conn = temp_conn();
+    let store = Store::new(&conn);
+    store
+        .create_category("cat-assigned", "Assigned", "#000000", "tag")
+        .unwrap();
+    store
+        .create_category("cat-bare", "Bare", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &slice13_create_args("VAT", 1100)).unwrap();
+    store
+        .set_category_tax_rates("cat-assigned", std::slice::from_ref(&rate.id))
+        .unwrap();
+
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "only the assigned category is reported");
+    assert_eq!(rows[0].category_id, "cat-assigned");
+    assert_eq!(rows[0].tax_rate_ids, vec![rate.id]);
+}
+
+/// Both scope ids on UPDATE refuse as mutually exclusive through the
+/// scoped door (not only on create), and the stored rate is untouched.
+#[tokio::test]
+async fn s34a_update_with_both_scope_ids_refuses_and_preserves_the_rate() {
+    let bridge = TestBridge::new();
+    let edit = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let read = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let ctx = bridge.ctx();
+    let seed = create_rate_scoped(&ctx, &edit, &slice13_create_args("Seed", 1100))
+        .await
+        .unwrap();
+    // Scope the caller to one location after seeding: if the both-set
+    // arm let the write through to the stored-scope gate, the global
+    // seed would refuse as PermissionDenied instead — so the
+    // mutual-exclusion error below pins the authorize layer itself.
+    {
+        use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+        let global = ctx.lock_global().await;
+        Store::new(&global)
+            .set_assignment(
+                "user-pin-settings:edit",
+                "role-pin-settings:edit",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-pin".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Location,
+                    scope_id: Some("store-pin".into()),
+                },
+            )
+            .unwrap();
+    }
+
+    let mut both = slice13_update_args(&seed.id, "Both", 100);
+    both.legal_entity_id = Some("ent".into());
+    both.location_id = Some("default".into());
+    let err = update_rate_scoped(&ctx, &edit, &both)
+        .await
+        .expect_err("both scope ids must refuse");
+    assert!(
+        matches!(&err, BridgeError::Core { message, .. }
+            if message.contains("mutually exclusive")),
+        "both-set update must name the mutual exclusion: {err:?}"
+    );
+
+    let rows = list_rates_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].name.as_str(), rows[0].rate_bps), ("Seed", 1100));
+}

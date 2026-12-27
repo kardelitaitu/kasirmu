@@ -451,3 +451,171 @@ async fn s29e_broken_store_tables_refuse_not_empty_for_every_fiscal_door() {
         );
     }
 }
+
+// ── Slice 33d: tax-invoice success door + scheme content ────────────
+//
+// Slice 29e swept the fault doors, but the success arm of
+// `issue_tax_invoice_scoped` (resolve primary location, claim, return
+// the number) and a stamped `get_sale_statutory_number_scoped` read
+// were never exercised through the bridge: only ghost/voided-shaped
+// refusals were. A bridge that returned an empty or wrong-sale number
+// would have passed every existing test.
+
+#[tokio::test]
+async fn s33d_issue_tax_invoice_scoped_issues_idempotently_and_reads_back() {
+    use kasirmu_core::permissions;
+    use kasirmu_core::session::SessionContext;
+
+    let tb = crate::testing::TestBridge::new();
+    // Seed the pin users/roles, then rebind them to a unique instance:
+    // the location resolver caches per instance id for 30s, and the
+    // shared `instance-pin` must not learn this test's binding (nor
+    // this test learn another lane's).
+    let _process = tb.token_granting(permissions::SALES_PROCESS).await;
+    let _view = tb.token_granting(permissions::SALES_VIEW).await;
+    for (token, slug) in [
+        ("s33d-process", "sales:process"),
+        ("s33d-view", "sales:view"),
+    ] {
+        tb.sessions().write().unwrap().insert(
+            token.into(),
+            SessionContext::new(
+                format!("user-pin-{slug}"),
+                format!("role-pin-{slug}"),
+                "terminal-s33d".into(),
+                "store-pin".into(),
+                "s33d-instance".into(),
+                "pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        for (label, sql) in [
+            (
+                "entity",
+                "INSERT INTO legal_entities (id, tenant_id, name) VALUES ('s33d-ent', 'default', 'S33d Entity')",
+            ),
+            (
+                "location",
+                "INSERT INTO locations (id, name, is_primary, legal_entity_id) VALUES ('loc-s33d', 'S33d Store', 1, 's33d-ent')",
+            ),
+            (
+                "inventory_location",
+                "INSERT INTO inventory_locations (id, name, type) VALUES ('loc-s33d', 'S33d Store', 'store')",
+            ),
+            (
+                "instance",
+                "INSERT INTO workspace_instances (id, type_key, location_id, name, bound_location_id) VALUES ('s33d-instance', 'store-pos', 'loc-s33d', 'S33d POS', 'loc-s33d')",
+            ),
+            (
+                "sales",
+                "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at) VALUES ('s33d-sale-1', 1000, 'IDR', 1, 'completed', '2026-01-01T00:00:00.000Z'), ('s33d-sale-2', 2000, 'IDR', 1, 'completed', '2026-01-01T00:00:00.000Z'), ('s33d-sale-void', 3000, 'IDR', 1, 'voided', '2026-01-01T00:00:00.000Z')",
+            ),
+        ] {
+            db.execute(sql, [])
+                .unwrap_or_else(|e| panic!("seed {label}: {e}"));
+        }
+        run_upsert(&db, &upsert_args("s33d-ent", "invoice", 4, "never")).unwrap();
+    }
+    let ctx = tb.ctx();
+
+    // A voided sale refuses and burns no ordinal.
+    assert!(
+        issue_tax_invoice_scoped(&ctx, "s33d-process", "s33d-sale-void")
+            .await
+            .is_err(),
+        "voided sale must not receive a tax invoice number"
+    );
+    assert_eq!(
+        get_sale_statutory_number_scoped(&ctx, "s33d-view", "s33d-sale-1")
+            .await
+            .unwrap(),
+        None,
+        "no number before issuance"
+    );
+
+    let first = issue_tax_invoice_scoped(&ctx, "s33d-process", "s33d-sale-1")
+        .await
+        .expect("issue first invoice");
+    assert_eq!(first, "INV/0001", "first claim is ordinal 1, padded");
+    assert_eq!(
+        get_sale_statutory_number_scoped(&ctx, "s33d-view", "s33d-sale-1")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("INV/0001"),
+        "the stamped number reads back on the same sale"
+    );
+
+    // Re-issue is idempotent: same number, counter untouched, so the
+    // next sale continues at 0002 with no gap.
+    let again = issue_tax_invoice_scoped(&ctx, "s33d-process", "s33d-sale-1")
+        .await
+        .expect("re-issue is idempotent");
+    assert_eq!(again, "INV/0001");
+    let second = issue_tax_invoice_scoped(&ctx, "s33d-process", "s33d-sale-2")
+        .await
+        .expect("issue second invoice");
+    assert_eq!(second, "INV/0002", "no ordinal burned by void/re-issue");
+    assert_eq!(
+        get_sale_statutory_number_scoped(&ctx, "s33d-view", "s33d-sale-2")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("INV/0002")
+    );
+}
+
+#[tokio::test]
+async fn s33d_fiscal_schemes_list_includes_inactive_and_gates_readers() {
+    use kasirmu_core::permissions;
+
+    let tb = crate::testing::TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO legal_entities (id, tenant_id, name)
+                 VALUES ('s33d-ent', 'default', 'S33d Entity');
+             INSERT INTO fiscal_schemes
+                 (id, tenant_id, legal_entity_id, scheme_code, name, parameters,
+                  is_active, created_at, updated_at)
+                 VALUES ('s33d-sch-off', 'default', 's33d-ent', 'b-retired', 'Retired',
+                         '{}', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                        ('s33d-sch-on', 'default', 's33d-ent', 'a-live', 'Live',
+                         '{}', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let ctx = tb.ctx();
+
+    // settings:edit alone is not a read grant on either list door.
+    assert!(matches!(
+        list_fiscal_schemes_scoped(&ctx, &edit).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_document_number_sequences_for_entity_scoped(&ctx, &edit, "s33d-ent").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    let schemes = list_fiscal_schemes_scoped(&ctx, &read)
+        .await
+        .expect("list schemes");
+    let mine: Vec<(&str, bool)> = schemes
+        .iter()
+        .filter(|s| s.legal_entity_id == "s33d-ent")
+        .map(|s| (s.scheme_code.as_str(), s.is_active))
+        .collect();
+    assert_eq!(
+        mine,
+        vec![("a-live", true), ("b-retired", false)],
+        "inactive schemes are included, ordered by scheme code"
+    );
+}

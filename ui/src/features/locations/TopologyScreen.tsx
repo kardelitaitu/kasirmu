@@ -1131,7 +1131,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
   // C2.2: second-location gate (Plus→Pro trigger) — the tier's
   // `max_locations()` quota caps how many location profiles can exist.
   const { caps, refresh: refreshCaps } = useSubscription();
-  // The header tier is derived, not fetched. It used to call `checkLicenseStatus`,
+  // The header tier is derived, not fetched. It used to call `checkLicenseStatusScoped`,
   // which is a network probe to the license server: with no activated license it
   // rejects, and the `catch → 'free'` fallback then displayed FREE on a debug
   // build whose quota gate upgrades Free to Premium (`commands/subscription.rs`),

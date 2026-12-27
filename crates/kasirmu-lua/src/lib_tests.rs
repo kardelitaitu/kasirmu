@@ -1180,6 +1180,53 @@ fn apply_discount_mistyped_label_treated_as_no_discount() {
     }
 }
 
+/// A script-supplied discount `label` was bounded only by the VM's
+/// 10 MiB memory cap: `string.rep('x', 5000000)` is a one-line
+/// script, yet the label is copied to a Rust `String`, persisted
+/// per sale (`discount_label`), and carried into history/reports —
+/// a tiny script amplifying into megabytes of stored output on
+/// every sale. The parse site must refuse an over-cap label the
+/// same fail-safe way as a mistyped one (whole result drops),
+/// while a label exactly at the cap still prices. The cap counts
+/// bytes, not chars: allocation and storage are byte-shaped, so
+/// 128 two-byte chars fit and 129 do not.
+#[test]
+fn apply_discount_oversized_label_treated_as_no_discount() {
+    for (script_label, why) in [
+        ("string.rep('x', 257)", "257 bytes is over the cap"),
+        (
+            "string.rep('\\195\\169', 129)",
+            "129 two-byte chars = 258 bytes",
+        ),
+        (
+            "string.rep('x', 5000000)",
+            "VM-sized label must not copy out",
+        ),
+    ] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function apply_discount(_) return {{ percent = 10, label = {script_label} }} end"
+        ))
+        .unwrap();
+        let result = lua.apply_discount(&[]).unwrap();
+        assert!(result.is_none(), "{why}: must yield None, got {result:?}");
+    }
+
+    for (script_label, expected_len) in [
+        ("string.rep('x', 256)", 256),
+        ("string.rep('\\195\\169', 128)", 256),
+    ] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function apply_discount(_) return {{ percent = 10, label = {script_label} }} end"
+        ))
+        .unwrap();
+        let result = lua.apply_discount(&[]).unwrap().unwrap();
+        assert_eq!(result.percent, 10);
+        assert_eq!(result.label.unwrap().len(), expected_len);
+    }
+}
+
 /// Same strict-typing contract for `calc_line_tax`, where coercion was
 /// worse: `is_inclusive = "false"` and `is_inclusive = 0` both read as
 /// `true` (Lua truthiness through mlua), flipping the tax divisor to
@@ -2398,4 +2445,184 @@ fn validate_order_oversized_error_list_fails_closed_instead_of_copying_unbounded
     let errors = lua.validate_order(&[], 0, "USD").unwrap();
     assert_eq!(errors.len(), 64);
     assert_eq!(errors.iter().map(|e| e.len()).sum::<usize>(), 64 * 1024);
+}
+
+// ── Script-file doors refuse oversized / non-regular files ─────────
+
+/// Write `contents` to a unique temp script file and return its path.
+fn write_temp_script(name: &str, contents: &[u8]) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("kasirmu-lua-{name}-{}", std::process::id()));
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+/// A validate hook padded with a comment to exactly `total` bytes.
+fn padded_hook_script(total: usize) -> Vec<u8> {
+    let hook = "function validate_order(_, _, _) return { 'padded' } end\n";
+    let mut script = hook.to_string();
+    script.push_str("--");
+    script.push_str(&"x".repeat(total - hook.len() - 2));
+    assert_eq!(script.len(), total);
+    script.into_bytes()
+}
+
+/// The plugin loader caps script files at 1 MiB
+/// (`loader::MAX_SCRIPT_FILE_SIZE`), but this crate's own file doors
+/// used an unbounded `read_to_string`: a multi-gigabyte `.lua` file
+/// was allocated whole on the host before the VM memory cap could
+/// say anything. The cap belongs at this boundary too, and the
+/// refusal must happen before any of the script executes.
+#[test]
+fn load_file_refuses_oversized_script_before_executing_it() {
+    let lua = runtime();
+    let path = write_temp_script("oversized.lua", &padded_hook_script(1024 * 1024 + 1));
+    let result = lua.load_file(&path);
+    let _ = std::fs::remove_file(&path);
+    let err = result.expect_err("an oversized script file must refuse to load");
+    assert!(
+        matches!(err, LuaError::Load(_)),
+        "oversized refusal must be a Load error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("maximum script file size"),
+        "refusal must name the size cap, got: {err}"
+    );
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "no hook from an oversized script may stay live"
+    );
+}
+
+/// Exactly at the 1 MiB cap is legitimate and must still load —
+/// guards the boundary against an off-by-one tightening.
+#[test]
+fn load_file_accepts_script_exactly_at_the_size_cap() {
+    let lua = runtime();
+    let path = write_temp_script("at-cap.lua", &padded_hook_script(1024 * 1024));
+    let result = lua.load_file(&path);
+    let _ = std::fs::remove_file(&path);
+    result.expect("a script exactly at the size cap must load");
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec!["padded".to_string()]
+    );
+}
+
+/// The per-plugin env door shares the same file read, so it shares
+/// the cap; the refusal leaves neither the env nor the shared
+/// globals with a live hook.
+#[test]
+fn load_file_in_env_refuses_oversized_script() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    let path = write_temp_script("oversized-env.lua", &padded_hook_script(1024 * 1024 + 1));
+    let result = lua.load_file_in_env(&path, &env);
+    let _ = std::fs::remove_file(&path);
+    let err = result.expect_err("an oversized script file must refuse to load into an env");
+    assert!(
+        matches!(err, LuaError::Load(_)),
+        "oversized refusal must be a Load error, got: {err}"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>("validate_order").unwrap(),
+            mlua::Value::Nil
+        ),
+        "no hook may stay live in the env behind the refusal"
+    );
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "nothing may leak into the shared globals behind the refusal"
+    );
+}
+
+/// `load_dir` inherits the cap through `load_file`, and its
+/// all-or-nothing contract holds: an oversized later file rolls
+/// back the hooks an earlier file defined.
+#[test]
+fn load_dir_refuses_oversized_file_and_loads_nothing() {
+    let lua = runtime();
+    let dir =
+        std::env::temp_dir().join(format!("kasirmu-lua-oversized-dir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.lua"),
+        "function validate_order(_, _, _) return { 'from a' } end",
+    )
+    .unwrap();
+    std::fs::write(dir.join("b.lua"), padded_hook_script(1024 * 1024 + 1)).unwrap();
+    let result = lua.load_dir(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let err = result.expect_err("load_dir must refuse an oversized member file");
+    assert!(
+        matches!(err, LuaError::Load(_)),
+        "oversized refusal must be a Load error, got: {err}"
+    );
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "the earlier file's hook must be rolled back behind the refusal"
+    );
+}
+
+/// Non-regular and non-UTF-8 script files refuse as `Load` errors:
+/// a directory path is not a script, and invalid UTF-8 must not be
+/// lossy-decoded into something executable.
+#[test]
+fn load_file_refuses_non_regular_and_non_utf8_files() {
+    let lua = runtime();
+    let err = lua
+        .load_file(std::env::temp_dir())
+        .expect_err("a directory is not a script file");
+    assert!(
+        matches!(err, LuaError::Load(_)),
+        "non-regular refusal must be a Load error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("not a regular file"),
+        "refusal must name the regular-file rule, got: {err}"
+    );
+
+    let path = write_temp_script(
+        "non-utf8.lua",
+        b"function validate_order() return { '\xff' } end",
+    );
+    let result = lua.load_file(&path);
+    let _ = std::fs::remove_file(&path);
+    let err = result.expect_err("a non-UTF-8 script file must refuse to load");
+    assert!(
+        matches!(err, LuaError::Load(_)),
+        "non-UTF-8 refusal must be a Load error, got: {err}"
+    );
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "no hook from a non-UTF-8 script may stay live"
+    );
+}
+
+/// A FIFO named like a script must refuse immediately, not block
+/// the load forever waiting for a writer — through `load_file`
+/// directly and as a `load_dir` member.
+#[cfg(unix)]
+#[test]
+fn load_file_refuses_fifo_without_blocking() {
+    let lua = runtime();
+    let path = std::env::temp_dir().join(format!("kasirmu-lua-fifo-{}.lua", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo must succeed for this test");
+    let result = lua.load_file(&path);
+    let _ = std::fs::remove_file(&path);
+    let err = result.expect_err("a FIFO is not a script file");
+    assert!(
+        matches!(err, LuaError::Load(_)),
+        "FIFO refusal must be a Load error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("not a regular file"),
+        "refusal must name the regular-file rule, got: {err}"
+    );
 }

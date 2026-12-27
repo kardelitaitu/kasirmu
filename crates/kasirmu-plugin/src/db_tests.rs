@@ -423,6 +423,62 @@ fn plg11_rejects_quoted_identifier_between_literals() {
     assert!(err.to_string().contains("quoted identifiers"));
 }
 
+/// A single quote inside a COMMENT is comment text, not a string opener.
+/// The quoted-identifier scan must therefore run on comment-stripped SQL:
+/// scanning the raw text let `-- '` toggle the scan into "inside a string"
+/// state, so the `"sales"` after it read as string data, extraction saw no
+/// table, and the statement reached the core schema (PLG-11 x PLG-A).
+#[test]
+fn plg11_comment_quote_cannot_hide_quoted_core_table() {
+    // The trailing comment quote closes the fake string the leading one
+    // opened, so the raw scan ends balanced and reports nothing.
+    for sql in [
+        "-- '\nDELETE FROM \"sales\"; -- '",
+        "/* ' */ DELETE FROM `sales`; /* ' */",
+        "-- '\nDELETE FROM [sales]; -- '",
+        "SELECT * FROM plugin_test_items; -- '\nDELETE FROM \"sales\"; -- '",
+    ] {
+        let err = validate_sql(sql, "plugin_test_").unwrap_err();
+        assert!(
+            err.to_string().contains("quoted identifiers"),
+            "comment-hidden quoted core table must be rejected: {sql:?} -> {err}"
+        );
+    }
+}
+
+/// The same lexical rule in the other direction: quote characters that sit
+/// inside a comment are not identifiers, so a legitimate prefixed statement
+/// carrying them must still pass. Scanning raw text false-rejected these.
+#[test]
+fn plg11_quote_chars_inside_comments_do_not_reject_prefixed_sql() {
+    for sql in [
+        "-- don't \"quote\" [this] `here`\nSELECT * FROM plugin_test_items",
+        "/* it's \"fine\" [really] */ SELECT * FROM plugin_test_items",
+    ] {
+        validate_sql(sql, "plugin_test_")
+            .unwrap_or_else(|e| panic!("comment quotes must not reject {sql:?}: {e}"));
+    }
+}
+
+/// End to end through the execute_batch path: the comment-quote form must
+/// be refused before execution, leaving the core row untouched.
+#[test]
+fn plg11_comment_quote_execute_batch_leaves_core_rows_intact() {
+    let db = make_db("plugin_test");
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch("CREATE TABLE sales (id INTEGER); INSERT INTO sales VALUES (1);")
+            .unwrap();
+    }
+    let err = db.execute("-- '\nDELETE FROM \"sales\"; -- '").unwrap_err();
+    assert!(err.to_string().contains("quoted identifiers"));
+    let conn = db.conn.lock().unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1, "the core row must survive the refused statement");
+}
+
 // ── PluginDb Tests ─────────────────────────────────────────────────
 
 fn make_db(plugin_id: &str) -> PluginDb {
@@ -930,4 +986,106 @@ fn keyword_regex_unknown_keyword_panics_naming_the_known_set() {
         message.contains("PRAGMA") && message.contains("ATTACH"),
         "panic must list the known keywords, got: {message}"
     );
+}
+
+// ── Comma-join extraction: aliases/parens must not hide later tables ──
+
+/// The bare form `FROM plugin_test_items, sales` was already captured by
+/// FROM_PATTERN's comma list. An alias (or INDEXED BY, a subquery alias, or
+/// parentheses) between the first table and the comma ends that capture, so
+/// every later comma-joined table went unnamed and unchecked.
+#[test]
+fn validate_sql_rejects_foreign_table_after_comma_join_variants() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "SELECT * FROM plugin_test_items, sales",
+        "SELECT * FROM plugin_test_items i, sales",
+        "SELECT * FROM plugin_test_items AS i, sales",
+        "SELECT * FROM plugin_test_items INDEXED BY plugin_test_idx, sales",
+        "SELECT * FROM plugin_test_items NOT INDEXED, sales",
+        "SELECT * FROM (SELECT id FROM plugin_test_items) sub, sales",
+        "SELECT * FROM plugin_test_items i, (sales)",
+        "SELECT * FROM (sales)",
+        "SELECT * FROM plugin_test_items JOIN (sales) ON 1 = 1",
+        "SELECT * FROM plugin_test_items JOIN plugin_test_tags t ON t.id = plugin_test_items.id, sales",
+        "SELECT * FROM plugin_test_items JOIN plugin_test_tags USING (id, name), sales",
+        "SELECT * FROM plugin_test_items i, plugin_test_main.sales",
+        "UPDATE plugin_test_items SET name = 'x' FROM plugin_test_tags t, sales",
+        "INSERT INTO plugin_test_items SELECT * FROM plugin_test_tags t, sales",
+        "SELECT * FROM plugin_test_items i WHERE i.id IN (SELECT id FROM plugin_test_tags t, sales)",
+        "SELECT * FROM (plugin_test_items i, sales)",
+        "SELECT * FROM plugin_test_items JOIN (plugin_test_tags t, sales) ON 1 = 1",
+        "SELECT * FROM plugin_test_items window, sales",
+        "WITH ranked AS (SELECT * FROM plugin_test_items) \
+         SELECT * FROM ranked r, sales",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            err.to_string().contains("prefix"),
+            "comma-joined foreign table must refuse on prefix: {sql} -> {err}"
+        );
+    }
+}
+
+/// End-to-end: the aliased comma join must not return core rows through
+/// the query path, not merely fail validation in isolation.
+#[test]
+fn comma_join_foreign_rows_do_not_reach_plugin_query() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sales (id INTEGER, secret TEXT);
+         INSERT INTO sales VALUES (1, 'core-secret');",
+    )
+    .unwrap();
+    let db = PluginDb::new(conn, "test");
+    db.execute("CREATE TABLE plugin_test_items (id INTEGER, name TEXT)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_test_items VALUES (1, 'mine')")
+        .unwrap();
+    for sql in [
+        "SELECT sales.secret FROM plugin_test_items i, sales",
+        "SELECT sales.secret FROM plugin_test_items i, (sales)",
+        "SELECT secret FROM (sales)",
+    ] {
+        let result = db.query(sql);
+        assert!(
+            result.is_err(),
+            "foreign rows must not reach the plugin: {sql} -> {result:?}"
+        );
+    }
+}
+
+/// Prefixed comma joins in the same shapes stay legitimate, and commas
+/// that name no tables (IN lists, GROUP/ORDER BY, LIMIT, RETURNING,
+/// UPSERT SET lists, string literals, function arguments) must not be
+/// read as table references.
+#[test]
+fn validate_sql_still_accepts_prefixed_comma_joins() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "SELECT * FROM plugin_test_items, plugin_test_tags",
+        "SELECT * FROM plugin_test_items i, plugin_test_tags t",
+        "SELECT * FROM plugin_test_items AS i, plugin_test_tags AS t",
+        "SELECT * FROM (SELECT id FROM plugin_test_items) sub, plugin_test_tags t",
+        "SELECT * FROM (plugin_test_items)",
+        "SELECT * FROM plugin_test_items JOIN (plugin_test_tags) ON 1 = 1",
+        "SELECT i.id, t.id FROM plugin_test_items i, plugin_test_tags t \
+         WHERE i.id IN (1, 2) GROUP BY i.id, t.id ORDER BY i.id, t.id LIMIT 1, 2",
+        "SELECT * FROM plugin_test_items i WHERE i.name = 'x, sales'",
+        "SELECT * FROM plugin_test_items i JOIN plugin_test_tags t \
+         ON coalesce(i.id, t.id) = i.id, plugin_test_notes n",
+        "UPDATE plugin_test_items SET name = 'x' FROM plugin_test_tags t \
+         RETURNING plugin_test_items.id, plugin_test_tags.id",
+        "INSERT INTO plugin_test_items SELECT * FROM plugin_test_tags \
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, id = excluded.id",
+        "SELECT * FROM (plugin_test_items i, plugin_test_tags t)",
+        "WITH ranked AS (SELECT * FROM plugin_test_items) \
+         SELECT * FROM ranked r, plugin_test_tags t",
+    ] {
+        assert!(
+            validate_sql(sql, prefix).is_ok(),
+            "prefixed comma join must still pass: {sql} -> {:?}",
+            validate_sql(sql, prefix)
+        );
+    }
 }

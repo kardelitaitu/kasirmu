@@ -103,6 +103,25 @@ fn load_state(
     Ok((pending, pinned))
 }
 
+/// Serialise the pin list for its settings row, mapping a serialiser
+/// fault to the one `Internal` shape the approve door returns.
+fn serialize_pinned_peers(pinned: &[String]) -> Result<String, BridgeError> {
+    serialize_pinned_peers_with(pinned, serde_json::to_string)
+}
+
+/// [`serialize_pinned_peers`] with the serialiser supplied, so the
+/// fault arm is reachable from a test: serialising a list of hex
+/// strings cannot fail in production, and an untested mapping is how
+/// a fault quietly becomes a different wire error than the door
+/// documents. The seam is private and takes no key material beyond
+/// the already-validated pin list the door itself built.
+fn serialize_pinned_peers_with<E: std::fmt::Display>(
+    pinned: &[String],
+    serialize: impl Fn(&[String]) -> Result<String, E>,
+) -> Result<String, BridgeError> {
+    serialize(pinned).map_err(|e| BridgeError::Internal(format!("serialising pin list: {e}")))
+}
+
 fn persist_pending(
     db: &rusqlite::Connection,
     pending: &[PendingLanPeer],
@@ -183,8 +202,7 @@ pub async fn approve_lan_peer_scoped(
     let (mut pending, mut pinned) = load_state(&db)?;
     match approve_pending_peer(&mut pending, &mut pinned, &args.key, now_secs()) {
         Ok(outcome) => {
-            let pinned_json = serde_json::to_string(&pinned)
-                .map_err(|e| BridgeError::Internal(format!("serialising pin list: {e}")))?;
+            let pinned_json = serialize_pinned_peers(&pinned)?;
             kasirmu_core::Settings::set_batch(
                 &db,
                 &[

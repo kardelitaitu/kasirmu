@@ -260,3 +260,99 @@ async fn payment_gateway_bridge_roundtrip() {
         .unwrap();
     assert!(after_delete.is_none());
 }
+
+// ── Slice 33a: poisoned store lock at every local-payment door ────
+
+/// A poisoned store-DB mutex is an Internal fault on all six doors,
+/// never a panic, an empty rail/gateway list, or a fabricated write.
+/// The control reads answer first, so the refusals are the poison,
+/// not the session, the permission, or the resource gate (the
+/// set-rails door clears its location-resource gate on the global DB
+/// before it reaches the poisoned store lock).
+#[tokio::test]
+async fn s33a_poisoned_store_lock_refuses_every_local_payment_door() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let tb = flow_bridge(conn);
+    owner_session(&tb, "owner-tok");
+    let ctx = tb.ctx();
+
+    // Control: the same session answers before the poison.
+    assert!(
+        get_local_payment_methods_scoped(&ctx, "default", "owner-tok")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_payment_gateways_scoped(&ctx, "owner-tok")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    {
+        let store_conn = tb.db_manager().open_store("default").unwrap();
+        let clone = std::sync::Arc::clone(&store_conn);
+        let poisoner = std::thread::spawn(move || {
+            let _guard = clone.lock().unwrap();
+            panic!("s33a deliberate store lock poison");
+        });
+        assert!(poisoner.join().is_err(), "the poisoner must panic");
+        assert!(
+            store_conn.lock().is_err(),
+            "the store lock must be poisoned"
+        );
+    }
+
+    let rails = get_local_payment_methods_scoped(&ctx, "default", "owner-tok").await;
+    assert!(
+        matches!(&rails, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "get rails must refuse a poisoned store lock: {rails:?}"
+    );
+    let set_rails = set_local_payment_methods_scoped(
+        &ctx,
+        "default",
+        vec![LocalPaymentRailArgs {
+            rail_code: "qris".into(),
+            label: "QRIS".into(),
+            is_enabled: true,
+            parameters: "{}".into(),
+        }],
+        "owner-tok",
+    )
+    .await;
+    assert!(
+        matches!(&set_rails, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "set rails must refuse a poisoned store lock: {set_rails:?}"
+    );
+    let gateway = get_payment_gateway_config_scoped(&ctx, "midtrans", "owner-tok").await;
+    assert!(
+        matches!(&gateway, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "get gateway must refuse a poisoned store lock: {gateway:?}"
+    );
+    let gateways = list_payment_gateways_scoped(&ctx, "owner-tok").await;
+    assert!(
+        matches!(&gateways, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "list gateways must refuse a poisoned store lock: {gateways:?}"
+    );
+    let set_gateway = set_payment_gateway_config_scoped(
+        &ctx,
+        SetPaymentGatewayArgs {
+            gateway_name: "midtrans".into(),
+            is_active: true,
+            config_json: "{}".into(),
+        },
+        "owner-tok",
+    )
+    .await;
+    assert!(
+        matches!(&set_gateway, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "set gateway must refuse a poisoned store lock: {set_gateway:?}"
+    );
+    let deleted = delete_payment_gateway_scoped(&ctx, "midtrans", "owner-tok").await;
+    assert!(
+        matches!(&deleted, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "delete gateway must refuse a poisoned store lock: {deleted:?}"
+    );
+}

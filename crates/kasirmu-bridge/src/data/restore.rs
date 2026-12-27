@@ -47,6 +47,21 @@ pub(super) const RESTORE_REQUEST_SUFFIX: &str = ".restore-request.json";
 /// the same file the same way.
 const MAX_RESTORE_REQUEST_BYTES: u64 = 64 * 1024;
 
+/// Encode a restore request for the boot path.
+///
+/// Generic over the payload so the fault arm is reachable in a test:
+/// a plain `RestoreRequest` of strings cannot fail to serialize, but
+/// the mapping is the only thing standing between an encode fault
+/// and a request file the boot path would misread. Both writers
+/// (`restore_prepare` here, `queue_pre_update_restore_candidate` in
+/// the parent module) share this one body so they cannot drift.
+pub(super) fn encode_restore_request<T: serde::Serialize>(
+    request: &T,
+) -> Result<Vec<u8>, BridgeError> {
+    serde_json::to_vec_pretty(request)
+        .map_err(|e| BridgeError::Internal(format!("encoding the restore request: {e}")))
+}
+
 /// Path of the restore request file for a live database.
 pub(super) fn restore_request_path(db_path: &Path) -> PathBuf {
     let name = db_path
@@ -272,8 +287,7 @@ pub async fn restore_prepare(
         candidate_sha256: candidate_sha256(candidate)?,
     };
     let request_path = restore_request_path(db_path);
-    let bytes = serde_json::to_vec_pretty(&request)
-        .map_err(|e| BridgeError::Internal(format!("encoding the restore request: {e}")))?;
+    let bytes = encode_restore_request(&request)?;
     std::fs::write(&request_path, bytes).map_err(|e| {
         BridgeError::Internal(format!(
             "writing the restore request '{}': {e}",

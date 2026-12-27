@@ -5551,3 +5551,79 @@ describe('PosScreen — the restaurant chrome doors', () => {
     }
   });
 });
+
+
+// ── Escape owns the sub-screens (round 195) ──────────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. PosScreen registers a document-level Escape cascade
+// (PosScreen.tsx:2141-2183) whose job is to walk the operator back OUT of a sub-screen.
+// Every sub-screen branch is a two-statement arm: close the state, return before the
+// next branch is consulted. The suites open Stock Inquiry and the Menu Editor, so the
+// screens themselves render — but no case ever pressed Escape while one was up, which
+// left the two arms at zero hits while their neighbours (tables, sales history,
+// settings, sidebar) were covered.
+describe('PosScreen — Escape closes the sub-screens it opened', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    localStorage.clear();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'store-pos';
+    wsState.scopeTypeKey = 'store-pos';
+  });
+
+  it('returns from stock inquiry to the sale view when Escape is pressed', async () => {
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+
+    // The retail function bar's Stock control (CartPanel.tsx:523-531) — the same
+    // door the F8 key uses on the retail screen.
+    const stockBtn = document.querySelector('.pos-cart-panel button[aria-label="Stock"]') as HTMLElement | null;
+    expect(stockBtn, 'the cart panel lost its Stock control').not.toBeNull();
+    await userEvent.click(stockBtn!);
+
+    // The SALE VIEW renders its own ProductLookupScreen panel, so the sub-screen is
+    // identified by the modifier its onBack prop adds (ProductLookupScreen.tsx:247).
+    await waitFor(() =>
+      expect(document.querySelector('.product-lookup--subscreen')).not.toBeNull(),
+    );
+    expect(document.querySelector('.pos-cart-panel')).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+
+    // Back on the sale view: the cascade closed the sub-screen rather than leaving
+    // the operator on a surface with no way back but the pointer.
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    expect(document.querySelector('.product-lookup--subscreen')).toBeNull();
+  });
+
+  // The editor owns Escape (RestaurantMenuEditorScreen.tsx:918-1010, capture phase +
+  // stopPropagation), so PosScreen's own `if (showMenuEditor)` arm (:2168) can never
+  // run: with the editor up it claims the key first, and with it down the flag is
+  // already false. This case pins the DIRECTION of that transfer — Escape returns to
+  // the sale view (round 177's defect was the opposite: the whole editor vanished).
+  it('lets the menu editor own Escape instead of tearing down the sale view', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+
+    await userEvent.click(document.querySelector('.restaurant-sidebar-btn') as HTMLElement);
+    const menuEditor = await waitFor(() => {
+      const row = document.querySelector('[data-testid="restaurant-sidebar-menu-editor"]') as HTMLElement | null;
+      expect(row, 'the sidebar lost its Menu Editor row').not.toBeNull();
+      return row!;
+    });
+    await userEvent.click(menuEditor);
+
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="restaurant-menu-editor-header"]')).not.toBeNull(),
+    );
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    expect(document.querySelector('[data-testid="restaurant-menu-editor-header"]')).toBeNull();
+  });
+});

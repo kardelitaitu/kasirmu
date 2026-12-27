@@ -430,6 +430,15 @@ describe('modifier groups serialization & parsing', () => {
     expect(parseDraftModifierGroups('{"not": "array"}')).toEqual([]);
   });
 
+  it('degrades a malformed JSON note instead of throwing into the editor', () => {
+    // `notes` is free text a legacy import may have written, so a value that
+    // STARTS like JSON but does not parse hits the catch arms (:196-201 for an
+    // object, :212-220 for an array). Both must degrade to "no description" /
+    // "no groups" — an editor that throws here cannot open the dish at all.
+    expect(parseDraftNotes('{invalid')).toBe('');
+    expect(parseDraftModifierGroups('[invalid')).toEqual([]);
+  });
+
   it('tolerates leading and trailing whitespace in JSON notes', () => {
     const jsonWithSpaces = '  \n [ {"id": "mg-1", "name": "Level", "modifiers": [{"id": "o1", "name": "Pedas", "priceMinor": 0}] } ] \t ';
     expect(parseDraftModifierGroups(jsonWithSpaces)).toHaveLength(1);

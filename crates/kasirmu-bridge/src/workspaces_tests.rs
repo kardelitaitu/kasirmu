@@ -575,6 +575,81 @@ async fn list_workspace_screens_refuses_a_store_outside_the_callers_access() {
     );
 }
 
+#[tokio::test]
+async fn list_workspaces_refuses_a_store_outside_the_callers_access() {
+    // Gate-debt batch 2: the screens sibling refuses a store outside the
+    // caller's `user_location_access` set, but the instance listing itself
+    // only assignment-filtered — a caller with access rows for store-a and
+    // no assignment could enumerate store-b instances (and trigger the
+    // read-repair write into store-b) with a picker ticket.
+    let tb = picker_state(|conn| {
+        conn.execute_batch(
+            "INSERT INTO locations (id, name, address, currency, timezone) \
+                  VALUES ('store-a', 'Store A', '', 'USD', 'UTC');
+             INSERT INTO user_location_access (user_id, location_id, access_level) \
+                  VALUES ('user-owner', 'store-a', 'operator');",
+        )
+        .unwrap();
+    });
+    let secret = tb.ctx().picker_ticket_secret.clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let ticket = || crate::picker::sign_picker_ticket(&secret, "user-owner", now + 300);
+
+    let allowed = list_workspaces(&tb.ctx(), ticket(), "store-a".into())
+        .await
+        .expect("store-a is in the caller's access set");
+    assert!(!allowed.is_empty(), "owner sees store-a instances");
+
+    let denied = list_workspaces(&tb.ctx(), ticket(), "store-b".into()).await;
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "store-b is outside the caller's access: {denied:?}"
+    );
+}
+
+#[tokio::test]
+async fn list_workspaces_for_store_scoped_refuses_a_store_outside_the_callers_access() {
+    // Session twin of the ticket case above: the doc claimed the named
+    // store's access was enforced, but only the assignment filter ran.
+    let tb = picker_state(|conn| {
+        conn.execute_batch(
+            "INSERT INTO locations (id, name, address, currency, timezone) \
+                  VALUES ('store-a', 'Store A', '', 'USD', 'UTC');
+             INSERT INTO user_location_access (user_id, location_id, access_level) \
+                  VALUES ('user-owner', 'store-a', 'operator');",
+        )
+        .unwrap();
+    });
+    tb.sessions().write().unwrap().insert(
+        "owner-token".into(),
+        kasirmu_core::session::SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "ws-a-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+
+    if seeded_row_loads() {
+        let allowed = list_workspaces_for_store_scoped(&tb.ctx(), "owner-token", "store-a".into())
+            .await
+            .expect("store-a is in the caller's access set");
+        assert!(!allowed.is_empty(), "owner sees store-a instances");
+    }
+    let denied = list_workspaces_for_store_scoped(&tb.ctx(), "owner-token", "store-b".into()).await;
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "store-b is outside the caller's access: {denied:?}"
+    );
+}
+
 // ── Scoped-sessions follow-up: post-login listings ────────────────────
 //
 // TDD red: a scoped member must not be able to switch into an

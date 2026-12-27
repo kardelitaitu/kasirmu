@@ -79,25 +79,48 @@ pub async fn version_scoped(
 /// to `"unknown-device"`. This is used by WorkspaceContext to populate
 /// the `terminal_id` field when creating session tokens (ADR #7).
 pub async fn get_device_id() -> Result<String, BridgeError> {
-    Ok(std::env::var(COMPUTERNAME_ENV)
-        .or_else(|_| std::env::var(HOSTNAME_ENV))
-        .unwrap_or_else(|_| "unknown-device".to_string()))
+    Ok(device_id_from(
+        std::env::var(COMPUTERNAME_ENV).ok(),
+        std::env::var(HOSTNAME_ENV).ok(),
+    ))
+}
+
+/// Device-id precedence over already-read env values, split from the
+/// env reads so every arm (either name, neither name) is testable
+/// without mutating process-global environment state.
+fn device_id_from(computername: Option<String>, hostname: Option<String>) -> String {
+    computername
+        .or(hostname)
+        .unwrap_or_else(|| "unknown-device".to_string())
 }
 
 /// Get the local IP address of the machine.
 pub async fn get_local_ip() -> Result<String, BridgeError> {
-    use std::net::UdpSocket;
     // A trick to get the local IP address without making actual network requests.
-    let socket = match UdpSocket::bind("0.0.0.0:0") {
-        Ok(s) => s,
-        Err(_) => return Ok("127.0.0.1".into()),
+    // The unspecified bind is not a listener: the socket is ephemeral,
+    // connect-only (route selection), never receives, and is dropped with
+    // this call. Binding loopback instead would answer 127.0.0.1, which is
+    // not the local address this probe exists to report.
+    Ok(local_ip_from(
+        std::net::UdpSocket::bind("0.0.0.0:0"), // skipcq: RS-S1006 -- ephemeral connect-only UDP route probe, never receives
+        "8.8.8.8:80",
+    ))
+}
+
+/// Local-IP decision over an already-bound socket, split from the bind
+/// so the degradation arms are testable: a failed bind, a connect
+/// that cannot route, or an unreadable local address all degrade to
+/// loopback rather than failing the probe.
+fn local_ip_from(socket: std::io::Result<std::net::UdpSocket>, target: &str) -> String {
+    let Ok(socket) = socket else {
+        return "127.0.0.1".into();
     };
-    if let Ok(()) = socket.connect("8.8.8.8:80")
+    if socket.connect(target).is_ok()
         && let Ok(local_addr) = socket.local_addr()
     {
-        return Ok(local_addr.ip().to_string());
+        return local_addr.ip().to_string();
     }
-    Ok("127.0.0.1".into())
+    "127.0.0.1".into()
 }
 
 /// Session-scoped variant of [`ping`].

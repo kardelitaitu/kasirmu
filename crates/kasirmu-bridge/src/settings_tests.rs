@@ -5390,3 +5390,100 @@ async fn s32c_deprecated_set_setting_refuses_a_credential_key() {
     };
     assert_eq!(stored, None, "the refused credential was not stored");
 }
+
+// ── Slice 34e: the egress refusal warn ──────────────────────────────
+
+/// A refused settings key is warned about and skipped, and the warn
+/// is the only trace the refusal leaves: it must name the key and
+/// the `remote_sync` policy — never the value, which for a refused
+/// key is exactly the secret that must not replicate. A capturing
+/// subscriber is also what makes the tracing macro evaluate its
+/// fields at all. The admitted sibling still queues, so the refusal
+/// is per-key, not a batch abort.
+#[test]
+fn s34e_enqueue_refusal_warn_names_key_and_policy_never_the_value() {
+    type CapturedEvents = Vec<Vec<(String, String)>>;
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<CapturedEvents>>);
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _m: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn event(&self, ev: &tracing::Event<'_>) {
+            struct V(Vec<(String, String)>);
+            impl tracing::field::Visit for V {
+                fn record_debug(&mut self, f: &tracing::field::Field, val: &dyn std::fmt::Debug) {
+                    self.0.push((f.name().to_string(), format!("{val:?}")));
+                }
+                fn record_str(&mut self, f: &tracing::field::Field, val: &str) {
+                    self.0.push((f.name().to_string(), val.to_string()));
+                }
+            }
+            let mut v = V(Vec::new());
+            ev.record(&mut v);
+            self.0.lock().unwrap().push(v.0);
+        }
+        fn new_span(&self, _s: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _i: &tracing::span::Id, _v: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _i: &tracing::span::Id, _f: &tracing::span::Id) {}
+        fn enter(&self, _i: &tracing::span::Id) {}
+        fn exit(&self, _i: &tracing::span::Id) {}
+    }
+
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let entries = HashMap::from([
+        ("store.name".to_string(), "Warung S34e".to_string()),
+        (
+            "local_api.secret".to_string(),
+            "s34e-own-signing-secret".to_string(),
+        ),
+    ]);
+
+    let capture = Capture::default();
+    {
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        enqueue_settings_updates(&store, &entries, "term-34e", "store-34e").unwrap();
+    }
+
+    let events = capture.0.lock().unwrap().clone();
+    let refusals: Vec<&Vec<(String, String)>> = events
+        .iter()
+        .filter(|fields| fields.iter().any(|(k, _)| k == "policy"))
+        .collect();
+    assert_eq!(
+        refusals.len(),
+        1,
+        "exactly the refused key is warned about: {events:?}"
+    );
+    let field = |name: &str| {
+        refusals[0]
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(field("key"), Some("local_api.secret"));
+    assert_eq!(
+        field("policy"),
+        Some("remote_sync"),
+        "the warn names the egress policy that refused the key"
+    );
+    assert!(
+        field("message").is_some_and(|m| m.contains("refused by sync egress policy")),
+        "the warn says what happened: {refusals:?}"
+    );
+    assert!(
+        !format!("{events:?}").contains("s34e-own-signing-secret"),
+        "the refused value must never reach the log: {events:?}"
+    );
+
+    let pending = store.list_pending_offline_for_tenant("store-34e").unwrap();
+    assert_eq!(pending.len(), 1, "only the admitted key queues");
+    assert!(
+        pending[0].payload.contains("store.name"),
+        "the admitted sibling still replicates: {}",
+        pending[0].payload
+    );
+}

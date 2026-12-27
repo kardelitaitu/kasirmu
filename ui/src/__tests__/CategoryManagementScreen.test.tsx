@@ -538,6 +538,35 @@ describe('CategoryManagementScreen', () => {
     expect(screen.queryByText(/fk violation/i)).toBeNull();
   });
 
+  // ── A stored colour outside the palette blocks the edit, and says why ──
+  //
+  // `editColour` is seeded from the category on screen (:237), and Save is gated
+  // only on the NAME (`saveDisabled={!editName.trim()}`, :615). So a category whose
+  // colour predates the current palette (an import, or an older build) opens with a
+  // value COLOURS does not contain, Save stays ENABLED, and handleEdit refuses at
+  // :251-253 with the colour message. That arm is reachable for exactly those rows —
+  // every other fixture in this file uses a palette colour, which is why it was dark.
+  //
+  // The refusal is correct: nothing is written, and the operator is told which field
+  // to fix rather than watching Save do nothing.
+  it('refuses to save a category whose stored colour left the palette (CAT-09)', async () => {
+    mockListCategories.mockResolvedValue([makeCategory({ colour: '#123456' })]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Bakery')).toBeDefined());
+
+    await userEvent.click(document.querySelector('.cat-mgmt-edit-btn')!);
+    await waitFor(() => expect(screen.getByText('Edit')).toBeDefined());
+
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save, 'the name is populated, so the only gate left is the colour').not.toBeDisabled();
+    await userEvent.click(save);
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Choose a colour from the palette'),
+    );
+    expect(mockUpdateCategory, 'a refused field must not reach the write').not.toHaveBeenCalled();
+  });
+
   it('closes the create modal with Escape and leaves it dismissed (CAT-10)', async () => {
     mockListCategories.mockResolvedValue([]);
     renderScreen();

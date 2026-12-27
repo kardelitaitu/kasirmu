@@ -2208,3 +2208,119 @@ describe('RetailPosScreen — a held cart records what the cart quotes', () => {
   });
 });
 
+// ── Round 181: the scan-flash timer and the IPC fallback ──────────────────
+//
+// The single-scan case above lands on line 1023 but leaves two v8 statements at
+// zero: the "clear the previous flash timer" arm (only reached by a SECOND scan
+// inside the 300 ms window) and the timer callback that resets scanFlash. The
+// IPC fallback at :1026 is a separate arm -- the local list never contains the
+// scanned code, and the shared products mock resolves null by default.
+describe('RetailPosScreen — the scan flash timer and the IPC barcode fallback', () => {
+  beforeEach(async () => {
+    mockedBarcode.reset();
+    const sp = await import('@/features/sales/usePosState');
+    vi.mocked(sp.usePosState).mockReset();
+    vi.mocked(sp.usePosState).mockReturnValue(createUsePosStateMock());
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('adds the product a remote barcode lookup finds, and restarts the flash timer on a second scan', async () => {
+    const productsApi = await import('@/api/products');
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValue({
+      sku: 'REMOTE-BC', name: 'Remote Barcode Product', category: null,
+      price: { minor_units: 7000, currency: 'IDR' }, barcode: 'REMOTE-CODE-181',
+      in_stock: true, stock_qty: 5, tax_rate_ids: [], created_at: '',
+      price_updated_at: '', product_type: 'retail',
+    });
+    const addProduct = vi.fn();
+    vi.mocked((await import('@/features/sales/usePosState')).usePosState)
+      .mockReturnValue(createUsePosStateMock({ addProduct }));
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(mockedBarcode.useBarcodeScanner).toHaveBeenCalled());
+
+    act(() => { mockedBarcode.triggerScan('REMOTE-CODE-181'); });
+    await waitFor(() => expect(addProduct).toHaveBeenCalledWith(expect.objectContaining({ sku: 'REMOTE-BC' })));
+
+    // Second scan inside the 300 ms window: the handler clears the timer the
+    // first scan left behind before arming a new one.
+    act(() => { mockedBarcode.triggerScan('REMOTE-CODE-181'); });
+    // Let the surviving timer fire so its callback (reset scanFlash, drop the ref) runs.
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
+
+    expect(addProduct).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/No product or bundle matches this barcode/)).not.toBeInTheDocument();
+  });
+});
+
+// ── Round 182: the sidebar's Settings door, the modifier IPC fallback, and a
+//    product with no category (the grid's hue fallback) ─────────────────────
+describe('RetailPosScreen — sidebar navigation, modifier fallback and hue fallback', () => {
+  beforeEach(async () => {
+    mockedBarcode.reset();
+    const sp = await import('@/features/sales/usePosState');
+    vi.mocked(sp.usePosState).mockReset();
+    vi.mocked(sp.usePosState).mockReturnValue(createUsePosStateMock());
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('leaves the till for Settings through the sidebar tile', async () => {
+    const onNavigate = vi.fn();
+    await renderWithProviders(<RetailPosScreen onNavigate={onNavigate} />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getAllByText('Indomie Goreng').length).toBeGreaterThan(0));
+
+    fireEvent.click(document.querySelector('.retail-sidebar-toggle') as HTMLElement);
+    const options = screen.getByTestId('retail-sidebar-options');
+    fireEvent.click(options);
+
+    expect(onNavigate).toHaveBeenCalledWith('settings');
+  });
+
+  it('resolves a cart line the product list no longer carries and reports the missing modifiers', async () => {
+    const productsApi = await import('@/api/products');
+    // The line's SKU is not in listProductsScoped -- the shelf dropped it after the
+    // cart was filled, which is the only way the IPC lookup arm runs.
+    vi.mocked(productsApi.lookupProductBySkuScoped).mockResolvedValue({
+      sku: 'SKU-GONE-182', name: 'Delisted Product', category: null,
+      price: { minor_units: 4000, currency: 'IDR' }, barcode: null,
+      in_stock: true, stock_qty: 2, tax_rate_ids: [], created_at: '',
+      price_updated_at: '', product_type: 'retail', notes: null,
+    });
+    const sp = await import('@/features/sales/usePosState');
+    vi.mocked(sp.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [{ id: 'line-1' as LineId, sku: 'SKU-GONE-182' as Sku, name: 'Delisted Product', category: '', qty: 1, unit_price: { minor_units: 4000, currency: 'IDR' } }],
+      total: { minor_units: 4000, currency: 'IDR' },
+      subtotal: { minor_units: 4000, currency: 'IDR' },
+    }));
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    const modifierBtn = await screen.findByRole('button', { name: /Modifiers for Delisted Product/i });
+    await userEvent.click(modifierBtn);
+
+    await waitFor(() => expect(productsApi.lookupProductBySkuScoped).toHaveBeenCalledWith(expect.any(String), 'SKU-GONE-182'));
+    // The lookup found it, but it carries no modifier groups: the dialog must NOT
+    // open, and the cashier is told why rather than left with a dead button.
+    await waitFor(() => {
+      const toast = screen.getByRole('alert');
+      expect(toast.textContent).toMatch(/pos-toast-no-modifiers|no modifiers/i);
+    });
+    expect(document.querySelector('.modifier-modal')).toBeNull();
+  });
+
+  it('paints a product with no category with the fallback hue', async () => {
+    const productsApi = await import('@/api/products');
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([
+      { ...retailProducts[0]!, sku: 'SKU-NOCAT-182', name: 'Kategori Kosong', category: null, barcode: null },
+    ]);
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+
+    // The grid renders the same product in more than one view (card and row),
+    // so pick the tile button itself rather than the first accessible match.
+    const matches = await screen.findAllByRole('button', { name: /Kategori Kosong/i });
+    const tile = matches.find((el) => el.classList.contains('retail-product-btn'))!;
+    // catHue('') is the falsy arm: 210, the neutral hue, not 0.
+    expect(tile.getAttribute('style') ?? '').toContain('--cat-hue: 210');
+  });
+});

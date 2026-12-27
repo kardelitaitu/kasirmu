@@ -224,6 +224,21 @@ fn simulator_registration_allowed(row: &EdcTerminalConfig, allow_simulator: bool
 
 /// Synchronize a terminal row into the runtime HAL driver registry.
 async fn sync_terminal_driver(ctx: &BridgeCtx<'_>, row: &EdcTerminalConfig) {
+    sync_terminal_driver_with_simulation(ctx, row, cfg!(debug_assertions)).await;
+}
+
+/// [`sync_terminal_driver`] with the simulation gate explicit,
+/// mirroring the startup bootstrap's
+/// `terminal_connection_with_simulation`: the production wrapper
+/// above is the only caller that decides, from the build profile,
+/// so tests can drive the release-build simulator refusal without
+/// a release build. Private — no caller outside this module can
+/// widen the gate.
+async fn sync_terminal_driver_with_simulation(
+    ctx: &BridgeCtx<'_>,
+    row: &EdcTerminalConfig,
+    allow_simulator: bool,
+) {
     if !row.is_active {
         ctx.registry.unregister_terminal(&row.id).await;
         return;
@@ -240,7 +255,7 @@ async fn sync_terminal_driver(ctx: &BridgeCtx<'_>, row: &EdcTerminalConfig) {
         // acquirer behind it, so a release build must never register it
         // from an operator-configured row (fail closed, like an
         // unconfigured terminal).
-        if !simulator_registration_allowed(row, cfg!(debug_assertions)) {
+        if !simulator_registration_allowed(row, allow_simulator) {
             tracing::warn!(
                 terminal_id = %row.id,
                 "ignoring loopback/simulator EDC terminal row in release build"

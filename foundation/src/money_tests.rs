@@ -1047,3 +1047,39 @@ fn money_ceiling_boundary_accepted_above_refused() {
         .within_ceiling()
     );
 }
+
+#[test]
+fn currency_specta_shape_is_string() {
+    // The manual specta impl delegates to String so generated IPC
+    // bindings carry the ISO code string, not the `[u8; 3]` storage as a number tuple; a derive-shaped
+    // definition would lie about every value crossing IPC.
+    use specta::Type as _;
+    assert_eq!(
+        Currency::definition(&mut specta::Types::default()),
+        String::definition(&mut specta::Types::default())
+    );
+}
+
+#[test]
+fn currency_with_non_utf8_bytes_refuses_to_serialize() {
+    // Currency storage is public raw bytes, so a corrupt row or a
+    // hand-built value can hold bytes that are not a code at all.
+    // Serialization must refuse rather than emit a lossy stand-in
+    // that a later reader would parse as real money in a real
+    // currency; Display alone degrades to the explicit unknown mark.
+    let corrupt = Currency([0xff, 0x55, 0x53]);
+    let err = serde_json::to_string(&corrupt).expect_err("non-UTF8 currency must not serialize");
+    assert!(
+        err.to_string().contains("invalid currency bytes"),
+        "error must name the cause: {err}"
+    );
+    let money = Money {
+        minor_units: 100,
+        currency: corrupt,
+    };
+    assert!(
+        serde_json::to_string(&money).is_err(),
+        "money in a corrupt currency must not reach the wire"
+    );
+    assert_eq!(format!("{corrupt}"), "???");
+}

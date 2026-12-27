@@ -675,3 +675,119 @@ fn shared_usb_context_is_created_once_and_reused() {
     let second = shared_context().expect("a USB context");
     assert!(std::ptr::eq(first, second), "context must be process-wide");
 }
+
+// ── claim_interface_in_order ─────────────────────────────────────
+
+/// Run the claim sequence against scripted handle operations, returning
+/// the outcome and the order the operations were attempted in.
+fn scripted_claim(
+    active: Result<bool, rusb::Error>,
+    detach: Result<(), rusb::Error>,
+    claim: Result<(), rusb::Error>,
+) -> (Result<(), HalError>, Vec<&'static str>) {
+    let order = std::cell::RefCell::new(Vec::new());
+    let outcome = claim_interface_in_order(
+        2,
+        |iface| {
+            assert_eq!(iface, 2);
+            order.borrow_mut().push("active?");
+            active
+        },
+        |iface| {
+            assert_eq!(iface, 2);
+            order.borrow_mut().push("detach");
+            detach
+        },
+        |iface| {
+            assert_eq!(iface, 2);
+            order.borrow_mut().push("claim");
+            claim
+        },
+    );
+    (outcome, order.into_inner())
+}
+
+#[test]
+fn an_attached_kernel_driver_is_detached_before_the_claim() {
+    // On Linux the claim fails BUSY while usbhid/usblp holds the
+    // interface, so a detach attempted after the claim never runs when
+    // it matters.
+    let (outcome, order) = scripted_claim(Ok(true), Ok(()), Ok(()));
+    outcome.expect("detach then claim succeeds");
+    assert_eq!(order, ["active?", "detach", "claim"]);
+}
+
+#[test]
+fn no_kernel_driver_means_no_detach_attempt() {
+    let (outcome, order) = scripted_claim(Ok(false), Ok(()), Ok(()));
+    outcome.expect("claim succeeds");
+    assert_eq!(order, ["active?", "claim"]);
+}
+
+#[test]
+fn an_unsupported_kernel_driver_query_reads_as_no_driver() {
+    // macOS/Windows answer NotSupported; that must not block the claim.
+    let (outcome, order) = scripted_claim(Err(rusb::Error::NotSupported), Ok(()), Ok(()));
+    outcome.expect("claim still attempted");
+    assert_eq!(order, ["active?", "claim"]);
+}
+
+#[test]
+fn a_failed_detach_still_lets_the_claim_decide() {
+    let (outcome, order) = scripted_claim(Ok(true), Err(rusb::Error::Access), Ok(()));
+    outcome.expect("the claim is the operation that must succeed");
+    assert_eq!(order, ["active?", "detach", "claim"]);
+}
+
+#[test]
+fn a_failed_claim_is_reported_with_its_interface() {
+    let (outcome, order) = scripted_claim(Ok(true), Ok(()), Err(rusb::Error::Busy));
+    let err = outcome.expect_err("a BUSY claim is a refusal, not a success");
+    assert!(
+        matches!(&err, HalError::Usb(msg) if msg.contains("failed to claim interface 2")),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(order, ["active?", "detach", "claim"]);
+}
+
+// ── pick_endpoints ───────────────────────────────────────────────
+
+#[test]
+fn an_interface_with_in_and_out_endpoints_yields_both() {
+    assert_eq!(
+        pick_endpoints([(rusb::Direction::In, 0x81), (rusb::Direction::Out, 0x02)]),
+        Some((0x81, Some(0x02)))
+    );
+    // Descriptor order does not matter.
+    assert_eq!(
+        pick_endpoints([(rusb::Direction::Out, 0x02), (rusb::Direction::In, 0x81)]),
+        Some((0x81, Some(0x02)))
+    );
+}
+
+#[test]
+fn an_in_only_interface_is_a_scanner_shape_with_no_out() {
+    assert_eq!(
+        pick_endpoints([(rusb::Direction::In, 0x81)]),
+        Some((0x81, None))
+    );
+}
+
+#[test]
+fn an_interface_with_no_in_endpoint_is_skipped_not_fabricated() {
+    assert_eq!(pick_endpoints([(rusb::Direction::Out, 0x02)]), None);
+    assert_eq!(pick_endpoints([]), None);
+}
+
+#[test]
+fn the_last_endpoint_in_each_direction_wins() {
+    assert_eq!(
+        pick_endpoints([
+            (rusb::Direction::In, 0x81),
+            (rusb::Direction::Out, 0x01),
+            (rusb::Direction::In, 0x82),
+            (rusb::Direction::Out, 0x02),
+        ]),
+        Some((0x82, Some(0x02)))
+    );
+}

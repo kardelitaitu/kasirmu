@@ -68,6 +68,68 @@ fn join_on_two_own_tables_passes() {
     assert!(check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite).is_ok());
 }
 
+/// Extraction must name EVERY table in a comma-joined FROM list, not just
+/// the first: `FROM sales, products` named only `sales`, so an ungranted
+/// foreign read (or an UPDATE ... FROM foreign read) passed the check.
+#[test]
+fn comma_joined_foreign_table_is_foreign() {
+    for sql in [
+        "SELECT * FROM sales, products",
+        "SELECT * FROM sales s, products p",
+        "SELECT * FROM sales, sale_lines, products",
+        "SELECT * FROM sales JOIN sale_lines ON sale_lines.sale_id = sales.id, products",
+        "UPDATE sales SET total_minor = 0 FROM sales s, products",
+        "WITH recent AS (SELECT id FROM sales) SELECT * FROM recent, products",
+    ] {
+        let err = check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite).unwrap_err();
+        assert!(
+            matches!(err, NamespaceError::Foreign { ref table, .. } if table == "products"),
+            "{sql} -> {err:?}"
+        );
+    }
+}
+
+#[test]
+fn comma_joined_own_and_granted_tables_pass() {
+    assert!(
+        check_statement(
+            SALES,
+            &Grants::none(),
+            "SELECT * FROM sales, sale_lines",
+            Posture::ReadWrite
+        )
+        .is_ok()
+    );
+    let grants = Grants::read([INVENTORY]);
+    assert!(
+        check_statement(
+            SALES,
+            &grants,
+            "SELECT * FROM sales, products",
+            Posture::ReadWrite
+        )
+        .is_ok()
+    );
+}
+
+/// Commas that are not table separators must not invent tables: IN lists,
+/// function arguments, GROUP/ORDER BY lists, RETURNING lists, string
+/// literals, and a following statement's select list.
+#[test]
+fn non_table_commas_do_not_invent_tables() {
+    for sql in [
+        "SELECT * FROM sales WHERE id IN (?1, ?2) AND status IN ('a,b', 'c')",
+        "SELECT coalesce(total_minor, 0), count(*) FROM sales GROUP BY status, currency ORDER BY status, currency",
+        "DELETE FROM sales WHERE id = ?1 RETURNING id, total_minor",
+        "SELECT * FROM sales WHERE note = 'x, products'",
+        "SELECT * FROM sales; SELECT id, total_minor FROM sales",
+        "INSERT INTO sales SELECT * FROM sale_lines ON CONFLICT(id) DO UPDATE SET total_minor = ?1, status = ?2",
+    ] {
+        check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite)
+            .unwrap_or_else(|e| panic!("{sql} must pass: {e:?}"));
+    }
+}
+
 #[test]
 fn granted_foreign_read_passes() {
     let grants = Grants::read([INVENTORY]);
@@ -110,6 +172,48 @@ fn quoted_identifiers_are_rejected() {
     ] {
         let err = check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite).unwrap_err();
         assert!(matches!(err, NamespaceError::Sql(_)), "{sql} -> {err:?}");
+    }
+}
+
+/// A single quote inside a COMMENT is comment text, not a string opener.
+/// The quoted-identifier scan must therefore run on comment-stripped SQL:
+/// scanning the raw text let `-- '` toggle the scan into "inside a string"
+/// state, so the `"products"` after it read as string data, extraction saw
+/// no table, and a foreign write reached the shared connection (the same
+/// raw-scan escape fixed in the plugin scanner).
+#[test]
+fn comment_quote_cannot_hide_quoted_foreign_table() {
+    // The trailing comment quote closes the fake string the leading one
+    // opened, so the raw scan ends balanced and reports nothing.
+    for sql in [
+        "-- '\nDELETE FROM \"products\"; -- '",
+        "/* ' */ DELETE FROM `products`; /* ' */",
+        "-- '\nDELETE FROM [products]; -- '",
+        "SELECT * FROM sales; -- '\nDELETE FROM \"products\"; -- '",
+        // The comma form is the one that reached execution: extraction
+        // reads only the first FROM name (`sales`), so nothing else in
+        // the check ever named the quoted foreign table.
+        "-- '\nSELECT * FROM sales, \"products\"; -- '",
+    ] {
+        let err = check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite).unwrap_err();
+        assert!(
+            matches!(err, NamespaceError::Sql(ref reason) if reason.contains("quoted identifiers")),
+            "comment-hidden quoted foreign table must be rejected: {sql:?} -> {err:?}"
+        );
+    }
+}
+
+/// The same lexical rule in the other direction: quote characters that sit
+/// inside a comment are not identifiers, so a legitimate own-table statement
+/// carrying them must still pass. Scanning raw text false-rejected these.
+#[test]
+fn quote_chars_inside_comments_do_not_reject_own_sql() {
+    for sql in [
+        "-- don't \"quote\" [this] `here`\nSELECT * FROM sales",
+        "/* it's \"fine\" [really] */ SELECT * FROM sales",
+    ] {
+        check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite)
+            .unwrap_or_else(|e| panic!("comment quotes must not reject {sql:?}: {e:?}"));
     }
 }
 
@@ -209,6 +313,34 @@ mod db_backed {
             .unwrap_err();
         assert!(
             matches!(err, NamespaceError::Foreign { ref table, .. } if table == "products"),
+            "{err:?}"
+        );
+    }
+
+    /// End to end through `Namespace::query`: the comment-quote comma form
+    /// must be refused before execution. Before the fix it returned the
+    /// foreign row: extraction named only `sales`, and the raw scan read
+    /// the quoted foreign table as string data.
+    #[test]
+    fn comment_quote_query_cannot_read_foreign_rows() {
+        let conn = mem();
+        conn.execute_batch(
+            "CREATE TABLE products (id TEXT PRIMARY KEY); INSERT INTO products VALUES ('p1');",
+        )
+        .expect("seed products");
+        conn.execute("INSERT INTO sales VALUES ('s1', 100)", [])
+            .expect("seed sales");
+        let ns = NamespacedStore::new(Store::new(&conn), SALES, Grants::none());
+        let err = ns
+            .own()
+            .query(
+                "-- '\nSELECT products.id FROM sales, \"products\"; -- '",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, NamespaceError::Sql(ref reason) if reason.contains("quoted identifiers")),
             "{err:?}"
         );
     }

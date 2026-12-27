@@ -1180,8 +1180,7 @@ fn per_location_rows_skip_a_store_with_no_database_and_create_none() {
         &[(sid.clone(), "Ghost Store".into())],
         &manager,
         &SubscriptionTier::Pro,
-    )
-    .unwrap();
+    );
     assert!(
         rows.is_empty(),
         "a store with no database has no instances to flag"
@@ -1245,8 +1244,7 @@ fn per_location_rows_emit_at_cap_and_omit_zero_counts() {
         &[(sid.clone(), "Pro Store".into())],
         &manager,
         &SubscriptionTier::Pro,
-    )
-    .unwrap();
+    );
     let kds: Vec<_> = rows
         .iter()
         .filter(|r| r.dimension == QuotaDimension::KdsScreens)
@@ -1906,8 +1904,7 @@ fn s29c_per_location_faulty_stores_skip_without_hiding_healthy_rows() {
         ],
         &manager,
         &SubscriptionTier::Pro,
-    )
-    .unwrap();
+    );
     assert!(
         rows.iter().all(|r| r.resource_id != corrupt),
         "the corrupt store contributes no invented rows: {rows:?}"
@@ -1940,8 +1937,7 @@ fn s29c_per_location_faulty_stores_skip_without_hiding_healthy_rows() {
         ],
         &manager,
         &SubscriptionTier::Pro,
-    )
-    .unwrap();
+    );
     assert!(rows.iter().all(|r| r.resource_id != poisoned), "{rows:?}");
     assert!(
         rows.iter()
@@ -1972,8 +1968,7 @@ fn s29c_per_location_faulty_stores_skip_without_hiding_healthy_rows() {
         ],
         &manager,
         &SubscriptionTier::Pro,
-    )
-    .unwrap();
+    );
     assert!(rows.iter().all(|r| r.resource_id != broken), "{rows:?}");
     assert!(
         rows.iter()
@@ -2004,8 +1999,7 @@ fn s29c_per_location_premium_unlimited_and_pro_over_rows() {
         &[(sid.clone(), "Premium".into())],
         &manager,
         &SubscriptionTier::Premium,
-    )
-    .unwrap();
+    );
     assert!(
         rows.is_empty(),
         "an all-unlimited tier has no honest per-location row: {rows:?}"
@@ -2018,8 +2012,7 @@ fn s29c_per_location_premium_unlimited_and_pro_over_rows() {
         &[(sid.clone(), "Pro".into())],
         &manager,
         &SubscriptionTier::Pro,
-    )
-    .unwrap();
+    );
     let kds = rows
         .iter()
         .find(|r| r.dimension == QuotaDimension::KdsScreens)
@@ -2143,4 +2136,44 @@ fn s29c_pos_instances_server_grant_reads_both_pos_types() {
     let v = verdict_with_owner(&conn, "pos_instances");
     assert!(v.available, "restaurant-pos alone must clear: {v:?}");
     assert_eq!(v.reason_code(), None);
+}
+
+// ── Slice 34e: the over-quota fan-out's location read ───────────────
+
+/// The per-location fan-out keys off the global location list; when
+/// that list cannot be read, both report twins must fault as Core
+/// rather than report a tenant-global-only assessment that silently
+/// omits every per-location row. The control answers first, so the
+/// fault is the mis-shaped table and not the fixture.
+#[tokio::test]
+async fn s34e_over_quota_twins_fault_when_the_location_list_is_unreadable() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::permissions;
+
+    let bridge = TestBridge::new().with_conn(fresh_db());
+    let reader = bridge.token_granting(permissions::SETTINGS_READ).await;
+    get_over_quota_report(&bridge.ctx(), &reader)
+        .await
+        .expect("the control report answers while locations exist");
+    {
+        // Countable but not listable: the tenant-global assessment
+        // (COUNT(*)) still answers, so the fault below can only be
+        // the fan-out's own location-list read.
+        let db = bridge.ctx().db.lock().await;
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             ALTER TABLE locations RENAME TO locations_away;
+             CREATE VIEW locations AS SELECT id FROM locations_away;",
+        )
+        .unwrap();
+    }
+    for denied in [
+        get_over_quota_report(&bridge.ctx(), &reader).await,
+        get_over_quota_report_scoped(&bridge.ctx(), &reader).await,
+    ] {
+        assert!(
+            matches!(&denied, Err(BridgeError::Core { message, .. }) if message.contains("name")),
+            "an unreadable location list must fault, not omit per-location rows: {denied:?}"
+        );
+    }
 }

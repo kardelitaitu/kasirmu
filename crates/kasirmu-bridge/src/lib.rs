@@ -170,6 +170,8 @@ pub mod sync;
 pub mod tables;
 /// Terminal-management command bodies (Wave F).
 pub mod terminals;
+/// Self-update source trust-boundary guards shared by the shells.
+pub mod updater_guard;
 
 #[cfg(test)]
 pub(crate) mod testing;

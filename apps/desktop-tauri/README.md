@@ -45,7 +45,7 @@ apps/desktop-tauri/
 ├── icons/                  # Full platform icon set (generated via cargo tauri icon)
 └── src/
     ├── main.rs             # Binary entry; calls lib::run()
-    ├── lib.rs              # Thin entry; handler now in src/app_builder.rs:55 (`tauri::generate_handler![`, 512 `commands::` entries re-measured 2026-12-26). Dated notes above citing src/lib.rs:845-1340 / :1360 and 500 commands are superseded readings, kept verbatim.
+    ├── lib.rs              # Thin entry; handler now in src/app_builder.rs:55 (`tauri::generate_handler![`, 503 `commands::` entries re-measured 2026-12-27). Dated notes above citing src/lib.rs:845-1340 / :1360 and 500 commands are superseded readings, kept verbatim.
     ├── error.rs            # AppError (typed, non_exhaustive)
     ├── email_scheduler.rs  # background report-email scheduler
     ├── image_push.rs       # image_push_queue drainer → cloud batch endpoint
@@ -156,7 +156,7 @@ cargo tauri dev               # Terminal 2: Tauri dev shell
 
 ## Key state
 
-- `AppState` holds an `Arc<Mutex<Connection>>` for SQLite (shared with the background sync daemon), an `Arc<DriverRegistry>` for HAL devices, and a `Mutex<Option<oneshot::Sender<()>>>` for scanner cancellation — field types read from the `pub struct AppState` body (`src/state.rs:96`, closing brace at `:242`, re-measured 2026-10-19; the 2026-09-14 reading was 75/211). At startup the client calls `platform_startup::hardware::register_hardware`, which maps the saved `TerminalProfile` → `HardwareConfig` and applies it to the registry (`apply_config`) so the operator's configured printers/displays/drawers are usable at runtime.
+- `AppState` holds an `Arc<Mutex<Connection>>` for SQLite (shared with the background sync daemon), an `Arc<DriverRegistry>` for HAL devices, and a `Mutex<Option<oneshot::Sender<()>>>` for scanner cancellation — field types read from the `pub struct AppState` body (`src/state.rs:129`, closing brace at `:292`, re-measured 2026-12-27; the 2026-10-19 reading was 96/242). At startup the client calls `platform_startup::hardware::register_hardware`, which maps the saved `TerminalProfile` → `HardwareConfig` and applies it to the registry (`apply_config`) so the operator's configured printers/displays/drawers are usable at runtime.
 - Scanner background tasks broadcast `barcode:scanned` / `barcode:error` to the UI. As re-measured 2026-10-19 the emit happens in the bridge, not in either shell: `sink.emit("barcode:scanned", payload)` at `crates/kasirmu-bridge/src/hardware.rs:1163` and `sink.emit("barcode:error", ...)` at `:1168` / `:1134` call `sink.emit(...)` on the injected `EventSink` (`apps/desktop-tauri/src/commands/hardware.rs:9-12` says so in its module doc); no `app.emit("barcode:scanned", …)` call survives in `apps/mobile-tauri/src/commands/hardware.rs`, whose scanner body delegates to `kasirmu_bridge::hardware::start_scanner_scoped`.
 - The `app` handle is `Option<AppHandle>` — always unwrap via `if let Some(ref app)`.
 
