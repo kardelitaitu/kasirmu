@@ -774,3 +774,61 @@ fn read_terminal_id_reads_persisted_identity_and_rejects_blank() {
     kasirmu_core::Settings::set(&conn, "device.terminal_id", "").unwrap();
     assert_eq!(super::read_terminal_id(&conn), None, "empty is absent");
 }
+
+#[test]
+fn open_store_db_refuses_locked_database_with_operator_message() {
+    let dir = scratch_dir("open-locked");
+    let db_path = dir.join("kasir.db");
+    let holder = super::open_store_db(&db_path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    // A second process (here: second connection) holding the write lock
+    // must fail boot closed after the busy timeout, naming both causes,
+    // instead of booting into a store it cannot write.
+    let err = super::open_store_db(&db_path).expect_err("locked db must refuse boot");
+    assert!(
+        matches!(&err, AppError::Internal(msg) if msg.contains("is not writable by this process")),
+        "operator-facing writability message, got: {err:?}"
+    );
+    holder.execute_batch("ROLLBACK;").unwrap();
+    drop(holder);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_store_db_bootstrap_reconcile_failure_is_non_fatal() {
+    let dir = scratch_dir("open-bootstrap-fail");
+    let db_path = dir.join("kasir.db");
+    {
+        let conn = super::open_store_db(&db_path).unwrap();
+        conn.execute_batch("DROP TABLE provisioning;").unwrap();
+    }
+    // The reconcile is a repair step: its failure leaves a locked
+    // terminal, and refusing to boot over it would be the worse failure.
+    let conn = super::open_store_db(&db_path).expect("boot continues without reconcile");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn resolve_db_path_in_errors_when_legacy_migration_cannot_create_dir() {
+    let base = scratch_dir("resolve-migrate-fail");
+    let legacy_dir = base.join("com.ozpos.tablet");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    std::fs::write(legacy_dir.join("oz-pos.db"), b"legacy").unwrap();
+    // The new data dir path is occupied by a regular file, so the
+    // migration cannot create it and must surface the error instead of
+    // booting against a missing database.
+    let dir = base.join("mu.kasir.mobile");
+    std::fs::write(&dir, b"not a dir").unwrap();
+
+    let err = super::resolve_db_path_in(&dir).expect_err("migration failure is fatal");
+    assert!(
+        matches!(&err, AppError::Internal(msg) if msg.contains("migrating db")),
+        "got: {err:?}"
+    );
+    assert!(
+        legacy_dir.join("oz-pos.db").exists(),
+        "legacy copy survives a failed migration"
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
