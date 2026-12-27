@@ -11056,3 +11056,41 @@ the new file (the checkout-wide count is down to 1, well inside the 26-error bas
 Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 208 — the expo pass: backdrop dismissals, dish-level TTS, and a tokenless board (2026-12-27, UI)
+
+`ui/src/features/kds/ExpoScreen.tsx` over its own suite (**30 tests**, up from 27):
+**177 -> 181 of 185 statements** (95.68% -> 97.84%), **8 -> 4 dark**.
+
+- **:546 / :548** — the recall dialog's backdrop. The click handler closes only when the clicked
+  node *is* the backdrop (`e.target === e.currentTarget`), and Escape is handled on the same
+  node; the case proves both doors, and first clicks the panel itself to prove the pass-through
+  does not close it.
+- **:316** — the dish-level TTS arm: advancing a single LINE to `ready` speaks the dish name,
+  the item twin of the ticket-level announcement already pinned at :298.
+- **:179** — the load effect's tokenless guard. With `sessionToken` null the board never fires an
+  IPC read; it also never leaves `initialLoading`, so the truthful assertion is the skeleton
+  (`.kds-expo-loading`), not the empty state.
+
+The four residual arms are recorded rather than chased:
+
+- **:335** `if (recallBusy.has(order.id)) return;` is **dead by construction** — the restore button
+  is `disabled={busy}` (`ExpoScreen.tsx:590`), so the double-tap it defends can never be dispatched.
+- **:294 / :312** `if (!nextStatus) return;` are terminal-status guards whose buttons the card
+  hides whenever `canAdvanceKdsStatus` is false; only a poll landing between render and tap can
+  reach them.
+- **:184** the stale-token drop needs the token to change while a read is in flight — a genuine
+  race, not a gap in an ordinary flow.
+
+### The measurement mistake worth keeping
+
+The first measurement of this slice reported "8 of 185 dark" both before and after three green
+cases. The script was the problem: a variant written the previous round had the **round-181 report
+path hardcoded** and ignored its arguments, so it re-printed an old artifact. `/tmp/dark172.py
+<report> <source>` takes both as argv and is the one to use; the tests were in fact worth
+177 -> 181.
+
+Commit: e986da8a0 (3 cases, 66 insertions). ESLint clean; suite 30/30. Nothing pushed.
+
+Open objectives: keep improving test coverage.
+
