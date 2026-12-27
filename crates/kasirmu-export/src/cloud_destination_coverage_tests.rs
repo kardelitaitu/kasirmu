@@ -466,6 +466,65 @@ fn bigquery_result_classifies_success_and_failure_bodies() {
 }
 
 #[test]
+fn bigquery_insert_errors_on_a_200_are_not_a_full_success() {
+    // insertAll answers HTTP 200 even when individual rows were
+    // rejected; the rejected rows are named in insertErrors. Reporting
+    // the whole bundle exported would silently lose those rows.
+    let cfg = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
+    let body = serde_json::json!({
+        "insertErrors": [
+            {"index": 1, "errors": [{"reason": "invalid", "message": "row secret-data"}]},
+            {"index": 1, "errors": [{"reason": "invalid"}]},
+            {"index": 4, "errors": [{"reason": "stopped"}]},
+        ]
+    });
+    let partial = bigquery_export_result(true, "200 OK", &body, &cfg, 7);
+    assert!(!partial.success, "got: {}", partial.message);
+    // Two distinct in-range rows rejected (duplicate index counts once).
+    assert_eq!(partial.rows_exported, 5);
+    assert!(
+        partial.message.contains("2 of 7"),
+        "got: {}",
+        partial.message
+    );
+    // The warehouse error message can carry row content; only the
+    // code-shaped reason is republished.
+    assert!(
+        partial.message.contains("invalid"),
+        "got: {}",
+        partial.message
+    );
+    assert!(
+        !partial.message.contains("secret-data"),
+        "got: {}",
+        partial.message
+    );
+
+    // An empty insertErrors array is a clean insert.
+    let clean = bigquery_export_result(
+        true,
+        "200 OK",
+        &serde_json::json!({"insertErrors": []}),
+        &cfg,
+        7,
+    );
+    assert!(clean.success);
+    assert_eq!(clean.rows_exported, 7);
+
+    // A malformed insertErrors value cannot be read as "no rows
+    // rejected": refuse the success claim rather than guessing.
+    for body in [
+        serde_json::json!({"insertErrors": "boom"}),
+        serde_json::json!({"insertErrors": [{"errors": []}]}),
+        serde_json::json!({"insertErrors": [{"index": 99, "errors": []}]}),
+    ] {
+        let malformed = bigquery_export_result(true, "200 OK", &body, &cfg, 7);
+        assert!(!malformed.success, "{body} must not read as success");
+        assert_eq!(malformed.rows_exported, 0, "{body}");
+    }
+}
+
+#[test]
 fn snowflake_urls_tolerate_a_trailing_slash() {
     let (login, stmt) = snowflake_urls("https://acct.snowflakecomputing.com/");
     assert_eq!(

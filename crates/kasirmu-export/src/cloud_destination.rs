@@ -924,6 +924,16 @@ fn bigquery_insert_payload(rows: &[serde_json::Value]) -> serde_json::Value {
 
 /// Classify a `BigQuery` insertAll response. A non-2xx is a failed
 /// export result, not an error: the caller reports it to the operator.
+///
+/// A 2xx is not by itself a full success: insertAll answers 200 with
+/// an `insertErrors` array naming the rows it rejected, and only the
+/// unlisted rows were inserted. Reporting the whole bundle exported
+/// would silently lose the rejected rows, so a non-empty
+/// `insertErrors` is a failed (partial) result with the rejected
+/// count, and a malformed one refuses the success claim outright
+/// rather than being read as "no rows rejected". Only the
+/// code-shaped `reason` of the first rejection is republished; the
+/// warehouse `message`/`debugInfo` can carry row content.
 fn bigquery_export_result(
     success: bool,
     status: &str,
@@ -931,17 +941,8 @@ fn bigquery_export_result(
     config: &BigQueryConfig,
     row_count: usize,
 ) -> CloudExportResult {
-    if success {
-        CloudExportResult {
-            success: true,
-            rows_exported: row_count as u64,
-            message: format!(
-                "Exported {} rows to BigQuery {}.{}",
-                row_count, config.dataset, config.table
-            ),
-        }
-    } else {
-        CloudExportResult {
+    if !success {
+        return CloudExportResult {
             success: false,
             rows_exported: 0,
             message: format!(
@@ -952,7 +953,76 @@ fn bigquery_export_result(
                     .and_then(|m| m.as_str())
                     .unwrap_or("unknown error")
             ),
+        };
+    }
+    match body.get("insertErrors") {
+        None => {}
+        Some(serde_json::Value::Array(errors)) if errors.is_empty() => {}
+        Some(serde_json::Value::Array(errors)) => {
+            let mut rejected = std::collections::BTreeSet::new();
+            let mut first_reason: Option<&str> = None;
+            for entry in errors {
+                match entry.get("index").and_then(serde_json::Value::as_u64) {
+                    Some(index) if (index as usize) < row_count => {
+                        rejected.insert(index);
+                    }
+                    _ => {
+                        return CloudExportResult {
+                            success: false,
+                            rows_exported: 0,
+                            message: "BigQuery reported rejected rows in a form \
+                                      that does not name them; treating the \
+                                      export as failed"
+                                .to_string(),
+                        };
+                    }
+                }
+                if first_reason.is_none() {
+                    first_reason = entry
+                        .get("errors")
+                        .and_then(serde_json::Value::as_array)
+                        .and_then(|errs| errs.first())
+                        .and_then(|e| e.get("reason"))
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|reason| {
+                            !reason.is_empty()
+                                && reason.len() <= 64
+                                && reason.chars().all(|c| {
+                                    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
+                                })
+                        });
+                }
+            }
+            return CloudExportResult {
+                success: false,
+                rows_exported: (row_count - rejected.len()) as u64,
+                message: match first_reason {
+                    Some(reason) => format!(
+                        "BigQuery rejected {} of {} rows (first error: {reason})",
+                        rejected.len(),
+                        row_count
+                    ),
+                    None => format!("BigQuery rejected {} of {} rows", rejected.len(), row_count),
+                },
+            };
         }
+        Some(_) => {
+            return CloudExportResult {
+                success: false,
+                rows_exported: 0,
+                message: "BigQuery reported rejected rows in a form that does \
+                          not name them; treating the export as failed"
+                    .to_string(),
+            };
+        }
+    }
+    CloudExportResult {
+        success: true,
+        rows_exported: row_count as u64,
+        message: format!(
+            "Exported {} rows to BigQuery {}.{}",
+            row_count, config.dataset, config.table
+        ),
     }
 }
 
