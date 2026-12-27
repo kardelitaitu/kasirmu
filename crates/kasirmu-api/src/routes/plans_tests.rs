@@ -272,3 +272,34 @@ async fn plan_db_failure_is_500_not_free() {
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body_json(resp).await["error"], "plan_update_failed");
 }
+
+/// Defence in depth, handler level: through `router(...)` the admin
+/// middleware answers 401 first, so the in-handler check only runs
+/// when a mount wires this handler without that middleware. Pin it
+/// directly — and prove the refused write assigned no plan.
+#[tokio::test]
+async fn set_plan_handler_refuses_without_admin_key_even_unmounted() {
+    let mut state = AppState::test(kasirmu_core::migrations::fresh_db());
+    state.admin_key = Some("super-secret".to_string());
+
+    for headers in [HeaderMap::new(), {
+        let mut h = HeaderMap::new();
+        h.insert("x-admin-key", "wrong".parse().unwrap());
+        h
+    }] {
+        let resp = set_tenant_plan_handler(
+            State(state.clone()),
+            headers,
+            Path("tenant-a".to_string()),
+            Json(SetPlanRequest { plan: "pro".into() }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(body_json(resp).await["error"], "invalid_admin_key");
+    }
+
+    // No plan was assigned: the tenant still reads as free.
+    let db = state.db.lock().await;
+    let store = kasirmu_core::db::Store::new(&db);
+    assert!(store.get_tenant_plan("tenant-a").unwrap().is_none());
+}

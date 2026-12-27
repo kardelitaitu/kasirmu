@@ -1912,3 +1912,47 @@ async fn put_with_wrong_typed_store_name_is_refused_and_stores_nothing() {
         "a refused PUT must store nothing"
     );
 }
+
+/// Defence in depth, handler level: the router's admin middleware
+/// answers 401 before these handlers run (covered above through
+/// `router(...)`), so the in-handler check is only reachable when a
+/// mount wires the handlers without that middleware. Pin it directly:
+/// a mount that forgets the middleware must still refuse, and the
+/// refused PUT must store nothing.
+#[tokio::test]
+async fn settings_handlers_refuse_without_admin_key_even_unmounted() {
+    let state = state_with(Some("sekret"));
+
+    let resp = get_settings_handler(
+        State(state.clone()),
+        HeaderMap::new(),
+        Query(GetSettingsParams { tenant: None }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(resp).await["error"], "invalid_admin_key");
+
+    let mut wrong = HeaderMap::new();
+    wrong.insert("x-admin-key", "wrong".parse().unwrap());
+    let resp = put_settings_handler(
+        State(state.clone()),
+        wrong,
+        Json(PutSettingsRequest {
+            tenant: None,
+            store_name: Some(Field::Value("Hijacked".into())),
+            smtp_config: None,
+            report_schedule: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(resp).await["error"], "invalid_admin_key");
+
+    // The refused write stored nothing: an authorised read is empty.
+    let mut ok = HeaderMap::new();
+    ok.insert("x-admin-key", "sekret".parse().unwrap());
+    let resp =
+        get_settings_handler(State(state), ok, Query(GetSettingsParams { tenant: None })).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(body_json(resp).await["store_name"].is_null());
+}

@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 8672,
+   "lines": 8742,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16606,7 +16606,10 @@
     "Round 127 (held carts) - the resume's two silent failure shapes",
     "Round 128 (routing + a structural ceiling) - KdsRoutingRulesEditor 93/100 -> 98/100",
     "Round 148 — StaffLoginScreen: the auth-state machinery (own-suite basis 64.1% to 95.4%)",
-    "Round 149 — LicenseActivationScreen: pairing, tablet entry, Google and email (65.4% to 99.2%)"
+    "Round 149 — LicenseActivationScreen: pairing, tablet entry, Google and email (65.4% to 99.2%)",
+    "Round 150 — ProvisioningFlow: the submit gate, the pairing notice and the email resets",
+    "Round 151 — the UI floor ratchet, paid on a fresh identical pair",
+    "Round 152 — useKdsOffline from 90.1% to 100% on all four metrics"
    ],
    "keywords": "amplop bindings cabang case cashier diskon empty envelope features file gudang harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk toko v1 v8"
   },

@@ -8670,3 +8670,72 @@ with the state it tests). The 21 residual branch arms are Fluent Localized terna
 optional aliases.
 
 COMMIT: cd4fb5ac5 (suite, create mode).
+
+## Round 150 — ProvisioningFlow: the submit gate, the pairing notice and the email resets
+
+TARGET ui/src/features/setup/ProvisioningFlow.tsx (1,384 lines, 204 statements). Measured on its own suite plus the two shells that mount it (ProvisioningFlow.test.tsx + TabletAppShell.test.tsx + LicenseActivationScreen.test.tsx, /tmp/pf2): statements 190/204 = 93.1, functions 53/56, branches 204/226 = 90.3.
+
+RESULT (/tmp/pf5): statements 202/204 = 99.02, functions 55/56 = 98.2, branches 212/226 = 93.8; 137 tests green over the three suites (57 in the provisioning suite).
+
+| metric | before | after |
+|---|---|---|
+| statements | 190/204 (93.1%) | 202/204 (99.0%) |
+| functions | 53/56 | 55/56 |
+| branches | 204/226 | 212/226 |
+
+Seven cases appended to ui/src/__tests__/ProvisioningFlow.test.tsx (commit c8ea1246d, +123 lines). The wizard's own suite was already 1,685 lines and drove almost every visible control, so every remaining arm was a path the DISABLED submit button or the effect ordering hides:
+
+- a pairing code that cannot be split into two groups (formatCrockford returns the input unchanged for anything that is not eight characters) plus a poll that throws, which must warn and leave the code on screen;
+- the offline warning driven by the WINDOW EVENT rather than the mount value (navigator.onLine alone leaves the offline listener body dark);
+- a FORM submit made while the linked mode has no account: Enter in a field submits the form directly and never consults the disabled button, which is exactly why the handler carries the account guard itself;
+- a form submit while the gate is incomplete (offline mode, no shop type): no write, no error banner;
+- the QR tab re-minted after the first start failed (the tab's own onClick loads a session when none exists);
+- a failed send and a failed verify each cleared by the next keystroke in the field that produced them;
+- a gate item scrolled into view before focus, with Element.prototype.scrollIntoView stubbed because jsdom has no implementation.
+
+CEILINGS (2 statements, recorded in the suite):
+
+- ProvisioningFlow.tsx:486 -- focusField's if (!el) return. A gate item always names a control mounted on the step it belongs to; the one requirement whose control lives on another step (the shop type) cannot reach the last step, because the step gate blocks Next on it first.
+- ProvisioningFlow.tsx:909 -- the expired notice's own Refresh button. The effect that sets pairingExpired(true) calls loadPairingSession() in the same body, and that function clears pairingExpired before it awaits, so the notice never survives a commit a merchant could press. The manual escape IS real but it is the error banner's Refresh button, covered by the existing case.
+
+VERIFICATION: 57/57 in the provisioning suite, 137/137 across the three; UI typecheck at the standing 26 production errors; ESLint exit 0.
+
+## Round 151 — the UI floor ratchet, paid on a fresh identical pair
+
+The UI floors were last ratcheted in round 128 (95.4 lines / 93.6 statements / 93.6 functions / 86.0 branches, from a measured 97.47/95.68/95.69/88.01). Rounds 129-150 then closed dozens of files — StaffLoginScreen, LicenseActivationScreen, GiftCardsScreen, StaffManagementScreen, TerminalManagementScreen, useOrientation, CreditFacilityCard, SyncStatusScreen, SalesReportScreen, WarehouseCountFlow, QrisQrDisplay, PaymentModal, TableManagementScreen and ProvisioningFlow — so the manifest was two-dozen rounds behind its own ratchet policy.
+
+PROTOCOL: git archive HEAD -> /tmp/head151, re-inited as its own repository so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary into /tmp/cov151a and /tmp/cov151b: 985 test files, 16,104 passed | 3 skipped | 1 todo (16,108), EXIT 0 both. Identical denominators (lines 37,051; statements 42,320; functions 11,244; branches 29,420); covered counts identical for lines, statements and functions and two branches apart, so every candidate used the LOWER run.
+
+MEASURED (lower): 98.08 lines / 96.52 statements / 96.48 functions / 89.10 branches.
+
+| metric | old floor | measured | new floor |
+|---|---|---|---|
+| lines | 95.4 | 98.08 | 96.0 |
+| statements | 93.6 | 96.52 | 94.5 |
+| functions | 93.6 | 96.48 | 94.4 |
+| branches | 86.0 | 89.10 | 87.1 |
+
+All four floors are RAISES; none lowered. The 34 per-area floors were re-based on the same pair (measurement minus 2, floored to one decimal, raised only where that cleared the existing floor by more than 0.05): 66 area metrics moved across 26 areas, none lowered. The biggest moves are the files this campaign worked directly — features/setup statements 91.7 -> 97.1 and branches 88.7 -> 92.0, features/staff functions 89.3 -> 97.0 and branches 88.1 -> 94.7, features/terminals statements 89.7 -> 93.8 and functions 88.1 -> 96.3, features/memo branches 82.2 -> 94.9, features/auth statements 93.0 -> 95.1.
+
+Recorded in scripts/coverage-floors.json as block _ratchet_ui_2026_12_27_round9, with _measured_ui refreshed (files_measured 984). The gate reads coverage/ui/coverage-summary.json (gitignored), seeded from run A: python3.12 scripts/verify/verify-ui-coverage-floors.py exits 0 — self-test plus all four aggregates and 34 areas. The narrowest remaining margins are features/tables branches 81.09 against 79.0, features/terminals 82.53 against 80.5, and i18n statements 93.21 against 91.2.
+
+Commit bbb696973 (manifest only). The next ratchet needs another fresh identical pair once the aggregate clears another point.
+
+## Round 152 — useKdsOffline from 90.1% to 100% on all four metrics
+
+TARGET ui/src/hooks/useKdsOffline.ts (608 lines), the offline queue and cache behind the KDS board. The round-151 board read 94.8 statements, but against its OWN suite (ui/src/__tests__/useKdsOffline.test.ts, 46 cases, /tmp/kdsoff1) it was 191/212 statements = 90.1, 37/45 functions, 60/82 branches = 73.2 — another union artefact.
+
+RESULT (/tmp/kdsoff3): 212/212 statements, 45/45 functions, 82/82 branches = 100% on every metric, with 58 tests (13 new) in the same suite. Commit 10174b6db (+193 lines).
+
+WHAT WAS DARK:
+
+- the three exported pure helpers had no caller in any suite: scopedActions (both arms), rearmDeadLetters (its storeId spread and its dedupe against an existing queue) and applyProjections (the empty-queue identity return and the no-op status arm);
+- the three persistence-failure writers that only fire when a SPECIFIC key write fails rather than all of them: saveQueue on a refused update, projectStatusOntoCache when the cached snapshot cannot be written, and saveDeadLetter when a retry exhausts an action that THREW;
+- retryPending's store-scope arm that finds nothing of its own and clears the scoped queue instead of replaying another store's mutations;
+- the catch arm's string rejection, reported as 'Retry failed' rather than an Error message;
+- requeueDeadLetter's merge against an existing same-id row, and the per-row storeId carried only when the dead row has one;
+- the two storage-event branches that re-read the CACHED snapshot and the DEAD-LETTER list (only the queue branch had ever been fired).
+
+HARNESS FACTS: the host's localStorage is a plain object with its methods as OWN properties, so the write-failure cases spy on the instance and refuse only keys starting with the target prefix while everything else still lands — the earlier OFF-08 idiom of failing every write would make every case green for the wrong reason. exactOptionalPropertyTypes refuses both storeId: undefined and nextAttemptAt: undefined inside a Partial, so the three legacy fixtures build the object and delete the optional key instead (the first version moved the repo typecheck 26 -> 30; the COUNT is the gate).
+
+VERIFICATION: 58/58 in the suite; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.

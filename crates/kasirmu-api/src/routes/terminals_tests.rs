@@ -476,3 +476,23 @@ async fn register_terminal_label_limit_counts_characters_not_bytes() {
     .into_response();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+/// Revoke is admin-gated in the handler itself (the router middleware
+/// is the outer layer): a missing or wrong key must refuse before any
+/// revocation is recorded, so an unauthenticated caller cannot kill a
+/// device's tokens — nor probe which terminal ids exist.
+#[tokio::test]
+async fn revoke_terminal_refuses_without_admin_key() {
+    let state = state_with_admin_key(Some("operator-key"));
+    for key in [None, Some("wrong")] {
+        let response = revoke_terminal_handler(
+            State(state.clone()),
+            admin_headers(key),
+            Path("term-1".to_string()),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(body_json(response).await["error"], "invalid_admin_key");
+    }
+}

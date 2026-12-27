@@ -239,3 +239,54 @@ fn stock_alert_dto_serde_roundtrip() {
     let back: StockAlertDto = serde_json::from_str(&json).unwrap();
     assert_eq!(back, dto);
 }
+
+// ── MoneyDto ────────────────────────────────────────────────────────
+
+#[test]
+fn money_dto_to_money_accepts_iso_code_and_normalises_case() {
+    let dto = MoneyDto {
+        minor_units: 49_000,
+        currency: "idr".into(),
+    };
+    let money = dto.to_money().unwrap();
+    assert_eq!(money.minor_units, 49_000);
+    assert_eq!(money.currency.to_string(), "IDR");
+}
+
+#[test]
+fn money_dto_to_money_refuses_malformed_currency_codes() {
+    // Anything that is not exactly three ASCII letters is refused
+    // with the currency field named — never defaulted to a plausible
+    // currency, which would silently re-denominate the amount.
+    for bad in ["", "ID", "IDRX", "I1R", "Rp."] {
+        let dto = MoneyDto {
+            minor_units: 100,
+            currency: bad.into(),
+        };
+        let err = dto.to_money().unwrap_err();
+        assert_eq!(err.field, "currency", "code {bad:?}");
+    }
+}
+
+#[test]
+fn money_dto_from_money_round_trips_through_to_money() {
+    let money = Money {
+        minor_units: -250,
+        currency: "USD".parse().unwrap(),
+    };
+    let dto = MoneyDto::from(money);
+    assert_eq!(dto.minor_units, -250);
+    assert_eq!(dto.currency, "USD");
+    assert_eq!(dto.to_money().unwrap(), money);
+}
+
+#[test]
+fn money_dto_deserializes_camel_case_alias_and_serializes_snake_case() {
+    // Hardware print payloads historically sent `minorUnits`; the
+    // canonical wire key stays `minor_units`.
+    let dto: MoneyDto = serde_json::from_str(r#"{"minorUnits":1299,"currency":"USD"}"#).unwrap();
+    assert_eq!(dto.minor_units, 1299);
+    let json = serde_json::to_string(&dto).unwrap();
+    assert!(json.contains(r#""minor_units":1299"#), "{json}");
+    assert!(!json.contains("minorUnits"), "{json}");
+}

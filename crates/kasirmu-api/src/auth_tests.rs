@@ -560,3 +560,88 @@ async fn jwt_cache_incremental_eviction_bounds_entries() {
         cache.remove(secret, &format!("token-{i}"));
     }
 }
+
+fn cache_claims(sub: &str) -> ApiTokenClaims {
+    let now = chrono::Utc::now();
+    ApiTokenClaims {
+        sub: sub.into(),
+        jti: uuid::Uuid::now_v7().to_string(),
+        exp: (now.timestamp() + 3600) as usize,
+        iat: now.timestamp() as usize,
+        tenant_id: None,
+        terminal_id: None,
+        permissions: None,
+    }
+}
+
+/// Expired entries leave the cache on the next insert (the TTL sweep
+/// is incremental, front-of-queue), while fresh entries stay — a
+/// stale validation result must not linger past the 60 s TTL just
+/// because the cache never filled up.
+#[test]
+fn jwt_cache_evicts_expired_entries_on_insert() {
+    let mut cache = SecretCache::default();
+    let stale_at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    cache.insert("stale-token", cache_claims("stale"), stale_at);
+    cache.insert(
+        "fresh-token",
+        cache_claims("fresh"),
+        std::time::Instant::now(),
+    );
+
+    // The insert above already swept: the stale entry sat at the front
+    // past its TTL, so it is gone; the fresh one remains.
+    assert!(
+        cache.get("stale-token").is_none(),
+        "an entry past the cache TTL must be evicted on the next insert"
+    );
+    assert!(cache.get("fresh-token").is_some());
+}
+
+/// A stale queue slot must not evict a refreshed entry. Slot and
+/// entry timestamps diverge when a token is re-validated inside the
+/// TTL (new entry, old slot still queued) and the slot later crosses
+/// the TTL: the sweep compares timestamps precisely so the refreshed
+/// entry survives its own stale slot. Seeded directly, as the
+/// divergence otherwise needs a real 60 s wait to construct.
+#[test]
+fn jwt_cache_stale_queue_slot_does_not_evict_refreshed_entry() {
+    let mut cache = SecretCache::default();
+    let stale_at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    cache.insert(
+        "token",
+        cache_claims("refreshed"),
+        std::time::Instant::now(),
+    );
+    // Replace the fresh queue slot with the stale one a re-validation
+    // inside the TTL would have left behind.
+    cache.order.clear();
+    cache.order.push_back((Arc::from("token"), stale_at));
+    // This insert runs the sweep over the stale slot.
+    cache.insert("other", cache_claims("other"), std::time::Instant::now());
+
+    let entry = cache
+        .get("token")
+        .expect("refreshed entry must survive its stale queue slot");
+    assert_eq!(entry.claims.sub, "refreshed");
+}
+
+/// The minted JWT is a bearer credential: Debug output (logs, panic
+/// messages, error reports) must never carry it, while the
+/// non-secret fields stay visible for diagnosis.
+#[test]
+fn token_response_debug_redacts_the_bearer_token() {
+    let resp = TokenResponse {
+        token: "header.payload.signature".into(),
+        expires_at: "2026-12-28T00:00:00Z".into(),
+        token_id: "tok-123".into(),
+    };
+    let debug = format!("{resp:?}");
+    assert!(
+        !debug.contains("header.payload.signature"),
+        "Debug must not leak the bearer token: {debug}"
+    );
+    assert!(debug.contains("<redacted>"), "got: {debug}");
+    assert!(debug.contains("tok-123"), "got: {debug}");
+    assert!(debug.contains("2026-12-28T00:00:00Z"), "got: {debug}");
+}

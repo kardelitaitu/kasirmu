@@ -379,3 +379,21 @@ async fn exchange_db_failure_is_500_on_every_verb() {
     .into_response();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// Store-error mapping: validation keeps its message at 400 (the
+/// operator can fix the request), conflict is a 409 — neither may
+/// collapse into a 500 that hides a correctable refusal.
+#[test]
+fn store_error_response_maps_validation_and_conflict() {
+    let resp = store_error_response(CoreError::Validation {
+        message: "rate must be positive".into(),
+        field: "rate_millionths",
+    });
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let resp = store_error_response(CoreError::Conflict {
+        entity: "exchange_rate",
+        field: "pair",
+    });
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+}

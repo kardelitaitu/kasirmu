@@ -193,3 +193,84 @@ async fn connection_ceiling_sheds_instead_of_queueing() {
     assert!(buf.contains("200"), "unexpected response: {buf}");
     let _ = shutdown.send(());
 }
+
+#[test]
+fn door_limits_default_is_the_standalone_door() {
+    let limits = DoorLimits::default();
+    assert_eq!(limits.max_connections, 256);
+    assert_eq!(limits.header_read_timeout, HEADER_READ_TIMEOUT);
+    assert_eq!(limits.drain_timeout, StdDuration::from_secs(10));
+}
+
+/// Shutdown must not wait forever on a connection that never
+/// finishes: past the drain deadline the door abandons in-flight
+/// connections and returns, so a stuck handler cannot block process
+/// exit (or a deploy) indefinitely.
+#[tokio::test]
+async fn shutdown_abandons_connections_past_the_drain_deadline() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let app = Router::new().route(
+        "/hang",
+        get({
+            let entered = Arc::clone(&entered);
+            move || {
+                let entered = Arc::clone(&entered);
+                async move {
+                    entered.notify_one();
+                    tokio::time::sleep(StdDuration::from_secs(60)).await;
+                    "done"
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut limits = DoorLimits::new(8);
+    limits.drain_timeout = StdDuration::from_millis(200);
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let serve = tokio::spawn(serve_with_limits(listener, app, limits, async move {
+        let _ = rx.await;
+    }));
+
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /hang HTTP/1.1\r\nhost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    entered.notified().await;
+
+    let _ = tx.send(());
+    tokio::time::timeout(StdDuration::from_secs(5), serve)
+        .await
+        .expect("serve must return after the drain deadline, not hang")
+        .unwrap()
+        .unwrap();
+    drop(stream);
+}
+
+/// The graceful half: an idle keep-alive connection is closed by
+/// the shutdown (not left half-open), and serve returns promptly
+/// without needing the drain deadline.
+#[tokio::test]
+async fn shutdown_gracefully_closes_idle_keep_alive() {
+    let (addr, shutdown) = spawn_door(DoorLimits::new(8)).await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nhost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 512];
+    let n = stream.read(&mut buf).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&buf[..n]).contains("200"),
+        "unexpected response"
+    );
+
+    let _ = shutdown.send(());
+    // The server closes the keep-alive connection on shutdown.
+    let mut rest = String::new();
+    tokio::time::timeout(StdDuration::from_secs(3), stream.read_to_string(&mut rest))
+        .await
+        .expect("keep-alive connection must close on shutdown")
+        .unwrap();
+}

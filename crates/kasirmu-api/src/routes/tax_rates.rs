@@ -161,7 +161,8 @@ fn default_conflict_response(e: &CoreError) -> Option<Response> {
         (
             StatusCode::CONFLICT,
             Json(serde_json::json!({
-                "error": "this tier already has a default tax rate; retry, or set                           the default on the rate you mean to keep"
+                "error": "this tier already has a default tax rate; retry, or set the \
+                           default on the rate you mean to keep"
             })),
         )
             .into_response(),
