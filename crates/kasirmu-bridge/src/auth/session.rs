@@ -360,10 +360,18 @@ pub fn session_keepalive(
 /// as uncovered lines no test can reach. One shared body means the
 /// arms the tests drive are the arms production runs. The same
 /// applies to the switch and impersonation seams below.
+///
+/// The `Send + Sync` bound is load-bearing, not decoration: these
+/// bodies are awaited inside Tauri commands, whose command futures
+/// must be `Send`, so the clock reference is held across an `await`
+/// and has to be shareable across threads. Without the bound the
+/// desktop and tablet shells stop compiling with `dyn Fn() ->
+/// Option<i64> cannot be shared between threads safely` (measured
+/// 2026-12-27 on `cargo check -p kasirmu-app --all-features`).
 pub(super) fn session_keepalive_with_clock(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
-    now_ts: &dyn Fn() -> Option<i64>,
+    now_ts: &(dyn Fn() -> Option<i64> + Send + Sync),
 ) -> Result<SessionKeepaliveResult, BridgeError> {
     let mut store = ctx
         .sessions
@@ -458,7 +466,7 @@ pub(super) async fn switch_organization_with_clock(
     session_token: &str,
     org_id: &str,
     pin: &str,
-    now_ts: &dyn Fn() -> Option<i64>,
+    now_ts: &(dyn Fn() -> Option<i64> + Send + Sync),
 ) -> Result<CreateSessionResult, BridgeError> {
     switch_organization_with_clock_and_verifier(
         ctx,
@@ -483,7 +491,7 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
     session_token: &str,
     org_id: &str,
     pin: &str,
-    now_ts: &dyn Fn() -> Option<i64>,
+    now_ts: &(dyn Fn() -> Option<i64> + Send + Sync),
     verifier: &dyn PinVerifier,
 ) -> Result<CreateSessionResult, BridgeError> {
     // 1. Resolve + authenticate the current session.
@@ -665,7 +673,7 @@ pub(super) async fn impersonate_user_scoped_with_clock(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     target_user_id: &str,
-    now_ts: &dyn Fn() -> Option<i64>,
+    now_ts: &(dyn Fn() -> Option<i64> + Send + Sync),
 ) -> Result<CreateSessionResult, BridgeError> {
     // 1. Resolve and authenticate the operator's own session.
     let operator = ctx.resolve_session(session_token)?;

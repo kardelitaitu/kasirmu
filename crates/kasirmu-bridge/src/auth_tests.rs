@@ -6359,7 +6359,12 @@ async fn s30a_impersonate_operator_row_corrupting_at_the_audit_mints_nothing() {
 // impersonation audit lookup `?` — as uncovered lines no test
 // could reach: 13 lines, 7 regions, all in arms the seam tests
 // already drove in their own copies. The seams are now
-// `&dyn Fn() -> Option<i64>`, one body for production and tests.
+// `&(dyn Fn() -> Option<i64> + Send + Sync)`, one body for
+// production and tests. The `Send + Sync` half is required, not
+// cosmetic: switch_organization and impersonate_user_scoped are
+// awaited inside Tauri commands whose futures must be `Send`, and
+// a bare `&dyn Fn()` held across an `await` makes them non-Send
+// (measured 2026-12-27: both shells failed to compile).
 //
 // `Fn` (not `FnOnce`) makes a second read expressible, so the
 // single-snapshot property each door documents — keepalive stamps
