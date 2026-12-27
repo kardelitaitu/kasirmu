@@ -12300,3 +12300,37 @@ Lessons:
 2. **A merged fixture keeps a key present-but-undefined, which is a DIFFERENT branch from absent.** The first sparse fixture spread `FULL_RECEIPT` and overrode `footer: undefined`, so `settings.receipt.footer ?? ''` still took its first operand and the six fallback arms stayed at 0. Building the row literally (no spread) flipped them in one mount.
 3. **Deferring a promise is how a load-race arm becomes reachable.** The anti-clobber updaters only execute their else-arm when a human touches the field between mount and resolve; `mockReturnValueOnce(pending)` + a click + `release()` is the whole recipe, and it is the same shape round 228 used for the settings save.
 4. **Jitter that cancels is still jitter.** 193 of 717 files differed between runs while every aggregate matched to the digit. Compare totals before believing a per-file delta is a regression, and never take a raise from one run's file-level number.
+
+## Round 231 — the generation counters, and the two taps they arbitrate (2026-12-27, UI)
+
+Round 196 closed `SalesHistoryScreen.tsx` at **463 of 474 statements** and recorded exactly two remaining dark lines that were REACHABLE rather than dead by construction: `if (gen !== detailGenRef.current) return;` at :619 (the cached re-open) and :663 (the uncached open). Everything else left dark there is a guard whose button only renders WITH a detail (:715, :774, :843, :897, :924), the void-confirm `!voidTarget` guard (:516, the dialog only mounts with a target), and the sort switch's `default` (:594, `SortKey` is a closed union).
+
+Both counters protect the same till gesture: the operator taps sale A, the read is slow, they tap sale B. Without the guard, A's answer — or A's refunds and margins — lands on B's drawer. Two cases, appended to the existing suite as `describe('SalesHistoryScreen detail generation guards (round 207)')`:
+
+1. **Uncached open (:663).** `getSaleScoped` is a two-shot queue: the first call returns a promise held open, the second resolves a second fixture (`detailB`, whose only line carries `SKU-002`). Click sale A, click sale B, wait for `SKU-002`, then release A's promise inside `act`. Assertion: the drawer still shows `SKU-002` and `SKU-001` is absent — the late trio returned at the generation check instead of `setDetail(sale)` at :682.
+2. **Cached re-open (:619).** Open sale A uncached (populates `detailCacheRef`), then re-open the SAME id: the cached branch short-circuits to `setDetail(cached)` and its only await is the refunds read. That read is held open, the operator opens sale B meanwhile, and the held refund carries a distinctive `reason: 'Stale refund A'`. After release: no such text anywhere, `SKU-002` still on screen, and `getSaleLineMarginsScoped` called exactly **twice** — once for the first open of A, once for B. The cached arm returned at :619 BEFORE the margin refresh at :624, so the call count is the assertion that would fail if the generation check moved below it.
+
+The refunds queue (`mockResolvedValueOnce([])` / `mockImplementationOnce(held)` / `mockResolvedValue([])`) also feeds a second assertion for free: `getSaleScoped` is a TWO-read queue, so if the cached branch ever missed the cache it would consume B's detail and the `SKU-001` step would fail first.
+
+Evidence — targeted v8 run of just these two cases against the screen (`/Volumes/External/kasirmu-tmp/sh207`): the statement at **:619 = 1 hit** and at **:663 = 1 hit** (the `if` lines themselves 4), both previously 0. File-level after the pair: **465 of 474 statements**, dark statements 11 → **9**, all nine dead-by-construction per the classification above.
+
+Pinned divergence: the pair ran **1,016 files / 16,695 passed | 3 skipped | 1 todo** twice, both green.
+
+| Metric | Run A | Run B |
+|---|---|---|
+| lines | 36,698 / 37,054 = 99.03 | same |
+| statements | 41,476 / 42,324 | 41,476 / 42,324 |
+| functions | 11,056 / 11,245 = 98.31 | same |
+| branches | 26,752 / 29,424 | 26,751 / 29,424 |
+
+(The summary's two-decimal statement percentage prints 97.99 on both because it truncates; the raw pair is 41,476/42,324.)
+
+Ratchet — one raise, the only proposal both runs agreed on: **features/sales statements 94.6 → 94.7** (measured 96.75). Rejected as single-run jitter: features/kds branches 91.2 → 91.3 (run A only) and utils branches 91.7 → 91.9 (run A only — the same proposal rejected in rounds 199, 204 and 206). `--suggest` on run B after the write shows only that utils arm left, and both reports grade `ui-coverage-floors: OK … 34 area(s) graded`. 104 tests across the three sales-history suites, ESLint 0, tsc stays at the 29-error baseline.
+
+Lessons:
+
+1. **A generation-counter return is only reachable by holding the FIRST read and opening a SECOND row.** No amount of waiting, closing or re-rendering reaches it: both taps must be in flight at once, and the first answer must land last. `mockImplementationOnce(() => held)` plus a queue behind it is the whole recipe.
+2. **The cached branch needs a re-open of the SAME id, which is a real gesture, not a contrived one.** An operator reopens the sale they just looked at; that path skips the sale read entirely and its only await is the refunds refresh, which is exactly where the counter sits.
+3. **Assert the guard's EFFECT, not the counter.** The drawer's line SKU, the absence of the stale refund reason, and the margin-read call count are three behaviours a refactor could break; `detailGenRef` itself is not observable, and asserting on it would pin the implementation instead of the race.
+
+Open objectives: keep improving test coverage.

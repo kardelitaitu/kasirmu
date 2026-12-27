@@ -2429,3 +2429,128 @@ describe('SalesHistoryScreen invoice refusals (round 172)', () => {
     expect(mockIssueTaxInvoiceScoped).not.toHaveBeenCalled();
   });
 });
+
+// ── The two detail generation counters (round 207) ────────────────────
+//
+// After round 196 these were the last REACHABLE dark statements in the screen:
+// `if (gen !== detailGenRef.current) return;` at :619 (the cached re-open) and :663
+// (the uncached open). The other dark lines there are guards whose buttons only
+// render WITH a detail, or a switch `default` over a closed union — dead by
+// construction. These two are not: they exist for a real till gesture. The operator
+// taps sale A, the read is slow, and they tap sale B. A's late answer (or A's
+// refunds and margins) must not land on B's drawer.
+describe('SalesHistoryScreen detail generation guards (round 207)', () => {
+  beforeEach(() => {
+    wsToken.current = 'session-1';
+    mockIsManager.current = true;
+    mockPermissions.current = undefined;
+    mockListStaff.mockResolvedValue(sampleStaff);
+    mockGetSaleLineMargins.mockResolvedValue([]);
+  });
+  afterEach(() => {
+    wsToken.current = 'session-1';
+    mockIsManager.current = true;
+    mockPermissions.current = undefined;
+  });
+
+  /** The sale the operator opens SECOND — a different line so the drawer is tellable. */
+  const detailB: SaleDetail = {
+    ...sampleDetail,
+    id: 'sale-002-aaaa-bbbb-cccc-ddddefff',
+    lines: [
+      {
+        ...sampleDetail.lines[0]!,
+        id: 'line-b',
+        sale_id: 'sale-002-aaaa-bbbb-cccc-ddddefff',
+        sku: 'SKU-002',
+      },
+    ],
+  };
+
+  it('drops the sale read that lands after the operator opened a different sale', async () => {
+    const user = userEvent.setup();
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    mockListRefunds.mockResolvedValue([]);
+
+    let releaseFirst: (v: SaleDetail) => void = () => {};
+    const heldRead = new Promise<SaleDetail>((resolve) => {
+      releaseFirst = resolve;
+    });
+    mockGetSaleScoped
+      .mockImplementationOnce(() => heldRead)
+      .mockImplementationOnce(() => Promise.resolve(detailB));
+
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View').length).toBe(3));
+
+    // Sale A: the read never answers yet.
+    await user.click(screen.getAllByText('View')[0]!);
+    // Sale B, opened while A is still in flight.
+    await user.click(screen.getAllByText('View')[1]!);
+    expect(await screen.findByText('SKU-002')).toBeInTheDocument();
+
+    // A's trio finally resolves — after B owns the drawer.
+    await act(async () => {
+      releaseFirst(sampleDetail);
+      await heldRead;
+    });
+
+    await waitFor(() => expect(screen.getByText('SKU-002')).toBeInTheDocument());
+    expect(screen.queryByText('SKU-001')).toBeNull();
+  });
+
+  it('does not paint the cached sale refunds onto the sale opened after it', async () => {
+    const user = userEvent.setup();
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+
+    const staleRefund = {
+      id: 'refund-a',
+      sale_id: sampleDetail.id,
+      total: { minor_units: 12000, currency: 'IDR' },
+      reason: 'Stale refund A',
+      note: '',
+      processed_by: 'user-1',
+      created_at: '2026-07-07T12:00:00.000Z',
+      lines: [],
+    };
+    let releaseRefunds: (v: unknown[]) => void = () => {};
+    const heldRefunds = new Promise<unknown[]>((resolve) => {
+      releaseRefunds = resolve;
+    });
+    mockListRefunds
+      // 1. the first (uncached) open of sale A
+      .mockResolvedValueOnce([])
+      // 2. the cached re-open of sale A — held open
+      .mockImplementationOnce(() => heldRefunds)
+      // 3. the open of sale B
+      .mockResolvedValue([]);
+
+    // The cached re-open must not read the sale again either: this queue is exactly
+    // two reads, so a cache miss would hand B's detail to A.
+    mockGetSaleScoped.mockResolvedValueOnce(sampleDetail).mockResolvedValue(detailB);
+
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View').length).toBe(3));
+
+    await user.click(screen.getAllByText('View')[0]!);
+    await screen.findByText('SKU-001');
+
+    // Re-open sale A: this is the CACHED branch (:615-624), where the refunds read is
+    // the only await before the generation check.
+    await user.click(screen.getAllByText('View')[0]!);
+    // While those refunds are in flight, the operator opens sale B.
+    await user.click(screen.getAllByText('View')[1]!);
+    expect(await screen.findByText('SKU-002')).toBeInTheDocument();
+
+    await act(async () => {
+      releaseRefunds([staleRefund]);
+      await heldRefunds;
+    });
+
+    await waitFor(() => expect(screen.getByText('SKU-002')).toBeInTheDocument());
+    expect(screen.queryByText('Stale refund A')).toBeNull();
+    // The cached arm returned BEFORE the margin refresh: margins were read for the
+    // first open of A and for B — never for the stale cached re-open.
+    expect(mockGetSaleLineMargins).toHaveBeenCalledTimes(2);
+  });
+});
