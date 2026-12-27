@@ -149,8 +149,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 2026-09-29: the multi-terminal CRUD commands landed in
     // crates/kasirmu-bridge/src/edc.rs (8d3222d37) and the e-faktur stamping
     // pair in history (7e2ddcbe5); neither commit moved these pins. Re-measured
-    // from source, not from the red message: 8 gate calls at edc.rs:336,:359,
-    // :380,:401,:405,:432,:476,:520, carrying the 5 keys below. The three
+    // from source, not from the red message: the gate calls in
+    // crates/kasirmu-bridge/src/edc.rs carry the 5 keys below. The three
     // SALES_* keys are the pre-existing tender path; SETTINGS_READ/SETTINGS_EDIT
     // are the terminal CRUD, which is why the read/write pair appears together.
     (
