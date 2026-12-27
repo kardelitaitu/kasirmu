@@ -6532,3 +6532,112 @@ The other 21 crates already sat at or above measured-2 and were left alone - sev
 
 PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 stays OPEN: an existing deployment provisioned before the BIGINT flag flip cannot boot, because `$oz_reconcile$` adds columns but never converges a TYPE, and the partial indexes then raise `operator does not exist: boolean = integer`. Every probe so far used a fresh database because of it.
 
+
+## Round 116 — two red-HEAD repairs, a fresh green board, and two optional-affordance files
+
+Date: 2026-12-27. Branch 0.0.44. Nothing pushed.
+
+### Red HEAD, first cause: a test whose premise it never proved
+
+The first full UI run of the day (965 files, 15,651 tests) failed 2 of 15,651 in
+ui/src/__tests__/menuEngineeringChartSeams.test.tsx: 'ignores a stale SUCCESS that lands
+after a newer read' and its FAILURE twin (lines 277 / 314), with
+'Unable to find an element with the text: Fresh Item' while the loading spinner was still up.
+
+A console.log probe showed getMenuEngineering had run ONCE, with the LOCAL window
+['2026-11-27','2026-12-27','mock-session-token'], and no second read followed the store release.
+The case assumes re-seeding the store timezone moves the window, but the fixture's '+07:00'
+equalled the host's offset, so isoDaysAgo(30, '+07:00') === isoDaysAgo(30) and fetchData's
+callback identity never changed. Time-of-day dependent: it passed for ~50 rounds only because
+runs happened before 07:00 WIB, when UTC was still on the previous day.
+
+Repair (commit 678669c43): helper storeTzWithADifferentWindow() picks a device-offset
++-{12,11,13,10,14}h store offset whose window genuinely differs, plus an explicit
+await waitFor(() => expect(vi.mocked(reportsApi.getMenuEngineering)).toHaveBeenCalledTimes(2))
+so the premise is asserted instead of assumed. 13/13 green.
+
+LESSON: a test whose premise is 'two windows differ' must PROVE they differ, or it encodes the
+hour the suite happens to run at.
+
+### Red HEAD, second cause: citations in a generated binding
+
+The next full run failed one test in ui/src/__tests__/featureCommentPaths.test.ts:
+ui/src/api/generated/tablet.ts:1419 cited crates/kasirmu-bridge/src/product_variants.rs:316,
+which reads empty, and :1436 cited :379, which reads '}'. The true anchors are :328
+('product variant created (scoped)') and :392 ('product variant updated (scoped)').
+
+Repair (commit 7ac7c8178): fixed in the SOURCE apps/mobile-tauri/src/commands/product_variants.rs
+(:28, :119, :187) and mirrored into the generated tablet.ts. Running
+scripts/dev/gen-ipc-bindings.sh also rewrote an unrelated EodReport mixed_currency hunk because
+another lane has uncommitted Rust edits, so the generated files were restored with git checkout
+and only the two comment numbers hand-applied. Guards after: featureCommentPaths +
+screenExtraction + mockFactorySurface = 359/359.
+
+### The green board (round 101)
+
+Snapshot of the repaired tree (rsync excluding node_modules/target/coverage/dist/.git, git init +
+commit inside so build-id.node.ts stamps a real sha, ui/node_modules symlinked): 965 files,
+15,647 passed | 3 skipped | 1 todo, exit 0, 135.5 s.
+
+| metric | covered/total | pct | floor |
+| --- | --- | --- | --- |
+| lines | 35,999/37,047 | 97.17 | 95.1 |
+| statements | 40,339/42,314 | 95.33 | 93.3 |
+| functions | 10,699/11,244 | 95.16 | 93.1 |
+| branches | 25,804/29,415 | 87.71 | 85.6 |
+
+Every floor is current; no ratchet was owed this round.
+
+### Round 116 target 1 — ui/src/features/kds/components/KdsHeaderRight.tsx
+
+37.5% -> 100% statements, functions, branches and lines (commit cd8b0c0f0, new
+ui/src/__tests__/kdsHeaderRightActions.test.tsx, 224 lines, 9 cases).
+
+The a11y suite renders this header with prefsLoading=true and never clicks, so the shift
+button's two branches, its consent onOk, and all ten panel callbacks had never run.
+
+The cases pin: start shift without a confirm; end shift asking first (setConfirm receives
+title/message/onOk/danger, and onOk() flips setInShift(false)); prefsLoading=true hiding the
+panel but keeping the shift button; the panel props carrying the PREF autoAcknowledge rather
+than settings' true; onChangeSound routing through setSettings' updater (helper
+appliedSettings(setSettings, prev) runs it) with density intact; density 'compact';
+onChangeCardAnimations; the two threshold clamps (clampYellowThreshold(99, 10) leaves red 10
+alone; clampRedThreshold(1) also clamps yellow through clampYellowFollowingRed so yellow <= red);
+the three per-user toggles; and the enrollment button appearing only after the device read
+answers (findByTestId kds-device-status-enroll), so a click cannot race the status probe.
+
+### Round 116 target 2 — ui/src/features/sales/components/CartLineItem.tsx
+
+Own-suite basis 55/74 = 74.32% statements before (the board's 86.5% was a UNION with the
+PosScreen suites). After the new suite: 74/74 = 100% statements, 34/34 functions, 83/88 = 94.31%
+branches, 69/69 lines (commit f75c89f8b, new
+ui/src/__tests__/cartLineItemAffordances.test.tsx, 170 lines, 6 cases; 28 tests across both
+suites; reports /tmp/cli2).
+
+The 22-case sibling covers structure, price override, qty controls and the note modal's
+save/clear, but never touches the OPTIONAL affordances. What was dark and what the new cases do:
+
+- the add-modifier button (only when onEditModifiers is present and the line has no modifiers):
+  clicking it calls onEditModifiers(line) and its stopPropagation keeps the row's own click from
+  firing;
+- its edit twin (only when the line DOES carry modifiers) calls the same handler;
+- both swipe callbacks: a left swipe adds pos-cart-line-wrap--revealed, a right one removes it;
+- the qty-change flash effect: a re-render from qty 2 to 3 adds --qty-flash, reports
+  triggerInteraction('qty-change'), and its own 350 ms timer clears the class;
+- the note badge's keyboard twin: Enter and Space open the editor, 'a' does not;
+- and the modal's own close control, which runs through requestClose (the exit animation) before
+  onClose fires -- the case waits the 300 ms rather than asserting the unmount synchronously.
+
+Harness facts worth keeping: the real useSwipe listens for touch gestures, so the suite mocks
+'@/hooks/useSwipe' and captures its callbacks; a captured callback that sets React state must be
+called inside act() or the class never changes; the modal's close button is the HEADER one
+(closeButtonPosition defaults to 'inside' and carries no testid -- .modal-close-btn), while the
+floating twin does have testid modal-close-btn-outside; the footer Cancel button has no testid,
+so it is found by text.
+
+### Verification
+
+- new suites 6/6 and 9/9; CartLineItem + sibling 28/28; KdsHeaderRight + a11y green;
+- UI typecheck at the standing 26 production errors (the COUNT is the gate) -- the first draft of
+  the close case carried an await in a non-async test, which esbuild rejected outright;
+- ESLint needed one fix: the outer stopPropagation probe div needed role="presentation".
