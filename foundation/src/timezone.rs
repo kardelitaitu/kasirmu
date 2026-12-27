@@ -166,17 +166,29 @@ pub fn resolve_offset(raw: &str) -> Option<FixedOffset> {
         return Some(fixed);
     }
     let lowered = name.to_ascii_lowercase();
-    if let Some(hours) = lowered
+    // Digits only, bounded like `parse_hhmm`: a bare `parse::<i32>` also
+    // accepts a second sign (`UTC+-7` silently meant -07:00, `UTC--7`
+    // +07:00), and an unbounded `n * 3600` overflows — panicking where
+    // overflow checks are on and wrapping to a plausible offset where
+    // they are off (`UTC+268435463` wrapped to exactly +07:00). A corrupt
+    // spelling is unresolvable, so the caller warns instead of guessing.
+    let whole_hours = |hours: &str| -> Option<i32> {
+        if hours.is_empty() || !hours.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        hours.parse::<i32>().ok().filter(|n| *n <= 23)
+    };
+    if let Some(n) = lowered
         .strip_prefix("utc+")
         .or_else(|| lowered.strip_prefix("gmt+"))
-        && let Ok(n) = hours.parse::<i32>()
+        .and_then(whole_hours)
     {
         return FixedOffset::east_opt(n * 3600);
     }
-    if let Some(hours) = lowered
+    if let Some(n) = lowered
         .strip_prefix("utc-")
         .or_else(|| lowered.strip_prefix("gmt-"))
-        && let Ok(n) = hours.parse::<i32>()
+        .and_then(whole_hours)
     {
         return FixedOffset::east_opt(-n * 3600);
     }
