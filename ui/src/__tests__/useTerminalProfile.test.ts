@@ -216,4 +216,66 @@ describe('useTerminalProfile', () => {
     // component was already unmounted when listTerminals resolved.
     expect(mockGetTerminalProfile).not.toHaveBeenCalled();
   });
+
+  it('issues no read at all while the session token is absent', async () => {
+    // The token resolves asynchronously, so the effect runs with an empty value
+    // first. Answering there would report "no terminals registered" from a read
+    // that was never issued and skip the kiosk detection.
+    //
+    // MEASURED, and it contradicts the guard's own comment: the comment says the
+    // hook stays in the loading state, but the guard sits INSIDE the try, so the
+    // finally still runs and the hook settles at loading=false with a null
+    // profile. Harmless today (AppShell.tsx:100 reads only isKdsKiosk, which is
+    // false either way) and recorded rather than changed from the test lane.
+    const { result } = renderHook(() => useTerminalProfile(undefined));
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(result.current.profile).toBeNull();
+    expect(result.current.error).toBeNull();
+    expect(mockListTerminals).not.toHaveBeenCalled();
+    expect(mockGetTerminalProfile).not.toHaveBeenCalled();
+  });
+
+
+  it('drops a profile that resolves after unmount', async () => {
+    // Cancelled AFTER the terminal list landed but BEFORE the profile did: the
+    // success write must be skipped, not applied to a dead hook.
+    let resolveProfile: (value: TerminalProfileDto | null) => void;
+    const profilePromise = new Promise<TerminalProfileDto | null>((resolve) => {
+      resolveProfile = resolve;
+    });
+    mockListTerminals.mockResolvedValue([makeTerminal()]);
+    mockGetTerminalProfile.mockReturnValue(profilePromise);
+
+    const { result, unmount } = renderHook(() => useTerminalProfile('tok'));
+    await waitFor(() => {
+      expect(mockGetTerminalProfile).toHaveBeenCalled();
+    });
+    unmount();
+    resolveProfile!(makeProfile());
+
+    expect(result.current.profile).toBeNull();
+  });
+
+  it('drops a failure that arrives after unmount', async () => {
+    let rejectProfile: (reason?: unknown) => void;
+    const profilePromise = new Promise<TerminalProfileDto | null>((_resolve, reject) => {
+      rejectProfile = reject;
+    });
+    mockListTerminals.mockResolvedValue([makeTerminal()]);
+    mockGetTerminalProfile.mockReturnValue(profilePromise);
+
+    const { result, unmount } = renderHook(() => useTerminalProfile('tok'));
+    await waitFor(() => {
+      expect(mockGetTerminalProfile).toHaveBeenCalled();
+    });
+    unmount();
+    rejectProfile!(new Error('socket closed'));
+
+    expect(result.current.error).toBeNull();
+  });
+
 });

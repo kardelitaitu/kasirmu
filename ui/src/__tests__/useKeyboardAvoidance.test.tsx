@@ -139,3 +139,152 @@ describe('useKeyboardAvoidance', () => {
     document.body.removeChild(input);
   });
 });
+
+// ── The arms the first suite could not reach ─────────────────────────────
+//
+// Every earlier case attached the container and left window.visualViewport
+// undefined, so three things never ran: the effect's no-container return, the
+// scrollBy call itself (the element sat below the fold but jsdom has no
+// scrollBy, so the typeof guard took its FALSE arm), and the visualViewport
+// resize listener - the mobile path the hook exists for.
+
+function NoContainerHarness() {
+  useKeyboardAvoidance();
+  return null;
+}
+
+describe('useKeyboardAvoidance - container, scrollBy and visualViewport', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    delete (window as unknown as { visualViewport?: unknown }).visualViewport;
+  });
+
+  it('registers no listeners when the container ref is never attached', () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    render(<NoContainerHarness />);
+    expect(addSpy).not.toHaveBeenCalledWith('focusin', expect.any(Function));
+  });
+
+  it('scrolls the container by the shortfall once the keyboard delay elapses', () => {
+    const { getByTestId } = render(<TestHarness options={{ scrollPadding: 16 }} />);
+    const container = getByTestId('container');
+
+    // The container ends at 600; the input ends at 800 -> 800 - 600 + 16 = 216.
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({
+      top: 0, bottom: 600, left: 0, right: 400, width: 400, height: 600, x: 0, y: 0, toJSON: vi.fn(),
+    });
+    const scrollBy = vi.fn();
+    (container as unknown as { scrollBy: unknown }).scrollBy = scrollBy;
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    vi.spyOn(input, 'getBoundingClientRect').mockReturnValue({
+      top: 768, bottom: 800, left: 0, right: 100, width: 100, height: 32, x: 0, y: 768, toJSON: vi.fn(),
+    });
+
+    act(() => {
+      input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+
+    expect(scrollBy).toHaveBeenCalledWith({ top: 216, behavior: 'smooth' });
+    document.body.removeChild(input);
+  });
+
+  it('takes no action when the focused element has already been blurred', () => {
+    const { getByTestId } = render(<TestHarness />);
+    const container = getByTestId('container');
+    const scrollBy = vi.fn();
+    (container as unknown as { scrollBy: unknown }).scrollBy = scrollBy;
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    act(() => {
+      input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    });
+    // Blur before the 350ms delay fires: the pending timer then finds no
+    // active element and must return at its first guard.
+    act(() => {
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+
+    expect(scrollBy).not.toHaveBeenCalled();
+    document.body.removeChild(input);
+  });
+
+  it('re-scrolls on a visualViewport resize and detaches the listener on unmount', () => {
+    const add = vi.fn();
+    const remove = vi.fn();
+    (window as unknown as { visualViewport?: unknown }).visualViewport = {
+      height: 500,
+      addEventListener: add,
+      removeEventListener: remove,
+    };
+
+    const { getByTestId, unmount } = render(<TestHarness />);
+    const container = getByTestId('container');
+    const scrollBy = vi.fn();
+    (container as unknown as { scrollBy: unknown }).scrollBy = scrollBy;
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({
+      top: 0, bottom: 600, left: 0, right: 400, width: 400, height: 600, x: 0, y: 0, toJSON: vi.fn(),
+    });
+
+    expect(add).toHaveBeenCalledWith('resize', expect.any(Function));
+    const handler = add.mock.calls[0]?.[1] as () => void;
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    vi.spyOn(input, 'getBoundingClientRect').mockReturnValue({
+      top: 700, bottom: 740, left: 0, right: 100, width: 100, height: 32, x: 0, y: 700, toJSON: vi.fn(),
+    });
+    act(() => {
+      input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    });
+    act(() => {
+      handler();
+    });
+    // The KEYBOARD top wins over the container bottom: visibleBottom is
+    // min(container 600, visualViewport 500) = 500, so 740 - 500 + 16 = 256.
+    expect(scrollBy).toHaveBeenCalledWith({ top: 256, behavior: 'smooth' });
+
+    unmount();
+    expect(remove).toHaveBeenCalledWith('resize', handler);
+    document.body.removeChild(input);
+  });
+});
+
+  it('ignores a focusout and a viewport resize while nothing is focused', () => {
+    const add = vi.fn();
+    (window as unknown as { visualViewport?: unknown }).visualViewport = {
+      height: 500,
+      addEventListener: add,
+      removeEventListener: vi.fn(),
+    };
+
+    const { getByTestId } = render(<TestHarness />);
+    const container = getByTestId('container');
+    const scrollBy = vi.fn();
+    (container as unknown as { scrollBy: unknown }).scrollBy = scrollBy;
+    const handler = add.mock.calls[0]?.[1] as () => void;
+
+    // Both handlers guard on the tracked element; with none tracked the
+    // focusout must not touch scrollMargin and the resize must not scroll.
+    act(() => {
+      document.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    act(() => {
+      handler();
+    });
+
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
