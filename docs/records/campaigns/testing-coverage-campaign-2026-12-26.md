@@ -13644,3 +13644,66 @@ Both runs proposed the same raise, applied: `contexts branches 89.2 -> 90.2`.
    from the fixture to take the else.
 3. **Two parsers, two fixtures.** The scoped load and the unscoped `loadAll` each parse preferences,
    so flipping one says nothing about the other -- check both before declaring the field covered.
+
+## Round 226 — a ripple that must survive its own cleanup, and a red HEAD from another lane (2026-12-28, UI)
+
+### First: three red suites, none of them this round's
+
+The first pair run died with 11 failing tests in three files. `commit 0fd4aab74` moved the history
+DTOs and the EOD builder out of `crates/kasirmu-bridge/src/history.rs` into
+`crates/kasirmu-reporting/`, and nothing re-armed the guards that read the OLD path:
+
+* `saleDetailOptionality.test.ts` and `saleArgOptionality.test.ts` read `history.rs` by path and
+  searched it for `pub discount_percent` / `tip_minor` / `service_charge_minor` -- fields that no
+  longer live there. Ten failures, all `no Rust field ... -- repoint this guard`.
+* `featureCommentPaths.test.ts` caught a generated doc comment in `ui/src/api/generated/tablet.ts`
+  citing `crates/kasirmu-bridge/src/history.rs:87`, a line that is now past the DTO block.
+
+Repaired in `a24f8d559` (16 lines): both suites read `kasirmu-reporting/src/history.rs`; the mobile
+command's doc comment now names the CURRENT call sites (`bridge/history.rs:66`, its own `:140`,
+`sales_tests.rs:178,187`) and the private helper's real line; the generated citation was mirrored,
+because a generated comment is COPIED from the Rust doc comment -- fixing only the generated file
+would be undone by the next regeneration.
+
+Operational note: the pair script runs under `set -e`, so a red run A aborted the script before run
+B existed. A missing B is a red HEAD, not a failed measurement.
+
+### Then the slice: the workspace card's ripple
+
+`WorkspaceHome.tsx` had 22 dark arms. The ripple is created by `handleCardClick`, placed from the
+CLICK POINT with a centre fallback, and cleaned up from TWO independent sources -- the ripple's
+`animationend` and a 600 ms fallback timer -- that can both fire.
+
+One case: a click carrying real coordinates (`clientX: 150, clientY: 90`) takes the coordinate
+path; the animationend removes the element and clears the timer; a SECOND animationend afterwards
+finds the element detached and the timer already cleared, and must not throw or resurrect it.
+
+### Evidence
+
+`features/workspaces/WorkspaceHome.tsx`: dark arms **22 -> 18** of 201. Lines `:640`/`:641` (the
+coordinate vs centre origin) and `:649`/`:655` (both cleanup guards) now read both arms.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,792 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,524/42,346 = 98.05% | 11,087/11,267 = 98.40% | 26,998/29,424 = 91.75% |
+| B | 16,792 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,524/42,346 = 98.05% | 11,087/11,267 = 98.40% | 26,998/29,424 = 91.75% |
+
+Both runs proposed the same raise, applied: `features/workspaces branches 87.3 -> 89.0`.
+
+Recorded dead rather than chased: `:522`-`:524` (the `delay === 0` branch) -- `animation.ts`
+captures its MediaQueryList at module import and jsdom's stub answers false for every
+non-orientation query, so reduced motion cannot be staged from inside a test file; `:621`/`:633`
+(a card that renders while `canAccess` is false); `:688` (`getColumns` with no cards -- the
+keyboard effect returns before it can call it).
+
+### Lessons
+
+1. **Moving a type disarms every guard that reads it by PATH.** A contract test that greps a file
+   for a field keeps passing its own type check and fails only when the file no longer has it --
+   grep the old path after any move.
+2. **A generated comment is copied from its source.** Fix the Rust doc comment, then mirror into the
+   generated file; editing only the generated one is undone by regeneration.
+3. **`fireEvent.click` sends `clientX: 0`.** The coordinate branch needs explicit coordinates and
+   the centre fallback needs the default -- a suite that only used `userEvent` left one of them
+   dark forever.
+4. **Two cleanup routes on one element need a double event** to prove the second is harmless.

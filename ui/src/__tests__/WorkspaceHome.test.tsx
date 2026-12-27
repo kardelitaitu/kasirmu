@@ -507,6 +507,44 @@ describe('WorkspaceHome', () => {
       });
     });
 
+    it('draws the ripple where the pointer clicked, and survives both cleanups (round 226)', async () => {
+      mockDefaultUser();
+      mockWorkspaceValue.mockReturnValue({
+        availableWorkspaces: sampleWorkspaces,
+        loading: false,
+        error: null,
+        retry: vi.fn(),
+        setActiveWorkspace: mockSetActiveWorkspace,
+        activeWorkspace: null,
+        workspaceScreens: [],
+        lastWorkspace: null,
+      });
+      await renderWithFluent(<WorkspaceHome />);
+      await waitFor(() => {
+        expect(screen.getAllByText('Restaurant POS').length).toBeGreaterThanOrEqual(1);
+      });
+
+      const card = document.querySelectorAll('.workspace-card')[0] as HTMLButtonElement;
+      // A real pointer click carries coordinates; the ripple's rise-offset must use
+      // them, not the card's centre (the fallback for a keyboard- or script-driven
+      // click, which carries clientX/clientY 0).
+      fireEvent.click(card, { clientX: 150, clientY: 90 });
+      const ripple = card.querySelector('.workspace-card-ripple') as HTMLElement;
+      expect(ripple).not.toBeNull();
+      expect(ripple.style.left).not.toContain('NaN');
+
+      // The animation ends, and the element leaves with the ripple list.
+      fireEvent.animationEnd(ripple);
+      await waitFor(() => {
+        expect(card.querySelector('.workspace-card-ripple')).toBeNull();
+      });
+      // A second animationend (two overlays, or a re-dispatched event) finds the ripple
+      // already detached and its timer already cleared: both guards must hold.
+      fireEvent.animationEnd(ripple);
+      await new Promise((r) => setTimeout(r, 700));
+      expect(card.querySelector('.workspace-card-ripple')).toBeNull();
+    });
+
     it('renders workspace cards in the correct sort order', async () => {
       mockWorkspaceValue.mockReturnValue({
         availableWorkspaces: [...sampleWorkspaces].reverse(), // Pass in reverse order
