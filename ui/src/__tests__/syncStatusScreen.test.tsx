@@ -207,3 +207,52 @@ describe('SyncStatusScreen Pull from Server', () => {
     await waitFor(() => expect(screen.getByTestId('sync-pull-result').textContent).toMatch(/denied/));
   });
 });
+
+// ── The relative-time floor, a thrown pull and the cancel path (round 119) ──
+describe('SyncStatusScreen outcome tails', () => {
+  const summaryAt = (iso: string) => ({
+    pendingCount: 1, syncedCount: 0, failedCount: 0, conflictCount: 0,
+    lastSyncedAt: iso, oldestPendingAt: null,
+  }) as NonNullable<Draft['queueSummary']>;
+
+  it('calls a stamp under a minute old just now', async () => {
+    draft.queueSummary = summaryAt(new Date(Date.now() - 1_000).toISOString());
+    await render();
+    expect(screen.getByTestId('sync-status-queue-summary').textContent).toMatch(/just now/i);
+  });
+
+  it('counts whole days for an older stamp', async () => {
+    draft.queueSummary = summaryAt(new Date(Date.now() - 3 * 86_400_000).toISOString());
+    await render();
+    expect(screen.getByTestId('sync-status-queue-summary').textContent).toMatch(/3d ago/);
+  });
+
+  it('treats an unparseable stamp as never rather than printing it', async () => {
+    draft.queueSummary = summaryAt('not-a-date');
+    await render();
+    const summary = screen.getByTestId('sync-status-queue-summary');
+    expect(summary.textContent).toMatch(/never/i);
+    expect(summary.textContent).not.toMatch(/not-a-date/);
+  });
+
+  it('turns a thrown pull into the localized failure on the block and the toast', async () => {
+    draft.syncPull.mockRejectedValue(new Error('socket hang up'));
+    await render();
+    await userEvent.click(screen.getByRole('button', { name: /Pull from Server/i }));
+    await userEvent.click(await screen.findByTestId('confirm-dialog-confirm'));
+
+    await waitFor(() => expect(screen.getByTestId('sync-pull-result').textContent).toMatch(/Sync failed/));
+    // ERR-05: the transport text never reaches the operator.
+    expect(screen.getByTestId('sync-pull-result').textContent).not.toMatch(/socket hang up/);
+    expect(addToast).toHaveBeenCalledWith({ message: 'Sync failed', type: 'error' });
+  });
+
+  it('closes the confirm dialog without pulling when the operator cancels', async () => {
+    await render();
+    await userEvent.click(screen.getByRole('button', { name: /Pull from Server/i }));
+    await userEvent.click(await screen.findByTestId('confirm-dialog-cancel'));
+
+    await waitFor(() => expect(screen.queryByTestId('confirm-dialog-confirm')).toBeNull());
+    expect(draft.syncPull).not.toHaveBeenCalled();
+  });
+});

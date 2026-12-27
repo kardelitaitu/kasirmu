@@ -241,3 +241,136 @@ describe('useOrientation', () => {
     });
   });
 });
+
+// ── The host-API fallbacks and the no-op control arms (round 119) ─────
+//
+// Dark because every existing case installed a complete ScreenOrientation and a working
+// matchMedia: the embedded hosts the guards exist for (no matchMedia, a throwing getter,
+// a shell whose orientation object answers angle but cannot lock) were never simulated.
+describe('useOrientation host-API fallbacks', () => {
+  it('falls back to the viewport when matchMedia is absent', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true });
+    // An embedded host can be missing matchMedia entirely.
+    (window as unknown as { matchMedia?: unknown }).matchMedia = undefined;
+
+    const { result } = renderHook(() => useOrientation());
+
+    expect(result.current.orientation.isLandscape).toBe(true);
+  });
+
+  it('falls back to the viewport when matchMedia throws', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 700, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+    // The predicate read is the FIRST caller; the subscription effect (:211) calls
+    // matchMedia again unguarded, so a host that always threw would crash at mount.
+    // Throwing once is what a transient host failure looks like, and it is the only
+    // shape that reaches readIsLandscape's catch.
+    let calls = 0;
+    const realMatchMedia = window.matchMedia.bind(window);
+    window.matchMedia = ((query: string) => {
+      calls += 1;
+      if (calls === 1) throw new Error('matchMedia refused');
+      return realMatchMedia(query);
+    }) as typeof window.matchMedia;
+
+    const { result } = renderHook(() => useOrientation());
+
+    expect(result.current.orientation.isLandscape).toBe(false);
+  });
+
+  it('treats a throwing screen.orientation getter as unsupported', () => {
+    Object.defineProperty(window.screen, 'orientation', {
+      configurable: true,
+      get() {
+        throw new Error('host denied orientation');
+      },
+    });
+
+    const { result } = renderHook(() => useOrientation());
+
+    expect(result.current.supported).toBe(false);
+  });
+
+  it('skips the initial lock on a device whose orientation object cannot lock', () => {
+    Object.defineProperty(window.screen, 'orientation', {
+      value: { angle: 0 },
+      writable: true,
+      configurable: true,
+    });
+
+    const { result } = renderHook(() => useOrientation('landscape-primary'));
+
+    expect(result.current.supported).toBe(false);
+    expect(result.current.locking).toBe(false);
+  });
+
+  it('makes lock() and unlock() no-ops on an unsupported device', () => {
+    Object.defineProperty(window.screen, 'orientation', {
+      value: { angle: 0 },
+      writable: true,
+      configurable: true,
+    });
+    const { result } = renderHook(() => useOrientation());
+
+    act(() => {
+      result.current.lock('landscape-primary');
+      result.current.unlock();
+    });
+
+    expect(result.current.locking).toBe(false);
+  });
+
+  it('refuses a lock when the API disappears after mount', async () => {
+    const { result } = renderHook(() => useOrientation());
+    await waitFor(() => expect(result.current.supported).toBe(true));
+
+    // The shell can withdraw the API between mount and the tap.
+    delete (mockOrientation as unknown as Record<string, unknown>)['lock'];
+
+    await act(async () => {
+      await result.current.lock('portrait-primary');
+    });
+
+    expect(result.current.locking).toBe(false);
+  });
+
+  it('keeps the same state object when a resize changes nothing', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 768, configurable: true });
+    const { result } = renderHook(() => useOrientation());
+    const before = result.current.orientation;
+
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    // Equal dimensions and angle: the updater returns prev, so consumers that
+    // memoise on the object identity do not reflow.
+    expect(result.current.orientation).toBe(before);
+  });
+
+  it('skips the initial lock when the API withdraws between the two mount effects', async () => {
+    // supported is set by the FIRST effect; the lock effect re-reads the object. A getter
+    // that answers the full API once and then a lock-less object is the only shape that
+    // reaches that second guard while supported is already true.
+    let reads = 0;
+    const full = { angle: 0, lock: vi.fn(() => Promise.resolve()), unlock: vi.fn() };
+    Object.defineProperty(window.screen, 'orientation', {
+      configurable: true,
+      get() {
+        reads += 1;
+        // Render-time state seeds on read 1, the supported effect on read 2, and the
+        // initial-lock effect on read 3 - which is where the API has gone.
+        return reads <= 2 ? full : { angle: 0 };
+      },
+    });
+
+    const { result } = renderHook(() => useOrientation('landscape-primary'));
+
+    await waitFor(() => expect(result.current.supported).toBe(true));
+    expect(full.lock).not.toHaveBeenCalled();
+    expect(result.current.locking).toBe(false);
+  });
+
+});
