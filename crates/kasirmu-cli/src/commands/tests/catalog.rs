@@ -606,6 +606,55 @@ fn restore_removes_wal_sidecars_and_replaces_database() {
     // No explicit cleanup: `dir` is a ScratchDir and removes itself on drop.
 }
 
+/// A WAL checkpoint that cannot run must not block the restore: the
+/// checkpoint in `restore_database` is belt and braces (core's snapshot
+/// reads through the WAL itself), so its failure is a note, not an error.
+/// An open transaction on the destination connection makes
+/// `PRAGMA wal_checkpoint(TRUNCATE)` fail with "database table is locked";
+/// the restore must still swap in the candidate, and the uncommitted row
+/// must neither survive the swap nor leak into the pre-restore snapshot.
+#[test]
+fn restore_proceeds_when_the_wal_checkpoint_cannot_run() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-checkpoint");
+    let db_path = dir.path().join("live.db");
+    let backup_path = dir.path().join("backup.db");
+    write_store_snapshot(&db_path, "live");
+    write_store_snapshot(&backup_path, "backup");
+
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch("BEGIN; INSERT INTO marker VALUES ('uncommitted');")
+        .unwrap();
+    // Precondition: the checkpoint really does fail on this connection, so
+    // the success below exercises the note-and-continue arm, not a
+    // checkpoint that quietly worked.
+    assert!(
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .is_err(),
+        "precondition: wal_checkpoint must fail inside an open transaction"
+    );
+
+    super::run_restore(conn, backup_path.to_str().unwrap())
+        .expect("a failed wal_checkpoint must not block the restore");
+
+    let check = Connection::open(&db_path).unwrap();
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        value, "backup",
+        "the candidate must replace the live store despite the checkpoint failure"
+    );
+    let snapshot = kasirmu_core::db::pre_restore_snapshot_path(&db_path);
+    let snap = Connection::open(&snapshot).unwrap();
+    let snap_value: String = snap
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        snap_value, "live",
+        "the pre-restore snapshot must hold the committed live store,          not the rolled-back uncommitted row"
+    );
+}
+
 /// CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01: `validate_candidate` accepts
 /// an older/unmigrated snapshot and says migrations bring it forward; the CLI
 /// restore must honour that promise. Before the fix the file was swapped and
