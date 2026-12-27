@@ -515,3 +515,150 @@ async fn wave5_product_read_doors_deny_session_without_products_read() {
         Err(AppError::PermissionDenied(_))
     ));
 }
+
+// ── Create/update atomicity vs bridge twin ─────────────────────────
+// Bridge create_scoped/update_scoped pre-validate tax rates, cost and
+// supplier (ensure_tax_rates_resolvable /
+// ensure_product_attributes_resolvable) BEFORE any write. The tablet
+// fork never received that fix: a bad tax id left a half-created
+// product (corrected retry dies on duplicate SKU) or a rename/reprice
+// the operator was told had failed; a negative cost / ghost supplier
+// refused only in update_product_attributes, after rename+tax landed.
+
+fn create_args(sku: &str) -> CreateProductScopedArgs {
+    CreateProductScopedArgs {
+        sku: sku.into(),
+        name: "Widget".into(),
+        price_minor: 500,
+        currency: "USD".into(),
+        category_id: None,
+        barcode: None,
+        initial_stock: 0,
+        tax_rate_ids: vec![],
+        product_type: "retail".into(),
+        cost_minor: 0,
+        brand: None,
+        rack_location: None,
+        notes: None,
+        unit: None,
+        is_active: true,
+        default_supplier_id: None,
+    }
+}
+
+fn update_args(sku: &str, name: &str) -> UpdateProductScopedArgs {
+    UpdateProductScopedArgs {
+        sku: sku.into(),
+        name: name.into(),
+        price_minor: 900,
+        currency: "USD".into(),
+        category_id: None,
+        barcode: None,
+        tax_rate_ids: vec![],
+        product_type: None,
+        cost_minor: None,
+        brand: None,
+        rack_location: None,
+        notes: None,
+        unit: None,
+        is_active: None,
+        default_supplier_id: None,
+    }
+}
+
+fn product_count(conn: &Connection, sku: &str) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM products WHERE sku = ?1", [sku], |r| {
+        r.get(0)
+    })
+    .unwrap()
+}
+
+#[test]
+fn create_with_unknown_tax_rate_leaves_no_product() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let mut args = create_args("TAX-GHOST");
+    args.tax_rate_ids = vec!["no-such-rate".into()];
+    assert!(run_create_product(&store, &args).is_err());
+    assert_eq!(
+        product_count(&conn, "TAX-GHOST"),
+        0,
+        "half-created product left behind"
+    );
+}
+
+#[test]
+fn create_with_ghost_supplier_leaves_no_product() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let mut args = create_args("SUP-GHOST");
+    args.default_supplier_id = Some("no-such-supplier".into());
+    assert!(run_create_product(&store, &args).is_err());
+    assert_eq!(product_count(&conn, "SUP-GHOST"), 0);
+}
+
+#[test]
+fn update_with_unknown_tax_rate_keeps_old_name_and_price() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("UPD-TAX")).unwrap();
+    let mut args = update_args("UPD-TAX", "Renamed");
+    args.tax_rate_ids = vec!["no-such-rate".into()];
+    assert!(run_update_product(&store, &args).is_err());
+    let (name, price): (String, i64) = conn
+        .query_row(
+            "SELECT name, price_minor FROM products WHERE sku = 'UPD-TAX'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (name.as_str(), price),
+        ("Widget", 500),
+        "refused update still landed"
+    );
+}
+
+#[test]
+fn update_with_negative_cost_keeps_old_name_and_price() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("UPD-COST")).unwrap();
+    let mut args = update_args("UPD-COST", "Renamed");
+    args.cost_minor = Some(-1);
+    assert!(run_update_product(&store, &args).is_err());
+    let (name, price): (String, i64) = conn
+        .query_row(
+            "SELECT name, price_minor FROM products WHERE sku = 'UPD-COST'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (name.as_str(), price),
+        ("Widget", 500),
+        "refused update still landed"
+    );
+}
+
+#[test]
+fn update_with_ghost_supplier_keeps_old_name_and_price() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("UPD-SUP")).unwrap();
+    let mut args = update_args("UPD-SUP", "Renamed");
+    args.default_supplier_id = Some(Some("no-such-supplier".into()));
+    assert!(run_update_product(&store, &args).is_err());
+    let (name, price): (String, i64) = conn
+        .query_row(
+            "SELECT name, price_minor FROM products WHERE sku = 'UPD-SUP'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (name.as_str(), price),
+        ("Widget", 500),
+        "refused update still landed"
+    );
+}

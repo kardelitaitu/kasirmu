@@ -527,6 +527,123 @@ pub async fn lookup_product_by_sku_scoped(
     run_lookup_product_by_sku(&db_guard, &sku)
 }
 
+/// Refuse a tax-rate list naming an unknown rate BEFORE any write,
+/// mirroring the bridge twin (`ensure_tax_rates_resolvable`):
+/// `set_product_tax_rates` validates after the product write, so a
+/// bad id left a half-created product / a landed rename behind.
+fn ensure_tax_rates_resolvable(store: &Store<'_>, tax_rate_ids: &[String]) -> Result<(), AppError> {
+    for id in tax_rate_ids {
+        if store.get_tax_rate(id)?.is_none() {
+            return Err(kasirmu_core::CoreError::NotFound {
+                entity: "tax_rate",
+                id: id.clone(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a negative cost / ghost supplier BEFORE any write, mirroring
+/// the bridge twin (`ensure_product_attributes_resolvable`): core
+/// validates both only in the last write, after rename/reprice/tax
+/// had already landed when it refused.
+fn ensure_product_attributes_resolvable(
+    store: &Store<'_>,
+    cost_minor: Option<i64>,
+    default_supplier_id: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(cost) = cost_minor
+        && cost < 0
+    {
+        return Err(kasirmu_core::CoreError::Validation {
+            field: "cost_minor",
+            message: format!("cost must be non-negative, got {cost}"),
+        }
+        .into());
+    }
+    if let Some(supplier_id) = default_supplier_id
+        && store.get_supplier(supplier_id)?.is_none()
+    {
+        return Err(kasirmu_core::CoreError::Validation {
+            field: "default_supplier_id",
+            message: "no supplier exists with that id".into(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Write half of `create_product_scoped` (extracted for testing).
+fn run_create_product(store: &Store<'_>, args: &CreateProductScopedArgs) -> Result<(), AppError> {
+    let currency: kasirmu_core::Currency = args
+        .currency
+        .parse()
+        .map_err(|_| AppError::Invalid(format!("invalid currency '{}'", args.currency)))?;
+    let price = Money {
+        minor_units: args.price_minor,
+        currency,
+    };
+    ensure_tax_rates_resolvable(store, &args.tax_rate_ids)?;
+    ensure_product_attributes_resolvable(
+        store,
+        Some(args.cost_minor),
+        args.default_supplier_id.as_deref(),
+    )?;
+    store.create_product_with_attributes(
+        &args.sku,
+        &args.name,
+        price,
+        args.category_id.as_deref(),
+        args.barcode.as_deref(),
+        args.initial_stock,
+        Some(&args.product_type),
+        &kasirmu_core::db::CreateProductAttributes {
+            cost_minor: args.cost_minor,
+            brand: args.brand.clone(),
+            rack_location: args.rack_location.clone(),
+            notes: args.notes.clone(),
+            unit: args.unit.clone(),
+            is_active: args.is_active,
+            default_supplier_id: args.default_supplier_id.clone(),
+        },
+    )?;
+    store.set_product_tax_rates(&args.sku, &args.tax_rate_ids)?;
+    Ok(())
+}
+
+/// Write half of `update_product_scoped` (extracted for testing).
+fn run_update_product(store: &Store<'_>, args: &UpdateProductScopedArgs) -> Result<(), AppError> {
+    let currency: kasirmu_core::Currency = args
+        .currency
+        .parse()
+        .map_err(|_| AppError::Invalid(format!("invalid currency '{}'", args.currency)))?;
+    let price = Money {
+        minor_units: args.price_minor,
+        currency,
+    };
+    ensure_tax_rates_resolvable(store, &args.tax_rate_ids)?;
+    ensure_product_attributes_resolvable(
+        store,
+        args.cost_minor,
+        args.default_supplier_id
+            .as_ref()
+            .and_then(|supplier| supplier.as_deref()),
+    )?;
+    store.update_product(
+        &args.sku,
+        &args.name,
+        price,
+        args.category_id.as_deref(),
+        args.barcode.as_deref(),
+        args.product_type.as_deref(),
+        None,
+    )?;
+    store.set_product_tax_rates(&args.sku, &args.tax_rate_ids)?;
+    store.update_product_attributes(&args.sku, &to_update_attributes(args))?;
+    Ok(())
+}
+
 /// Create product resolved from a session token. ADR #7.
 #[command]
 #[specta::specta]
@@ -574,36 +691,7 @@ pub async fn create_product_scoped(
             &Entitlements::from_subscription(&sub, UsageCounts::default()).tier,
         )?;
 
-        let currency: kasirmu_core::Currency = args
-            .currency
-            .parse()
-            .map_err(|_| AppError::Invalid(format!("invalid currency '{}'", args.currency)))?;
-
-        let price = Money {
-            minor_units: args.price_minor,
-            currency,
-        };
-
-        store.create_product_with_attributes(
-            &args.sku,
-            &args.name,
-            price,
-            args.category_id.as_deref(),
-            args.barcode.as_deref(),
-            args.initial_stock,
-            Some(&args.product_type),
-            &kasirmu_core::db::CreateProductAttributes {
-                cost_minor: args.cost_minor,
-                brand: args.brand.clone(),
-                rack_location: args.rack_location.clone(),
-                notes: args.notes.clone(),
-                unit: args.unit.clone(),
-                is_active: args.is_active,
-                default_supplier_id: args.default_supplier_id.clone(),
-            },
-        )?;
-
-        store.set_product_tax_rates(&args.sku, &args.tax_rate_ids)?;
+        run_create_product(&store, &args)?;
     } // db and store dropped here before .await
 
     // Publish the ProductCreated domain event so that subscribers
@@ -660,29 +748,7 @@ pub async fn update_product_scoped(
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db_guard);
 
-    let currency: kasirmu_core::Currency = args
-        .currency
-        .parse()
-        .map_err(|_| AppError::Invalid(format!("invalid currency '{}'", args.currency)))?;
-
-    let price = Money {
-        minor_units: args.price_minor,
-        currency,
-    };
-
-    store.update_product(
-        &args.sku,
-        &args.name,
-        price,
-        args.category_id.as_deref(),
-        args.barcode.as_deref(),
-        args.product_type.as_deref(),
-        None,
-    )?;
-
-    store.set_product_tax_rates(&args.sku, &args.tax_rate_ids)?;
-
-    store.update_product_attributes(&args.sku, &to_update_attributes(&args))?;
+    run_update_product(&store, &args)?;
 
     Ok(UpdateProductResult { sku: args.sku })
 }
