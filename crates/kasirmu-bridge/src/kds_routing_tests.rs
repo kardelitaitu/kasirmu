@@ -617,3 +617,163 @@ async fn slice12c_saved_rules_list_in_priority_order() {
     let listed = get_kds_routing_rules(&app.ctx(), "tok").await.unwrap();
     assert_eq!(listed, saved);
 }
+
+// ── Slice 32a: kds_routing fault doors ──────────────────────────
+//
+// The slice-31 measurement left eight uncovered lines here: the
+// open-store and store-lock fault closures of all three doors
+// (never driven — the device doors got this matrix in slice29d,
+// the routing doors did not), and the closing brace of each
+// per-SKU dedup guard in resolve, which only a ticket repeating a
+// SKU reaches.
+
+async fn s32a_all_routing_doors(
+    app: &TestBridge,
+    token: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = app.ctx();
+    vec![
+        (
+            "resolve",
+            resolve_kds_targets(&ctx, token, "order-1")
+                .await
+                .map(|_| ()),
+        ),
+        ("get", get_kds_routing_rules(&ctx, token).await.map(|_| ())),
+        (
+            "save",
+            save_kds_routing_rules(&ctx, token, vec![sku_rule(1, "BURGER", "grill")])
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s32a_unsafe_store_id_is_internal_for_every_routing_door() {
+    // A session store id that would escape the data directory
+    // refuses as Internal at every routing door — never a file
+    // created outside it, never an empty rule list a kitchen would
+    // read as "no rules", and never a save reported as persisted.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state_with_restaurant(
+        conn,
+        "tok",
+        "user-owner",
+        "role-owner",
+        "../s32a-escape",
+        "pos-main",
+        None,
+    );
+    for (door, result) in s32a_all_routing_doors(&app, "tok").await {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s32a_poisoned_store_lock_is_internal_for_every_routing_door() {
+    // A poisoned store connection is a fault (Internal naming the
+    // lock), never a permission or session refusal, on every
+    // routing door. Control first: the same setup lists (empty)
+    // cleanly.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_pos_session(conn);
+    seed_terminal_in_store(&app, "s1", "terminal-1");
+    assert!(
+        get_kds_routing_rules(&app.ctx(), "tok")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let store_conn = app.db_manager().open_store("s1").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+
+    for (door, result) in s32a_all_routing_doors(&app, "tok").await {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s32a_duplicate_sku_lines_route_once_through_zone_and_category() {
+    // The same SKU twice on one ticket: the zone lookup and the
+    // category lookup each see the repeat and must reuse the first
+    // answer, so the ticket still routes Burger->Grill (zone) and
+    // Cocktail->Bar (category rule) exactly once per device.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_pos_session(conn);
+    seed_terminal_in_store(&app, "s1", "terminal-1");
+    let order_id = seed_split_candidate_ticket(&app);
+
+    {
+        let store_db = app.db_manager().open_store("s1").unwrap();
+        let db = store_db.lock().unwrap();
+        let s = Store::new(&db);
+        s.create_kds_line_items(
+            &order_id,
+            &[CreateKdsLineItemInput {
+                sku: "BURGER".into(),
+                display_name: "Burger".into(),
+                qty: 1,
+                course: Some("main".into()),
+                modifiers: vec![],
+            }],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO categories (id, name, colour, icon, created_at, updated_at)
+             VALUES ('cat-drinks', 'Drinks', '#06b6d4', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE products SET category_id = 'cat-drinks' WHERE sku = 'COCKTAIL'",
+            [],
+        )
+        .unwrap();
+    }
+    save_kds_routing_rules(
+        &app.ctx(),
+        "tok",
+        vec![KdsRoutingRuleInput {
+            priority: 1,
+            matcher: KdsRuleMatcher::Category,
+            matcher_value: "cat-drinks".into(),
+            target_station: "bar".into(),
+            is_active: true,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let targets = resolve_kds_targets(&app.ctx(), "tok", &order_id)
+        .await
+        .unwrap();
+    let mut unique = targets.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        targets.len(),
+        2,
+        "burger via zone -> Grill, cocktail via category rule -> Bar"
+    );
+    assert_eq!(
+        unique.len(),
+        targets.len(),
+        "a repeated SKU must not duplicate a target device: {targets:?}"
+    );
+}
