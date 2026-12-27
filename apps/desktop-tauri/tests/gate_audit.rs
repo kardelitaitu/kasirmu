@@ -228,7 +228,12 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("legal_entities", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // LAN peer pin enrolment doors gate on settings:edit in the bridge.
     ("lan_peers", 3, &["SETTINGS_EDIT"]),
-    ("license", 3, &["SETTINGS_EDIT"]),
+    // 3 -> 7: gate-debt batch 2 gated the four license reads
+    // (machine id, fingerprint, server status, license status in
+    // bridge license/scoped.rs) on SETTINGS_READ; the three
+    // credential/subscription mutations stay SETTINGS_EDIT. Key set
+    // widens deliberately: reads were session-only, now permissioned.
+    ("license", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     ("local_api", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 3 -> 7 at a5212ca5f ("persist payment gateways with at-rest encryption"), which
     // registered four payment_gateways commands on this module: get / list / set /
@@ -478,6 +483,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // keeps its own top-level `registration_gate_debt.generated` row.
     ("tests", 0, &[]),
     ("topology", 6, &["AUDIT_VIEW", "TOPOLOGY_WRITE"]),
+    // Bridge `updater_guard` (e808ef168) is pure URL/digest trust
+    // predicates extracted from the tablet updater: no commands, no
+    // gate calls (the tablet shell keeps the session checks, pinned
+    // under tablet `updater`). Pinned 0 so absence is recorded.
+    ("updater_guard", 0, &[]),
     ("void", 1, &["SALES_VOID"]),
     // 8 -> 9: one more gate call, same key set.
     (
@@ -626,10 +636,13 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("products_images", 0, &[]),
     ("promotions", 0, &[]),
     ("purchasing", 0, &[]),
-    // Tablet mirrors the QRIS auto-rail landing with two gated calls; same
-    // key, reviewed at the round-14 census repair.
-    ("qris_auto", 2, &["SALES_PROCESS"]),
-    ("qris_listener", 3, &["SALES_PROCESS"]),
+    // a604cfc09/8181f9e9c delegated tablet QRIS bodies to the bridge;
+    // SALES_PROCESS gates still run there and are pinned under the
+    // desktop rows (qris_auto 1, qris_listener 3). Tablet census sees
+    // only the shell root: auto gates 0 locally, listener keeps the
+    // open-settings gate (1, same key).
+    ("qris_auto", 0, &[]),
+    ("qris_listener", 1, &["SALES_PROCESS"]),
     ("receipt_format", 2, &["SETTINGS_EDIT"]),
     ("receivables", 0, &[]),
     ("refunds", 3, &["SALES_PROCESS", "SALES_REFUND"]),
