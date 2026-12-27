@@ -7,7 +7,7 @@
 
 use super::*;
 
-use platform_kernel::Kernel;
+use platform_kernel::{Kernel, KernelError};
 
 /// Minimal stand-in for a module `reporting` depends on.
 ///
@@ -115,6 +115,36 @@ fn reporting_module_load_fails_without_dependencies() {
 }
 
 #[test]
+fn reporting_module_load_refuses_each_missing_dependency_by_name() {
+    // Both declared dependencies are individually load-bearing: with only
+    // one registered, load must refuse and name the other, so a boot
+    // failure points at the missing vertical instead of a generic error.
+    for (present, missing) in [("inventory", "sales"), ("sales", "inventory")] {
+        let mut kernel = Kernel::new();
+        kernel.register(Box::new(StubModule(present))).unwrap();
+        kernel.register(Box::new(ReportingModule::new())).unwrap();
+        let err = kernel.load_all().expect_err("partial deps must refuse");
+        assert!(
+            matches!(
+                err,
+                KernelError::MissingDependency { module, dep }
+                    if module == "reporting" && dep == missing
+            ),
+            "expected MissingDependency naming {missing}, got {err:?}"
+        );
+        assert!(!kernel.is_loaded());
+    }
+}
+
+#[test]
+fn reporting_module_claims_no_namespace_grants() {
+    // The shell owns no stores and reads no foreign namespace; aggregates
+    // are computed through the core facade. Claiming a grant here would
+    // widen the namespace boundary for a module with no domain surface.
+    assert!(ReportingModule::new().namespace_grants().is_empty());
+}
+
+#[test]
 fn reporting_module_lifecycle() {
     let mut kernel = kernel_with_deps();
     kernel.register(Box::new(ReportingModule::new())).unwrap();
@@ -136,8 +166,13 @@ fn reporting_module_lifecycle() {
 fn reporting_module_duplicate_registration_fails() {
     let mut kernel = Kernel::new();
     kernel.register(Box::new(ReportingModule::new())).unwrap();
-    let err = kernel.register(Box::new(ReportingModule::new()));
-    assert!(err.is_err());
+    let err = kernel
+        .register(Box::new(ReportingModule::new()))
+        .expect_err("duplicate registration must refuse");
+    assert!(
+        matches!(err, KernelError::DuplicateModule(id) if id == "reporting"),
+        "expected DuplicateModule naming reporting, got {err:?}"
+    );
 }
 
 #[test]
