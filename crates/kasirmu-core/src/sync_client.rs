@@ -36,7 +36,9 @@ pub use types::{
 };
 // Internal to the wire types; the push path here and the sibling `sync_pull`
 // module call them, but nothing outside the crate does.
-use types::{PushResponse, classify_http_status, ensure_http_success, format_expiry};
+#[cfg(test)]
+use types::classify_http_status;
+use types::{PushResponse, ensure_http_success, format_expiry};
 
 #[path = "sync_auth.rs"]
 mod sync_auth;
