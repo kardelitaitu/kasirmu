@@ -134,7 +134,7 @@ impl Store<'_> {
         if let Err(rusqlite::Error::SqliteFailure(e, _)) = &inserted
             // SQLITE_CONSTRAINT_UNIQUE only: a CHECK/FK/trigger failure
             // is Db, not a name conflict.
-            && e.extended_code == 2067
+            && e.extended_code.get() == 2067
         {
             return Err(CoreError::Conflict {
                 entity: "inventory_location",
@@ -255,7 +255,7 @@ impl Store<'_> {
         if let Err(rusqlite::Error::SqliteFailure(e, _)) = &updated
             // SQLITE_CONSTRAINT_UNIQUE only: a CHECK/FK/trigger failure
             // is Db, not a name conflict.
-            && e.extended_code == 2067
+            && e.extended_code.get() == 2067
         {
             return Err(CoreError::Conflict {
                 entity: "inventory_location",

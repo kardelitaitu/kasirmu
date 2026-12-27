@@ -126,7 +126,7 @@ toml = "1.1"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rusqlite = { version = "0.41", features = ["bundled", "backup", "limits"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "limits"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "net", "io-util", "signal"] }
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
@@ -184,7 +184,7 @@ windows-sys = { version = "0.101" }
 
 regex = "1"
 mdns-sd = "0.23"
-zip = "4"
+zip = "9"
 
 # ── Image ingest (spec 0046b) ─────────────────────────────────────────
 # Desktop-client only: the authoring device transcodes product/menu images
