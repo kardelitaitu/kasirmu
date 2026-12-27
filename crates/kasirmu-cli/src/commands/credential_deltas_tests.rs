@@ -1108,3 +1108,100 @@ fn operator_help_names_the_kasir_binary_not_oz() {
         "the help must not point at a binary that is not built"
     );
 }
+
+// -- Census forms no earlier fixture reached ---------------------------------
+// Duplicate spellings of one key in the same form, a JSON envelope stored
+// under a portable-family key, and a ciphertext-shaped licence row: each
+// decides whether a row lands in the cleartext headline, so each is pinned
+// by its headline effect, not just its label.
+
+#[test]
+fn settings_census_counts_duplicate_spellings_of_one_key_in_one_form() {
+    let conn = fresh_db();
+    // BINARY collation makes these two distinct rows naming one canonical
+    // key; the census must count both, in one form entry, and say x2.
+    for key in ["stripe.api_key", "STRIPE.API_KEY"] {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, CENSUS_SENTINEL],
+        )
+        .unwrap();
+    }
+
+    let rows = scan_credential_settings(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "one canonical key, got {rows:?}");
+    assert_eq!(rows[0].key, STRIPE_API_KEY);
+    assert_eq!(rows[0].rows, 2, "both spellings are live rows: {rows:?}");
+    assert_eq!(
+        rows[0].forms,
+        vec![(StoredForm::UnsealableCleartext, 2)],
+        "same form collapses to one counted entry: {rows:?}"
+    );
+    assert_eq!(total_cleartext_rows(&rows), 2);
+    let line = &format_setting_counts(&rows)[0];
+    assert!(
+        line.contains("x2"),
+        "the printed form carries the multiplicity: {line}"
+    );
+    assert!(
+        !line.contains(CENSUS_SENTINEL),
+        "the census printed a value: {line}"
+    );
+}
+
+#[test]
+fn settings_census_reads_a_json_envelope_under_a_sealed_key_as_undeterminable() {
+    let conn = fresh_db();
+    // Only one field of a JSON envelope can be sealed, so the whole row is
+    // neither encrypted nor cleartext evidence either way.
+    Settings::set(
+        &conn,
+        SYNC_API_KEY,
+        "{\"password\":\"sealed-field\",\"host\":\"example.invalid\"}",
+    )
+    .unwrap();
+
+    let rows = scan_credential_settings(&conn).unwrap();
+    assert_eq!(
+        rows[0].forms,
+        vec![(StoredForm::Indeterminate, 1)],
+        "a JSON row under a sealed key is undeterminable: {rows:?}"
+    );
+    assert_eq!(
+        total_cleartext_rows(&rows),
+        0,
+        "undeterminable must not inflate the cleartext headline"
+    );
+    assert_eq!(total_encrypted_rows(&rows), 0);
+    assert_eq!(total_excluded_rows(&rows), 1);
+    assert!(
+        !format_setting_counts(&rows)[0].contains("sealed-field"),
+        "the census printed a value"
+    );
+}
+
+#[test]
+fn settings_census_reads_a_ciphertext_shaped_licence_row_as_invalid_not_cleartext() {
+    use kasirmu_core::settings::keys::LICENSE_API_KEY;
+    let conn = fresh_db();
+    let decoy = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    Settings::set(&conn, LICENSE_API_KEY, decoy).unwrap();
+
+    let rows = scan_credential_settings(&conn).unwrap();
+    assert_eq!(rows[0].key, LICENSE_API_KEY);
+    assert_eq!(
+        rows[0].forms,
+        vec![(StoredForm::Invalid, 1)],
+        "ciphertext-shaped but unauthenticated is INVALID: {rows:?}"
+    );
+    assert_eq!(
+        total_cleartext_rows(&rows),
+        0,
+        "an ambiguous licence row is not resolved into the headline"
+    );
+    assert_eq!(total_excluded_rows(&rows), 1);
+    assert!(
+        !format_setting_counts(&rows)[0].contains(decoy),
+        "the census printed a value"
+    );
+}
