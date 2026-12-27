@@ -528,7 +528,10 @@ function selfTest() {
 // vendored tauri-plugin-opener / tauri-utils sources and the matching check.sh
 // opener comment now carry comment-citation: allow pragmas, and its self-test
 // fixture labels no longer spell a path:line, so eight rows left the set.
-const UNRESOLVED_BASELINE = 113;
+// Lowered 113 -> 111 on 2026-12-27: the check-cite-lines.py shorthand
+// examples now carry a comment-citation: allow pragma (illustrative
+// shapes, not live pins), so two rows left the unresolvable set.
+const UNRESOLVED_BASELINE = 111;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with
