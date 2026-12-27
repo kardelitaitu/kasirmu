@@ -8841,3 +8841,25 @@ TWO CASES appended to src/features/sales/hooks/useCartKeyboardNav.test.tsx, comm
 CEILING (1 statement): useCartKeyboardNav.ts:59 focusLineByIndex's `if (lines.length === 0) return;` — the function is not exported and every call site (the two arrow arms) already returns on an empty list, so nothing can reach it with zero lines.
 
 VERIFICATION: 9/9 suite; errorPolicyCompliance + screenExtraction 330/330; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 159 — useRestore: verdicts, byte ranges, and the tab that is not open
+
+TARGET ui/src/features/settings/hooks/useRestore.ts (273 lines), own suite (3 cases, /tmp/c4): 54/71 statements, 16/20 functions, 20/39 branches. RESULT (11 tests, /tmp/ur3): 71/71 statements = 100%, 20/20 functions, 34/39 branches. Commit eef71b02b.
+
+THE POINT OF THE FILE: `restore_prepare` makes the operator TYPE the store name the CANDIDATE carries, and the bridge deliberately never echoes it back, so the hook must never seed, suggest or leak that name. Around that barrier sit a verdict mapper, a byte formatter and three reads whose failures mean 'unknown', not 'nothing'.
+
+Cases added: verdictId's four arms plus the honest default (an unknown verdict is not restorable, so it understates usability as the corrupt copy); formatBytes across B, KB and MB; a CLOSED tab issuing no reads (loading stays true by design — the section renders its own state); an EMPTY session reporting isAvailable false and issuing nothing; an answer landing after unmount dropped by the cancelled guard; a refused generation read toasting while the status answer still lands (`allSettled`, so one failure must not blank the other) and leaving `candidates` UNDEFINED — the three-state shape that separates 'the read failed' from 'there are no generations'; cancelConfirm clearing the typed name (a reopen must never inherit it); submit refusing with no candidate and with a whitespace-only name (no IPC at all), keeping the dialog open; and a successful submit sending the name TRIMMED, closing the dialog and refreshing the banner.
+
+VERIFICATION: 11/11; errorPolicyCompliance + screenExtraction + featureCommentPaths + DataManagementScreen 345/345; typecheck 26; ESLint 0.
+
+## Round 160 — StatutoryNumberingCard: 93/93 statements, and a spinner that never stopped
+
+TARGET ui/src/features/settings/screens/StatutoryNumberingCard.tsx (411 lines), own suite (9 cases, /tmp/c4): 79/90 statements, 18/20 functions, 33/46 branches. RESULT (17 tests, /tmp/sn6): 93/93 statements = 100%, 20/20 functions, 42/48 branches; commit 92049d721 (fix + suite together).
+
+DEFECT FIXED: `loading` is cleared only inside `readPair`, which runs when an entity exists. A successful entity read that returns NO rows therefore never cleared it, and the card spun on 'Loading…' forever instead of rendering its own 'No legal entity to number documents for yet.' state — on a fresh org the operator sees an endless spinner where the app has a clear, true sentence. Repair: the entity read now normalises the rows ONCE, sets entities/entityId from that list, and calls setLoading(false) when the list is empty. The new case failed on the old code (it could not find the empty-state sentence) and passes on the repair.
+
+WHY DARK: the suite's WorkspaceContext mock was a frozen token, so the no-session arm, the failed-entity read, the empty-entity state, the entity switch, the period switch and the unmount guard could not run. The mock now reads a hoisted token store through useSyncExternalStore (with a real subscribe set, so a lapse re-renders the card — an earlier draft returned a no-op unsubscribe and the click handler kept its pre-lapse closure, which is why the gone-session case first 'failed' by writing).
+
+Other cases: no session issues no reads and keeps its loading card; a refused entity read paints 'Could not read the number series.' with the backend text kept out (ERR-05); an empty entity list shows the empty state and never reads a pair; switching the Legal entity select reads the NEW entity's series; picking 'yearly' reaches the upsert payload; a refused pair read paints the same localized error; and a gone-session Save writes nothing (after a flushed re-render — the handler must be rebuilt with the empty token before the click, which is the same closure trap that the reactive mock exposes).
+
+VERIFICATION: 17/17; guards 345/345 as above; typecheck 26; ESLint 0.
