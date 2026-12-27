@@ -7948,3 +7948,51 @@ text passes, so this is the V8 attribution caveat, not a gap.
 
 Verification: 55/55 in the suite; UI typecheck at the standing 26 production errors; ESLint
 exit 0.
+
+## Round 115 — the transaction log to 100% statements, the refund modal's exits
+
+Date: 2026-12-27. Basis: the /tmp/board114 full-UI run (981 files, 15,955 passed, statements 96.11%).
+Two targets, both committed pathspec-only; nothing pushed.
+
+### TransactionLogScreen — 83/83 statements (100%)
+
+| metric | before | after |
+|---|---|---|
+| statements | 75/83 | 83/83 (100%) |
+| functions | 15/19 | 19/19 (100%) |
+| branches | 49/58 | 52/58 |
+| cases | 17 | 22 |
+
+Commit 9f8d4e0b4 ('test(inventory): cover the transaction log's session, detail and filter edges', +166/-6).
+
+Why the eight statements were dark: the suite's `@/contexts/WorkspaceContext` mock was a FROZEN object literal, so both `if (!sessionToken) return;` guards (load's :56, handleRowClick's :79) were unreachable by construction — the same class as the ThresholdConfig defect of round 56. The mock now reads a hoisted token store through `useSyncExternalStore`, so a case can lapse the token MID-LIFE.
+
+Second shape: every existing case clicked the Details BUTTON or the button's TEXT; both bubble to the row, so the `tr`'s own onClick (:260) had never fired on its own. The new case clicks the `tr` element directly.
+
+Cases added:
+- a token-less mount issues no read and shows the spinner (it must not claim an empty log), then the token lands and exactly one read is issued with it;
+- a row click after the session lapses refuses without opening the detail (the row keeps aria-expanded false);
+- a refused detail read reports `inv-log-error-lines`, keeps the backend text out (ERR-05) and leaves the row expanded so one more click retries it;
+- the staff and type selects are DRIVEN (not just read): staff=user-2 leaves one row, type=sale then empties the table because the predicates are ANDed, type=transfer restores it;
+- a direct click on the row's `tr` expands it.
+
+### RefundModal — 97/102 statements (95.10%), functions 31/31, branches 62/75
+
+Commit e7e6734b3 ('test(sales): close the refund modal's Escape, note and ceiling arms', +99). Basis: its three own suites (RefundModal.test.tsx, refundAllocationInvariant.test.ts, refundPaidShare.test.tsx), 38 tests.
+
+Arms closed: the focus trap's own Escape callback (:273), the overlay's keydown twin (:292), the internal note writer reaching the payload as `note: 'flag for audit'` after trimming (:446), and the footer Cancel (:479, no write).
+
+CEILINGS, measured rather than assumed (five statements, all defensive duplicates of a caller's predicate):
+- RefundModal.tsx:78-80 — changeQty's `next <= 0` delete arm cannot be reached from the DOM: the decrease control is `disabled={selectedQty <= 1}` (:390) and deselecting goes through toggleLine's own delete (:45-49). The case pins the ordering (stepper stops at 1, checkbox clears the line).
+- :129 — `selectedQty <= 0` is filtered by `> 0` at :158 and :212 before lineShare sees it.
+- :132 — a `lineQty` of 0 is disabled by refundableQty (:139-143), so the whole-line arm cannot be selected.
+
+### Verification
+
+- TransactionLogScreen suite 22/22; UI typecheck at the standing 26 production errors; ESLint exit 0.
+- RefundModal trio 38/38; typecheck 26; ESLint exit 0.
+- No production file was touched this round, so no guard group was owed.
+
+### Lesson
+
+A suite that reads a control (options.length, a label) has not driven it; a suite whose context mock is a frozen literal cannot reach that context's guards. Both transactions above were found by asking which statements the suite's own shape forbade, not by reading the board's percentages.
