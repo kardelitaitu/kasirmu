@@ -892,3 +892,62 @@ describe('RetailProductGrid', () => {
     });
   });
 });
+
+describe('RetailProductGrid -- a skeleton with every column, and the two toggles', () => {
+  const allColumns: readonly RetailColumn[] = [
+    'sku', 'barcode', 'category', 'brand', 'name', 'rack', 'stock', 'price', 'notes',
+  ];
+
+  it('draws a skeleton column for every visible column, not only the defaults', async () => {
+    await renderWithFluent(
+      <RetailProductGrid {...makeProps({ data: { productsLoading: true, visibleColumns: allColumns } })} />,
+    );
+    // The defaults are sku/stock/name/price, so a shop that switched on barcode, category,
+    // brand, rack and notes used to get a skeleton narrower than the table it replaces.
+    expect(document.querySelectorAll('th.retail-col-barcode')).toHaveLength(1);
+    expect(document.querySelectorAll('th.retail-col-category')).toHaveLength(1);
+    expect(document.querySelectorAll('th.retail-col-brand')).toHaveLength(1);
+    expect(document.querySelectorAll('th.retail-col-rack')).toHaveLength(1);
+    expect(document.querySelectorAll('th.retail-col-notes')).toHaveLength(1);
+    expect(document.querySelectorAll('td.retail-col-notes').length).toBeGreaterThan(0);
+  });
+
+  it('marks the popularity sort with an arrow in both directions', async () => {
+    await renderWithFluent(
+      <RetailProductGrid {...makeProps({ data: { sortField: 'popularity', sortOrder: 'asc' } })} />,
+    );
+    expect(screen.getByText('\u25b2', { exact: false })).toBeInTheDocument();
+
+    await renderWithFluent(
+      <RetailProductGrid {...makeProps({ data: { sortField: 'popularity', sortOrder: 'desc' } })} />,
+    );
+    expect(screen.getByText('\u25bc', { exact: false })).toBeInTheDocument();
+  });
+
+  it('asks for the other view mode from either side of the toggle', async () => {
+    const textActions = makeActions();
+    await renderWithFluent(<RetailProductGrid {...makeProps({ data: { viewMode: 'text' }, actions: textActions })} />);
+    fireEvent.click(screen.getByTitle('Show products as a text table'));
+    expect(textActions.onSetViewMode).toHaveBeenCalledWith('grid');
+
+    const gridActions = makeActions();
+    await renderWithFluent(<RetailProductGrid {...makeProps({ data: { viewMode: 'grid' }, actions: gridActions })} />);
+    fireEvent.click(screen.getByTitle('Show products as an image grid'));
+    expect(gridActions.onSetViewMode).toHaveBeenCalledWith('text');
+  });
+
+  it('labels a category tab from the category itself when there is no label row', async () => {
+    await renderWithFluent(
+      <RetailProductGrid
+        {...makeProps({
+          data: {
+            categories: [makeCategory({ id: 'cat-9', name: 'Belum Berlabel' })],
+            catLabels: new Map(), // no label row for this category
+            activeCategory: null,
+          },
+        })}
+      />,
+    );
+    expect(screen.getByRole('tab', { name: /Belum Berlabel/ })).toBeInTheDocument();
+  });
+});

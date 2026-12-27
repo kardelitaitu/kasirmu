@@ -13547,3 +13547,52 @@ Both runs proposed the same raise, applied: `features/locations branches 90.9 ->
    conversion path, not only on the mouse handlers.
 3. **The hook seam is often the cheaper door.** The pointer suite renders no component: it passes
    refs and stores, so guards phrased in terms of `ref.current` are reachable and assertable there.
+
+## Round 224 — a skeleton narrower than the table it stands in for (2026-12-28, UI)
+
+`RetailProductGrid.tsx` had 26 dark arms over four dark statements, and the biggest cluster was the
+LOADING SKELETON: nine `visibleColumns.includes(x) && <th/td>` guards per table, and every loading
+test rendered with the default column set (`sku`, `stock`, `name`, `price`). A shop that had
+switched on barcode, category, brand, rack or notes got a skeleton five columns narrower than the
+table it was standing in for -- the layout jumped when the rows arrived.
+
+### Four cases
+
+1. **A loading skeleton with every column switched on** -- the five `&&` arms (header and body)
+   finally evaluate, and the cell count is asserted on the body too.
+2. **The popularity arrow in both directions** (`sortField === 'popularity' ? asc ? up : down : ''`).
+3. **The view toggle from either side** -- text mode asks for grid, grid mode asks for text, and
+   `aria-pressed` follows. The two titles name the DESTINATION (`Show products as a text table`
+   while in text mode), which cost one failed run before the strings were read.
+4. **A category tab with no label row** -- `catLabels.get(id) ?? cat.name` had only ever been
+   evaluated with the label present; the tab renders as `role=tab`, not a button.
+
+### Evidence
+
+`features/retail/RetailProductGrid.tsx`: dark arms **26 -> 13** of 314; dark statements unchanged at
+4. The thirteen flips are `:705` (label fallback), `:757` (both arrow arms), `:764` (view mode), and
+the ten skeleton column guards `:822`-`:844`.
+
+Still dark, with the reason recorded rather than claimed: `:553` (`if (tabs.length === 0) return`)
+and `:575`/`:580` (`if (!el) return` inside the ResizeObserver callbacks) are structurally
+unreachable -- the tab strip always renders `All` and the observers attach after mount -- while
+`:439` (the pointer/keyboard add of an OUT-OF-STOCK product) needs a keyboard path the suite does not
+yet drive.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,789 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,524/42,346 = 98.05% | 11,087/11,267 = 98.40% | 26,992/29,424 = 91.73% |
+| B | 16,789 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,524/42,346 = 98.05% | 11,087/11,267 = 98.40% | 26,991/29,424 = 91.73% |
+
+Both runs proposed the same two raises, applied: aggregate ui branches 89.6 -> 89.7 and
+`features/retail branches 87.0 -> 87.7`.
+
+### Lessons
+
+1. **A loading state is a second table.** Its columns need their own fixture, or the skeleton is
+   narrower than the content it replaces and the layout jumps on load.
+2. **A toggle's tooltip may name where it GOES, not where you are.** Read the bundle string before
+   asserting a title (`Show products as a text table` is the title of the button you press WHILE in
+   text mode).
+3. **A tab is `role=tab`, not a button** -- and a label fallback needs the lookup map to be empty for
+   that id, not merely incomplete.
