@@ -64,6 +64,13 @@ describe('useRetailColumnPrefs', () => {
     mockServerPrefs = null;
     mockServerError = false;
     vi.useFakeTimers();
+    // A previous case may have installed mockResolvedValue/mockImplementationOnce
+    // on the module mock; restoreAllMocks does not undo those, so re-arm the
+    // default reader here or a later case silently adopts the earlier store's answer.
+    vi.mocked(settingsApi.getUserPreferencesScoped).mockImplementation(async () => {
+      if (mockServerError) throw new Error('server unavailable');
+      return mockServerPrefs ?? {};
+    });
   });
 
   afterEach(() => {
@@ -319,4 +326,93 @@ describe('useRetailColumnPrefs', () => {
     // resolves to that mock, so we can assert it was never called.
     expect(vi.mocked(settingsApi.setUserPreferencesScoped)).not.toHaveBeenCalled();
   });
+
+  // ── Round 138: the view-mode arm and the answers that carry nothing ────
+  //
+  // setViewMode had no caller in any suite, which is why the grid view could break
+  // silently: the hook persisted it, wrote it locally, and nothing asserted either.
+  // The server-merge cases below are the 'absent key is not an answer' contract from
+  // the hook's own comment — an unknown value must keep the LOCAL choice instead of
+  // collapsing to text.
+
+  it('persists the grid view mode locally and to the server', async () => {
+    const { result } = renderHook(() => useRetailColumnPrefs(), { wrapper: Wrapper });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(result.current.prefs.viewMode).toBe('text');
+
+    act(() => { result.current.setViewMode('grid'); });
+
+    expect(result.current.prefs.viewMode).toBe('grid');
+    const stored = JSON.parse(localStorage.getItem(storeKey('user-1'))!) as { viewMode: string };
+    expect(stored.viewMode).toBe('grid');
+    expect(vi.mocked(settingsApi.setUserPreferencesScoped)).toHaveBeenLastCalledWith(
+      'token-1',
+      [{ key: 'retail_view_mode', value: 'grid' }],
+    );
+
+    act(() => { result.current.setViewMode('text'); });
+    expect(result.current.prefs.viewMode).toBe('text');
+  });
+
+  it('restores a locally chosen grid mode BEFORE the server answers', () => {
+    localStorage.setItem(storeKey('user-1'), JSON.stringify({
+      visibleColumns: ['sku', 'price'],
+      viewMode: 'grid',
+    }));
+    const { result } = renderHook(() => useRetailColumnPrefs(), { wrapper: Wrapper });
+    // The lazy initialiser is the instant-restore source; anything else is a
+    // visible flip on every reload.
+    expect(result.current.prefs.viewMode).toBe('grid');
+  });
+
+  it('adopts the grid mode when the server actually carries one', async () => {
+    mockServerPrefs = { retail_view_mode: 'grid' };
+    const { result } = renderHook(() => useRetailColumnPrefs(), { wrapper: Wrapper });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(result.current.prefs.viewMode).toBe('grid');
+  });
+
+  it('keeps the local view mode when the server carries an unknown value', async () => {
+    localStorage.setItem(storeKey('user-1'), JSON.stringify({
+      visibleColumns: ['sku'],
+      viewMode: 'grid',
+    }));
+    mockServerPrefs = { retail_view_mode: 'something-else' };
+    const { result } = renderHook(() => useRetailColumnPrefs(), { wrapper: Wrapper });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    // An unanswerable key must not overwrite the operator's own grid choice.
+    expect(result.current.prefs.viewMode).toBe('grid');
+  });
+
+  it('falls back to defaults when the server column list holds no legal id', async () => {
+    mockServerPrefs = { retail_visible_columns: JSON.stringify([1, 'not-a-column']) };
+    const { result } = renderHook(() => useRetailColumnPrefs(), { wrapper: Wrapper });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(result.current.prefs.visibleColumns).toEqual([...RETAIL_COLUMN_DEFAULTS]);
+  });
+
+  it('falls back to defaults when the server column field is JSON but not a list', async () => {
+    mockServerPrefs = { retail_visible_columns: JSON.stringify('sku,price') };
+    const { result } = renderHook(() => useRetailColumnPrefs(), { wrapper: Wrapper });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(result.current.prefs.visibleColumns).toEqual([...RETAIL_COLUMN_DEFAULTS]);
+  });
+
+  it('survives a refused server write (localStorage is the source of truth)', async () => {
+    // BEST-EFFORT BY DESIGN: the grid was already persisted locally, so a failed
+    // round trip must not surface as anything the operator sees.
+    vi.mocked(settingsApi.setUserPreferencesScoped).mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderHook(() => useRetailColumnPrefs(), { wrapper: Wrapper });
+    await act(async () => { vi.advanceTimersByTime(100); });
+
+    await act(async () => { result.current.toggleColumn('barcode'); });
+
+    expect(result.current.prefs.visibleColumns).toContain('barcode');
+    const stored = JSON.parse(localStorage.getItem(storeKey('user-1'))!) as { visibleColumns: string[] };
+    expect(stored.visibleColumns).toContain('barcode');
+  });
 });
+
+// The single dark branch arm here is `value ?? ''` in persist(): every caller
+// passes a string (a JSON column list, String(bool), the mode literal), so the
+// nullish arm is unreachable from the hook's own API.
