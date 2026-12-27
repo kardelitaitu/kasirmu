@@ -13596,3 +13596,51 @@ Both runs proposed the same two raises, applied: aggregate ui branches 89.6 -> 8
    text mode).
 3. **A tab is `role=tab`, not a button** -- and a label fallback needs the lookup map to be empty for
    that id, not merely incomplete.
+
+## Round 225 — a preference payload with no numbers in it (2026-12-28, UI)
+
+`SettingsContext.tsx` showed 24 dark arms and 14 dark statements, and the two kinds had to be
+separated before writing anything. The statements are almost all `if (stale()) return` guards --
+each one needs a SECOND load to start before the first response lands, which is a race this suite
+does not stage -- plus the version scope already proven dead in round 201 (the only producer of the
+`version` scope is the all-scopes fallback that the `scopes.size >= 6` guard swallows).
+
+The arms, though, were cheap: the display-preferences parser has three fallbacks, and every fixture
+in the suite hands it numeric `cardsize`/`fontsize` strings and an explicit `font-smoothing`.
+
+### Two cases
+
+1. **A card size that is not a number, and one that is too big.** `parseInt('abc')` is `NaN`, so the
+   `|| 0` is what keeps a tenant with a corrupt preference row from rendering zero cards; `'9'` is
+   past the largest step the picker offers, and the clamp (`Math.min(4, Math.max(0, ...))`) is what
+   stops it. Asserted as `cardSize === 0` and `fontSize === 4`.
+2. **A payload with the keys ABSENT.** `p['cardsize'] !== undefined` is not the same question as "is
+   truthy": a tenant that never saved a display preference omits the keys, and the else-branch is
+   the only route to `0`. Deleting the keys (rather than setting them to empty strings) reaches it,
+   and the smoothing default is asserted with the rest.
+
+### Evidence
+
+`contexts/SettingsContext.tsx`: dark arms **26 -> 20** of 172; dark statements unchanged at 14 (the
+race guards and the proven-dead version scope). The flips are the scoped parser's `:540`, `:541`,
+`:543`, `:544` and `:546`.
+
+Recorded, not claimed: the UNSCOPED `loadAll` twin (`:415`, `:418`) still parses only numeric
+values, because the suite seeds its unscoped preferences through a different mock; it needs its own
+non-numeric fixture and was left for a later round rather than half-done here.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,791 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,524/42,346 = 98.05% | 11,087/11,267 = 98.40% | 26,993/29,424 = 91.73% |
+| B | 16,791 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,524/42,346 = 98.05% | 11,087/11,267 = 98.40% | 26,996/29,424 = 91.74% |
+
+Both runs proposed the same raise, applied: `contexts branches 89.2 -> 90.2`.
+
+### Lessons
+
+1. **A numeric setting needs one non-numeric fixture.** The `|| 0` after `parseInt` exists for the
+   row a settings table can really hold ('abc'), and no amount of valid values reaches it.
+2. **Absent is a third state.** `x !== undefined` and "falsy" are different branches; delete the key
+   from the fixture to take the else.
+3. **Two parsers, two fixtures.** The scoped load and the unscoped `loadAll` each parse preferences,
+   so flipping one says nothing about the other -- check both before declaring the field covered.

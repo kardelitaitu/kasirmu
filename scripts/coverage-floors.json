@@ -1647,7 +1647,7 @@
     "api": { "prefixes": ["api"], "lines": 97.9, "statements": 97.8, "functions": 97.7, "branches": 88.7 },
     "app": { "prefixes": ["app"], "lines": 97.3, "statements": 96.6, "functions": 95.0, "branches": 90.5 },
     "components": { "prefixes": ["components"], "lines": 97.2, "statements": 96.3, "functions": 96.3, "branches": 92.0 },
-    "contexts": { "prefixes": ["contexts"], "lines": 96.8, "statements": 95.3, "functions": 94.5, "branches": 89.2 },
+    "contexts": { "prefixes": ["contexts"], "lines": 96.8, "statements": 95.3, "functions": 94.5, "branches": 90.2 },
     "features/analytics": { "prefixes": ["features/analytics"], "lines": 97.4, "statements": 95.6, "functions": 96.2, "branches": 87.3 },
     "features/audit": { "prefixes": ["features/audit"], "lines": 97.2, "statements": 97.2, "functions": 98.0, "branches": 94.0 },
     "features/auth": { "prefixes": ["features/auth"], "lines": 97.4, "statements": 96.5, "functions": 97.3, "branches": 89.2 },
