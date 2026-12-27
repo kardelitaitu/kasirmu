@@ -903,103 +903,74 @@ pub async fn apply_topology_diff(
         signature: None,
         base_revision: Some(base_revision as i64),
     };
-    // A closure, not a bare block: the open/lock faults below must land
-    // in save_result so the compensation path runs. In a bare block
-    // their early returns escaped the whole command with the workspace CRUD
-    // already committed and the recovery journal still pending.
-    let save_result = (|| -> Result<_, BridgeError> {
-        let branch_conn = ctx.db_manager.open_store(&session.store_id).map_err(|e| {
-            // M5 / ruling R3: cause is logged, not returned (path-free error).
-            tracing::error!(store = %session.store_id, error = %e, "topology Apply: opening store db failed for the diagram save");
-            BridgeError::Internal(format!(
-                "opening store db for topology save: store '{}'",
-                session.store_id
-            ))
-        })?;
-        let branch_db = branch_conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-        // R4: the save boundary's ownership re-check must agree with the
-        // gate it follows — same [global, session, EFFECTIVE] slice, built
-        // the same way (no re-open when the diagram names the session's own
-        // store). The second site of the same class was real: the referee
-        // passed the gate and died HERE before this line existed.
-        let effective_conn = (effective_store_id != session.store_id)
-            .then(|| ctx.db_manager.open_store(&effective_store_id))
-            .transpose()
-            .map_err(|e| {
-                tracing::error!(store = %effective_store_id, error = %e, "topology Apply: opening the effective store db failed for the diagram save");
-                BridgeError::Internal(format!(
-                    "opening store db for topology save: store '{effective_store_id}'"
-                ))
-            })?;
-        let effective_db = effective_conn
-            .as_ref()
-            .map(|c| {
-                c.lock()
-                    .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
-            })
-            .transpose()?;
-        let mut save_registries: Vec<&rusqlite::Connection> = vec![&global_db, &branch_db];
-        if let Some(db) = effective_db.as_deref() {
-            save_registries.push(db);
+    // The open/lock faults inside the save must land in save_result so
+    // the compensation path runs: as early returns they escaped the
+    // whole command with the workspace CRUD already committed and the
+    // recovery journal still pending. The registries seam keeps that
+    // shape while letting tests drive each fault arm directly.
+    let save_result = with_topology_save_registries(
+        ctx,
+        &global_db,
+        &session.store_id,
+        &effective_store_id,
+        |save_registries| {
+            save_topology_json_at_key_with_registries(
+                &global_db,
+                diagram_nodes,
+                diagram_wires,
+                &topology_key,
+                &resolved_issue_keys,
+                Some(base_revision),
+                Some((&request_key, &request_fingerprint)),
+                save_registries,
+                Some(&revision_ctx),
+            )
+        },
+    );
+    let revision = match save_result {
+        Ok(revision) => revision,
+        Err(save_error) => {
+            drop(global_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+            // The durable recovery journal was written before the workspace
+            // transaction. Keep it until both databases have been compensated.
+            if let Err(compensation_error) = compensate_workspace_diff(
+                ctx.db_manager,
+                &effective_store_id,
+                &workspace_creations,
+                &workspace_snapshot,
+            )
+            .await
+            {
+                return Err(BridgeError::Internal(format!(
+                    "topology save failed ({save_error}); workspace compensation pending ({compensation_error})"
+                )));
+            }
+            let restore = {
+                let db = ctx.db.lock().await;
+                restore_topology_setting(&db, &topology_key, previous_topology.as_deref())
+            };
+            if let Err(restore_error) = restore {
+                return Err(BridgeError::Internal(format!(
+                    "topology save failed ({save_error}); diagram compensation pending ({restore_error})"
+                )));
+            }
+            let clear = {
+                let db = ctx.db.lock().await;
+                clear_topology_recovery(&db)
+            };
+            if let Err(clear_error) = clear {
+                return Err(BridgeError::Internal(format!(
+                    "topology save failed ({save_error}); recovery journal could not be cleared ({clear_error})"
+                )));
+            }
+            return Err(save_error);
         }
-        save_topology_json_at_key_with_registries(
-            &global_db,
-            diagram_nodes,
-            diagram_wires,
-            &topology_key,
-            &resolved_issue_keys,
-            Some(base_revision),
-            Some((&request_key, &request_fingerprint)),
-            &save_registries,
-            Some(&revision_ctx),
-        )
-        // The guards and slice drop here with the closure.
-    })();
-    if let Err(save_error) = save_result {
-        drop(global_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-        // The durable recovery journal was written before the workspace
-        // transaction. Keep it until both databases have been compensated.
-        if let Err(compensation_error) = compensate_workspace_diff(
-            ctx.db_manager,
-            &effective_store_id,
-            &workspace_creations,
-            &workspace_snapshot,
-        )
-        .await
-        {
-            return Err(BridgeError::Internal(format!(
-                "topology save failed ({save_error}); workspace compensation pending ({compensation_error})"
-            )));
-        }
-        let restore = {
-            let db = ctx.db.lock().await;
-            restore_topology_setting(&db, &topology_key, previous_topology.as_deref())
-        };
-        if let Err(restore_error) = restore {
-            return Err(BridgeError::Internal(format!(
-                "topology save failed ({save_error}); diagram compensation pending ({restore_error})"
-            )));
-        }
-        let clear = {
-            let db = ctx.db.lock().await;
-            clear_topology_recovery(&db)
-        };
-        if let Err(clear_error) = clear {
-            return Err(BridgeError::Internal(format!(
-                "topology save failed ({save_error}); recovery journal could not be cleared ({clear_error})"
-            )));
-        }
-        return Err(save_error);
-    }
+    };
 
-    // The `global_db` guard from the save is still held on the success path
-    // — re-locking `ctx.db` here would deadlock (tokio::sync::Mutex is not
-    // reentrant), so read the committed revision through the guard we
-    // already own. (Latent since the success path was first built; no test
-    // exercised the real command end-to-end until round 136.)
-    let revision = current_topology_revision(&global_db, &topology_key)?;
+    // The revision the save transaction committed is the result. It
+    // used to be re-read from the envelope here, which could fault —
+    // or name a later writer's revision — after this deploy had
+    // already committed, reporting a committed Apply as failed.
     drop(global_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = TopologyApplyResult { revision };
     tracing::info!(
@@ -1078,4 +1049,58 @@ pub(crate) fn write_topology_apply_audit(
         wire_count,
         revision_ctx,
     )
+}
+
+/// Run the diagram save against the save boundary's ownership
+/// registries: [global, session, EFFECTIVE] — the same slice the
+/// pre-mutation gate built, with no re-open when the diagram names
+/// the session's own store (R4: the save re-check must agree with
+/// the gate it follows; the second site of that class was real).
+///
+/// Extracted from `apply_topology_diff` (slice 34b), like
+/// [`write_topology_apply_audit`] before it, so each open/lock fault
+/// arm is driven directly in tests: inside a live Apply the
+/// effective store's lock fault can only be reached by racing a
+/// poisoner against the CRUD phase that holds that same lock. Every
+/// fault is returned to the caller, never escaped past it, so the
+/// compensation path still runs.
+pub(crate) fn with_topology_save_registries<T>(
+    ctx: &BridgeCtx<'_>,
+    global_db: &rusqlite::Connection,
+    session_store_id: &str,
+    effective_store_id: &str,
+    save: impl FnOnce(&[&rusqlite::Connection]) -> Result<T, BridgeError>,
+) -> Result<T, BridgeError> {
+    let branch_conn = ctx.db_manager.open_store(session_store_id).map_err(|e| {
+        // M5 / ruling R3: cause is logged, not returned (path-free error).
+        tracing::error!(store = %session_store_id, error = %e, "topology Apply: opening store db failed for the diagram save");
+        BridgeError::Internal(format!(
+            "opening store db for topology save: store '{session_store_id}'"
+        ))
+    })?;
+    let branch_db = branch_conn
+        .lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let effective_conn = (effective_store_id != session_store_id)
+        .then(|| ctx.db_manager.open_store(effective_store_id))
+        .transpose()
+        .map_err(|e| {
+            tracing::error!(store = %effective_store_id, error = %e, "topology Apply: opening the effective store db failed for the diagram save");
+            BridgeError::Internal(format!(
+                "opening store db for topology save: store '{effective_store_id}'"
+            ))
+        })?;
+    let effective_db = effective_conn
+        .as_ref()
+        .map(|c| {
+            c.lock()
+                .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
+        })
+        .transpose()?;
+    let mut save_registries: Vec<&rusqlite::Connection> = vec![global_db, &branch_db];
+    if let Some(db) = effective_db.as_deref() {
+        save_registries.push(db);
+    }
+    save(&save_registries)
+    // The guards and slice drop here with the seam.
 }

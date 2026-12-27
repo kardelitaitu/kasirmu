@@ -2734,3 +2734,61 @@ async fn s21d_profile_lock_override_disable_and_ping_round_trip() {
         "the refused update kept the device"
     );
 }
+
+// ── Slice 34b: binding HMAC invariant + unavailable keyring ────────
+
+#[test]
+fn s34b_binding_keyring_from_maps_unavailable_and_passes_built_through() {
+    // A credential store that cannot be opened at all is an Internal
+    // fault naming the keyring — on hosts WITH a keyring this arm is
+    // otherwise unreachable, and a silent in-memory substitute would
+    // mint signatures no later boot could verify.
+    match binding_keyring_from(Err(kasirmu_security::SecurityError::KeyUnavailable(
+        "no secret service".into(),
+    ))) {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(
+                message,
+                "keyring unavailable: key unavailable: no secret service"
+            );
+        }
+        Err(other) => panic!("expected the unavailable Internal, got {other:?}"),
+        Ok(_) => panic!("an unavailable keyring must not build"),
+    }
+
+    // A built keyring passes through untouched and really signs.
+    let keyring = binding_keyring_from(Ok(
+        Box::new(seeded_keyring()) as Box<dyn kasirmu_security::Keyring>
+    ))
+    .expect("a built keyring passes through");
+    let signature = sign_binding(keyring.as_ref(), "term-1", "store-a", "ws-1").unwrap();
+    assert!(verify_binding(keyring.as_ref(), "term-1", "store-a", "ws-1", &signature).unwrap());
+}
+
+#[test]
+fn s34b_binding_hmac_accepts_any_secret_length() {
+    // HMAC keys have no length limits: an empty secret and a secret
+    // far past the block size both sign and verify, and a signature
+    // minted under one never verifies under the other. This pins the
+    // invariant the signer/verifier now state instead of mapping an
+    // impossible init error.
+    let mut signatures = Vec::new();
+    for secret in ["".to_string(), "k".repeat(8192)] {
+        let keyring = kasirmu_security::InMemoryKeyring::new();
+        keyring
+            .set_secret(DEVICE_BINDING_KEYRING_NAME, &secret)
+            .unwrap();
+        let signature = sign_binding(&keyring, "term-1", "store-a", "ws-1").unwrap();
+        assert!(
+            verify_binding(&keyring, "term-1", "store-a", "ws-1", &signature).unwrap(),
+            "a {}-byte secret must verify its own signature",
+            secret.len()
+        );
+        signatures.push((keyring, signature));
+    }
+    let (empty_keyring, empty_signature) = &signatures[0];
+    let (long_keyring, long_signature) = &signatures[1];
+    assert_ne!(empty_signature, long_signature);
+    assert!(!verify_binding(long_keyring, "term-1", "store-a", "ws-1", empty_signature).unwrap());
+    assert!(!verify_binding(empty_keyring, "term-1", "store-a", "ws-1", long_signature).unwrap());
+}

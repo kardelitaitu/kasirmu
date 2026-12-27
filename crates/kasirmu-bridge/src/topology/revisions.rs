@@ -407,9 +407,12 @@ pub fn verify_topology_revision_signature(
     let Ok(sig_bytes) = hex::decode(hex_signature) else {
         return false;
     };
-    let Ok(mut mac) = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key) else {
-        return false;
-    };
+    // INVARIANT: as in `sign_topology_revision_payload` above, HMAC
+    // accepts a key of any length, so this construction cannot fail;
+    // the former `else { return false }` arm was unreachable and read
+    // as if a bad key were a signature verdict.
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
+        .expect("HMAC-SHA256 accepts any key length");
     mac.update(canonical_payload.as_bytes());
     mac.verify_slice(&sig_bytes).is_ok()
 }
