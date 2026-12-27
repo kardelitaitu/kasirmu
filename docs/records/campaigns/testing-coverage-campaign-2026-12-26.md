@@ -13968,3 +13968,40 @@ fail-closed behaviour -- a silently skipped integration test is how a PG lane go
    was missing. `CREATE DATABASE` before the first Rust pair of a campaign is part of the recipe.
 3. **Fail-closed is right for a PG test and wrong for a recipe.** The panic is the harness telling
    the truth; the operator's job is to read it before believing the code regressed.
+
+## Round 237 — four red HEADs before the first Rust pair, and what they had in common (2026-12-28)
+
+The campaign's first Rust confirming pair took four repairs to reach a green HEAD. None of them was
+a coverage problem, and all four had the same shape: **a refactor landed and its test-side pin was
+not updated**.
+
+| # | break | pin | repair |
+|---|---|---|---|
+| 1 | archive snapshot could not build the shells | `ui/dist` / `ui/dist-mobile` absent (Tauri needs `frontendDist`) | one-line `index.html` in each inside the snapshot |
+| 2 | `kasirmu-api pg::categories` panicked at test 1,211 | the database named in `OZ_TEST_PG_URL` did not exist | `CREATE DATABASE oz_cov_233` |
+| 3 | `gate_audit tablet_command_census_matches_pin` | `49db8c44f` moved the tablet tax bodies into `kasirmu_bridge::tax`, so the module no longer holds gate calls | pin row `("tax", 0, &[])` with a comment naming the commit and the bridge root where the gates are still censused (`6eb0db3c1`) |
+| 4 | `kasirmu-bridge tax::tests::slice13_*` | `516ec660b` routed `dependency_counts_scoped` through `modules_tax`, which refuses an unknown id with a typed `NotFound` | both tests now assert the refusal, not zeros (`91854dd18`) |
+| 5 | `kasirmu-mobile commands::sync` pull applied 0 of 1 | `SnapshotProduct` gained required `track_serial` / `is_active` (no `serde(default)`, deliberately) | fixture carries both, assertion prints the error (`c72f808d3`) |
+
+Two of the five are environment, three are contract drift. The lesson for the department is not
+"run the suite more often" -- it is that a refactor's **test-side surface** (a pin table, an error
+contract, a required field) is part of the refactor, and nothing in CI currently fails when it is
+left behind except a full-suite run.
+
+### The pre-flight that would have saved four pairs
+
+```
+cargo test -p kasirmu-app    --test gate_audit
+cargo test -p kasirmu-bridge --lib tax::
+cargo test -p kasirmu-mobile --lib commands::sync::
+```
+
+Three suites, under a minute each, and they own the pins that three of the four breaks hit. They are
+now listed in the pair recipe.
+
+### A diagnostic worth more than the fixture
+
+When an apply/pull reports `0` rows and the assertion prints only counts, put the operation's error
+into the assertion message. The guess ("add `track_serial`") cost one run; the message named
+`missing field track_serial`, then `is_active`, and the repair was mechanical. That message is now
+permanent.

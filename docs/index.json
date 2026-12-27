@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 13971,
+   "lines": 14008,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16714,7 +16714,8 @@
     "Round 227 — the recent list behind a session, and the pad's two limits (2026-12-28, UI)",
     "The residual dark floor, classified (2026-12-28)",
     "Round 230 — auto-layout with nothing to lay out (2026-12-28, UI)",
-    "Round 233 — a --suggest for the Rust floors, and a probe that found a missing database (2026-12-28)"
+    "Round 233 — a --suggest for the Rust floors, and a probe that found a missing database (2026-12-28)",
+    "Round 237 — four red HEADs before the first Rust pair, and what they had in common (2026-12-28)"
    ],
    "keywords": "amplop because bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
