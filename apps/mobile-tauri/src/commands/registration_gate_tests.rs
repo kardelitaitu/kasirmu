@@ -1550,7 +1550,7 @@ pub const BY_DESIGN_UNGATED: &[ByDesignEntry] = &[];
 pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
     (
         "pre_session_structural",
-        "runs before any staff session can exist (login, bootstrap, setup wizard, device link, licence boot gate, picker ticket); the door authenticates by credential, ticket, device key or revoked-state proof instead of a session permission",
+        "runs before any staff session can exist (login, bootstrap, setup wizard, device link, licence boot gate, picker ticket); the door authenticates by credential, ticket, device key or revoked-state proof instead of a session permission; device-link credential stores are refused for a foreign tenant on a bound install and strip the device secret from the IPC reply (gate-debt batch 1)",
         &[
             "auth::staff_login",
             "auth::has_users",

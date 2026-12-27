@@ -1523,7 +1523,7 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "staff::bootstrap_owner",
         "unauthenticated-justified",
-        "first-run owner creation; refused once any user exists",
+        "first-run owner creation; refused once any non-trashed user exists (all-trashed recovery semantics flagged for owner ruling)",
     ),
     (
         "currencies::currency_info",
@@ -1728,12 +1728,12 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "license::activate_license",
         "unauthenticated-justified",
-        "license activation creates the entitlement; pre-session by necessity",
+        "license activation creates the entitlement; pre-session by necessity, stored api_key proves re-activation and the server refuses a machine bound to another tenant (tenant-switch on a bound install flagged for owner ruling)",
     ),
     (
         "desktop_link::link_device_google",
         "unauthenticated-justified",
-        "device-link account step before any staff session; device credentials authenticate",
+        "device-link account step before any staff session; credential store refused for a foreign tenant on a bound install and the device secret is stripped from the IPC reply (gate-debt batch 1)",
     ),
     (
         "desktop_link::link_device_email_request",
@@ -1743,7 +1743,7 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "desktop_link::link_device_email_consume",
         "unauthenticated-justified",
-        "device-link emailed code consume, pre-session",
+        "device-link emailed code consume, pre-session; stored api_key plus emailed code authenticate, credential store tenant-bound as link_device_google",
     ),
     (
         "desktop_link::request_email_login_code",
@@ -1768,7 +1768,7 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "desktop_link::poll_device_pairing",
         "unauthenticated-justified",
-        "device pairing poll on activation screen, pre-session",
+        "device pairing poll on activation screen, pre-session; poll token authenticates, credential store refused for a foreign tenant on a bound install and the device secret is stripped from the IPC reply (gate-debt batch 1)",
     ),
     (
         "license::get_machine_id",

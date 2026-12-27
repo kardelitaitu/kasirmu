@@ -45,7 +45,7 @@ pub async fn link_device_google(
     let base_url = kasirmu_core::attestation::resolved_origin().url;
     // Raised in BOTH arms below: a refusal explains itself in the app window, so the merchant
     // has to be looking at it, not at the browser tab that just finished.
-    let account = match kasirmu_bridge::desktop_link::link_device(
+    let mut account = match kasirmu_bridge::desktop_link::link_device(
         &base_url,
         &api_key,
         &machine_id,
@@ -78,7 +78,8 @@ pub async fn link_device_google(
     }
     // The link earned a sync credential whenever the server could issue one; store it now so
     // the device is ready to sync (ADR #54 §2.5 step 7).
-    store_earned_credential(&state, account.terminal.as_ref()).await;
+    store_earned_credential(&state, Some(&account.tenant_id), account.terminal.as_ref()).await?;
+    redact_terminal_secret(&mut account.terminal);
     Ok(account)
 }
 
@@ -157,15 +158,54 @@ pub async fn link_device_email_consume(
         kasirmu_bridge::license::stored_credentials(&ctx).await?
     };
     let base_url = kasirmu_core::attestation::resolved_origin().url;
-    let account = kasirmu_core::desktop_link::consume_desktop_link_code(
+    let mut account = kasirmu_core::desktop_link::consume_desktop_link_code(
         &base_url,
         &api_key,
         &machine_id,
         &code,
     )
     .await?;
-    store_earned_credential(&state, account.terminal.as_ref()).await;
+    store_earned_credential(&state, Some(&account.tenant_id), account.terminal.as_ref()).await?;
+    redact_terminal_secret(&mut account.terminal);
     Ok(account)
+}
+
+/// Whether a pre-session link reply may store its sync credential here.
+///
+/// The link doors run before any staff session exists, so the session
+/// permission system cannot judge them; the install's recorded tenant
+/// binding is the judge instead. A bound install accepts only its own
+/// tenant's credential (same-tenant re-link after expiry stays possible);
+/// a foreign or unnamed tenant is refused, because storing it would
+/// silently reassign the terminal — and its sync stream — to another
+/// merchant. An unbound install accepts its first link, including a
+/// local-provisioned install that has users but no credential yet. Users
+/// plus a stored credential with NO recorded binding cannot prove
+/// sameness, so that overwrite is refused too: recovery from that state
+/// is an owner action, not a pre-session door.
+fn link_store_refused(
+    bound_tenant: Option<&str>,
+    populated: bool,
+    has_credential: bool,
+    incoming_tenant: Option<&str>,
+) -> bool {
+    let incoming = incoming_tenant.map(str::trim).filter(|t| !t.is_empty());
+    match bound_tenant.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(bound) => incoming != Some(bound),
+        None => populated && has_credential,
+    }
+}
+
+/// Strip the device secret from a link reply before it crosses IPC.
+///
+/// The shell has already stored the credential; the renderer only ever
+/// reads `issued`/`terminal_id` (the provisioning flow's
+/// `device_credential_id`), so the secret itself has no renderer reader
+/// and must not become one by riding the reply.
+fn redact_terminal_secret(terminal: &mut Option<kasirmu_core::desktop_link::TerminalCredential>) {
+    if let Some(terminal) = terminal {
+        terminal.device_secret = None;
+    }
 }
 
 /// Stores the sync credential a completed link earned, when one was issued.
@@ -181,8 +221,54 @@ pub async fn link_device_email_consume(
 /// visible and fixable, rather than being reported as a failed sign-in.
 async fn store_earned_credential(
     state: &State<'_, AppState>,
+    tenant_id: Option<&str>,
     terminal: Option<&kasirmu_core::desktop_link::TerminalCredential>,
-) {
+) -> Result<(), AppError> {
+    if terminal.is_some_and(|t| t.issued) {
+        let db = state.db.lock().await;
+        let (bound, populated, has_credential) = db
+            .query_row(
+                "SELECT COALESCE(NULLIF(TRIM(COALESCE((SELECT value FROM settings WHERE key = 'license.tenant_id'), ')), '), \
+                        (SELECT tenant_id FROM provisioning WHERE TRIM(COALESCE(tenant_id, '')) <> '' LIMIT 1)), \
+                        EXISTS(SELECT 1 FROM users), \
+                        EXISTS(SELECT 1 FROM settings WHERE key = 'sync_terminal_id' \
+                               AND TRIM(COALESCE(value, '')) <> '')",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .map_err(|e| AppError::Invalid(format!("reading the device link binding: {e}")))?;
+        if link_store_refused(bound.as_deref(), populated, has_credential, tenant_id) {
+            tracing::warn!(
+                "refused a device-link credential for a tenant this install is not bound to"
+            );
+            return Err(AppError::PermissionDenied(
+                "this device is already linked to a different account;                  unlinking or switching accounts requires the owner"
+                    .into(),
+            ));
+        }
+        // Record the binding this link just proved, so a later foreign
+        // link is judged against it (and CRL identity reads the same row).
+        if bound
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .is_none()
+            && let Some(tenant) = tenant_id.map(str::trim).filter(|t| !t.is_empty())
+        {
+            let _ = kasirmu_core::Settings::set(
+                &db,
+                kasirmu_core::settings::keys::LICENSE_TENANT_ID,
+                tenant,
+            );
+        }
+        drop(db);
+    }
     let ctx = state.bridge_ctx();
     if let Err(error) = kasirmu_bridge::sync::store_linked_terminal(&ctx, terminal).await {
         tracing::warn!(
@@ -191,6 +277,7 @@ async fn store_earned_credential(
              the account is linked and sync can be re-enabled in Settings"
         );
     }
+    Ok(())
 }
 
 /// Starts a device-code pairing session (ADR #56 §2.5 / §5 Q1).
@@ -217,13 +304,17 @@ pub async fn poll_device_pairing(
     state: State<'_, AppState>,
 ) -> Result<kasirmu_core::desktop_link::PairingPollResponse, AppError> {
     let base_url = kasirmu_core::attestation::resolved_origin().url;
-    let resp = kasirmu_core::desktop_link::poll_device_pairing(&base_url, &poll_token)
+    let mut resp = kasirmu_core::desktop_link::poll_device_pairing(&base_url, &poll_token)
         .await
         .map_err(AppError::from)?;
-    if resp.status == "claimed"
-        && let Some(ref terminal) = resp.terminal
-    {
-        store_earned_credential(&state, Some(terminal)).await;
+    if resp.status == "claimed" && resp.terminal.is_some() {
+        let terminal = resp.terminal.clone();
+        store_earned_credential(&state, resp.tenant_id.as_deref(), terminal.as_ref()).await?;
     }
+    redact_terminal_secret(&mut resp.terminal);
     Ok(resp)
 }
+
+#[cfg(test)]
+#[path = "desktop_link_tests.rs"]
+mod tests;
