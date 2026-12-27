@@ -6841,3 +6841,37 @@ featureCommentPaths, screenExtraction and mockFactorySurface; UI typecheck at th
 standing 26 production errors (four slips in the first draft - the index-signature
 reads and the exactOptionalPropertyTypes seed - brought it to 30, and the COUNT is
 the gate); ESLint exit 0.
+
+## Round 120 - the editor's import/export and template handlers (46/46 lines)
+
+Target: ui/src/features/locations/nodeTopologyEditorIo.ts (155 lines). No suite of
+its own; the editor suites press the header buttons, which left the union at
+53/61 statements, 11/12 functions and 7/10 branches (report /tmp/io1 before the
+fixture repair shows the same handler set).
+
+New suite: ui/src/__tests__/topologyEditorIo.test.tsx, 12 cases, commit ddb67b91e.
+The REAL topologyExport helpers are used (their own suite owns the envelope
+format), so this file proves the WIRING.
+
+RESULT (/tmp/io2): statements 53/53 = 100%, functions 12/12 = 100%, lines
+46/46 = 100%, branches 10/10 = 100%. No ceiling.
+
+Arms closed: an unavailable clipboard on export warns instead of throwing; the
+successful copy writes exactly serializeTopology(nodes, wires); a REFUSED write is
+reported as an unavailable clipboard; an unavailable read warns; a refused read and
+an unparsable payload are both 'invalid' with the canvas untouched and no undo
+entry; a good payload replaces the canvas under exactly one pushHistory; an empty
+template name keeps the popover open and saves nothing; a save closes the popover,
+clears the name and toasts; an unknown template load is silence; a saved template
+loads as one undo entry and closes the list; a delete re-lists and toasts; and
+openTemplates re-lists and toggles the popover with an UPDATER (both directions
+asserted).
+
+Fixture fact worth carrying: deserializeTopology is strict about DANGLING edges,
+so a one-node payload with a wire to a missing node is refused whole - the first
+draft's two failures ('expected pushHistory to be called 1 times, got 0') were the
+strict validator doing its job, not the handler.
+
+Verification: 12/12 new; 214/214 with topologyExport, nodeTopologyEditorSweepsAndExport
+and errorPolicyCompliance; UI typecheck at the standing 26 production errors; ESLint
+exit 0.
