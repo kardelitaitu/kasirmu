@@ -549,6 +549,20 @@ impl SyncQueue {
         // retains its anchor until the corrupt remote row is fixed.
         refuse_blank_envelope_id(item)?;
 
+        // Origin-identity gate, same reasoning one field over: the
+        // origin gate below is an exact match against this
+        // install's sync_terminal_id (as is the PG pull's SQL
+        // self-origin filter), so a padded copy of this terminal's
+        // id misses both and the mutation this terminal already
+        // applied before push lands a second time. A blank origin
+        // names no terminal either -- the invariant is None or a
+        // real id, and the PG mapping already reads "" as unknown,
+        // so a blank reaching here came from a lane that never
+        // normalised it. No producer pads or blanks the id it
+        // stamped; refuse instead of trimming the identity into
+        // one that matches.
+        refuse_blank_origin_terminal_id(item)?;
+
         // A quarantined item must not be retried by every subsequent page
         // pull. Operators can inspect the retained payload and explicitly
         // requeue it after correcting the source or client version.
@@ -1118,6 +1132,31 @@ fn refuse_blank_envelope_id(item: &OfflineQueueItem) -> Result<(), CoreError> {
         return Err(CoreError::Validation {
             field: "id",
             message: "sync item id must not be whitespace-padded".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Refuse an envelope whose origin terminal id is blank or
+/// whitespace-padded: the origin gate compares it exactly, so a
+/// padded self-origin would re-apply this terminal's own mutation
+/// and a blank one names no terminal at all (see the gate at the
+/// head of `apply_remote_atomic_full`). `None` stays the legacy
+/// unknown-origin case and is never refused.
+fn refuse_blank_origin_terminal_id(item: &OfflineQueueItem) -> Result<(), CoreError> {
+    let Some(origin) = item.origin_terminal_id.as_deref() else {
+        return Ok(());
+    };
+    if origin.trim().is_empty() {
+        return Err(CoreError::Validation {
+            field: "origin_terminal_id",
+            message: "sync item origin_terminal_id must not be empty".into(),
+        });
+    }
+    if origin.trim() != origin {
+        return Err(CoreError::Validation {
+            field: "origin_terminal_id",
+            message: "sync item origin_terminal_id must not be whitespace-padded".into(),
         });
     }
     Ok(())

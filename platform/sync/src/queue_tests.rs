@@ -8596,3 +8596,58 @@ fn apply_remote_atomic_refuses_a_blank_or_padded_envelope_id() {
         );
     }
 }
+
+#[test]
+fn apply_remote_atomic_refuses_a_blank_or_padded_origin_terminal_id() {
+    // The origin gate is an exact string match against this
+    // install's sync_terminal_id, and the PG pull's self-origin
+    // filter is the same exact match in SQL. A padded copy of THIS
+    // terminal's id (" term-this ") therefore misses both gates:
+    // the item this terminal originated -- whose stock effect
+    // already landed here before push -- is pulled back and
+    // applied a second time. A blank origin is the same drift
+    // (the domain invariant is None or a real id; the PG mapping
+    // already reads "" as unknown, so a blank reaching the queue
+    // came from a lane that never normalised it). No producer pads
+    // or blanks the id it stamped, so refuse before any ledger is
+    // probed instead of laundering the identity by trimming --
+    // the refusal dead-letters visibly at the daemon, and the
+    // corrupt remote row is the operator's to fix.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    Settings::set(store.conn(), "sync_terminal_id", "term-this").unwrap();
+    let queue = SyncQueue::new();
+
+    for (raw_origin, raw_id) in [
+        (" term-this", "remote-origin-pad-left"),
+        ("term-this ", "remote-origin-pad-right"),
+        (" term-other ", "remote-origin-pad-other"),
+        ("   ", "remote-origin-blank"),
+        ("", "remote-origin-empty"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            origin_terminal_id: Some(raw_origin.into()),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a blank/padded origin must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "origin_terminal_id"),
+            "origin {raw_origin:?} must refuse naming the origin field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "origin {raw_origin:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "origin {raw_origin:?} must not leave an applied receipt"
+        );
+    }
+}
