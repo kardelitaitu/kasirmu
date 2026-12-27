@@ -400,3 +400,38 @@ fn usb_scanner_poll_without_connect_is_not_found() {
     let out = rt.block_on(scanner.poll(10));
     assert!(matches!(out, Err(HalError::NotFound(_))));
 }
+
+#[test]
+fn usb_scanner_poll_serves_a_queued_code_even_when_disconnected() {
+    // Two codes complete in one report: poll returns the first and queues
+    // the second. If the device then vanishes (handle dropped) before the
+    // next poll, the queued code is already-decoded data — refusing it
+    // with "not connected" strands a scan the operator already made.
+    let mut scanner = UsbHidBarcodeScanner::try_new(UsbDeviceInfo {
+        vid: 0x1234,
+        pid: 0x5678,
+        manufacturer: "Acme".into(),
+        product: "Scanner".into(),
+        serial: "SN1".into(),
+        interface_number: 0,
+        endpoint_in: 0x81,
+        endpoint_out: None,
+        category: crate::transport::usb::DeviceCategory::Scanner,
+        label: "Acme Scanner".into(),
+    });
+    {
+        // Seed the queued state directly: how a code gets queued behind
+        // another (cap completion mid-report) is pinned by
+        // accumulator_two_codes_in_one_report_queue_in_order.
+        let mut scan = scanner.scan.blocking_lock();
+        scan.completed.push_back(Barcode::new("b".to_string()));
+    }
+    // No connect(): handle is None, as after a disconnect dropped it.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let out = rt
+        .block_on(scanner.poll(10))
+        .expect("queued code must be served, not refused as not-connected");
+    assert_eq!(out.expect("queued barcode").code, "b");
+}

@@ -368,13 +368,15 @@ impl BarcodeScanner for UsbHidBarcodeScanner {
         spawn_blocking(move || {
             let mut guard = handle_arc.blocking_lock();
             let mut scan = scan_arc.blocking_lock();
-            if guard.is_none() {
-                return Err(HalError::NotFound("not connected".into()));
-            }
             // A code completed behind another in one report is served
-            // before touching the device again.
+            // before touching the device again — and before the
+            // not-connected refusal: it is already-decoded data, so a
+            // disconnect that dropped the handle must not strand it.
             if let Some(code) = scan.take_queued() {
                 return Ok(Some(code));
+            }
+            if guard.is_none() {
+                return Err(HalError::NotFound("not connected".into()));
             }
 
             let deadline = std::time::Instant::now() + total_timeout;
