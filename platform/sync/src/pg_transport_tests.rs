@@ -1307,3 +1307,116 @@ async fn require_tls_sends_ssl_request_and_refuses_plaintext_fallback() {
          never a plaintext StartupMessage; saw protocol codes {codes:?}"
     );
 }
+
+// ── Pull-row mapping (pg_pull_item) ─────────────────────────────────
+//
+// A tokio_postgres::Row cannot be built in a unit test, so the
+// decoded-row seam is where the mapping decisions are pinned: known
+// statuses map, corrupt values refuse instead of defaulting.
+
+fn pg_pull_row() -> PgPullRow {
+    PgPullRow {
+        id: "item-1".into(),
+        action: "complete_sale".into(),
+        payload: "{}".into(),
+        status: "pending".into(),
+        retry_count: 2,
+        last_error: Some("boom".into()),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        synced_at: None,
+        tenant_id: "tenant-1".into(),
+        origin_terminal_id: Some("term-9".into()),
+        sale_id: Some("sale-1".into()),
+        v: 1,
+    }
+}
+
+#[test]
+fn pg_pull_item_maps_a_well_formed_row_verbatim() {
+    let item = pg_pull_item(pg_pull_row()).expect("well-formed row maps");
+    assert_eq!(item.id, "item-1");
+    assert_eq!(item.action, "complete_sale");
+    assert_eq!(item.payload, "{}");
+    assert_eq!(item.status, OfflineQueueStatus::Pending);
+    assert_eq!(item.retry_count, 2);
+    assert_eq!(item.last_error.as_deref(), Some("boom"));
+    assert_eq!(item.created_at, "2026-01-01T00:00:00.000Z");
+    assert_eq!(item.synced_at, None);
+    assert_eq!(item.tenant_id, "tenant-1");
+    assert_eq!(item.origin_terminal_id.as_deref(), Some("term-9"));
+    assert_eq!(item.sale_id.as_deref(), Some("sale-1"));
+    assert_eq!(item.v, 1);
+
+    for (raw, want) in [
+        ("synced", OfflineQueueStatus::Synced),
+        ("failed", OfflineQueueStatus::Failed),
+    ] {
+        let mut row = pg_pull_row();
+        row.status = raw.into();
+        row.synced_at = Some("2026-01-02T00:00:00.000Z".into());
+        let item = pg_pull_item(row).expect("known status maps");
+        assert_eq!(item.status, want, "status {raw}");
+        assert_eq!(item.synced_at.as_deref(), Some("2026-01-02T00:00:00.000Z"));
+    }
+
+    // A future envelope version is NOT refused here: it forwards
+    // opaquely so the queue quarantines it per item (G3.1), exactly
+    // like the HTTP pull.
+    let mut row = pg_pull_row();
+    row.v = 2;
+    assert_eq!(pg_pull_item(row).expect("future v forwards").v, 2);
+}
+
+#[test]
+fn pg_pull_item_refuses_an_unknown_status_instead_of_pending() {
+    // The old mapping defaulted every unrecognised status to
+    // Pending, so a row the remote marked with a state this build
+    // does not know (schema drift, a foreign writer) was applied
+    // as ordinary pending work. The HTTP pull fails the page on
+    // the same value (serde enum); PG must not be the lenient lane.
+    for raw in ["dead_letter", "processing", "PENDING", " pending", ""] {
+        let mut row = pg_pull_row();
+        row.status = raw.into();
+        let err = pg_pull_item(row).unwrap_err();
+        assert!(
+            matches!(&err, SyncError::Transport(msg) if msg.contains("status")),
+            "status {raw:?} must refuse naming the column, got: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn pg_pull_item_refuses_a_corrupt_envelope_version() {
+    // v is stamped 1 by every producer and defaults to 1 in the
+    // column; 0, a negative, or a value past u32 is corrupt, not a
+    // future version. The old mapping laundered negatives/huge
+    // values into u32::MAX (quarantined as a phantom future
+    // envelope) and let 0 through as if it were version 1.
+    for raw in [0_i64, -1, i64::from(u32::MAX) + 1, i64::MAX] {
+        let mut row = pg_pull_row();
+        row.v = raw;
+        let err = pg_pull_item(row).unwrap_err();
+        assert!(
+            matches!(&err, SyncError::Transport(msg) if msg.contains("envelope")),
+            "v={raw} must refuse naming the envelope, got: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn pg_pull_item_reads_an_empty_origin_as_unknown() {
+    // The domain invariant is that origin is None or a real
+    // terminal id, never "": an empty origin is "unknown origin"
+    // (always matches the self-origin filter, dedupe by receipt),
+    // not a terminal named "" whose rows a blank identity would
+    // suppress.
+    let mut row = pg_pull_row();
+    row.origin_terminal_id = Some(String::new());
+    let item = pg_pull_item(row).expect("empty origin maps");
+    assert_eq!(item.origin_terminal_id, None);
+
+    let mut row = pg_pull_row();
+    row.origin_terminal_id = None;
+    let item = pg_pull_item(row).expect("NULL origin maps");
+    assert_eq!(item.origin_terminal_id, None);
+}
