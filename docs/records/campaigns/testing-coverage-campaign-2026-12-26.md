@@ -9441,3 +9441,83 @@ panel through the filter button, never by re-querying the unmounted node.
   featureCommentPaths, screenExtraction and mockFactorySurface
 - UI typecheck at the standing 26 production errors, ESLint clean
 - commit 399861b70 (both files, create mode)
+
+---
+
+## Round 173 - the sync review board stops claiming an empty read, and the screen reaches 100%
+
+Target ui/src/features/sync/SyncConflictReviewScreen.tsx (201 lines, 46
+statements), chosen from the round-145 pair where it sat at 89.13% with five
+dark statements.
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 41 / 46 (89.13%) | 46 / 46 (100%) |
+| functions | 12 / 12 | 12 / 12 |
+| branches | 20 / 24 | 26 / 26 (100%) |
+
+### The harness defect first
+
+The suite mocked '@/contexts/WorkspaceContext' with a FROZEN literal
+({ sessionToken: SESSION_TOKEN }), so both house guards - load's 'if
+(!sessionToken) return' (:56) and resolve's twin (:82) - were unreachable by
+construction. That is the round-56/97/105 class, now on its fifth occurrence.
+Replaced with a hoisted wsState { token, subs } read through
+useSyncExternalStore inside the async factory, defaulting to the live token so
+all nine pre-existing cases are untouched; a new setSessionToken(token) helper
+flips it and notifies.
+
+### The defect the new guards exposed
+
+Writing the no-session case failed on its FIRST run:
+'expected <p ...> to be null' - the board rendered 'No conflicts to review.'
+on a mount where no read had been issued at all. The refused-read case failed
+the same way, one step later: a rejected list painted
+'Failed to load conflicts.' AND 'No conflicts to review.' together.
+
+Cause: the empty claim was gated on '!loading && rows.length === 0' only,
+while load() clears rows before setting the error (the banner-alone shape every
+other screen uses). A manager whose read was refused - or whose session had not
+been minted yet - was told there was nothing to review.
+
+Repair: the gate is now '!loading && !error && sessionToken && rows.length ===
+0', with a comment naming the measurement. A screen that never asked now says
+nothing.
+
+### Cases added (4)
+
+- mounts with no session: no read is issued and no empty claim is made
+  (the loading line is absent too - loading never starts);
+- a refused list read paints the bundle copy 'Failed to load conflicts.' and
+  never the transport text (ERR-05), and does NOT also claim an empty board;
+- a rejected resolve paints 'Failed to record the resolution.' after the write
+  fails, with the transport text kept out;
+- a session that lapses after the board loads makes Accept Cloud a no-op: no
+  resolve_sync_conflict_scoped call at all (the token is flipped inside act()
+  and the re-render awaited before the click, so the handler closes over the
+  empty token).
+
+### Verification
+
+- 12 / 12 in the suite; 413 / 413 with errorPolicyCompliance,
+  featureCommentPaths, screenExtraction, mockFactorySurface and SettingsPage
+- UI typecheck at the standing 26 production errors, ESLint clean,
+  verify-bundle-parity 0 missing keys
+- commit 9ff05f36f (fix + suite, 2 files)
+
+### Also measured this round, not taken
+
+- ui/src/i18n/barePlaceholderScan.ts: 253/270 statements (93.70%) on its own
+  suite plus i18nBundle.test.tsx. Every remaining statement is a corpus-defect
+  PUSH (a bare placeholder, a var mismatch, a drifted translation, an omitted
+  attribute, an attribute-only message read through getString) that the current
+  tree does not contain, or a dead guard: FluentResource filters Junk entries
+  itself, so messageDeclaredVars' 'typeof id !== string' (:214) and
+  attributeOnlyMessageIds' twin (:592) never fire, and propObjectKeys' two
+  early returns (:308, :332) are unreachable through its only callers.
+- ui/src/features/locations/TopologyScreen.tsx: 418/442 statements, 24 dark.
+  The reachable remainder needs the tablet-shell branch (isTabletShell is
+  mocked false in every case, so :1375 and both tablet notices never render),
+  the rejected load / loadWorkspaceInstances / loadCompare catches, the
+  branch-switch refetch, and lapsed-session variants of delete, rename, restore
+  and open-history. Round 150 candidate.
