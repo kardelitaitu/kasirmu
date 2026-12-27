@@ -10498,3 +10498,52 @@ second, so the two `screen` queries cannot see each other's tables.
 Commit this round: 0e3d1c206 (4 cases, 94 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 195 — The section store and a stray resize cancel (2026-12-27, UI)
+
+`TableManagementScreen.tsx`, same one-suite measurement: **922 -> 931 of 989 statements**
+(93.2% -> 94.1%), **67 -> 58 dark lines**, 122 tests green (114 before).
+
+The manage-sections dialog's write paths had been exercised only for the blank/duplicate
+add and the plain delete. Six cases now drive the edges:
+
+- **Rename of the section that is currently filtering the plan.** Clicking the `Terrace`
+  badge sets the filter, then `tables-rename-section-Terrace` swaps the row into its edit
+  form. Save disabled until the text differs from the old name, so the case types `Teras`
+  and asserts the table write carries `section: 'Teras'`, one `restaurant.table_sections`
+  write lands, and **the active filter follows the rename** — `.tables-section-btn.active`
+  reads `Teras` afterwards (:1612).
+- **A refused rename.** `updateTableScoped` rejecting surfaces `.toast--error` and leaves
+  the `Terrace` row in the dialog (:1620).
+- **A refused re-home on delete.** When moving the section's tables to `Main` fails, the
+  section is kept, no settings write happens, and the dialog still lists it (:1658, :1662).
+- **A refused settings write on delete.** The tables moved, the list write failed — the
+  error toast appears instead of a section that silently vanished (:1685).
+- **Deleting the active filter.** After the delete the strip's active button is `All`
+  again (:1678). The first assertion read the *badge* element's `className`, which only
+  ever carries `tables-section-badge`; the `active` class sits on the wrapping
+  `Button`, so the case reads `.tables-section-btn.active`'s text.
+- **A new section, stored once** (`:1558`) and **a refused add** (`:1566`) — the failure
+  keeps the typed value in the input instead of clearing it.
+
+One more case covers `pointerCancel` on `tables-resize-handle-<name>` with no drag in
+flight (:2019): `handlePointerUpResize` sees `resizingTableId` unset and returns at
+:1394 without writing. The assertion is a before/after call count, not `not.toHaveBeenCalled`
+— mounting arrange mode itself issues one write.
+
+Recorded DEAD this round, not chased:
+- the blank rename return at :1579-1580 (Save is `disabled` while the input equals the old
+  name, and blank satisfies that);
+- the blank add return at :1549 (same disabled shape, already recorded in round 192);
+- `handleDeleteSection`'s `Main` guard at :1701 (the Delete button is not rendered for
+  `Main`) — only its token half is reachable, and only as a silent return.
+
+Remaining dark lines are the move/merge happy-path bodies (:801-805, :817, :822, :859,
+:915-917, :920, :926, :934, :960-961), the seat-reserved success (:1520, :1532, :1536),
+the resize arms that need a `resizeStartPos` that has been cleared mid-drag (:1368,
+:1371, :1424-1426, :1451-1453), the mark-cleaned write (:1228), and the two controlled
+`<select>` onChange handlers (:2774, :2878).
+
+Commit this round: ac5151a7e (6 cases, 146 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
