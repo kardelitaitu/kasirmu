@@ -122,3 +122,45 @@ async fn oversized_payload_is_rejected() {
     let res = printer.print_raw(&huge_data).await;
     assert!(matches!(res, Err(HalError::Protocol(_))));
 }
+
+#[test]
+fn a_disconnect_drops_the_cached_handle_so_the_next_write_reopens() {
+    let mut slot = Some(7u32);
+    let res = settle_write(&mut slot, Err(UsbWriteError::Disconnected));
+    assert!(matches!(res, Err(HalError::Disconnected)));
+    assert_eq!(slot, None, "a dead handle must not read as connected");
+}
+
+#[test]
+fn a_stall_keeps_the_cached_handle_and_reports_the_counts() {
+    let mut slot = Some(7u32);
+    let res = settle_write(
+        &mut slot,
+        Err(UsbWriteError::ZeroProgress {
+            written: 3,
+            total: 10,
+        }),
+    );
+    match res {
+        Err(HalError::Protocol(msg)) => {
+            assert!(msg.contains("3 of 10"), "counts must surface: {msg}");
+        }
+        other => panic!("expected Protocol stall, got {other:?}"),
+    }
+    assert_eq!(slot, Some(7), "the device may still be present");
+}
+
+#[test]
+fn a_transport_error_keeps_the_cached_handle_and_its_message() {
+    let mut slot = Some(7u32);
+    let res = settle_write(&mut slot, Err(UsbWriteError::Usb("pipe error".into())));
+    assert!(matches!(res, Err(HalError::Usb(ref m)) if m == "pipe error"));
+    assert_eq!(slot, Some(7));
+}
+
+#[test]
+fn a_completed_write_keeps_the_cached_handle() {
+    let mut slot = Some(7u32);
+    assert!(settle_write(&mut slot, Ok(())).is_ok());
+    assert_eq!(slot, Some(7));
+}
