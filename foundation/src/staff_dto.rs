@@ -562,3 +562,7 @@ pub struct RoleHolder {
     /// Workspace keys in scope; `None` when there is no assignment row.
     pub workspace_count: Option<i64>,
 }
+
+#[cfg(test)]
+#[path = "staff_dto_tests.rs"]
+mod tests;
