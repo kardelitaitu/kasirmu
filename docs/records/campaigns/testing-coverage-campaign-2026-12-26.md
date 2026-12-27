@@ -8302,3 +8302,37 @@ flows suite. The remaining dark lines are:268, :317, :387, :617, :711, :801-:817
 
 Verification: 133/133 across the three suites; UI typecheck at the standing 26 production
 errors (it caught one unused import before ESLint did); ESLint exit 0.
+
+## Round 122 (reports) - a fresh full-run board, then the sales report's compare readers
+
+First full-UI board since round 114, on the live tree (983 files, 16,039 passed | 3 skipped |
+1 todo, exit 0, 145.9 s): TOTAL lines 36,295/37,051 = 97.95%, statements 96.37%, functions
+96.37%, branches 88.93%. Ranking helper over coverage-summary.json (dark >= 8, pct < 93):
+RetailPosScreen 141 at 88.27, PosScreen 87 at 88.53, PaymentModal 55 at 92.04, SettingsPage 21
+at 86.95, SalesReportScreen 16 at 92.82, build-id.node.ts 15 at 0 (design ceiling),
+utils/action-log.ts 13 at 0 (dead module), WarehouseCountFlow 12 at 92.54.
+
+SalesReportScreen.tsx was chosen for its BRANCH deficit (74.01% on the board) rather than its
+mass. Own-suite basis before: statements 207/223, functions 62/69, branches 131/177. After:
+statements 217/223 (97.31%), functions 65/69, branches 146/177 (82.5%).
+
+Four cases appended to ui/src/__tests__/SalesReportScreen.test.tsx:
+
+- COMPARE READERS: enabling 'Compare to previous period' and switching to Weekly then Monthly
+  drives the prev-period switch at SalesReportScreen.tsx:279-283 - both readers had only ever
+  been called for the CURRENT window, so the previous-period branch of either reader was dead.
+- a refused previous-period read keeps the report usable (:295-296 clears the previous series
+  without painting an error; the mount read is caller one, the compare read caller two).
+- a refused print reports through console.error('sales report print failed', err) plus the
+  print-failed toast (:370-371) and never escapes to the global handler.
+- the ranking returns to revenue after a spell on gross profit (:711), asserted through the
+  NEXT getTopProducts argument ('profit' then 'revenue').
+
+Remaining dark on the file (6 statements, all argued rather than faked): :110 the AdminLocked
+gate (the suite mounts the unlocked screen and a locked mount renders a different component
+entirely); :176 the category bucket's second-row push; :623/:881/:940 the recharts tooltip
+formatter props, which the suite's recharts stub never invokes; :808 the product search
+predicate, which no fixture exercises.
+
+Verification: 62 passed | 1 todo across the two report suites; UI typecheck at the standing 26
+production errors; ESLint exit 0.
