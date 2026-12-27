@@ -369,3 +369,104 @@ async fn first_seen_unpinned_peer_is_reported_once_per_device_key() {
         );
     }
 }
+
+#[tokio::test]
+async fn lan_client_retries_after_refused_connect_until_server_appears() {
+    // The forwarder is usually started after the tablet: early dials are
+    // refused, and the client must keep backing off and redialling rather
+    // than giving up, then complete discovery once the server appears.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    drop(listener); // nothing listening: dials are refused
+
+    let config = LanClientConfig {
+        server_addr: addr.clone(),
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-early".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (handle, mut event_rx) = start_lan_client(config);
+    // Let several dials fail (backoff 200ms, 400ms, ...) before serving.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    let (stream, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("client never redialled after refused connects")
+        .unwrap();
+    let mut reader = tokio::io::BufReader::new(stream);
+    let mut line = String::new();
+    {
+        use tokio::io::AsyncBufReadExt;
+        timeout(Duration::from_secs(3), reader.read_line(&mut line))
+            .await
+            .expect("discover line timed out")
+            .unwrap();
+    }
+    assert!(
+        line.contains("\"op\":\"discover\""),
+        "discover line: {line}"
+    );
+    assert!(line.contains("tablet-early"), "discover line: {line}");
+
+    let discover = KdsDiscoverResponse {
+        restaurant_pos_id: "pos-1".into(),
+        devices: vec![],
+        version: "0.0.44".into(),
+        transports: vec![],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    {
+        use tokio::io::AsyncWriteExt;
+        reader
+            .get_mut()
+            .write_all(format!("{}\n", serde_json::to_string(&discover).unwrap()).as_bytes())
+            .await
+            .unwrap();
+    }
+    let first = timeout(Duration::from_secs(3), event_rx.recv())
+        .await
+        .expect("timed out waiting for discovery after retry")
+        .expect("channel error");
+    assert!(
+        matches!(first, LanEvent::Discovery(_)),
+        "expected discovery after retry, got {first:?}"
+    );
+    handle.stop();
+}
+
+#[tokio::test]
+async fn lan_client_stops_promptly_when_shutdown_lands_during_backoff() {
+    // Shutdown must interrupt the reconnect backoff sleep, not wait it
+    // out: with the server down the backoff grows to seconds, and a
+    // stop() that only took effect after the sleep would keep the
+    // client task (and its event channel) alive that long.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    drop(listener);
+
+    let config = LanClientConfig {
+        server_addr: addr,
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-down".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (handle, mut event_rx) = start_lan_client(config);
+    // Refused dials at ~0/0.2/0.6/1.4/3.0s; at 3.5s the client is inside
+    // the 3.2s backoff sleep, with ~2.7s of it left.
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    handle.stop();
+    let closed = timeout(Duration::from_secs(1), event_rx.recv()).await;
+    assert!(
+        matches!(closed, Ok(Err(broadcast::error::RecvError::Closed))),
+        "client task must end promptly on shutdown during backoff, got {closed:?}"
+    );
+}
