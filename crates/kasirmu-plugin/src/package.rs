@@ -492,33 +492,7 @@ impl KasirpkArchive {
                     "entry '{name}' resolves outside the destination directory — rejected"
                 )));
             }
-            if let Some(parent) = target_path.parent() {
-                std::fs::create_dir_all(parent)?;
-                // The lexical check above cannot see symlinks already
-                // inside the destination: a pre-existing `link/` (or a
-                // parent component) pointing outside would make the
-                // write land outside `dest` while the lexical path
-                // still starts with it. The canonical parent is the
-                // authoritative boundary (PLG-01).
-                let canonical_parent = std::fs::canonicalize(parent)?;
-                if !canonical_parent.starts_with(&canonical_dest) {
-                    return Err(PluginError::Archive(format!(
-                        "entry '{name}' resolves outside the destination directory — rejected"
-                    )));
-                }
-            }
-            // Likewise refuse to write through a pre-existing symlink
-            // at the target itself, dangling or not: extraction
-            // creates regular files, it never follows links.
-            if std::fs::symlink_metadata(&target_path)
-                .map(|meta| meta.file_type().is_symlink())
-                .unwrap_or(false)
-            {
-                return Err(PluginError::Archive(format!(
-                    "entry '{name}' would overwrite a symlink in the destination — rejected"
-                )));
-            }
-            std::fs::write(&target_path, data)?;
+            write_contained(&canonical_dest, &target_path, name, data)?;
         }
 
         Ok(())
@@ -534,33 +508,69 @@ impl KasirpkArchive {
         dest: impl AsRef<Path>,
     ) -> Result<(), PluginError> {
         let dest = dest.as_ref();
-
-        let scripts_dir = dest.join("scripts");
-        let migrations_dir = dest.join("migrations");
+        std::fs::create_dir_all(dest)?;
+        // Same PLG-01 boundary as `extract_to`: writes are verified
+        // against the canonical destination, so a pre-existing
+        // symlinked `scripts/` or `migrations/` cannot redirect the
+        // extracted bytes outside `dest`.
+        let canonical_dest = std::fs::canonicalize(dest)?;
 
         for (_, entry) in &self.entries {
-            match entry {
-                KasirpkEntry::Script(name) => {
-                    if let Some(data) = self.read_entry(name) {
-                        let safe = sanitise_entry_name(name)?;
-                        std::fs::create_dir_all(&scripts_dir)?;
-                        std::fs::write(scripts_dir.join(safe), data)?;
-                    }
-                }
-                KasirpkEntry::Migration(name) => {
-                    if let Some(data) = self.read_entry(name) {
-                        let safe = sanitise_entry_name(name)?;
-                        std::fs::create_dir_all(&migrations_dir)?;
-                        std::fs::write(migrations_dir.join(safe), data)?;
-                    }
-                }
-                _ => {}
+            let (subdir, name) = match entry {
+                KasirpkEntry::Script(name) => ("scripts", name),
+                KasirpkEntry::Migration(name) => ("migrations", name),
+                _ => continue,
+            };
+            if let Some(data) = self.read_entry(name) {
+                let safe = sanitise_entry_name(name)?;
+                let target_path = canonical_dest.join(subdir).join(safe);
+                write_contained(&canonical_dest, &target_path, name, data)?;
             }
         }
 
         Ok(())
     }
+}
 
+/// Write one extracted entry under `canonical_dest`, refusing to
+/// follow symlinks already inside the destination (PLG-01).
+///
+/// Entry names are sanitised at parse time, so the lexical target
+/// path is inside `canonical_dest` — but that check cannot see a
+/// pre-existing `link/` component (or a symlinked output directory)
+/// pointing outside, which would make the write land outside while
+/// the lexical path still starts with the destination. The
+/// canonical parent is the authoritative boundary, and a symlink at
+/// the target itself, dangling or not, is refused outright:
+/// extraction creates regular files, it never follows links.
+fn write_contained(
+    canonical_dest: &Path,
+    target_path: &Path,
+    name: &str,
+    data: &[u8],
+) -> Result<(), PluginError> {
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent)?;
+        let canonical_parent = std::fs::canonicalize(parent)?;
+        if !canonical_parent.starts_with(canonical_dest) {
+            return Err(PluginError::Archive(format!(
+                "entry '{name}' resolves outside the destination directory — rejected"
+            )));
+        }
+    }
+    if std::fs::symlink_metadata(target_path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(PluginError::Archive(format!(
+            "entry '{name}' would overwrite a symlink in the destination — rejected"
+        )));
+    }
+    std::fs::write(target_path, data)?;
+    Ok(())
+}
+
+impl KasirpkArchive {
     /// Returns `true` if the archive contains any Lua script entries.
     pub fn has_scripts(&self) -> bool {
         self.entries.iter().any(|(_, e)| e.is_script())
