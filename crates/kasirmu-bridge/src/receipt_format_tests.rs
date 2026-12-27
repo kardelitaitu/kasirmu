@@ -579,3 +579,95 @@ fn s29d_args_deserialize_camel_case_and_drop_legacy_key() {
     assert_eq!(content.tax_id_label, None);
     assert_eq!(content.tax_regime, None);
 }
+
+// ── Slice 33c: one primary resolution behind gate and entity ────────
+//
+// The slice-32 measurement left five uncovered lines in
+// receipt_format.rs, all in the content write: its second store lock
+// (a poisoned store stops at `primary_location_id`'s lock first) and
+// its second primary-location read (whose no-primary refusal the
+// first read had just answered). The lock is one shared body now and
+// the primary is resolved once, so the resource gate and the entity
+// lookup name the same location.
+
+/// The content write lands on the PRIMARY location's entity even
+/// when another location with its own entity exists — the decoy
+/// entity gets no statutory record, and the read-back agrees.
+#[tokio::test]
+async fn s33c_content_write_targets_the_primary_entity_not_a_decoy() {
+    let bridge = s29d_owner_bridge();
+    s29d_make_primary(&bridge, false);
+    let primary_entity = {
+        let store_conn = bridge.db_manager().open_store("default").unwrap();
+        let guard = store_conn.lock().unwrap();
+        guard
+            .execute_batch(
+                "INSERT INTO legal_entities (id, tenant_id, name)
+                    VALUES ('ent-s33c-decoy', 'default', 'Decoy Entity');
+                 INSERT INTO locations (id, name, tenant_id, legal_entity_id, is_primary)
+                    VALUES ('loc-s33c-decoy', 'Decoy Store', 'default', 'ent-s33c-decoy', 0);",
+            )
+            .unwrap();
+        guard
+            .query_row(
+                "SELECT legal_entity_id FROM locations WHERE id = 'default'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+
+    let eff = set_receipt_content_scoped(&bridge.ctx(), &s29d_content_args(), "owner-tok")
+        .await
+        .unwrap();
+    assert_eq!(eff.content_source, ReceiptSource::Entity);
+    assert_eq!(
+        eff.content.as_ref().unwrap().footer_text,
+        "statutory footer"
+    );
+
+    let store_conn = bridge.db_manager().open_store("default").unwrap();
+    let guard = store_conn.lock().unwrap();
+    let rows_for = |entity: &str| -> i64 {
+        guard
+            .query_row(
+                "SELECT COUNT(*) FROM receipt_formats
+                  WHERE scope_type = 'legal_entity' AND scope_id = ?1",
+                rusqlite::params![entity],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        rows_for(&primary_entity),
+        1,
+        "the statutory record lands on the primary entity"
+    );
+    assert_eq!(
+        rows_for("ent-s33c-decoy"),
+        0,
+        "a non-primary location's entity is never written"
+    );
+}
+
+/// No primary location at all: the content write refuses naming
+/// that, before any entity lookup — it must not fall back to some
+/// other location's entity.
+#[tokio::test]
+async fn s33c_content_write_without_a_primary_location_names_it() {
+    let bridge = s29d_owner_bridge();
+    {
+        let store_conn = bridge.db_manager().open_store("default").unwrap();
+        let guard = store_conn.lock().unwrap();
+        guard
+            .execute("UPDATE locations SET is_primary = 0", [])
+            .unwrap();
+    }
+    match set_receipt_content_scoped(&bridge.ctx(), &s29d_content_args(), "owner-tok").await {
+        Err(BridgeError::Invalid(msg)) => assert!(
+            msg.contains("no primary location to resolve the entity from"),
+            "refusal must name the missing primary; got: {msg}"
+        ),
+        other => panic!("expected Invalid(no primary location), got {other:?}"),
+    }
+}

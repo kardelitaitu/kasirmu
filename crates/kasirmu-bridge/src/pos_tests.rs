@@ -8980,3 +8980,122 @@ async fn s31e_checkout_cart_overflow_refuses_both_doors_and_writes_no_sale() {
     );
     assert_eq!(s25d_sales_count(&bridge, "s31e-overflow-shortfall"), 0);
 }
+
+// ── Slice 33c: cart currency fallbacks and override refusal ──────────
+//
+// The slice-32 measurement left five uncovered lines in pos/cart.rs:
+// add_line's second open, second lock and second cart load (each only
+// reachable by racing the first phase, now one shared body each with
+// the doors the s25d sweeps already fault), start_sale's no-default
+// currency fallback, and the price override's currency-mismatch
+// mapping. The last two are driven through their doors below.
+
+#[tokio::test]
+async fn s33c_start_sale_empty_currency_without_a_store_default_falls_back_to_usd() {
+    // An empty wire currency asks for the store default; with none
+    // configured the cart is denominated in USD — never a refusal,
+    // never some other store's money. Once a default IS configured
+    // the same empty request follows it, so the fallback cannot
+    // shadow the store's own currency.
+    let bridge = owner_bridge("s33c-no-default-currency");
+    {
+        let conn = bridge
+            .ctx()
+            .db_manager
+            .open_store("s33c-no-default-currency")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        assert_eq!(
+            kasirmu_core::Settings::get_default_currency(&db).unwrap(),
+            None,
+            "precondition: this store configures no default currency"
+        );
+    }
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s33c-no-default-currency", &started.cart_id)
+            .currency()
+            .to_string(),
+        "USD",
+        "no configured default falls back to USD"
+    );
+
+    {
+        let conn = bridge
+            .ctx()
+            .db_manager
+            .open_store("s33c-no-default-currency")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::Settings::set_default_currency(&db, "EUR").unwrap();
+    }
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s33c-no-default-currency", &started.cart_id)
+            .currency()
+            .to_string(),
+        "EUR",
+        "a configured default wins over the USD fallback"
+    );
+}
+
+#[tokio::test]
+async fn s33c_override_line_price_refuses_a_line_priced_in_another_currency() {
+    // The override is built in the CART's currency. A persisted line
+    // priced in another currency (corrupt or legacy row — add_line
+    // refuses to mint one) must refuse Invalid naming both codes,
+    // not silently re-denominate the line at the new price.
+    let bridge = owner_bridge("s33c-override-currency");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    {
+        let mut cart = load_cart(&bridge, "s33c-override-currency", &cart_id);
+        cart.lines_mut()[0].unit_price.currency = "EUR".parse().unwrap();
+        let conn = bridge
+            .ctx()
+            .db_manager
+            .open_store("s33c-override-currency")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = override_line_price_scoped(
+        &bridge.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: 750,
+        },
+    )
+    .await
+    .expect_err("overriding a foreign-currency line must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m)
+            if m.contains("currency mismatch") && m.contains("EUR") && m.contains("USD")),
+        "the refusal names the mismatch and both codes, got {err:?}"
+    );
+    let cart = load_cart(&bridge, "s33c-override-currency", &cart_id);
+    assert_eq!(
+        cart.lines()[0].overridden_price,
+        None,
+        "a refused override must not be persisted"
+    );
+    assert_eq!(cart.lines()[0].unit_price.minor_units, 1000);
+    assert_eq!(cart.lines()[0].unit_price.currency.to_string(), "EUR");
+}

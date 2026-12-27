@@ -29,6 +29,19 @@ use kasirmu_core::{Store, permissions};
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
+/// Lock the store connection, naming a poisoned lock as the Internal
+/// fault it is. Every receipt-format door spells this the same way;
+/// one helper keeps the message — and the refusal — identical on all
+/// of them, including the content write's second lock, which a
+/// poisoned store never reaches because `primary_location_id` locks
+/// the same connection first.
+fn lock_store_db(
+    conn: &std::sync::Mutex<rusqlite::Connection>,
+) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
+    conn.lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
+}
+
 /// Read the effective receipt format for the session's terminal (or the
 /// store default when no terminal is bound): statutory content from the
 /// linked legal entity as-is, layout merged terminal → workspace →
@@ -42,9 +55,7 @@ pub async fn get_receipt_format_scoped(
     let (session, conn) = ctx.resolve_scope(session_token)?;
     ctx.require_session_permission(&session, permissions::SETTINGS_READ)
         .await?;
-    let conn = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = lock_store_db(&conn)?;
     let store = Store::new(&conn);
     Ok(store.effective_receipt_format(terminal_id.as_deref(), workspace_id.as_deref())?)
 }
@@ -75,9 +86,7 @@ pub async fn set_receipt_layout_scoped(
         workspace_id,
     )
     .await?;
-    let conn = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = lock_store_db(&conn)?;
     let store = Store::new(&conn);
     let core_layout = ReceiptLayout {
         paper_width_mm: layout.paper_width_mm,
@@ -126,9 +135,7 @@ pub struct ReceiptLayoutArgs {
 fn primary_location_id(
     conn: &std::sync::Mutex<rusqlite::Connection>,
 ) -> Result<String, BridgeError> {
-    let guard = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let guard = lock_store_db(&conn)?;
     let store = Store::new(&guard);
     store.get_primary_location()?.map(|p| p.id).ok_or_else(|| {
         BridgeError::Invalid("no primary location to resolve the entity from".into())
@@ -153,22 +160,23 @@ pub async fn set_receipt_content_scoped(
     let (session, conn) = ctx.resolve_scope(session_token)?;
     ctx.require_session_permission(&session, permissions::SETTINGS_EDIT)
         .await?;
+    // Resolve the primary location ONCE: the resource gate and the
+    // entity lookup must name the same location. Re-reading it after
+    // the gate could resolve the entity through a different primary
+    // than the one the gate authorised (and its no-primary refusal
+    // was unreachable — the first read had just answered).
+    let primary_location_id = primary_location_id(&conn)?;
     ctx.require_permission_for_session_resource(
         &session,
         permissions::SETTINGS_EDIT,
         ScopeType::Location,
-        &primary_location_id(&conn)?,
+        &primary_location_id,
     )
     .await?;
-    let conn = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = lock_store_db(&conn)?;
     let store = Store::new(&conn);
-    let primary = store.get_primary_location()?.ok_or_else(|| {
-        BridgeError::Invalid("no primary location to resolve the entity from".into())
-    })?;
     let entity_id = store
-        .location_legal_entity_id(&primary.id)?
+        .location_legal_entity_id(&primary_location_id)?
         .ok_or_else(|| {
             BridgeError::Invalid("no legal entity linked to the primary location".into())
         })?;
