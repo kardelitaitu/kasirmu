@@ -139,7 +139,12 @@ vi.mock('@tauri-apps/api/core', () => ({
 // attempt id must absorb. The real component's internals (QR canvas,
 // polling) are not under test here.
 vi.mock('@/components/QrisQrDisplay', () => ({
-  default: (props: { isOpen: boolean; onPaymentConfirmed: () => void; qrString?: string }) =>
+  default: (props: {
+    isOpen: boolean;
+    onPaymentConfirmed: () => void;
+    onClose?: () => void;
+    qrString?: string;
+  }) =>
     props.isOpen && props.qrString ? (
       // Auto instance: a single confirmation trigger. The real component's
       // poll/countdown/re-issue behavior is pinned in QrisQrDisplay.test;
@@ -148,15 +153,22 @@ vi.mock('@/components/QrisQrDisplay', () => ({
         qris-auto-confirm
       </button>
     ) : props.isOpen ? (
-      <button
-        type="button"
-        onClick={() => {
-          props.onPaymentConfirmed();
-          props.onPaymentConfirmed();
-        }}
-      >
-        qris-poll-double-confirm
-      </button>
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            props.onPaymentConfirmed();
+            props.onPaymentConfirmed();
+          }}
+        >
+          qris-poll-double-confirm
+        </button>
+        {/* The real display carries an X whose contract is onClose; the stub had
+            no way to fire it, which left the parent's onClose hand unexecuted. */}
+        <button type="button" onClick={() => props.onClose?.()}>
+          qris-manual-close
+        </button>
+      </>
     ) : null,
 }));
 
@@ -5559,5 +5571,72 @@ describe('PaymentModal — gateway discount write and the single-tab gift-card s
     expect(complete.paymentSplits).toEqual([
       { method: 'gift_card', amountMinor: 700, gatewayReference: 'GC-1000-0000-0000' },
     ]);
+  });
+});
+// ── Round 217: serials on the gateway path, and the manual-QR close ──
+//
+// The serial mapping (`serialNumbers` -> SerialNumberArg[]) exists TWICE: in
+// `complete` for the direct path and again inside `buildGatewaySale` for every
+// gateway tender. Only the direct copy had a case, so a QRIS sale that recorded
+// warranty serials on the direct path could silently lose them at the gateway.
+//
+// The second case closes the manual QR display through its own X, which is the
+// only path that hands `setShowQr(false)` to `QrisQrDisplay`'s onClose — the
+// auto-charge display is wired to `handleAutoCancel` instead.
+
+describe('PaymentModal — gateway serials and the manual-QR close', () => {
+  const callsOf = (cmd: string) =>
+    invokeMock.mock.calls.filter(([c]) => c === cmd) as unknown[][];
+
+  it('carries the typed serials on a gateway sale too', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem(), lineItem({ id: 'line-2' as LineId, sku: 'TEA' as Sku, name: 'Tea' })]}
+        total={usd(1050)}
+        serialNumbers={{ 'line-1': 'SN-1', 'line-2': '   ' }}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+
+    await waitFor(() => expect(callsOf('complete_sale_scoped').length).toBeGreaterThan(0));
+    for (const call of callsOf('complete_sale_scoped')) {
+      const args = (call[1] as { args: { serialNumbers?: Array<{ sku: string; serial: string }> } }).args;
+      // Blank serials are filtered on both paths; the line lookup maps id -> sku.
+      expect(args.serialNumbers).toEqual([{ sku: 'COFFEE', serial: 'SN-1' }]);
+    }
+  });
+
+  it('closes the manual QR display from its own close button without settling', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: 'qris-manual-close' }));
+
+    // The display's onClose only clears its own flag: the payment modal must stay
+    // open and nothing may be charged by a cashier who changed their mind.
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'qris-poll-double-confirm' })).toBeNull(),
+    );
+    expect(callsOf('complete_sale_scoped')).toHaveLength(0);
+    expect(screen.getByTestId('settle-button')).toBeInTheDocument();
   });
 });
