@@ -9690,3 +9690,87 @@ useBarcodeScanner.ts:94 and :141, the return inside if (!enabled) in handleScan 
 ### Verification
 
 113/113 across the seven suites (60/60 across the four hook suites alone); errorPolicyCompliance + screenExtraction + featureCommentPaths + mockFactorySurface 363/363; UI typecheck at the standing 26 production errors (one TS2339 and one TS2345 from the new suite were fixed before commit — the COUNT is the gate); ESLint exit 0. Nothing pushed.
+## Round 177 — the restaurant menu's preference cluster and item action menu (2026-12-27)
+
+Both components had suites, and neither suite had ever PRESSED anything. That
+is the shape this round exists to fix: an axe pass proves the labels are
+wired, and a mount inside RestaurantMenu proves the popover opens, but every
+handler body underneath stays at zero unless some case drives it.
+
+Measurement basis: the two a11y suites (a11y/MenuPreferencesMenu,
+a11y/MenuItemContextMenu), contextMenuEscapeGuard.test.ts, AuthContext.test.tsx
+and RestaurantMenu.test.tsx, each file measured with --coverage.include so the
+figures are the file's own, not a union with every screen that mounts it.
+
+| File | Statements | Functions | Branches |
+|---|---|---|---|
+| ui/src/features/restaurant/components/MenuPreferencesMenu.tsx | 32/67 -> 66/67 (98.5%) | 8/22 -> 22/22 | 28/62 -> 56/62 (90.3%) |
+| ui/src/features/restaurant/components/MenuItemContextMenu.tsx | 23/70 -> 69/70 (98.6%) | 5/17 -> 17/17 | 29/58 -> 54/58 (93.1%) |
+| ui/src/contexts/AuthContext.tsx | 61/65 -> 65/65 (100%) | 8/11 -> 11/11 | 25/37 -> 34/37 (91.9%) |
+
+NEW ui/src/__tests__/menuPreferencesMenuInteractions.test.tsx (11 cases):
+
+- sort selection reaches onSelectSort('date') and the current mode keeps
+  aria-pressed plus the --active class;
+- both steppers step both ways, and the ends are DISABLED rather than clamped
+  (cardSize 0 / 4, asserted on the element's own disabled flag);
+- the theme toggle calls toggleTheme and closes the popover, and a dark-theme
+  render paints the inverse label;
+- the fullscreen toggle closes it too;
+- Escape closes it with preventDefault (fireEvent.keyDown returns false) so the
+  global search handler cannot also clear the query;
+- an outside press closes it while a press inside the popover or on the
+  trigger does not (the trigger keeps its own toggle);
+- ArrowDown/ArrowUp/Home/End rove between sort buttons and the action rows,
+  wrapping in both directions;
+- a non-roving key is left alone;
+- the trigger keeps focus when the popover was opened AND closed from the
+  keyboard (Enter on the trigger, then Escape).
+
+NEW ui/src/__tests__/menuItemContextMenuInteractions.test.tsx (10 cases):
+
+- pin/unpin mutate the SET (the second press deletes the sku), and the action's
+  label follows isPinned;
+- mark unavailable/available do the same through setUnavailable, and the action
+  is absent for a source-empty item (one action, not two);
+- a swatch stores { sku: hex }, and re-picking the CURRENT colour returns the
+  previous map object unchanged (identity asserted, not deep equality — that is
+  the arm the early return exists for);
+- the clear swatch appears only with a colour set, deletes the key, and returns
+  the previous map when the sku is absent;
+- Escape dismisses through onClose and stops immediate propagation (spied on
+  the event so the global handler is provably spared);
+- an outside press dismisses, a press inside does not;
+- a keyboard-opened menu focuses its first action;
+- ArrowDown/ArrowUp rove across actions AND swatches, wrapping at both ends;
+- the viewport clamp keeps the menu inside 1024x768 and pins the corner to 4px;
+- a position that already fits is used verbatim.
+
+AuthContext (5 cases appended to its suite): the plain-error fallback ('Login
+failed' when the rejection carries no message text), the recent-cashier
+sanitiser (junk entries dropped, a case-different twin replaced, a
+non-list stored value discarded), updatePickerTicket publishing a ticket with
+no session, and hasPermission granting from the published list while falling
+back to the CALLER'S value only when the session publishes no list at all.
+
+Ceilings, measured rather than assumed. Both popovers carry the same guard
+shape — `const items = Array.from(ref.current?.querySelectorAll(sel) ?? []);
+if (items.length === 0) return;` — and neither can run: React assigns the
+mounted panel to the ref even when a case passes its own ref object, and both
+panels always hold their controls (four sort buttons; the pin action plus ten
+swatches). Attempted with a detached ref in the preferences suite; the ref was
+overwritten on mount and the guard stayed dark. The remaining branch arms in
+all three files are Fluent Localized ternaries and the `?? fallback`
+alternates of strings that are always present.
+
+Verification: 120 tests across the seven suites in the measurement run, 433
+across the guard group (errorPolicyCompliance, screenExtraction,
+featureCommentPaths, mockFactorySurface) plus both a11y suites and
+RestaurantMenu; UI typecheck at the standing exactly-26 production errors;
+ESLint 0. The typecheck COUNT caught three slips in this round before the
+commit: an optional-call on updatePickerTicket and hasPermission (both are
+optional members of the context type), a missing beforeEach import, and an
+unused useState import that ESLint also flagged.
+
+Commit 3c11baf60 (2 files created, 1 modified; 588 insertions).
+
