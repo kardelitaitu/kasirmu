@@ -76,6 +76,16 @@ fn validate_sale_materialization(sale: &Sale) -> Result<(), PgError> {
                 line.qty
             )));
         }
+        // The unit price needs its own sign check: line_total/tax below
+        // can both be non-negative while unit_minor is stored negative
+        // (sale_lines has no CHECK on it in either engine), and a
+        // negative per-unit price is a price no till could charge.
+        // The refund materializer refuses the same shape on its lines.
+        if line.unit_price.minor_units < 0 {
+            return Err(PgError::Validation(
+                "sale line unit price must be non-negative".into(),
+            ));
+        }
         if line.line_total.minor_units < 0 {
             return Err(PgError::Validation(
                 "sale line total must be non-negative".into(),

@@ -222,6 +222,38 @@ async fn sale_validation_refuses_negative_line_amounts_before_the_pool() {
     ));
 }
 
+/// A negative unit price is not a discount: the line total can stay
+/// positive while `unit_minor` is stored negative (sale_lines carries
+/// no CHECK on it in either engine), so receipts and per-unit reports
+/// would read a price no till could charge. The refund materializer
+/// already refuses the same shape on its lines; the sale writer must
+/// refuse it before the pool. A zero unit price (a free item) stays
+/// legal and must get past validation.
+#[tokio::test]
+async fn sale_validation_refuses_negative_unit_price_before_the_pool() {
+    let pool = unreachable_pool().await;
+
+    let mut sale = valid_sale();
+    sale.lines[0].unit_price = idr_money(-1);
+    match create_sale(&pool, "tenant-test", &sale).await {
+        Err(PgError::Validation(message)) => assert!(
+            message.contains("unit price"),
+            "the refusal must name the unit price, got: {message}"
+        ),
+        other => panic!("negative unit price must be refused as validation, got: {other:?}"),
+    }
+
+    let mut sale = valid_sale();
+    sale.lines[0].unit_price = idr_money(0);
+    assert!(
+        matches!(
+            create_sale(&pool, "tenant-test", &sale).await,
+            Err(PgError::Db(_))
+        ),
+        "a zero unit price is a free item and must pass validation"
+    );
+}
+
 #[tokio::test]
 async fn sale_validation_refuses_negative_totals_before_the_pool() {
     let pool = unreachable_pool().await;
