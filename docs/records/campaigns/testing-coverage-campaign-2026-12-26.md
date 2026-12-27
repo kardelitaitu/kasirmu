@@ -10876,3 +10876,41 @@ Two dark statements were re-measured and left alone:
 Commit this round: 0640c55c3 (3 cases, 61 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 204 — RetailPosScreen: the money-input refusals and the dead hold tab (2026-12-27, UI)
+
+`RetailPosScreen.tsx` over its seven mounting suites (208 tests, up from 204): **1094 -> 1098 of
+1203 statements** (90.94% -> 91.27%), **105 dark** (was 109).
+
+Three refusal arms, one per money door, all reachable because the modal's Submit is NOT disabled
+by the field it parses:
+
+- **Open shift, blank opening balance (:1242).** The confirm button is disabled only while
+  `openingShift` is in flight (RetailModals.tsx:288), so pressing it with an empty field is a
+  real click. `parseMoneyInput('')` is null, `openShiftScoped` is never called, and the form
+  stays up with the field for the count.
+- **Discount, zero rupiah (:1371).** The Rp Apply button is never disabled; the parse guard is the
+  only thing between a blank amount and a "0% discount" write. The suite now owns the cart's
+  `setDiscount` slot (hoisted `mockSetDiscount`, passed through the stateful hook mock) so the
+  case can assert the writer was not called, not merely that a badge is absent.
+- **Quick return, Enter on an empty field (:229).** The Look Up BUTTON is disabled while blank —
+  and an existing case says so — but Enter is not gated by that attribute
+  (RetailModals.tsx:894), and a hardware keyboard reaches the handler through it. The handler's
+  own `if (!barcode) return;` is the only guard, and it now has a case.
+
+The held-cart resume was the round's defect finding. `handleResumeCart` reads the row and stops at
+`if (!full) return;` (:1664) — the row is listed but its data is gone, which happens when another
+terminal deletes the tab between the list read and the tap. The sibling CORRUPT-data arm was fixed
+long ago to delete the row, close the list and toast; the null arm was not, so the tapped control
+does nothing and the tab stays on offer. `RETAIL-HOLD-NULL-DEAD-CONTROL` is recorded rather than
+asserted as correct: the case pins the SAFETY half (nothing resumed, no delete, so a delivery
+cannot be sold twice) and names the dead control in a comment. The row would need a production
+change to earn a stronger test.
+
+One harness trap cost an iteration: a function-bar `[aria-keyshortcuts="F4"]` click does NOT
+dispatch the keyboard handler — with two holds on the shelf it opens the browse list through
+`showHeldCartList`, so a case that wants the list should click it once, not press F4 twice.
+
+Commit this round: eac9baabe (4 cases, 107 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
