@@ -3694,4 +3694,109 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     );
     expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
   });
+
+// ── Round 208: the two ref re-entry guards ────────────────────────────────
+//
+// Both handlers are async and both are reachable from a control that only
+// DISABLES itself on the next render (the state mirror lags by one commit).
+// A second dispatch inside one act() batch therefore reaches the handler while
+// the first is still awaiting its IPC call, and the only thing standing between
+// the operator and a duplicate write is a ref taken synchronously.
+describe('TableManagementScreen re-entry guards (round 208)', () => {
+  it('deletes a table once when the confirmation is dispatched twice in one batch', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1', status: 'available' })]);
+    // Held open so both dispatches land while the first delete is in flight --
+    // exactly the window the pending ref exists for.
+    let release!: () => void;
+    mockDeleteTable.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { release = resolve; }),
+    );
+
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-delete-table-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-delete-table-btn'));
+    const confirm = await screen.findByRole('button', { name: 'Delete' });
+
+    await act(async () => {
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+    });
+
+    // ONE request. The second dispatch returned at the pendingRef guard instead
+    // of issuing a second delete for a row the first is already removing.
+    expect(mockDeleteTable).toHaveBeenCalledTimes(1);
+    expect(mockDeleteTable).toHaveBeenCalledWith('t-1');
+
+    await act(async () => { release(); });
+    await waitFor(() => expect(screen.queryByText('Table 1')).toBeNull());
+  });
+
+  it('creates one merged tab when Merge is dispatched twice in one batch', async () => {
+    const table1 = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    const table2 = makeTable({ id: 't-2', name: 'Table 2', status: 'occupied' });
+    mockListTables.mockResolvedValue([table1, table2]);
+    mockListOpenBills.mockResolvedValue([
+      {
+        id: 'bill-1', label: 'Table 1', item_count: 1, total_minor: 25000, currency: 'IDR',
+        created_at: '2026-10-12T00:00:00Z', bill_type: 'open_bill', customer_name: null,
+      },
+      {
+        id: 'bill-2', label: 'Table 2', item_count: 2, total_minor: 50000, currency: 'IDR',
+        created_at: '2026-10-12T00:10:00Z', bill_type: 'open_bill', customer_name: null,
+      },
+    ]);
+    const carts: Record<string, unknown> = {
+      'bill-1': {
+        id: 'bill-1', label: 'Table 1', item_count: 1, total_minor: 25000, currency: 'IDR',
+        created_at: '2026-10-12T00:00:00Z', bill_type: 'open_bill', customer_name: null,
+        deduction_location_id: null,
+        cart_data: JSON.stringify({
+          lines: [{ sku: 'SKU-1', name: 'Mie Goreng', qty: 1, unit_price: { minor_units: 25000, currency: 'IDR' } }],
+        }),
+      },
+      'bill-2': {
+        id: 'bill-2', label: 'Table 2', item_count: 2, total_minor: 50000, currency: 'IDR',
+        created_at: '2026-10-12T00:10:00Z', bill_type: 'open_bill', customer_name: null,
+        deduction_location_id: null,
+        cart_data: JSON.stringify({
+          lines: [
+            { sku: 'SKU-2', name: 'Es Teh', qty: 2, unit_price: { minor_units: 10000, currency: 'IDR' } },
+            { sku: 'SKU-3', name: 'Nasi Goreng', qty: 1, unit_price: { minor_units: 30000, currency: 'IDR' } },
+          ],
+        }),
+      },
+    };
+    const held: Array<() => void> = [];
+    mockGetHeldCart.mockImplementation(
+      (id: string) => new Promise((resolve) => { held.push(() => resolve(carts[id])); }),
+    );
+
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-merge-table-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    const confirm = await screen.findByTestId('tables-merge-confirm-btn');
+
+    await act(async () => {
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+    });
+
+    // The first run reads source + destination and stops at its await; the second
+    // returned at the mergingTableRef guard. Four reads would mean the guard let a
+    // second merge through, and two merges hold the combined tab TWICE.
+    expect(mockGetHeldCart).toHaveBeenCalledTimes(2);
+
+    await act(async () => { held.forEach((release) => release()); });
+    await waitFor(() => expect(mockHoldCart).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockDeleteHeldCart).toHaveBeenCalledTimes(2));
+    // Both source bills are consumed exactly once, by the single surviving merge.
+    expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
+    expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-2');
+  });
+});
+
 });

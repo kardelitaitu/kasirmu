@@ -12334,3 +12334,50 @@ Lessons:
 3. **Assert the guard's EFFECT, not the counter.** The drawer's line SKU, the absence of the stale refund reason, and the margin-read call count are three behaviours a refactor could break; `detailGenRef` itself is not observable, and asserting on it would pin the implementation instead of the race.
 
 Open objectives: keep improving test coverage.
+
+## Round 232 — the two ref guards a double dispatch walks past (2026-12-28, UI)
+
+Round 198 closed `TableManagementScreen.tsx` at **972 of 989 statements** (five cases on the quick-seat/quick-clean tail). Re-ranking the fresh pair by arms dark in BOTH runs still put the file at 140 dark arms, and the statement census showed 17 dark, of which exactly two were *guards that run on a second dispatch*: `if (pendingRef.current) return;` in `handleDeleteTable` (:617) and `if (mergingTableRef.current) return;` in `handleConfirmMergeTable` (:926).
+
+Both exist for the same reason, and the file says so: the visible control mirrors React **state** (`state={pendingId === selected.id ? 'processing' : 'ready'}`, `disabled={!selectedMergeDestTableId || mergingTable}`), and state lands one render late. A second dispatch inside the same batch reaches the handler while the first is still awaiting its IPC call. The ref is taken synchronously, so it is the only thing standing between the operator and a duplicate write — and for the merge the duplicate is the expensive one: two merges each hold the combined tab, so the floor plan ends with duplicate open bills.
+
+Two cases, appended inside the existing suite as `describe('TableManagementScreen re-entry guards (round 208)')`:
+
+1. **Delete dispatched twice (:617).** `mockDeleteTable` returns a promise held open; the confirm button is clicked **twice inside one `act()`**, so the second dispatch arrives before any re-render. Assertion: `mockDeleteTable` called **once**, then release and the row leaves the plan. Without the ref the second dispatch issues a delete for a row the first is already removing.
+2. **Merge dispatched twice (:926).** Both held-cart reads are held open via an array of resolvers; the Merge confirm is clicked twice in one batch. Assertion: `getHeldCartScoped` called exactly **twice** (source + destination, once) — four reads would mean the guard let a second merge through. Release, then `holdCartScoped` once and `deleteHeldCartScoped` twice, with both source bills consumed exactly once.
+
+Evidence — targeted v8 run over just these cases (`/Volumes/External/kasirmu-tmp/tbl208cov`):
+
+| arm | before | after |
+|---|---|---|
+| `if` at :617 | `[0, 2]` | `[1, 2]` |
+| `if` at :926 | `[0, 7]` | `[1, 7]` |
+| statements (file) | 972 / 989 | **974 / 989** |
+| branch arms (file) | 704 / 844 | **706 / 844** |
+
+The pair reproduces it at workspace scale: statements **41,478 / 42,324** (was 41,476), i.e. exactly the two guard returns.
+
+| Metric | Run A | Run B |
+|---|---|---|
+| lines | 36,698 / 37,054 = 99.03 | same |
+| statements | 41,478 / 42,324 = 98.00 | same |
+| functions | 11,056 / 11,245 = 98.31 | same |
+| branches | 26,752 / 29,424 = 90.91 | 26,753 / 29,424 = 90.92 |
+
+Ratchet — the three proposals both runs agreed on (script `/Volumes/External/kasirmu-tmp/rate208.py`: object-slice exact-string replacement, `json.loads` validation, flat-leaf diff asserting exactly three leaves moved):
+
+- aggregate ui statements **95.9 → 96.0**
+- features/tables statements **96.3 → 96.5** (measured 98.52)
+- features/tables branches **81.7 → 81.9** (measured 83.99)
+
+Rejected as single-run jitter: features/kds branches 91.2 → 91.3 (run B only; run A reads 93.26). After the write `--suggest` is silent on run A and both reports grade `ui-coverage-floors: OK … 34 area(s) graded`. 136 tests in the suite, ESLint 0, tsc at the 29-error baseline.
+
+The remaining 13 dark statements in the file, re-read this round: **proven dead by a control gate** — :540 (blank name; Save is `disabled={!tableModal.name.trim()}` at :2697 and the input is `required`), :1701 (delete-section for `Main`; the button renders only under `s !== 'Main'` at :2542), :801/:915 (both confirm buttons are `disabled` without a destination at :2789/:2896), :554 (the edit modal is opened from a row already in `tables`, and the only way a row leaves is the delete handler, which also clears the selection). **Not attempted, still open**: :711 (print-bill guard behind a button that only renders with a bill), :803/:805 and :917/:920 (the destination and bill lookups behind those same disabled controls), :1058 (reserve submit with a blank guest name), :1424/:1426 (arrange-shape refusals), :1451/:1453.
+
+Lessons:
+
+1. **A ref re-entry guard is reached by two dispatches in ONE `act()` batch, with the IPC call held open.** A `userEvent` double-click re-renders between clicks and the second click lands on a disabled button, which proves nothing about the guard.
+2. **A suite's `beforeEach` lives inside its outer `describe`.** Appending a new `describe` at EOF silently loses every mock default; the symptom was `TypeError: Cannot read properties of undefined (reading 'then')` at the screen's `getSettingScoped(...)` because `mockGetSetting` had been reset and never re-seeded. Insert new cases *inside* the outer describe.
+3. **The assertion that separates "the guard worked" from "the button was disabled" is the handler's call count before release** — two reads, not four — and the branch arm flipping 0 → 1 is the coverage proof that the second dispatch really entered the handler.
+
+Open objectives: keep improving test coverage.
