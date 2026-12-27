@@ -1,63 +1,63 @@
 {
   "schemaVersion": 1,
   "label": "lines of code",
-  "message": "1.6M",
+  "message": "2.0M",
   "color": "147EFB",
   "stats": {
-    "totalLines": 1584769,
-    "totalFiles": 5062,
+    "totalLines": 2037037,
+    "totalFiles": 5717,
     "languages": {
       "astro": {
-        "files": 51,
-        "lines": 3030
+        "files": 57,
+        "lines": 6108
       },
       "css": {
         "files": 162,
-        "lines": 74644
+        "lines": 75231
       },
       "fluent": {
         "files": 54,
-        "lines": 14464
+        "lines": 14663
       },
       "go": {
-        "files": 108,
-        "lines": 45634
+        "files": 127,
+        "lines": 50566
       },
       "html": {
-        "files": 7,
-        "lines": 5533
+        "files": 6,
+        "lines": 5443
       },
       "javascript": {
-        "files": 80,
-        "lines": 27561
+        "files": 97,
+        "lines": 32649
       },
       "markdown": {
-        "files": 1006,
-        "lines": 242955
+        "files": 1231,
+        "lines": 291226
       },
       "powershell": {
         "files": 26,
-        "lines": 4816
+        "lines": 4852
       },
       "python": {
-        "files": 116,
-        "lines": 82203
+        "files": 128,
+        "lines": 89128
       },
       "rust": {
-        "files": 1458,
-        "lines": 576850
+        "files": 1601,
+        "lines": 839003
       },
       "shell": {
-        "files": 61,
-        "lines": 11400
+        "files": 65,
+        "lines": 12726
       },
       "sql": {
-        "files": 87,
-        "lines": 9618
+        "files": 91,
+        "lines": 9790
       },
       "typescript": {
-        "files": 1846,
-        "lines": 486061
+        "files": 2072,
+        "lines": 605652
       }
     }
   }
