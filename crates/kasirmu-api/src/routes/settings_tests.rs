@@ -1823,3 +1823,92 @@ async fn tampered_smtp_ciphertext_fails_closed_to_null() {
         "tampered ciphertext must not surface: {json}"
     );
 }
+
+// ── Null-delete per field + wrong-type refusal ───────────────────────
+
+/// Explicit `null` deletes the scoped override for EVERY field, not just
+/// the store name: a nulled smtp_config/report_schedule falls back to the
+/// bare row again, which is the documented way to un-provision a tenant
+/// without touching the deployment-wide config.
+#[tokio::test]
+async fn null_deletes_scoped_smtp_and_schedule_overrides() {
+    let state = state_with(None);
+    seed_raw_setting(&state, SMTP_CONFIG_SETTINGS_KEY, &smtp_json()).await;
+    let app = router(state);
+
+    let body = format!(
+        r#"{{"tenant":"tenant-b","smtp_config":{},"report_schedule":{}}}"#,
+        smtp_blob(
+            "scoped.example.com",
+            465,
+            Some("scoped-user"),
+            Some("scoped-secret")
+        ),
+        schedule_json()
+    );
+    let resp = app
+        .clone()
+        .oneshot(put_settings(&body, None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["smtp_config"]["host"], "scoped.example.com");
+    assert_eq!(json["report_schedule"]["cadence"], "daily");
+
+    let resp = app
+        .clone()
+        .oneshot(put_settings(
+            r#"{"tenant":"tenant-b","smtp_config":null,"report_schedule":null}"#,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(
+        json["smtp_config"]["host"], "smtp.example.com",
+        "deleting the scoped smtp override must fall back to the bare row"
+    );
+    assert!(
+        json["report_schedule"].is_null(),
+        "deleting the scoped schedule with no bare row must read null"
+    );
+
+    // The bare row itself is untouched by a tenant's null-delete.
+    let resp = app.oneshot(get_settings(None, None)).await.unwrap();
+    let json = body_json(resp).await;
+    assert_eq!(json["smtp_config"]["host"], "smtp.example.com");
+}
+
+/// A field carrying the wrong JSON type is a refusal, not a silent
+/// leave-untouched: `deserialize_field` must surface the type error so the
+/// extractor rejects the request and nothing is stored.
+#[tokio::test]
+async fn put_with_wrong_typed_store_name_is_refused_and_stores_nothing() {
+    // Directly at the deserializer seam first: the error must name the
+    // mismatch rather than collapsing into absent/null semantics.
+    let err = match serde_json::from_str::<PutSettingsRequest>(r#"{"store_name":123}"#) {
+        Ok(_) => panic!("a numeric store_name must not deserialize"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("invalid type"),
+        "error must name the type mismatch, got: {err}"
+    );
+
+    let app = router(state_with(None));
+    let resp = app
+        .clone()
+        .oneshot(put_settings(r#"{"store_name":123}"#, None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let resp = app.oneshot(get_settings(None, None)).await.unwrap();
+    let json = body_json(resp).await;
+    assert!(
+        json["store_name"].is_null(),
+        "a refused PUT must store nothing"
+    );
+}
