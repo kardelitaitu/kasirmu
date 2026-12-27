@@ -1668,3 +1668,72 @@ fn audit_image_volume_reports_and_quarantines_oversize() {
     assert!(dir.join(format!("{bomb_hash}.webp.quarantine")).exists());
     assert!(dir.join(format!("{good_hash}.webp")).exists());
 }
+
+// ── Volume audit edge cases ──────────────────────────────────────────
+
+/// The hourly audit runs against whatever the volume holds: a missing
+/// directory is an empty audit (not an error), and foreign files —
+/// non-image names, invalid hash names, already-quarantined files — are ignored rather than counted as refused images.
+#[test]
+fn audit_image_volume_tolerates_missing_dir_and_foreign_files() {
+    let (dir, _scratch) = scratch_image_dir();
+
+    let report = audit_image_volume(&dir.join("does-not-exist"), true);
+    assert_eq!(report, ImageVolumeAudit::default());
+
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("README"), b"operator notes").unwrap();
+    std::fs::write(dir.join("not-a-hash.webp"), make_webp_body()).unwrap();
+    std::fs::write(
+        dir.join("0123456789abcdef.webp.quarantine"),
+        make_webp_body(),
+    )
+    .unwrap();
+
+    let report = audit_image_volume(&dir, true);
+    assert_eq!(report.scanned, 0, "foreign files are not scanned images");
+    assert_eq!(report.ok, 0);
+    assert!(report.refused.is_empty());
+    assert_eq!(report.quarantined, 0);
+    assert!(
+        dir.join("not-a-hash.webp").exists(),
+        "quarantine mode must not move files it does not own"
+    );
+}
+
+/// A refused file whose quarantine rename cannot complete stays put and
+/// is NOT counted as quarantined: the report must never claim a poisoned
+/// file was moved when it is still in the serving directory.
+#[test]
+fn audit_image_volume_does_not_claim_a_failed_quarantine() {
+    let (dir, _scratch) = scratch_image_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let bomb = webp_vp8l(16384, 16384);
+    let bomb_hash = sha256_hex16(&bomb);
+    std::fs::write(dir.join(format!("{bomb_hash}.webp")), &bomb).unwrap();
+    // A directory squatting on the quarantine target makes the rename fail.
+    std::fs::create_dir_all(dir.join(format!("{bomb_hash}.webp.quarantine"))).unwrap();
+
+    let report = audit_image_volume(&dir, true);
+    assert_eq!(report.scanned, 1);
+    assert_eq!(report.refused, vec![bomb_hash.clone()]);
+    assert_eq!(
+        report.quarantined, 0,
+        "a failed rename must not be reported as quarantined"
+    );
+    assert!(
+        dir.join(format!("{bomb_hash}.webp")).exists(),
+        "the refused file remains where the operator can find it"
+    );
+}
+
+/// The startup quota init is idempotent by contract: the cloud server
+/// calls it at boot and every later call returns the value the first one
+/// fixed, so a second startup path can never move the cap mid-flight.
+#[test]
+fn init_image_quota_from_env_is_idempotent() {
+    let first = init_image_quota_from_env();
+    assert!(first > 0, "the quota cap must be a positive byte count");
+    assert_eq!(init_image_quota_from_env(), first);
+    assert_eq!(image_quota_bytes(), first);
+}
