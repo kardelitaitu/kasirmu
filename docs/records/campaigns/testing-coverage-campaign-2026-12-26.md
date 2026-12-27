@@ -8084,3 +8084,50 @@ exercised through their components, not through React.lazy. Covering them would 
 each registered page through a Suspense boundary and awaiting its real module, which pulls whole
 screens and their IPC surface into one suite. Recorded here so the next lane can decide; not
 pursued.
+
+## Round 118 (staff) - StaffManagementScreen: the exit ladder, mid-write dismissals and a refused impersonation
+
+Target: ui/src/features/staff/StaffManagementScreen.tsx (194 statements), own suite
+ui/src/__tests__/StaffManagementScreen.test.tsx.
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 179/194 (92.27%) | 186/194 (95.88%) |
+| functions | 32/35 | 35/35 (100%) |
+| branches | 91/105 | 95/105 (90.48%) |
+| cases | 79 | 86 |
+
+Seven cases appended in a new describe with its own measured ceilings. What was dark and why:
+
+- **The exit ladder.** The suite clicked the back control ONCE at the default motion setting, so
+  the second-press guard (:103) and the zero-delay branch (:107-108) had never run. `animDuration`
+  captures its MediaQueryList at MODULE LOAD (ui/src/utils/animation.ts:9-11), so stubbing
+  window.matchMedia after import cannot reach the reduced-motion branch - the case flips a hoisted
+  flag through a partial mock of the helper instead, and the double press proves the picker is
+  entered exactly once (`setActiveWorkspace` call count 1).
+- **Dismissal while a write is in flight.** Both confirm dialogs disable their Cancel button while
+  loading, but the Modal's own close path (overlay click / Escape) still calls onCancel. The cases
+  hold update_staff_scoped and delete_staff_scoped open, request the close, and prove the dialog is
+  STILL up after the 300 ms fade - cancelDeactivate and cancelDelete refuse while pending (:456,
+  :501).
+- **A refused delete** (:478-479): localized copy 'Could not delete staff member', backend text kept
+  out (ERR-05), and the member stays on the roster.
+- **A refused impersonation** (:433): same sanitized copy, 'Could not start impersonation'.
+- **The context menu** is suppressed on the screen root (:520) - fireEvent returns false when a
+  listener called preventDefault.
+
+HARNESS FINDING that cost three runs: firing the close and waiting for the fade inside ONE act()
+leaves the exit timer's setState uncommitted, so the cancel callback never runs and the guard looks
+unreachable (a 185/194 measurement with :456 and :501 still dark). Splitting them into two acts -
+click, then `await act(async () => sleep 500)` - is what makes the mid-write dismissal observable.
+
+CEILINGS (8 statements, proven rather than assumed): :377-378 and :422-423 are the no-session arms of
+performActivate and handleImpersonate; :478-479 is confirmDelete's no-session arm; :438 and :476 are
+the !confirmTarget / !deleteTarget guards. A mounted row cannot reach a no-session arm - load()
+paints the session alert and CLEARS staff when the token is null (:196-203), so no control survives
+to dispatch (measured: 'Unable to find an element by: [data-testid="staff-edit-staff-2"]'). Each
+!target guard's own mount condition is the same state it tests, and the dialog unmounts in the
+commit that clears it.
+
+Verification: 86/86 suite green; UI typecheck at the standing 26 production errors (the COUNT is the
+gate); ESLint exit 0. Commit c8d65275c.
