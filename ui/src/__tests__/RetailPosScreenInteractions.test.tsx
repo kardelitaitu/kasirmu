@@ -9,7 +9,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act } from 'react';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import { createUsePosStateMock } from '@/__tests__/test-utils/mocks/usePosState';
@@ -1986,6 +1986,26 @@ describe('RetailPosScreen — interactions', () => {
           .toMatch(/Cannot change this item's price while the cart holds another currency/);
       });
       expect(screen.getByRole('dialog', { name: /Customise Indomie Goreng/ })).toBeInTheDocument();
+    });
+
+    // The other way out of the dialog. Confirm is covered above; DISMISS is not, and
+    // the two cannot share a path: dismiss runs closeModifierModal, which clears the
+    // product AND the line, so a dismiss that forgot to clear one of them would leave
+    // the pane re-openable over a line the cart no longer holds.
+    it('closes the dialog without writing when the cashier dismisses it', async () => {
+      const updateLineModifiers = vi.fn(() => true);
+      await renderWithNotes(modifierNotes, updateLineModifiers);
+
+      await userEvent.click(document.querySelector('.retail-cart-modifier-btn')!);
+      const dialog = await screen.findByRole('dialog', { name: /Customise Indomie Goreng/ });
+      // The header X is the modal's only dismiss control; its accessible name comes
+      // from the shared 'close' key, so it is lowercase in this bundle.
+      await userEvent.click(within(dialog).getByRole('button', { name: /^close$/i }));
+
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: /Customise Indomie Goreng/ })).toBeNull(),
+      );
+      expect(updateLineModifiers, 'a dismissed dialog must not write the line').not.toHaveBeenCalled();
     });
   });
 

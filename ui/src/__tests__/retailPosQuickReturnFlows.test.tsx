@@ -1434,6 +1434,46 @@ describe('RetailPosScreen hotkeys and document Escape (round 157)', () => {
     await waitFor(() => expect(qs('[data-testid="retail-close-shift-recon"]')).not.toBeNull());
   });
 
+  // The Counted field starts EMPTY and the Close button is not disabled while it is
+  // (RetailModals.tsx:363 only disables on closingShift), so "press Close first" is a
+  // path a cashier really walks. The money parse has to refuse it before the write.
+  it('will not close the shift on an empty counted amount', async () => {
+    await mountWithShift();
+    press('F9');
+    await waitFor(() => expect(qs('[data-testid="retail-close-shift-recon"]')).not.toBeNull());
+    const shiftsApi = await import('@/api/shifts');
+
+    fireEvent.click(qs<HTMLElement>('.retail-shift-confirm-btn')!);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    expect(shiftsApi.closeShiftScoped, 'an empty count reached the shift write').not.toHaveBeenCalled();
+    expect(qs('.retail-shift-error'), 'a refused count is not a failed close').toBeNull();
+    expect(
+      qs('[data-testid="retail-close-shift-recon"]'),
+      'the form stays up so the cashier can count the drawer',
+    ).not.toBeNull();
+  });
+
+  // A REJECTED close is a different surface from a refused one: the shift write ran and
+  // core said no, so the reason has to be readable INSIDE the form the cashier is still
+  // looking at rather than dropped back to the till as a toast.
+  it('shows the refusal inside the close form when the shift write is rejected', async () => {
+    const shiftsApi = await import('@/api/shifts');
+    vi.mocked(shiftsApi.closeShiftScoped).mockRejectedValueOnce(new Error('Drawer is already closed'));
+    await mountWithShift();
+    press('F9');
+    await waitFor(() => expect(qs('[data-testid="retail-close-shift-recon"]')).not.toBeNull());
+
+    fireEvent.change(qs<HTMLInputElement>('#retail-closing')!, { target: { value: '500000' } });
+    fireEvent.click(qs<HTMLElement>('.retail-shift-confirm-btn')!);
+
+    await waitFor(() =>
+      expect(qs('.retail-shift-error')?.textContent).toMatch(/Drawer is already closed/),
+    );
+    expect(shiftsApi.closeShiftScoped).toHaveBeenCalledTimes(1);
+    expect(qs('#retail-closing'), 'the rejected form must stay up for a recount').not.toBeNull();
+  });
+
   it("toggles the shortcut sheet with '?' and closes it with Escape", async () => {
     await mount();
     press('?');
