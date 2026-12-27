@@ -2313,3 +2313,43 @@ error("oz.get_time wday disagrees with os.date wday (Sunday must be 1)")
     PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode)
         .expect("oz.get_time wday must follow the Lua Sunday=1 convention");
 }
+
+#[test]
+fn hook_registration_strings_are_bounded_like_manifest_hook_names() {
+    // The manifest caps declared hook names at 128 bytes and refuses
+    // empty ones, but the runtime bindings stored whatever string a
+    // plugin handed them: 128 registrations of near-VM-limit event
+    // or function names would grow the Rust-side registry far past
+    // anything the 10 MiB VM cap bounds (the same class the hook
+    // count cap and the oz.log message cap exist for), and an empty
+    // event/function name is a registration that can never fire —
+    // a merchant rule silently disarmed. Every door that takes an
+    // event name (register_hook/on/off) plus register_hook's
+    // function name must refuse empty or over-long strings loudly,
+    // while the 128-byte boundary and ordinary names still work.
+    let lua = r#"
+function h(sale)
+    oz.apply_discount("cart", 3)
+end
+local long = string.rep("e", 129)
+local max = string.rep("e", 128)
+assert(not pcall(oz.register_hook, long, "h"), "over-long event must be refused")
+assert(not pcall(oz.register_hook, "sale.before_complete", long), "over-long function name must be refused")
+assert(not pcall(oz.register_hook, "", "h"), "empty event must be refused")
+assert(not pcall(oz.register_hook, "sale.before_complete", ""), "empty function name must be refused")
+assert(not pcall(oz.on, long, function() end), "oz.on over-long event must be refused")
+assert(not pcall(oz.on, "", function() end), "oz.on empty event must be refused")
+assert(not pcall(oz.off, long), "oz.off over-long event must be refused")
+assert(not pcall(oz.off, ""), "oz.off empty event must be refused")
+oz.register_hook(max, "h")
+oz.register_hook("sale.before_complete", "h")
+"#;
+    let (_dir, root) = create_plugin_dir("hook-string-bounds", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    mgr.fire_sale_before_complete(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR", "u1")
+        .unwrap();
+    let queued = mgr.drain_pending_discounts();
+    assert_eq!(queued.len(), 1, "ordinary hook must still fire");
+    assert_eq!(queued[0].percent, 3);
+}

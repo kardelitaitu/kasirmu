@@ -70,6 +70,28 @@ struct HookRef {
 /// registry growth.
 const MAX_HOOKS_PER_PLUGIN: usize = 128;
 
+/// Maximum bytes in a hook event or function name handed to
+/// `oz.register_hook` / `oz.on` / `oz.off`, mirroring the manifest's
+/// declared-hook-name cap: the count caps bound how many strings the
+/// Rust-side registries retain, this bounds how large each one is
+/// (a near-VM-limit string copied into Rust escapes the VM memory
+/// cap once the Lua original is collected). Empty names are refused
+/// with it — a registration under `""` can never fire, so accepting
+/// it would silently disarm the merchant rule it was meant to arm.
+const MAX_HOOK_NAME_BYTES: usize = 128;
+
+/// Refuse an empty or over-long hook event/function name at the
+/// binding, naming the door that refused it.
+fn validate_hook_name(binding: &str, what: &str, value: &str) -> mlua::Result<()> {
+    if value.is_empty() || value.len() > MAX_HOOK_NAME_BYTES {
+        return Err(mlua::Error::RuntimeError(format!(
+            "{binding}: {what} must be 1-{MAX_HOOK_NAME_BYTES} bytes, got {}",
+            value.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Environment variable holding the plugin-signing public key (PEM).
 ///
 /// Read once at [`PluginManager::new`]. Signing is required for
@@ -584,6 +606,8 @@ impl PluginManager {
             let owner = plugin_id.to_owned();
             let register_hook_fn = lua
                 .create_function(move |_, (event, func_name): (String, String)| {
+                    validate_hook_name("oz.register_hook", "event", &event)?;
+                    validate_hook_name("oz.register_hook", "function name", &func_name)?;
                     // A poisoned registry must refuse loudly: a silently
                     // dropped registration disarms a merchant rule.
                     let mut guard = hn.lock().map_err(|_| {
@@ -633,6 +657,7 @@ impl PluginManager {
             let owner = plugin_id.to_owned();
             let on_fn = lua
                 .create_function(move |lua, (event, callback): (String, mlua::Function)| {
+                    validate_hook_name("oz.on", "event", &event)?;
                     // A poisoned bridge must refuse loudly, matching
                     // fire_bridge_event: a silently dropped callback
                     // disarms a merchant rule.
@@ -654,6 +679,7 @@ impl PluginManager {
             let owner = plugin_id.to_owned();
             let off_fn = lua
                 .create_function(move |_, event: String| {
+                    validate_hook_name("oz.off", "event", &event)?;
                     // A poisoned bridge must refuse loudly: a silently
                     // dropped unsubscribe leaves a callback firing that
                     // the plugin believes it removed.
