@@ -243,18 +243,22 @@ pub fn scoped_scope(
     })
 }
 
-/// Refuse a blank or whitespace-padded identifier at the command
-/// boundary, naming the garbled field. The core doors answer a
-/// blank/padded rate id with `NotFound` (indistinguishable from a
-/// genuinely missing row) and a blank/padded category id with a
-/// bare foreign-key `Db` error; neither tells the operator which
-/// field was garbled, and a padded spelling must never be trimmed
-/// into the row it almost names.
+/// Refuse a blank, whitespace-padded, or control-bearing identifier
+/// at the command boundary, naming the garbled field. The core
+/// doors answer a garbled rate id with `NotFound`
+/// (indistinguishable from a genuinely missing row), a garbled
+/// category id with a bare foreign-key `Db` error, and a garbled
+/// dependency-count id with silent all-zero counts that mask the
+/// real row's references; none tells the operator which field was
+/// garbled, and a padded spelling must never be trimmed into the
+/// row it almost names.
 fn refuse_garbled_id(field: &'static str, id: &str) -> Result<(), CoreError> {
-    if id.trim().is_empty() || id.trim() != id {
+    if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
         return Err(CoreError::Validation {
             field,
-            message: format!("{field} must not be blank or padded with whitespace"),
+            message: format!(
+                "{field} must not be blank, padded with whitespace, or contain control characters"
+            ),
         });
     }
     Ok(())
@@ -459,9 +463,12 @@ pub fn run_list_tax_rate_rounding_modes(
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] for the coverage-guard refusal (deleting a
-/// tier's last covering rate) and for not-found on the rate row.
+/// Returns [`CoreError`] for a blank, padded, or control-bearing
+/// rate id (a typed `Validation` naming `id`, refused before any
+/// write), for the coverage-guard refusal (deleting a tier's last
+/// covering rate), and for not-found on the rate row.
 pub fn run_delete_tax_rate(conn: &Connection, id: &str) -> Result<(), CoreError> {
+    refuse_garbled_id("id", id)?;
     Store::new(conn).delete_tax_rate(id)
 }
 
@@ -469,16 +476,28 @@ pub fn run_delete_tax_rate(conn: &Connection, id: &str) -> Result<(), CoreError>
 /// what archiving it would detach (product/category assignments) and
 /// what blocks it (historical sale lines).
 ///
-/// The counts are plain COUNTs: an unknown id reads as all-zero.
-///
 /// # Errors
 ///
-/// Returns [`CoreError`] when a count query fails.
+/// Returns [`CoreError`] for a blank, padded, or control-bearing
+/// rate id (a typed `Validation` naming `id`) and for a
+/// well-formed but unknown (or archived) rate id (a typed
+/// `NotFound` naming the tax rate): the core counts are plain
+/// COUNTs, so without the boundary and existence checks a garbled
+/// or unknown spelling reads as all-zero and masks the real
+/// rate's dependencies from the delete-confirmation guard.
 pub fn run_tax_rate_dependency_counts(
     conn: &Connection,
     id: &str,
 ) -> Result<TaxRateDependencyCountsDto, CoreError> {
-    let counts = Store::new(conn).tax_rate_dependency_counts(id)?;
+    refuse_garbled_id("id", id)?;
+    let store = Store::new(conn);
+    if store.get_tax_rate(id)?.is_none() {
+        return Err(CoreError::NotFound {
+            entity: "tax_rate",
+            id: id.to_owned(),
+        });
+    }
+    let counts = store.tax_rate_dependency_counts(id)?;
     Ok(TaxRateDependencyCountsDto {
         products: counts.products,
         categories: counts.categories,

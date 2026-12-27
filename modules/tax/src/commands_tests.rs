@@ -674,13 +674,13 @@ fn category_set_counts_and_delete_round_trip() {
         (counts.products, counts.categories, counts.sale_lines),
         (0, 1, 0)
     );
-    // The counts are plain COUNTs over the junction/history tables:
-    // an unknown id reads as all-zero, not a not-found refusal.
-    let ghost = run_tax_rate_dependency_counts(&conn, "no-such-rate").unwrap();
-    assert_eq!(
-        (ghost.products, ghost.categories, ghost.sale_lines),
-        (0, 0, 0)
-    );
+    // An unknown id refuses as a typed `NotFound` rather than
+    // reading all-zero, which would mask a real rate's
+    // dependencies from the delete-confirmation guard.
+    assert!(matches!(
+        run_tax_rate_dependency_counts(&conn, "no-such-rate"),
+        Err(CoreError::NotFound { .. })
+    ));
 
     // An unknown rate id refuses the category set, leaving the
     // assignment above untouched.
@@ -969,6 +969,99 @@ fn category_rate_unknown_category_faults_as_not_found_and_writes_nothing() {
         .query_row(
             "SELECT COUNT(*) FROM category_taxes WHERE category_id != 'cat-1'",
             [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "no orphan junction row was written");
+}
+
+// ── Delete-side / dependency-count id refusal matrix ────────────────
+
+/// A blank, padded, or control-bearing rate id faults as a typed
+/// `Validation` naming `id` on BOTH the delete door and the
+/// dependency-count query, and a well-formed but unknown id faults
+/// as a typed `NotFound` naming the tax rate on both: without the
+/// boundary check the delete door answers garbled ids with
+/// `NotFound` (indistinguishable from a genuinely missing row) and
+/// the counts query silently reads all-zero, so a garbled spelling
+/// of a rate that DOES have dependencies masks them from the
+/// delete-confirmation guard. The seeded rate and its category
+/// assignment must survive every refusal untouched.
+#[test]
+fn delete_and_counts_garbled_or_unknown_ids_refuse_and_preserve_the_rate() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+
+    let garbled = [
+        String::new(),
+        "   ".into(),
+        format!(" {} ", rate.id),
+        format!("{}\u{7}", rate.id),
+        format!("{}\n", rate.id),
+    ];
+    for id in &garbled {
+        match run_delete_tax_rate(&conn, id) {
+            Err(CoreError::Validation { field, .. }) => {
+                assert_eq!(field, "id", "delete refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on id for delete of {id:?}, got {other:?}"),
+        }
+        match run_tax_rate_dependency_counts(&conn, id) {
+            Err(CoreError::Validation { field, .. }) => {
+                assert_eq!(field, "id", "counts refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on id for counts of {id:?}, got {other:?}"),
+        }
+    }
+
+    for (door, err) in [
+        (
+            "delete",
+            run_delete_tax_rate(&conn, "no-such-rate").unwrap_err(),
+        ),
+        (
+            "counts",
+            run_tax_rate_dependency_counts(&conn, "no-such-rate").unwrap_err(),
+        ),
+    ] {
+        match err {
+            CoreError::NotFound { entity, id } => {
+                assert_eq!(entity, "tax_rate", "{door} refusal must name the entity");
+                assert_eq!(
+                    id, "no-such-rate",
+                    "{door} refusal must name the missing id"
+                );
+            }
+            other => panic!("expected NotFound on tax_rate for {door}, got {other:?}"),
+        }
+    }
+
+    // Seed preservation: the rate is still listed, its assignment is
+    // intact, and its real counts still read through the same door.
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no refused delete archived the rate");
+    assert_eq!(rows[0].id, rate.id);
+    let counts = run_tax_rate_dependency_counts(&conn, &rate.id).unwrap();
+    assert_eq!(
+        (counts.products, counts.categories, counts.sale_lines),
+        (0, 1, 0),
+        "the real dependency was not masked or detached"
+    );
+    let orphans: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM category_taxes WHERE tax_rate_id != ?1",
+            rusqlite::params![rate.id],
             |row| row.get(0),
         )
         .unwrap();
