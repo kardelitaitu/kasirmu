@@ -319,15 +319,23 @@ async fn resolve_subscription_tenant(
     state: &CloudServerState,
     object: &serde_json::Value,
 ) -> Result<Option<String>, (StatusCode, String)> {
-    // 1. Metadata: data.object.metadata.tenant_id
+    // 1. Metadata: data.object.metadata.tenant_id. A blank tenant is
+    // not an identity: it must not receive a plan or poison the
+    // customer mapping, so it falls through to the mapping lookup.
     if let Some(tenant) = object
         .get("metadata")
         .and_then(|m| m.get("tenant_id"))
         .and_then(|v| v.as_str())
+        .filter(|tenant| !tenant.trim().is_empty())
     {
         // Also (re)record the customer mapping while we have it — later
         // events (invoice.paid, deleted) carry only the customer id.
-        if let Some(customer) = object.get("customer").and_then(|v| v.as_str()) {
+        // A blank customer id records nothing.
+        if let Some(customer) = object
+            .get("customer")
+            .and_then(|v| v.as_str())
+            .filter(|customer| !customer.trim().is_empty())
+        {
             if let Some(pool) = &state.pg {
                 // The tenant is known here (from metadata), so the mapping
                 // write runs as `oz_app` scoped to the tenant (RLS-enforced).
@@ -392,8 +400,12 @@ async fn resolve_subscription_tenant(
         return Ok(Some(tenant.to_owned()));
     }
 
-    // 2. Mapping table via the customer id.
-    if let Some(customer) = object.get("customer").and_then(|v| v.as_str()) {
+    // 2. Mapping table via the customer id (blank names no customer).
+    if let Some(customer) = object
+        .get("customer")
+        .and_then(|v| v.as_str())
+        .filter(|customer| !customer.trim().is_empty())
+    {
         let tenant = if let Some(pool) = &state.pg {
             let mut client = pool.get().await.map_err(|e| {
                 (

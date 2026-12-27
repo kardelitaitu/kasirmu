@@ -3128,3 +3128,68 @@ async fn square_blank_event_or_payment_id_is_refused_and_burns_nothing() {
     assert_eq!(status, StatusCode::OK, "genuine event after blanks: {json}");
     assert_eq!(finalize_queue_count(&state).await, 1);
 }
+
+/// Blank subscription identities are not tenants or customers: a
+/// blank metadata tenant must not receive a plan (or poison the
+/// customer mapping with a blank tenant), and a blank customer id
+/// must neither record nor look up a mapping. Resolution falls
+/// through to the next real identity, or to None (ignored).
+#[tokio::test]
+async fn blank_subscription_identities_never_resolve_or_record() {
+    let state = test_state();
+    // Seed a real mapping the blank-tenant event should fall through to.
+    {
+        let conn = state.db.lock().await;
+        kasirmu_core::Store::new(&conn)
+            .set_stripe_customer("cus_blank_meta", "t-real-tenant")
+            .unwrap();
+    }
+    let object = serde_json::json!({
+        "customer": "cus_blank_meta",
+        "metadata": { "tenant_id": "   " },
+    });
+    assert_eq!(
+        resolve_subscription_tenant(&state, &object).await.unwrap(),
+        Some("t-real-tenant".to_owned()),
+        "blank metadata tenant falls through to the customer mapping"
+    );
+    {
+        let conn = state.db.lock().await;
+        assert_eq!(
+            kasirmu_core::Store::new(&conn)
+                .get_tenant_for_stripe_customer("cus_blank_meta")
+                .unwrap(),
+            Some("t-real-tenant".to_owned()),
+            "the mapping must not be poisoned with the blank tenant"
+        );
+    }
+
+    // Blank tenant with no customer resolves to nobody.
+    let object = serde_json::json!({ "metadata": { "tenant_id": "" } });
+    assert_eq!(
+        resolve_subscription_tenant(&state, &object).await.unwrap(),
+        None
+    );
+
+    // Blank customer records no mapping and resolves to nobody;
+    // a real tenant with a blank customer still resolves, unrecorded.
+    let object = serde_json::json!({ "customer": "  " });
+    assert_eq!(
+        resolve_subscription_tenant(&state, &object).await.unwrap(),
+        None
+    );
+    let object = serde_json::json!({
+        "customer": "",
+        "metadata": { "tenant_id": "t-blank-customer" },
+    });
+    assert_eq!(
+        resolve_subscription_tenant(&state, &object).await.unwrap(),
+        Some("t-blank-customer".to_owned())
+    );
+    {
+        let conn = state.db.lock().await;
+        let store = kasirmu_core::Store::new(&conn);
+        assert_eq!(store.get_tenant_for_stripe_customer("").unwrap(), None);
+        assert_eq!(store.get_tenant_for_stripe_customer("  ").unwrap(), None);
+    }
+}
