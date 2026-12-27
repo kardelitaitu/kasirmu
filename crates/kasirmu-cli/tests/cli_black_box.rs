@@ -2258,3 +2258,57 @@ fn user_default_text_list_get_create_and_update_render_without_credentials() {
         stdout(&get)
     );
 }
+
+/// `export-csv --output` without a window exports today's report; the
+/// reported row count must be the rows actually written, not a hardcoded
+/// zero. A script (or operator) reading `wrote 0 row(s)` / `"rows": 0`
+/// for a file that contains a sale would conclude the day was empty.
+#[test]
+fn export_csv_output_without_window_reports_the_rows_written() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES ('sale-today', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
+    )
+    .expect("seed today's sale");
+    drop(conn);
+
+    let report = store.root().join("today.csv");
+    let out = store.run(&[
+        "export-csv",
+        "daily-summary",
+        "--output",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert_eq!(
+        stdout(&out).trim(),
+        format!("wrote 1 row(s) to {}", report.display()),
+        "the text report must count the row it wrote"
+    );
+    let written = std::fs::read_to_string(&report).expect("report file exists");
+    assert!(
+        written.contains("sale-today"),
+        "the sale is in the file:\n{written}"
+    );
+
+    let out = store.run(&[
+        "export-csv",
+        "daily-summary",
+        "--output",
+        report.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        value["rows"], 1,
+        "the JSON report must count the row: {value}"
+    );
+    assert!(value["from"].is_null() && value["to"].is_null(), "{value}");
+}

@@ -132,7 +132,9 @@ pub(crate) fn run_export_window(
 
     let (csv, rows) = match &window {
         Some((from, to)) => render_export_csv_between(conn, kind, from, to)?,
-        None => (render_export_csv(conn, kind)?, 0),
+        // No window still writes today's rows; report how many, never a
+        // hardcoded zero a reader would take for an empty day.
+        None => render_export_csv_counted(conn, kind)?,
     };
 
     match output {
@@ -230,17 +232,24 @@ pub(crate) fn render_export_csv_between(
 /// report from a failed or truncated export: both look like an empty stream.
 /// Every report now carries its header line, including when it has no rows.
 pub(crate) fn render_export_csv(conn: &Connection, kind: &str) -> Result<String> {
+    Ok(render_export_csv_counted(conn, kind)?.0)
+}
+
+/// [`render_export_csv`] with its data-row count, for the file report.
+fn render_export_csv_counted(conn: &Connection, kind: &str) -> Result<(String, usize)> {
     let store = Store::new(conn);
 
     let mut wtr = csv::Writer::from_writer(Vec::new());
-    match kind {
+    let rows = match kind {
         "daily-summary" => {
             let rows = store.export_daily_summary()?;
             write_report_rows(&mut wtr, &rows, DAILY_SUMMARY_HEADER)?;
+            rows.len()
         }
         "sales-by-hour" => {
             let rows = store.export_sales_by_hour()?;
             write_report_rows(&mut wtr, &rows, SALES_BY_HOUR_HEADER)?;
+            rows.len()
         }
         other => {
             // CLI-EXPORT-CSV-UNKNOWN-KIND-01: the handler printed the
@@ -252,10 +261,11 @@ pub(crate) fn render_export_csv(conn: &Connection, kind: &str) -> Result<String>
                 "unknown export kind '{other}'; available kinds: daily-summary, sales-by-hour"
             ));
         }
-    }
+    };
 
     let bytes = wtr.into_inner().context("reading rendered CSV report")?;
-    String::from_utf8(bytes).context("rendered CSV report is not valid UTF-8")
+    let csv = String::from_utf8(bytes).context("rendered CSV report is not valid UTF-8")?;
+    Ok((csv, rows))
 }
 
 /// The header `daily-summary` emits, matching `DailySummaryRow`'s serialized
