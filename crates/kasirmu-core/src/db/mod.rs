@@ -283,14 +283,10 @@ impl<'a> Store<'a> {
 // ── Backup / Export ────────────────────────────────────────────────────
 
 /// How many snapshot generations a single destination path keeps, the
-/// destination itself included.
-///
-/// Generation 0 is the destination (`<db>.backup.db`); generations 1 and 2
-/// are its siblings `<db>.backup.1.db` / `<db>.backup.2.db`, so three good
-/// snapshots exist at any moment. C8: a backup that fails at any point
-/// leaves the destination untouched, so the previous good snapshot is always
-/// one of them. The in-app restore slice (decision D5) reads these.
-pub const BACKUP_GENERATIONS: usize = 3;
+/// destination itself included — defined in `foundation::data_paths`
+/// (whose `protected_db_paths` enumerates exactly these generations)
+/// and re-exported here at its historical path.
+pub use foundation::data_paths::BACKUP_GENERATIONS;
 
 impl Store<'_> {
     /// Create a snapshot of the database to a file at `output_path`.

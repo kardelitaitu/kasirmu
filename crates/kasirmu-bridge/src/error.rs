@@ -75,6 +75,18 @@ impl From<foundation::ValidationError> for BridgeError {
     }
 }
 
+impl From<foundation::data_paths::DataPathError> for BridgeError {
+    fn from(e: foundation::data_paths::DataPathError) -> Self {
+        // Arm-for-arm: traversal and mid-write faults stay Internal,
+        // caller-named refusals stay Invalid — the wire shape the
+        // helpers produced before they moved to foundation.
+        match e {
+            foundation::data_paths::DataPathError::Invalid(message) => Self::Invalid(message),
+            foundation::data_paths::DataPathError::Internal(message) => Self::Internal(message),
+        }
+    }
+}
+
 impl From<kasirmu_core::CoreError> for BridgeError {
     fn from(e: kasirmu_core::CoreError) -> Self {
         Self::Core {

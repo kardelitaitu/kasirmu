@@ -49,7 +49,10 @@ live work.
 //!
 //! This crate is the bottom of the dependency graph, so anything it takes on is taken on by every
 //! other crate. The rule: **pure computation, value types and thin facades are welcome; a database
-//! driver, an async runtime, network or filesystem IO, or a platform service is not.** Two judgement
+//! driver, an async runtime, network IO, or a platform service is not.** One recorded exception:
+//! [`data_paths`] and [`pre_pull_backup`] carry `std`-only filesystem helpers (path policy,
+//! backup rotation) moved down from kasirmu-bridge — no driver, runtime or platform service
+//! rides along, and every caller above the bridge would otherwise duplicate the policy. Two judgement
 //! calls are recorded rather than hidden: `tracing` (a facade that does nothing without a subscriber
 //! installed) arrived with `ProductType::parse_stored_or_default`'s documented warning, and `chrono`
 //! arrived with three sales constructors that stamp `created_at`. Both came in on 2026-09-28 with
@@ -65,6 +68,8 @@ live work.
 //! - [`enums`] — shared enums ([`SaleStatus`], [`PaymentMethod`])
 //! - [`contracts`] — [`Module`], [`Service`], [`EventHandler`] traits
 //! - [`errors`] — shared error types
+//! - [`data_paths`] — data-management path policy (output-path protection, export arms/window)
+//! - [`pre_pull_backup`] — pre-pull backup naming, retention and disposal
 //! - [`topology`] — semantic validation for the topology graph
 //! - [`workspace_type`] — workspace vertical keys
 
@@ -80,6 +85,7 @@ pub mod contracts;
 pub mod customer;
 pub mod customers_dto;
 pub mod data_dto;
+pub mod data_paths;
 pub mod dto;
 pub mod enums;
 pub mod errors;
@@ -90,6 +96,7 @@ pub mod loyalty;
 pub mod memo;
 pub mod money;
 pub mod percentage;
+pub mod pre_pull_backup;
 pub mod products_dto;
 pub mod profile;
 pub mod receipt_code;
