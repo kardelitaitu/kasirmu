@@ -256,6 +256,16 @@ pub(crate) enum RederiveError {
     /// key verbatim, so a padded id would materialize beside (or
     /// miss) the real sale instead of naming it.
     BlankSaleId,
+    /// A refund identity (`id`, or a line's `id` / `sale_line_id`) is
+    /// empty or bears whitespace; each is a row/idempotency key
+    /// verbatim, so a padded id would materialize beside (or miss)
+    /// the real refund, line, or sale line instead of naming it.
+    InvalidIdentity {
+        /// Which identity field (`id`, `lines.id`, `lines.sale_line_id`).
+        field: &'static str,
+        /// Line index, when the identity is per-line.
+        line: Option<usize>,
+    },
     /// A line has qty ≤ 0 (producer emits ≥ 1; zero hides a lost key).
     NonPositiveQty {
         /// Index of the offending line.
@@ -315,6 +325,15 @@ impl std::fmt::Display for RederiveError {
         match self {
             Self::InvalidCurrency(code) => write!(f, "invalid currency code {code:?}"),
             Self::BlankSaleId => f.write_str("sale_id must be non-blank without whitespace"),
+            Self::InvalidIdentity { field, line } => match line {
+                Some(line) => {
+                    write!(
+                        f,
+                        "line {line} {field} must be non-blank without whitespace"
+                    )
+                }
+                None => write!(f, "{field} must be non-blank without whitespace"),
+            },
             Self::NonPositiveQty { line, qty } => {
                 write!(f, "line {line} has non-positive qty {qty}")
             }
@@ -366,14 +385,39 @@ fn check_sale_id(sale_id: &str) -> Result<(), RederiveError> {
     Ok(())
 }
 
+/// The refund identity rule: same non-blank, whitespace-free shape
+/// as [`check_sale_id`], for the refund's own id (its idempotency
+/// key) and each line's `id` / `sale_line_id` (row keys verbatim).
+/// A padded refund id would materialize a second refund beside the
+/// real one, a padded line id a phantom line, and a padded
+/// `sale_line_id` would miss the sale line it claims to refund.
+fn check_refund_identity(
+    field: &'static str,
+    line: Option<usize>,
+    id: &str,
+) -> Result<(), RederiveError> {
+    if id.is_empty() || id.chars().any(char::is_whitespace) {
+        return Err(RederiveError::InvalidIdentity { field, line });
+    }
+    Ok(())
+}
+
 /// Validate a parsed [`RefundSalePayload`] before materialize. Today
-/// this is the sale-identity rule ([`check_sale_id`]); money/line
-/// re-derivation lands with the slice-3 dispatch wiring and belongs
-/// here, so no caller can materialize a refund this seat refused.
+/// this is the identity rules ([`check_sale_id`] plus
+/// [`check_refund_identity`] over the refund and line ids);
+/// money/line re-derivation lands with the slice-3 dispatch wiring
+/// and belongs here, so no caller can materialize a refund this
+/// seat refused.
 pub(crate) fn validate_refund_sale_payload(
     payload: &RefundSalePayload,
 ) -> Result<(), RederiveError> {
-    check_sale_id(&payload.sale_id)
+    check_sale_id(&payload.sale_id)?;
+    check_refund_identity("id", None, &payload.id)?;
+    for (line, item) in payload.lines.iter().enumerate() {
+        check_refund_identity("lines.id", Some(line), &item.id)?;
+        check_refund_identity("lines.sale_line_id", Some(line), &item.sale_line_id)?;
+    }
+    Ok(())
 }
 
 /// Validate a parsed [`VoidSalePayload`] before materialize: the

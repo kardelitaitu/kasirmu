@@ -429,6 +429,85 @@ fn sale_payloads_refuse_whitespace_bearing_sale_id() {
     );
 }
 
+/// The refund's own id is its idempotency key and each line id /
+/// sale_line_id names a row verbatim: a padded refund id would
+/// materialize a second refund beside the real one (double-counted
+/// money back), a padded line id a phantom line, and a padded
+/// sale_line_id would miss the sale line it claims to refund.
+/// Refuse, never trim into an identity the payload did not name
+/// (same rule as the sale_id check above).
+#[test]
+fn refund_payload_refuses_whitespace_bearing_refund_and_line_ids() {
+    fn line(id: &str, sale_line_id: &str) -> RefundSaleLine {
+        RefundSaleLine {
+            id: id.to_string(),
+            sale_line_id: sale_line_id.to_string(),
+            sku: "KOPI-01".to_string(),
+            qty: 1,
+            unit_minor: 50_000,
+            line_minor: 50_000,
+            currency: "IDR".to_string(),
+            created_at: "2026-12-25T04:00:00.000Z".to_string(),
+        }
+    }
+    fn refund() -> RefundSalePayload {
+        RefundSalePayload {
+            id: "refund-1".to_string(),
+            sale_id: "sale-1".to_string(),
+            total_minor: 50_000,
+            currency: "IDR".to_string(),
+            reason: "wrong item".to_string(),
+            note: String::new(),
+            processed_by: "user-1".to_string(),
+            created_at: "2026-12-25T04:00:00.000Z".to_string(),
+            lines: vec![line("rline-1", "sline-1")],
+        }
+    }
+    assert!(validate_refund_sale_payload(&refund()).is_ok());
+    for bad in [" refund-1", "refund-1 ", "refund 1", "refund\t1", ""] {
+        let mut payload = refund();
+        payload.id = bad.to_string();
+        assert_eq!(
+            validate_refund_sale_payload(&payload),
+            Err(RederiveError::InvalidIdentity {
+                field: "id",
+                line: None
+            }),
+            "refund id {bad:?} must be refused"
+        );
+        let mut payload = refund();
+        payload.lines[0].id = bad.to_string();
+        assert_eq!(
+            validate_refund_sale_payload(&payload),
+            Err(RederiveError::InvalidIdentity {
+                field: "lines.id",
+                line: Some(0)
+            }),
+            "refund line id {bad:?} must be refused"
+        );
+        let mut payload = refund();
+        payload.lines[0].sale_line_id = bad.to_string();
+        assert_eq!(
+            validate_refund_sale_payload(&payload),
+            Err(RederiveError::InvalidIdentity {
+                field: "lines.sale_line_id",
+                line: Some(0)
+            }),
+            "refund sale_line_id {bad:?} must be refused"
+        );
+    }
+    // A bad identity on a later line is refused too, not just line 0.
+    let mut payload = refund();
+    payload.lines.push(line(" rline-2", "sline-2"));
+    assert_eq!(
+        validate_refund_sale_payload(&payload),
+        Err(RederiveError::InvalidIdentity {
+            field: "lines.id",
+            line: Some(1)
+        })
+    );
+}
+
 #[test]
 fn rederive_canonicalizes_currency_and_handles_zero_line_sale() {
     let fixture = json!({
