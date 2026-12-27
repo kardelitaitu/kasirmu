@@ -13284,3 +13284,54 @@ exists.
    resume recomputes the money; storing the amounts would look right and replay nothing.
 3. **The identity fallback and the label fallback are different strings** (`Table 12` vs a
    label that keeps the prefix), and pinning one does not pin the other.
+
+## Round 246 — a gateway carrying one key, and a terminal that says no (2026-12-28, UI)
+
+`RestaurantPaymentsScreen.tsx` had 46 dark arms over only 9 dark statements -- the shape of a
+screen whose every fixture is either EMPTY or COMPLETE. Both hydration blocks read each key behind
+its own `if (p.key)`, so a bag carrying one key and not the others had never been loaded, and the
+two credential buttons had only ever been pressed with both fields filled.
+
+### Four cases
+
+1. **A Midtrans rail bag with only a merchant id.** `{ merchantId: 'M-3' }` reaches the merchant
+   field; client and server keys stay EMPTY rather than inheriting anything, and Test Keys answers
+   `Please enter Client Key and Server Key` -- the warning arm the suite had never produced.
+2. **A Stripe rail bag with only a publishable key.** Same shape, the other provider.
+3. **A stored gateway config with one key.** The `payment_gateways` row is read AFTER the rail bag
+   and only exists for a configured provider, so its own partial payload is a SECOND place the
+   `if (p.key)` guards run -- the complete-config fixture was the only one ever loaded. The row wins
+   over the bag (`M-4` over the bag's absence), and the missing keys stay empty.
+4. **A terminal that answers something other than ready.** Test Connection with
+   `{ status: 'offline' }` must toast an error, not a green one -- and the button only exists once a
+   terminal is selected, which is why the no-preference state cannot reach the handler at all.
+
+### Evidence
+
+`features/restaurant/screens/RestaurantPaymentsScreen.tsx`: dark arms **46 -> 35** of 296; dark
+statements unchanged at 9. The flips are the `if (p.key)` false sides in both the rail-bag block and
+the gateway-config block (`env`/`clientKey`/`serverKey`/`mode`/`secretKey`), the two credential
+buttons' warning toasts, and the EDC error type.
+
+Recorded dead: the `defaultEdcTerminalId || null` right operand -- the Test Connection button renders
+only under `defaultEdcTerminalId && (...)`, so the null argument is unreachable from the UI.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,773 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,952/29,424 = 91.59% |
+| B | 16,773 passed, 3 skipped, 1 todo | 36,704/37,054 = 99.05% | 41,500/42,324 = 98.05% | 11,065/11,245 = 98.39% | 26,953/29,424 = 91.60% |
+
+One raise agreed by both runs: `features/restaurant branches 90.5 -> 91.0`. The aggregate ui row
+(`89.5 -> 89.6`) appeared on run B only and was rejected; it returns as soon as a second run crosses
+the same rounding line.
+
+### Lessons
+
+1. **"Configured" and "unconfigured" are not the only two states.** A settings screen's per-key
+   `if` guards are only exercised by a payload that carries SOME of the keys; every fixture was
+   all-or-nothing.
+2. **The same guard list can exist twice.** The rail bag and the `payment_gateways` row are separate
+   sources with separate hydration blocks; lighting one says nothing about the other.
+3. **A button that renders only under a truthy guard kills its own fallback arm.** When the handler
+   has an `|| null` default, check whether the control can exist with the empty value -- here it
+   cannot, so the arm is dead rather than missing.
