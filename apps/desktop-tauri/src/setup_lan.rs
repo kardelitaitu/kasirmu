@@ -517,7 +517,7 @@ fn load_or_create_psk_v2(
     passphrase: &str,
 ) -> Option<kasirmu_lan::PskV2Config> {
     let config = load_or_create_psk_v2_material(db, passphrase, NOISE_V2_SETTING)?;
-    Some(apply_pinned_peers(db, config))
+    apply_pinned_peers(db, config)
 }
 
 /// Sealed random passphrase protecting the loopback listener when no
@@ -567,19 +567,21 @@ fn load_or_create_loopback_psk_v2(db: &rusqlite::Connection) -> Option<kasirmu_l
 /// (`kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING`) onto the loaded identity.
 ///
 /// A missing or blank value is the documented enrolment mode, logged loudly at
-/// startup so it is never on by accident. A MALFORMED value is ignored with an
-/// error rather than pinning a subset: half a pin list is worse than none,
-/// because the operator would believe enrolment was closed.
+/// startup so it is never on by accident. A MALFORMED or unreadable value
+/// refuses the identity entirely (`None`): the operator set a pin list
+/// intending closed enrolment, so ignoring it would silently reopen
+/// enrolment to any passphrase holder — fail-open on a security control.
+/// The bridge enrolment doors refuse a malformed list the same way.
 fn apply_pinned_peers(
     db: &rusqlite::Connection,
     config: kasirmu_lan::PskV2Config,
-) -> kasirmu_lan::PskV2Config {
+) -> Option<kasirmu_lan::PskV2Config> {
     let setting = kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING;
     let raw = match kasirmu_core::Settings::get(db, setting) {
         Ok(raw) => raw,
         Err(e) => {
-            tracing::error!(error = %e, setting, "could not read the LAN peer pin list; enrolment stays open");
-            return config;
+            tracing::error!(error = %e, setting, "could not read the LAN peer pin list; refusing LAN peers");
+            return None;
         }
     };
     match kasirmu_lan::PskV2Config::parse_pinned_peers(raw.as_deref()) {
@@ -591,7 +593,7 @@ fn apply_pinned_peers(
                  recorded as pending (lan_server.noise_v2.pending_peers); approve the keys \
                  you trust to close enrolment"
             );
-            config
+            Some(config)
         }
         Ok(keys) => {
             tracing::info!(
@@ -600,16 +602,16 @@ fn apply_pinned_peers(
                 salt = %config.salt_hex(),
                 "LAN noise-psk-v2 peer pinning enabled: only these device keys are accepted"
             );
-            config.with_pinned_peers(keys)
+            Some(config.with_pinned_peers(keys))
         }
         Err(e) => {
             tracing::error!(
                 error = %e,
                 setting,
-                "the LAN peer pin list is malformed; IGNORING it and keeping enrolment open \
-                 (fix the JSON array of 32-byte hex keys)"
+                "the LAN peer pin list is malformed; refusing LAN peers until it is fixed \
+                 (JSON array of 32-byte hex keys)"
             );
-            config
+            None
         }
     }
 }
@@ -824,6 +826,44 @@ mod tests {
         record_pending_lan_peer(&db, &key_hex(1), "192.168.1.40:51000", 1_800_000_000);
         record_pending_lan_peer(&db, &key_hex(1), "192.168.1.40:51001", 1_800_000_060);
         assert_eq!(pending_keys(&db), vec![key_hex(1)]);
+    }
+
+    #[test]
+    fn malformed_pin_list_refuses_lan_identity() {
+        // The operator set a pin list intending closed enrolment; a
+        // malformed value must fail closed (no LAN identity), never
+        // silently reopen enrolment to any passphrase holder. The
+        // bridge enrolment doors already refuse a malformed list.
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            "[\"zz\"]",
+        )
+        .unwrap();
+        assert!(
+            load_or_create_psk_v2(&db, "operator-passphrase").is_none(),
+            "malformed pin list must refuse the LAN identity"
+        );
+    }
+
+    #[test]
+    fn valid_pin_list_is_adopted_and_empty_stays_open() {
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(9)),
+        )
+        .unwrap();
+        let config =
+            load_or_create_psk_v2(&db, "operator-passphrase").expect("valid pin list loads");
+        assert_eq!(config.pinned_peers_hex(), vec![key_hex(9)]);
+
+        let db = kasirmu_core::migrations::fresh_db();
+        let config = load_or_create_psk_v2(&db, "operator-passphrase")
+            .expect("no pin list is documented open enrolment");
+        assert!(config.pinned_peers_hex().is_empty());
     }
 
     #[test]
