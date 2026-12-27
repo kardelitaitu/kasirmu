@@ -478,10 +478,26 @@ impl CloudExporter {
         // Step 1: Authenticate and get a session token. No INSERT is
         // attempted without one: a login body with no token refuses
         // here, before any statement carries the configured identifiers.
-        let (_auth_status, auth_body) = http
+        // The HTTP status is checked first and on its own: it is the
+        // authentication verdict, so a non-2xx login (refused
+        // credentials, a proxy/SSO redirect, a server failure) refuses
+        // even when its body carries a token-shaped field — that token
+        // was never granted for this login and must not travel to the
+        // statements endpoint as a bearer.
+        let (auth_status, auth_body) = http
             .post_json(&login_url, None, &snowflake_login_body(config))
             .await
             .map_err(|e| ExportError::Internal(format!("Snowflake auth request failed: {e}")))?;
+        if !(200..300).contains(&auth_status) {
+            return Err(ExportError::Internal(format!(
+                "Snowflake auth failed — login returned {}: {}",
+                status_label(auth_status),
+                auth_body
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("unknown error")
+            )));
+        }
         let token = snowflake_session_token(&auth_body)?;
 
         // Step 2: Build INSERT statements in batches (50 rows per batch),

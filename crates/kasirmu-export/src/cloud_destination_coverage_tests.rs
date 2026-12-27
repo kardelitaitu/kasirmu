@@ -1074,7 +1074,13 @@ fn snowflake_export_without_a_session_token_inserts_nothing() {
     ))
     .unwrap_err();
     assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
-    assert!(err.to_string().contains("no token"), "got: {err}");
+    // The refusal names the login status and the warehouse's own
+    // message, so the operator sees why authentication failed.
+    assert!(err.to_string().contains("401"), "got: {err}");
+    assert!(
+        err.to_string().contains("Incorrect username or password"),
+        "got: {err}"
+    );
     assert_eq!(http.requests().len(), 1, "login only, no statement");
 }
 
@@ -1099,6 +1105,48 @@ fn snowflake_export_with_a_blank_session_token_inserts_nothing() {
         assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
         assert!(err.to_string().contains("no token"), "got: {err}");
         assert_eq!(http.requests().len(), 1, "login only, no statement");
+    }
+}
+
+#[test]
+fn snowflake_export_refuses_a_non_2xx_login_even_when_the_body_carries_a_token() {
+    // The login HTTP status is the authentication verdict: a refusal
+    // (401/403) or a server/proxy failure (500, a redirect to an SSO
+    // portal) whose body happens to carry a token-shaped field must
+    // not be treated as a session. Proceeding would send INSERTs
+    // bearing a token the warehouse never granted for this login.
+    for status in [302u16, 401, 403, 500] {
+        let http = ScriptedHttp::new(vec![
+            Ok((
+                status,
+                serde_json::json!({
+                    "data": { "token": "sess-not-granted" },
+                    "message": "login refused",
+                }),
+            )),
+            Ok((200, serde_json::json!({}))),
+        ]);
+        let config = snowflake_inner(&sf_config("hunter2"));
+        let err = block_on(CloudExporter::export_to_snowflake_with(
+            &http,
+            &ndjson_rows(3),
+            &config,
+        ))
+        .unwrap_err();
+        assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+        assert!(
+            err.to_string().contains(&status.to_string()),
+            "status {status} must be named, got: {err}"
+        );
+        assert!(
+            !err.to_string().contains("sess-not-granted"),
+            "the ungranted token must not leak into the error, got: {err}"
+        );
+        assert_eq!(
+            http.requests().len(),
+            1,
+            "status {status}: login only, no statement"
+        );
     }
 }
 
