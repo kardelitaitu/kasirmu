@@ -1250,3 +1250,104 @@ async fn peer_phase3_heartbeat_pings_idle_peer_in_both_loops() {
             .unwrap();
     }
 }
+
+/// Phase 0 fail-closed: when a PSK is required but no noise-psk-v2
+/// material could be provisioned, the peer is refused outright —
+/// the forwarder must never degrade to a plain session on loopback,
+/// so a broadcast queued for the peer is never delivered and the
+/// task ends at once instead of waiting out the handshake deadline.
+#[tokio::test]
+async fn peer_phase0_require_psk_without_v2_material_fails_closed() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "unprovisioned-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            None,
+            None,
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let started = std::time::Instant::now();
+    let _ = tx.send("{\"event\":\"must-not-arrive\"}".into());
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("unprovisioned require-psk peer must be refused")
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "refusal must be immediate, not at the 5s handshake deadline (took {:?})",
+        started.elapsed()
+    );
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    assert!(
+        received.is_empty(),
+        "refused peer must receive no plain event stream"
+    );
+}
+
+/// Phase 0 selector refusal: a selector byte that is neither
+/// noise-psk-v2, the removed v1, nor the legacy cleartext hello is
+/// refused with nothing written back — an unknown protocol must not
+/// fall through to the plain stream.
+#[tokio::test]
+async fn peer_phase0_unknown_selector_is_refused() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (v2_cfg, _) = PskV2Config::generate("s3cret").unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "unknown-selector-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            Some(Arc::new("s3cret".to_string())),
+            Some(Arc::new(v2_cfg)),
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut client, &[0x7f])
+        .await
+        .unwrap();
+    let _ = tx.send("{\"event\":\"must-not-arrive\"}".into());
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("unknown selector must end the peer task")
+        .unwrap();
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    assert!(
+        received.is_empty(),
+        "unknown-selector peer must receive nothing, not even the salt frame"
+    );
+}
