@@ -686,3 +686,82 @@ fn delete_unknown_sku_refuses() {
     let store = Store::new(&conn);
     assert!(run_delete_product(&store, "NO-SUCH-SKU").is_err());
 }
+
+#[test]
+fn warehouse_list_excludes_services() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("WH-RETAIL")).unwrap();
+    let mut svc = create_args("WH-SERVICE");
+    svc.product_type = "service".into();
+    run_create_product(&store, &svc).unwrap();
+    let rows = run_list_warehouse_products(&conn).unwrap();
+    assert!(rows.iter().any(|r| r.sku == "WH-RETAIL"));
+    assert!(
+        !rows.iter().any(|r| r.sku == "WH-SERVICE"),
+        "service leaked into warehouse list"
+    );
+}
+
+#[test]
+fn recipe_roundtrip_replace_and_delete() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("BURGER")).unwrap();
+    run_create_product(&store, &create_args("BUN")).unwrap();
+    run_create_product(&store, &create_args("PATTY")).unwrap();
+    let id_of = |sku: &str| -> String {
+        conn.query_row("SELECT id FROM products WHERE sku = ?1", [sku], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let (burger, bun, patty) = (id_of("BURGER"), id_of("BUN"), id_of("PATTY"));
+    assert!(run_get_recipe(&store, &burger).unwrap().is_empty());
+
+    let set = run_set_recipe(
+        &store,
+        &SetRecipeScopedArgs {
+            parent_product_id: burger.clone(),
+            ingredients: vec![
+                RecipeIngredientInputDto {
+                    ingredient_product_id: bun.clone(),
+                    quantity_required: 1,
+                    unit: "pcs".into(),
+                },
+                RecipeIngredientInputDto {
+                    ingredient_product_id: patty.clone(),
+                    quantity_required: 2,
+                    unit: "pcs".into(),
+                },
+            ],
+        },
+    )
+    .unwrap();
+    assert_eq!(set.len(), 2);
+    let bun_row = set.iter().find(|r| r.ingredient_sku == "BUN").unwrap();
+    assert_eq!(
+        (bun_row.quantity_required, bun_row.unit.as_str()),
+        (1, "pcs")
+    );
+    assert_eq!(run_get_recipe(&store, &burger).unwrap().len(), 2);
+
+    // Replace, not append.
+    let replaced = run_set_recipe(
+        &store,
+        &SetRecipeScopedArgs {
+            parent_product_id: burger.clone(),
+            ingredients: vec![RecipeIngredientInputDto {
+                ingredient_product_id: bun,
+                quantity_required: 3,
+                unit: "pcs".into(),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0].quantity_required, 3);
+
+    assert_eq!(run_delete_recipe(&store, &burger).unwrap(), 1);
+    assert!(run_get_recipe(&store, &burger).unwrap().is_empty());
+}

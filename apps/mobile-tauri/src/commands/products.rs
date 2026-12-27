@@ -864,6 +864,53 @@ fn run_delete_product(store: &Store<'_>, sku: &str) -> Result<i64, AppError> {
 
 // ── Recipe / BOM commands ───────────────────────────────────────────
 
+/// Map core recipe details onto the wire DTO (shared by get/set).
+fn recipe_dtos(details: Vec<kasirmu_core::recipe::RecipeItemDetails>) -> Vec<RecipeItemDto> {
+    details
+        .into_iter()
+        .map(|d| RecipeItemDto {
+            id: d.id,
+            parent_product_id: d.parent_product_id,
+            ingredient_product_id: d.ingredient_product_id,
+            ingredient_sku: d.ingredient_sku,
+            ingredient_name: d.ingredient_name,
+            quantity_required: d.quantity_required,
+            unit: d.unit,
+            cost_minor: d.cost_minor,
+        })
+        .collect()
+}
+
+/// Inner halves of the recipe doors (extracted for testing).
+fn run_get_recipe(
+    store: &Store<'_>,
+    parent_product_id: &str,
+) -> Result<Vec<RecipeItemDto>, AppError> {
+    Ok(recipe_dtos(store.get_recipe_details(parent_product_id)?))
+}
+
+fn run_set_recipe(
+    store: &Store<'_>,
+    args: &SetRecipeScopedArgs,
+) -> Result<Vec<RecipeItemDto>, AppError> {
+    let inputs: Vec<kasirmu_core::recipe::RecipeIngredientInput> = args
+        .ingredients
+        .iter()
+        .map(|i| kasirmu_core::recipe::RecipeIngredientInput {
+            ingredient_product_id: i.ingredient_product_id.clone(),
+            quantity_required: i.quantity_required,
+            unit: i.unit.clone(),
+        })
+        .collect();
+    Ok(recipe_dtos(
+        store.set_recipe(&args.parent_product_id, &inputs)?,
+    ))
+}
+
+fn run_delete_recipe(store: &Store<'_>, parent_product_id: &str) -> Result<usize, AppError> {
+    Ok(store.delete_recipe(parent_product_id)?)
+}
+
 /// Look up recipe ingredients for a composite product, store-scoped.
 #[command]
 #[specta::specta]
@@ -880,22 +927,10 @@ pub async fn get_recipe_scoped(
             .lock()
             .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db_guard);
-        store.get_recipe_details(&parent_product_id)?
+        run_get_recipe(&store, &parent_product_id)?
     };
 
-    Ok(details
-        .into_iter()
-        .map(|d| RecipeItemDto {
-            id: d.id,
-            parent_product_id: d.parent_product_id,
-            ingredient_product_id: d.ingredient_product_id,
-            ingredient_sku: d.ingredient_sku,
-            ingredient_name: d.ingredient_name,
-            quantity_required: d.quantity_required,
-            unit: d.unit,
-            cost_minor: d.cost_minor,
-        })
-        .collect())
+    Ok(details)
 }
 
 /// Set or update the recipe for a composite product, store-scoped.
@@ -909,38 +944,16 @@ pub async fn set_recipe_scoped(
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::PRODUCTS_UPDATE).await?;
 
-    let inputs: Vec<kasirmu_core::recipe::RecipeIngredientInput> = args
-        .ingredients
-        .iter()
-        .map(|i| kasirmu_core::recipe::RecipeIngredientInput {
-            ingredient_product_id: i.ingredient_product_id.clone(),
-            quantity_required: i.quantity_required,
-            unit: i.unit.clone(),
-        })
-        .collect();
-
     let details = {
         let conn_arc = state.resolve_store(&session_token)?;
         let db_guard = conn_arc
             .lock()
             .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db_guard);
-        store.set_recipe(&args.parent_product_id, &inputs)?
+        run_set_recipe(&store, &args)?
     };
 
-    Ok(details
-        .into_iter()
-        .map(|d| RecipeItemDto {
-            id: d.id,
-            parent_product_id: d.parent_product_id,
-            ingredient_product_id: d.ingredient_product_id,
-            ingredient_sku: d.ingredient_sku,
-            ingredient_name: d.ingredient_name,
-            quantity_required: d.quantity_required,
-            unit: d.unit,
-            cost_minor: d.cost_minor,
-        })
-        .collect())
+    Ok(details)
 }
 
 /// Delete the recipe for a composite product, store-scoped.
@@ -959,7 +972,7 @@ pub async fn delete_recipe_scoped(
             .lock()
             .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db_guard);
-        store.delete_recipe(&parent_product_id)?
+        run_delete_recipe(&store, &parent_product_id)?
     };
     Ok(count)
 }
