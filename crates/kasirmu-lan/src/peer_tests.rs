@@ -897,3 +897,129 @@ async fn peer_phase1_noise_oversized_first_frame_drops_peer() {
         .expect("peer task must end after the discovery read error")
         .unwrap();
 }
+
+/// Spawn one plain peer task with a discovery payload configured, so
+/// phase 1 runs; returns the task, the client socket and the
+/// broadcast sender feeding phase 3.
+async fn spawn_plain_discovery_peer() -> (
+    tokio::task::JoinHandle<()>,
+    tokio::net::TcpStream,
+    tokio::sync::broadcast::Sender<String>,
+) {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "discovery-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            None,
+            Some(Arc::new(
+                "{\"store_id\":\"s1\",\"store_name\":\"Main\",\"kds_devices\":[]}".to_string(),
+            )),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    (server, client, tx)
+}
+
+/// Phase 0 read error: a peer that connects to a PSK-configured
+/// forwarder and hangs up before sending the selector byte ends the
+/// peer task at once — it must not sit in the handshake budget until
+/// the 5s deadline, and nothing is ever written to it.
+#[tokio::test]
+async fn peer_phase0_selector_eof_drops_peer_promptly() {
+    let (_tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "eof-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            Some(Arc::new("s3cret".to_string())),
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let started = std::time::Instant::now();
+    drop(client);
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end when the selector read hits EOF")
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "EOF must end the task promptly, not at the 5s handshake deadline (took {:?})",
+        started.elapsed()
+    );
+}
+
+/// Phase 3 shutdown: when the forwarder's broadcast channel closes,
+/// the peer task ends instead of parking on the heartbeat — in both
+/// the uplink and the no-uplink loop, so a stopping forwarder does
+/// not leak one task (and connection slot) per connected peer.
+#[tokio::test]
+async fn peer_phase3_broadcast_close_ends_peer_task_in_both_loops() {
+    let (handler, _seen) = recorder();
+    for handler in [None, Some(handler)] {
+        let (server, _client, _buffer, tx) = spawn_plain_phase_peer(handler, Vec::new()).await;
+        drop(tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("broadcast close must end the peer task")
+            .unwrap();
+    }
+}
+
+/// Phase 1 plain EOF: a peer that half-closes without sending a
+/// discovery request is not dropped — clean EOF before discovery
+/// means "no request", and the peer still receives the event
+/// stream (no discovery response precedes it).
+#[tokio::test]
+async fn peer_phase1_plain_discovery_eof_still_streams_broadcast() {
+    let (server, mut client, tx) = spawn_plain_discovery_peer().await;
+    tokio::io::AsyncWriteExt::shutdown(&mut client)
+        .await
+        .unwrap();
+    let _ = tx.send("{\"event\":\"after-eof\"}".into());
+
+    let mut reader = tokio::io::BufReader::new(&mut client);
+    let mut line = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+    )
+    .await
+    .expect("broadcast must reach a peer that EOFed before discovery")
+    .unwrap();
+    assert_eq!(
+        line.trim(),
+        "{\"event\":\"after-eof\"}",
+        "first line must be the broadcast, with no discovery response before it"
+    );
+    drop(tx);
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end on broadcast close")
+        .unwrap();
+}
