@@ -3020,3 +3020,32 @@ fn kasirpkg_currency_to_utf8_refuses_non_utf8_bytes_by_sku() {
         "the refusal must name the product and the defect, got: {rendered}"
     );
 }
+
+#[test]
+fn kasirpkg_export_arm_refuses_a_non_array_serialization_by_kind() {
+    // O-M50 second failure mode: an arm that serializes to anything but a
+    // JSON array must refuse, naming the arm and the kind produced —
+    // never degrade to an empty arm in a package that exits 0. A slice
+    // cannot produce these shapes today; the seam exists so the guard
+    // stays pinned for the day an arm stops being a Vec.
+    for (value, kind) in [
+        (serde_json::Value::Null, "null"),
+        (serde_json::json!(true), "a boolean"),
+        (serde_json::json!(42), "a number"),
+        (serde_json::json!("rows"), "a string"),
+        (serde_json::json!({ "rows": [] }), "an object"),
+    ] {
+        let err =
+            export_arm_value(value, "products").expect_err("a non-array export arm must refuse");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("products") && rendered.contains(kind),
+            "the refusal must name the arm and the kind ({kind}), got: {rendered}"
+        );
+    }
+
+    let items = export_arm_value(serde_json::json!([{ "sku": "PRD-1" }]), "products")
+        .expect("an array arm passes through unchanged");
+    assert_eq!(items.len(), 1);
+    assert_eq!(json_kind(&serde_json::json!([])), "an array");
+}
