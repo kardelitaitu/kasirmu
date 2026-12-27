@@ -8759,3 +8759,19 @@ CEILINGS (3 statements, proven and recorded in the suite): :168 snapshotKeys' no
 HARNESS: these adapter cases must re-import the module against a swapped global, so each does vi.resetModules(), defines or deletes globalThis.sessionStorage (restoring the original descriptor in finally, then resetting modules again), and spies console.info where the warm-restore log matters. Statements are the honest metric here; the three dark ones are defensive returns no caller can reach.
 
 VERIFICATION: 38/38 suite; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 154 — LocationPicker: the session guard, stale answers and the auto-pick
+
+TARGET ui/src/features/inventory/LocationPicker.tsx (457 lines) measured against its own suite (ui/src/__tests__/LocationPicker.test.tsx, 25 cases, /tmp/lp1): 152/161 statements, 30/31 functions, 90/106 branches. RESULT with the new sibling suite (32 cases, /tmp/lp4): 161/161 statements = 100%, 31/31 functions, 100/106 branches; 6 residual branch arms, all Localized/localized-copy optionals.
+
+NEW ui/src/__tests__/locationPickerStaleAndAutoPick.test.tsx (7 cases, 242 lines), commit 3bca2736e. It owns the mocks rather than editing the 826-line sibling: a REACTIVE '@/contexts/WorkspaceContext' whose useWorkspace reads a hoisted token box through useSyncExternalStore, because the sibling pins sessionToken to a literal and that makes the whole no-session half of load() unreachable by construction.
+
+Arms closed:
+
+- the no-session half of load() (:100-101) — nothing is read, nothing renders, and the picker comes alive when a token arrives later (the load then carries the NEW token);
+- the staleness re-check AFTER the workspace-binding fetch (:119) — the bindings read is held open, refreshKey bumps and a second load paints the renamed location, then the old binding answer is released and must be dropped; without that guard the stale filter would repaint the pre-rename list;
+- the stale FAILURE re-check (:148) — a first read rejected after a newer read already painted the list must not raise the error banner;
+- the auto-select when no value exists: the primary arm (:142 col 24) and the no-primary fallback to the first returned row (:142 col 45, :143, :144) — the fallback was the only untested half and is what a fresh workspace with an unset is_primary hits;
+- the trigger's close path (:334) re-seeding the highlight: open, arrow down to the second option, close through the trigger, reopen and the active descendant is back on the SELECTED location, not the arrow target.
+
+VERIFICATION: 32/32 across both LocationPicker suites; guard group errorPolicyCompliance + screenExtraction + featureCommentPaths 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
