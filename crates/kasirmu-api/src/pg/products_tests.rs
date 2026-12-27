@@ -806,3 +806,68 @@ async fn pg_image_refs_present_is_positional_tenant_scoped_and_refcount_aware() 
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// `product_images.position` is BIGINT in the port schema while
+/// `ProductImage` carries i32, and the column has no CHECK bounding it.
+/// A drifted value outside i32 must fail the read as a Db error naming
+/// the column — never wrap into a plausible display order. (Slot needs
+/// no twin test: its CHECK (1..=5) makes the same overflow unreachable.)
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_product_image_position_outside_i32_refuses_the_read() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_img_position").await else {
+        return;
+    };
+    let created = create_product(
+        &pool,
+        "tenant-a",
+        "POS-1",
+        "Positioned",
+        usd(1),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create product");
+    for drifted in [i64::from(i32::MAX) + 1, i64::from(i32::MIN) - 1] {
+        {
+            let client = pool.get().await.unwrap();
+            client
+                .execute(
+                    "INSERT INTO product_images (product_id, slot, hash, position) \
+                     VALUES ($1, 1, 'hash-a', $2) \
+                     ON CONFLICT (product_id, slot) DO UPDATE SET position = EXCLUDED.position",
+                    &[&created.product.id, &drifted],
+                )
+                .await
+                .unwrap();
+        }
+        let err = get_product(&pool, "tenant-a", "POS-1")
+            .await
+            .expect_err("a position outside i32 must refuse, not wrap");
+        assert!(
+            matches!(&err, PgError::Db(detail) if detail.contains("product_images.position")),
+            "position {drifted}: expected Db naming the column, got {err:?}"
+        );
+    }
+    // Back inside i32, the same row reads cleanly with its position intact.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "UPDATE product_images SET position = 7 WHERE product_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+    }
+    let fetched = get_product(&pool, "tenant-a", "POS-1")
+        .await
+        .expect("get_product after repair")
+        .expect("product exists");
+    assert_eq!(fetched.images.len(), 1);
+    assert_eq!(fetched.images[0].position, 7);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
