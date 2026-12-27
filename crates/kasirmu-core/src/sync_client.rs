@@ -684,56 +684,10 @@ pub async fn push_memos_to_server(
     read_sync_response_json(resp, SYNC_SMALL_RESPONSE_MAX_BYTES, "memo sync ack").await
 }
 
-/// One active memo served by the cloud (`GET /api/v1/memos/active`).
-///
-/// Wire-mirrors `kasirmu_api::pg::ActiveMemoPg` (snake_case field names —
-/// that struct carries no serde rename), so the tablet can map it into
-/// its display DTO without a serde rename on either side.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ActiveMemoCloud {
-    /// Memo id.
-    pub id: String,
-    /// Targeted location ids; empty ⇒ Organization Memo.
-    pub location_ids: Vec<String>,
-    /// Author's user id.
-    pub author_user_id: String,
-    /// Author's role snapshot.
-    pub author_role: String,
-    /// Title.
-    pub title: String,
-    /// Body.
-    pub body: String,
-    /// Display duration.
-    pub duration: String,
-    /// Current revision.
-    pub revision: i64,
-    /// Publish instant, if published.
-    pub published_at: Option<String>,
-    /// Expiry instant, if published.
-    pub expires_at: Option<String>,
-    /// Creation timestamp.
-    pub created_at: String,
-    /// This terminal's delivery state.
-    pub delivery_status: String,
-}
-
-/// Server-issued poll cadence (base + KDS interval in seconds).
-#[derive(Debug, Clone, Deserialize)]
-pub struct MemoCadenceCloud {
-    /// Base notification interval in seconds.
-    pub base_interval_secs: i64,
-    /// KDS interval in seconds (2 × base).
-    pub kds_interval_secs: i64,
-}
-
-/// Response envelope for `GET /api/v1/memos/active`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ActiveMemosCloudResponse {
-    /// The memos this terminal should display.
-    pub memos: Vec<ActiveMemoCloud>,
-    /// Server-issued poll cadence.
-    pub cadence: MemoCadenceCloud,
-}
+// The cloud-served memo wire shapes live in `foundation::memo_dto`
+// with the display DTO they convert into; re-exported here so every
+// existing `kasirmu_core::sync_client::` path keeps resolving.
+pub use foundation::memo_dto::{ActiveMemoCloud, ActiveMemosCloudResponse, MemoCadenceCloud};
 
 /// Fetch the memos a terminal should display from the cloud
 /// (`GET /api/v1/memos/active?terminal_id=…`, async). The bearer token

@@ -7,6 +7,11 @@
 
 use super::*;
 
+// Memo/ActiveMemo used to reach these tests through super::* while
+// the DTO band lived in memo.rs; the DTOs now live in
+// foundation::memo_dto, so the domain types are named directly.
+use kasirmu_core::memo::{ActiveMemo, Memo};
+
 use crate::testing::TestBridge;
 use kasirmu_core::migrations;
 use platform_core::StoreDatabaseManager;
