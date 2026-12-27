@@ -8882,3 +8882,29 @@ topologyExport gained nine cases in its own suite. Strict-envelope refusals: met
 usePosCartActions gained nine cases in its existing guards suite (its global beforeEach resets the api mocks). The cart handle: a second ensureCart returning the SAME cart without a second start_sale (a second sale would split the till); an already-overridden deduction location remembering itself so the badge does not invite a duplicate override; a lookup with no name degrading to the location ID; and a failed open toasting pos-toast-cart-create-failed, returning null, and RETRYING on the next call rather than latching the failure. Also the badge opening the FastPIN overlay, an override confirm with no selected line doing nothing, undo with an empty pill, and a populated pill clearing through the exit fade (asserting by line id after advancing the 200 ms fade). The last two cases cover the optional-argument coalescer: meta in the THIRD position, meta in the SECOND with quantity defaulting to 1, and an explicit null second argument falling through to the third instead of reaching addProduct as a null meta.
 
 VERIFICATION: 14 new + 32 export + 38 cart tests green; guard group (errorPolicyCompliance, featureCommentPaths, screenExtraction, mockFactorySurface) 363/363; UI typecheck exactly 26; ESLint 0. One self-inflicted typecheck slip (an unused helper left in the new suite) moved the count to 27 and was removed before the commit — the COUNT is the gate.
+
+## Round 162 — PriceOverrideModal 90.3% -> 97.8%, and the retail view mode that had no caller
+
+| File | Before (union of its suites) | After | Commit |
+|---|---|---|---|
+| ui/src/features/sales/PriceOverrideModal.tsx | 121/134 stmts, 30/32 fn, 69/84 br | **131/134, 32/32, 80/84** | fea17d873 |
+| ui/src/features/retail/hooks/useRetailColumnPrefs.ts | 71/77 stmts, 20/23 fn, 37/42 br | **77/77, 23/23, 41/42** | fea17d873 |
+
+NEW ui/src/__tests__/priceOverrideModalResilience.test.tsx (10 cases). The five suites beside it drive the price step, the username step and the happy PIN; what none of them did was BOUND the pad or LOOK at a failure:
+- the pad stops accepting digits at PIN_MAX_LENGTH (a ninth press must not widen the PIN) and every key of the bottom row reaches handlePinDigit;
+- two Enter keydowns dispatched in ONE act() submit exactly once — the window the hook's own comment says it fixed with a ref, because React batching still reads loading === false on the second call;
+- a digit replayed while the verification is in flight is ignored (the pad area stays mounted and its keydown handler is the gate);
+- a SHORT Enter spends no attempt (each rejection costs a rate-limit slot);
+- a failed verification shows the LOCALIZED copy, never the backend text, clears the pad and does not confirm;
+- Back returns from the username step to the price step;
+- a username form submitted with only spaces does not advance (Enter submits a form even when the disabled submit button would refuse a click);
+- text the money field cannot parse ('1.2.3') disables Next instead of falling back to the previous amount;
+- unmounting during the exit fade cancels the pending onClose.
+
+Documented ceiling (in the suite): :99 attemptVerify's min-length return (Confirm disabled below the minimum, Enter tests the same threshold), :153-155 handlePriceConfirm's zero branch (Next disabled on the identical predicate), :233 handleGoBack's price-step arm (Back is not rendered there), and :369 the username step's error slot (error is only ever set on the PIN step and Back clears it).
+
+useRetailColumnPrefs gained seven cases in its own suite. setViewMode had NO caller in any suite, so the grid/text mode was persisted, written locally and asserted nowhere. Also covered: a locally chosen grid mode restored BEFORE the server answers (the lazy initialiser is the instant-restore source); the server adopting 'grid' when it actually carries one; an unknown server value KEEPING the operator's local choice (the 'absent key is not an answer' contract from the hook's own header); server column lists that hold no legal id, and a JSON field that is not a list at all, both falling back to defaults; and a REFUSED server write swallowed while localStorage keeps the change.
+
+HARNESS FIX that was a real defect in the suite: its afterEach called restoreAllMocks, but a previous case had installed mockResolvedValue on the module mock, which restoreAllMocks does NOT undo — every later case silently adopted the earlier store's answer. The beforeEach now re-arms the default reader explicitly.
+
+VERIFICATION: 10 + 28 tests green; guard group 401/401 with both suites; UI typecheck exactly 26; ESLint 0. Ceiling recorded for the one dark branch arm (persist's `value ?? ''`: every caller passes a string).
