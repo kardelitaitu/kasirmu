@@ -100,7 +100,18 @@ pub fn validate_logo_path(
         return Err(BridgeError::Invalid("logo path must be a file".into()));
     }
 
-    // Convert back to a string for storage.
+    canonical_logo_string(&canonical_path)
+}
+
+/// The stored spelling of a canonical logo path.
+///
+/// Split out so the non-UTF-8 refusal is reachable on every platform:
+/// APFS rejects creating such a name at all, so no filesystem fixture
+/// on macOS can drive it through `validate_logo_path`, but the
+/// decision itself is a pure path question and the settings value it
+/// feeds is TEXT — a lossy conversion would store a path that names
+/// no file.
+fn canonical_logo_string(canonical_path: &Path) -> Result<String, BridgeError> {
     canonical_path
         .to_str()
         .map(|s| s.to_string())

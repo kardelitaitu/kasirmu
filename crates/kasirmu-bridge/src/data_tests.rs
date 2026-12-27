@@ -9081,3 +9081,45 @@ fn s32e_gate_key_scan_fault_arms_name_the_scan() {
         "a blob key must abort the scan, not read as absent"
     );
 }
+
+// ── Slice 34c: data fault doors ─────────────────────────────────────
+//
+// The slice33 ranking left data.rs at two uncovered lines: the
+// queue writer's restore-request encode mapping (now the shared
+// `encode_restore_request` body in data/restore.rs, pinned there
+// with a serializer that does fail) and the opened package
+// handle's metadata fault mapping (`fstat` on a live handle cannot
+// be made to fail by a fixture). Swallowing that fault as length 0
+// would hand the bounded reader a lying capacity hint; treating a
+// non-regular handle as a package would read a directory as bytes.
+
+#[test]
+fn s34c_opened_package_len_faults_refuse_and_regular_files_report() {
+    let err = opened_package_len(
+        "pkg.kasirpkg",
+        Err(std::io::Error::other("s34c deliberate metadata fault")),
+    )
+    .expect_err("a metadata fault must refuse, never read as length 0");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg)
+            if msg.contains("reading file metadata")),
+        "metadata fault must be Internal naming the read: {err:?}"
+    );
+
+    let dir = kasirmu_test_support::tempdir();
+    let err = opened_package_len("pkg.kasirpkg", std::fs::metadata(dir.path()))
+        .expect_err("a directory handle is not a package");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg)
+            if msg.contains("not a regular file")),
+        "directory handle must refuse by name: {err:?}"
+    );
+
+    // Control: a regular file reports its real length.
+    let pkg = dir.path().join("pkg.kasirpkg");
+    std::fs::write(&pkg, b"package-bytes").unwrap();
+    assert_eq!(
+        opened_package_len("pkg.kasirpkg", std::fs::metadata(&pkg)).unwrap(),
+        13
+    );
+}

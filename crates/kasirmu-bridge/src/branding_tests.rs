@@ -980,3 +980,64 @@ fn s30e_validate_logo_path_symlink_escape_and_non_utf8_target_refuse() {
         );
     }
 }
+
+// ── Slice 34c: branding fault doors ─────────────────────────────────
+//
+// The slice33 ranking left branding.rs at two uncovered lines: the
+// non-UTF-8 logo refusal (unreachable through a macOS filesystem
+// fixture, since APFS rejects creating such a name) and the
+// pre-auth read's `opening store db` arm (the scoped twin's was
+// pinned in slice 30e, the lock-screen reader's was not). A lossy
+// logo spelling would store a path naming no file; an open fault
+// swallowed as empty branding would present a broken primary store
+// as an unbranded lock screen.
+
+#[cfg(unix)]
+#[test]
+fn s34c_canonical_logo_string_refuses_non_utf8_and_keeps_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let non_utf8 = PathBuf::from(std::ffi::OsStr::from_bytes(b"/app-data/logo-\xff.png"));
+    let err = canonical_logo_string(&non_utf8)
+        .expect_err("a non-UTF-8 canonical logo path must be refused, not lossy-stored");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg) if msg.contains("non-UTF-8")),
+        "expected the non-UTF-8 refusal, got: {err:?}"
+    );
+
+    // Control: an ordinary UTF-8 path round-trips verbatim.
+    assert_eq!(
+        canonical_logo_string(Path::new("/app-data/logo.png")).unwrap(),
+        "/app-data/logo.png"
+    );
+}
+
+#[tokio::test]
+async fn s34c_pre_auth_read_refuses_a_primary_store_that_cannot_open() {
+    // Control: the seeded primary answers before the fault.
+    let tb = TestBridge::new();
+    assert!(get_brand_settings(&tb.ctx()).await.is_ok());
+
+    // A primary location id that cannot name a file inside the data
+    // directory (a corrupt or hand-edited locations row) refuses at
+    // open_store as Internal naming the open — never as empty
+    // branding and never as a permission denial.
+    {
+        let ctx = tb.ctx();
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF; DELETE FROM locations; \
+                 INSERT INTO locations (id, name, is_primary) \
+                 VALUES ('../evil', 'Evil', 1); PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+    }
+    let err = get_brand_settings(&tb.ctx())
+        .await
+        .expect_err("a primary store that cannot open must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("opening store db")),
+        "pre-auth read over an unopenable primary store: {err:?}"
+    );
+}
