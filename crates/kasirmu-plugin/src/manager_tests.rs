@@ -2096,3 +2096,67 @@ fn fire_event_oversized_args_refuse_before_any_hook_runs() {
     assert_eq!(discounts.len(), 1);
     assert_eq!(discounts[0].percent, 7);
 }
+
+#[test]
+fn legacy_hook_doors_fail_closed_when_plugin_environment_is_missing() {
+    // A loaded plugin whose isolated environment can no longer be
+    // resolved from the VM registry is a merchant rule that cannot be
+    // evaluated — the same class as a raising hook. Silently skipping
+    // it would let validate_order pass checkout unvalidated, and would
+    // silently drop the discount/tax override. Every legacy door must
+    // refuse loudly, naming the plugin.
+    let lua = r#"
+function validate_order(lines, total_minor, currency)
+    return {}
+end
+function apply_discount(lines)
+    return nil
+end
+function calc_line_tax(sku, qty, unit_price_minor, currency)
+    return nil
+end
+"#;
+    let (_dir, root) = create_plugin_dir(
+        "env-missing",
+        lua,
+        &["cart:read", "cart:write", "tax:write"],
+    );
+    let mut mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    // Sanity: with its environment intact the plugin validates cleanly.
+    assert!(
+        mgr.validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+            .unwrap()
+            .is_empty()
+    );
+
+    // Corrupt the registry slot: it now holds a non-table value, so
+    // resolving the plugin environment fails.
+    let bad_key = mgr.runtime.inner().create_registry_value(42).unwrap();
+    mgr.plugins[0].env_key = bad_key;
+
+    let validate_err = mgr
+        .validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+        .expect_err("missing environment must fail validation closed, not pass the order")
+        .to_string();
+    assert!(
+        validate_err.contains("env-missing"),
+        "validate refusal must name the plugin, got: {validate_err}"
+    );
+    let discount_err = mgr
+        .apply_discount(&[line("SKU", 1, 1000, "IDR")])
+        .expect_err("missing environment must surface, not read as no discount")
+        .to_string();
+    assert!(
+        discount_err.contains("env-missing"),
+        "discount refusal must name the plugin, got: {discount_err}"
+    );
+    let tax_err = mgr
+        .calc_line_tax("SKU", 1, 1000, "IDR")
+        .expect_err("missing environment must surface, not fall back to the DB rate")
+        .to_string();
+    assert!(
+        tax_err.contains("env-missing"),
+        "tax refusal must name the plugin, got: {tax_err}"
+    );
+}

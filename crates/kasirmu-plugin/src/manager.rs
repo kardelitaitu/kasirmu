@@ -874,6 +874,28 @@ impl PluginManager {
         })
     }
 
+    /// Resolve a loaded plugin's isolated environment, failing closed.
+    ///
+    /// A plugin that loaded but whose environment can no longer be
+    /// resolved from the VM registry is a merchant rule that cannot be
+    /// evaluated — the same class as a raising hook. The legacy doors
+    /// must refuse loudly rather than silently skip the plugin:
+    /// skipping in `validate_order` would pass checkout unvalidated,
+    /// and skipping in the pricing doors would silently drop the
+    /// discount or tax override. (`fire_event` keeps its documented
+    /// warn-and-skip: event hooks are notifications, not checkout
+    /// gates.)
+    fn plugin_env(lua: &mlua::Lua, sandbox: &PluginSandbox) -> Result<mlua::Table, LuaError> {
+        lua.registry_value::<mlua::Table>(&sandbox.env_key)
+            .map_err(|e| {
+                LuaError::Script(format!(
+                    "plugin '{}' environment is missing from the VM registry — \
+                     refusing to evaluate checkout without its rules: {e}",
+                    sandbox.id
+                ))
+            })
+    }
+
     /// Validate the order through every plugin's legacy `validate_order` hook.
     ///
     /// Each plugin's hook is looked up in that plugin's own environment
@@ -900,9 +922,7 @@ impl PluginManager {
             if !sandbox.permissions.contains(&Permission::CartRead) {
                 continue;
             }
-            let Ok(env) = lua.registry_value::<mlua::Table>(&sandbox.env_key) else {
-                continue;
-            };
+            let env = Self::plugin_env(lua, sandbox)?;
             errors.extend(self.runtime.validate_order_in_env(
                 &env,
                 lines,
@@ -935,9 +955,7 @@ impl PluginManager {
             if !sandbox.permissions.contains(&Permission::CartWrite) {
                 continue;
             }
-            let Ok(env) = lua.registry_value::<mlua::Table>(&sandbox.env_key) else {
-                continue;
-            };
+            let env = Self::plugin_env(lua, sandbox)?;
             if let Some(result) = self.runtime.apply_discount_in_env(&env, lines)? {
                 return Ok(Some(result));
             }
@@ -963,9 +981,7 @@ impl PluginManager {
             if !sandbox.permissions.contains(&Permission::TaxWrite) {
                 continue;
             }
-            let Ok(env) = lua.registry_value::<mlua::Table>(&sandbox.env_key) else {
-                continue;
-            };
+            let env = Self::plugin_env(lua, sandbox)?;
             if let Some(result) =
                 self.runtime
                     .calc_line_tax_in_env(&env, sku, qty, unit_price_minor, currency)?
