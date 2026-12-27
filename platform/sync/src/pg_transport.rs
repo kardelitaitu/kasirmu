@@ -234,11 +234,16 @@ fn classify_anchor_expiry(
 ///
 /// A malformed or missing cursor yields `(None, None)` — the caller then
 /// starts from `since` (or the beginning on first sync), mirroring the
-/// HTTP server's `splitn(2, '|')` decoding.
+/// HTTP server's `splitn(2, '|')` decoding. An empty half is malformed:
+/// no row occupies the `""` resume point, and a timestamptz-typed
+/// remote rejects the empty bind outright, so honouring it would fail
+/// every pull behind the same poison cursor instead of restarting.
 fn decode_pull_cursor(cursor: Option<&str>) -> (Option<String>, Option<String>) {
     match cursor.and_then(|c| c.split_once('|')) {
-        Some((ts, id)) => (Some(ts.to_owned()), Some(id.to_owned())),
-        None => (None, None),
+        Some((ts, id)) if !ts.is_empty() && !id.is_empty() => {
+            (Some(ts.to_owned()), Some(id.to_owned()))
+        }
+        _ => (None, None),
     }
 }
 

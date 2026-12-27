@@ -449,6 +449,18 @@ fn decode_pull_cursor_splits_on_pipe() {
 fn decode_pull_cursor_missing_or_malformed() {
     assert_eq!(decode_pull_cursor(None), (None, None));
     assert_eq!(decode_pull_cursor(Some("no-pipe")), (None, None));
+    // An empty half is malformed too: binding "" as the cursor
+    // timestamp/id resumes from a point no row ever occupied (and a
+    // timestamptz-typed remote rejects "" outright, failing every
+    // pull behind the same poison cursor). Restart from `since`,
+    // exactly like the no-pipe shape.
+    assert_eq!(decode_pull_cursor(Some("|item-42")), (None, None));
+    assert_eq!(
+        decode_pull_cursor(Some("2026-01-01T00:00:00Z|")),
+        (None, None)
+    );
+    assert_eq!(decode_pull_cursor(Some("|")), (None, None));
+    assert_eq!(decode_pull_cursor(Some("")), (None, None));
 }
 
 #[test]
