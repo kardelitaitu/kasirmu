@@ -1123,3 +1123,85 @@ async fn sale_doors_fail_closed_on_storage_errors() {
         "an unguarded record that never reached storage must not report success"
     );
 }
+
+/// A recipe whose ingredients carry no cost sums to a BOM total of 0,
+/// which is "no cost known", not a measured zero: the frozen line cost
+/// must stay NULL (exactly as the local writer leaves it) rather than
+/// becoming a frozen 0 that COGS reporting would read as a real,
+/// fully-margined cost. The product identity still freezes.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_zero_bom_cost_freezes_null_not_zero() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_bom_zero").await else {
+        eprintln!("PG sales BOM-zero test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-bom-zero-{}", uuid::Uuid::now_v7());
+
+    // The dish (the valid_sale line's sku) and its ingredient both carry
+    // cost_minor = 0: the dish's cost lives in the recipe, and the
+    // ingredient has no cost recorded yet.
+    crate::pg::create_product(
+        &pool,
+        &tenant,
+        "COFFEE",
+        "Coffee",
+        idr_money(10_000),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create dish");
+    crate::pg::create_product(
+        &pool,
+        &tenant,
+        "BEANS",
+        "Beans",
+        idr_money(1_000),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create ingredient");
+    let client = pool.get().await.expect("client");
+    client
+        .execute(
+            "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required) \
+             SELECT $1, d.id, i.id, 3 FROM products d, products i \
+              WHERE d.tenant_id = $2 AND d.sku = 'COFFEE' \
+                AND i.tenant_id = $2 AND i.sku = 'BEANS'",
+            &[&uuid::Uuid::now_v7().to_string(), &tenant],
+        )
+        .await
+        .expect("recipe row");
+
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+
+    let row = client
+        .query_one(
+            "SELECT cost_minor, product_name FROM sale_lines WHERE sale_id = $1",
+            &[&sale.id],
+        )
+        .await
+        .expect("frozen line row");
+    assert_eq!(
+        row.get::<_, Option<i64>>(0),
+        None,
+        "a zero BOM total is no cost known and must freeze NULL, not a frozen zero"
+    );
+    assert_eq!(
+        row.get::<_, Option<String>>(1).as_deref(),
+        Some("Coffee"),
+        "the product identity freezes even when its cost is unknown"
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
