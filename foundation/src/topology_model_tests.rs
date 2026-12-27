@@ -98,6 +98,11 @@ fn unknown_node_and_port_spellings_land_in_the_catch_all_and_match_nothing() {
     assert_eq!(WireDirection::from("one-way"), WireDirection::OneWay);
     assert!(WireDirection::TwoWay == "two-way");
     assert!(WireDirection::Unknown != "unknown");
+    // A corrupt stored direction reads Unknown (rejected on save), never
+    // a guessed flow: guessing one-way would silently reverse a wire.
+    assert_eq!(WireDirection::from("sideways"), WireDirection::Unknown);
+    assert_eq!(WireDirection::from(""), WireDirection::Unknown);
+    assert_eq!(WireDirection::from("ONE-WAY"), WireDirection::Unknown);
 
     // The same catch-all applies on the wire, not just via `From`.
     let node: TopologyNodePayload =
