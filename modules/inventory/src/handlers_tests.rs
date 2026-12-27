@@ -693,8 +693,20 @@ fn handler_refuses_a_sale_beyond_available_stock() {
         seed_product(&conn); // COFFEE, qty 10
     }
     let handler = InventoryStockHandler::new(db.clone());
-    let r = handler.handle(&sale_event("COFFEE", 11));
-    assert!(r.is_err(), "overselling must refuse, got: {r:?}");
+    let err = handler
+        .handle(&sale_event("COFFEE", 11))
+        .expect_err("overselling must refuse");
+    // The refusal must be the insufficient-stock validation, not the
+    // schema CHECK (qty >= 0) surfacing as a bare database error: the
+    // operator action for a shortage is counting shelves, and a
+    // constraint message sends them to the database instead. The
+    // unguarded UPDATE used to hit that CHECK first, so this arm of
+    // the handler was unreachable for a stocked product.
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("insufficient stock for SKU COFFEE"),
+        "overselling must refuse as insufficient stock, got: {msg}"
+    );
     let conn = db.lock().unwrap();
     let qty: i64 = conn
         .query_row(
@@ -725,8 +737,41 @@ fn handler_refuses_when_a_bom_ingredient_is_short() {
     }
     let handler = InventoryStockHandler::new(db.clone());
     // 2 cakes need 12 COFFEE; only 10 exist.
-    let r = handler.handle(&sale_event("CAKE", 2));
-    assert!(r.is_err(), "a short ingredient must refuse, got: {r:?}");
+    let err = handler
+        .handle(&sale_event("CAKE", 2))
+        .expect_err("a short ingredient must refuse");
+    // Same classification rule as the simple arm, naming the short
+    // ingredient rather than surfacing the schema CHECK.
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("insufficient stock for SKU COFFEE"),
+        "a short ingredient must refuse as insufficient stock, got: {msg}"
+    );
+}
+
+/// A known stocked product with no inventory row at all is a
+/// shortage, not an unknown SKU: the unknown-SKU arm skips the line,
+/// so collapsing the two would settle the sale with nothing deducted.
+#[test]
+fn handler_refuses_a_known_product_with_no_stock_row() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p1', 'COFFEE', 'Coffee', 350, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 1))
+        .expect_err("a missing stock row must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("insufficient stock for SKU COFFEE"),
+        "a missing stock row must refuse as insufficient stock, got: {msg}"
+    );
 }
 
 /// An unmapped stored product_type still deducts (the deliberate product

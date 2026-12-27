@@ -190,8 +190,13 @@ impl InventoryStockHandler {
             // prepared at each site. The cache is keyed by SQL text and lives on the
             // `Connection`; `Transaction` derefs to its `Connection`, so `tx` reaches
             // the same cache the connection keeps across transactions.
-            let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 RETURNING qty")?;
-            // No row is a shortage; a database error surfaces as itself.
+            let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 AND qty >= ?1 RETURNING qty")?;
+            // The qty guard makes a shortage (or a missing stock row)
+            // return no row, so it refuses as insufficient stock below.
+            // Unguarded, the schema CHECK (qty >= 0) fired first and the
+            // shortage surfaced as a bare database error, leaving the
+            // validation arm unreachable for a stocked product. A real
+            // database error still surfaces as itself.
             let new_qty: Result<i64, rusqlite::Error> =
                 update_stmt.query_row(params![qty, now, &product_id], |r| r.get(0));
             match new_qty {
@@ -237,8 +242,10 @@ impl InventoryStockHandler {
                 // O-M64: same SQL text as the simple-product arm above, so this takes
                 // the already-prepared statement out of the connection's cache instead
                 // of preparing it once per ingredient.
-                let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 RETURNING qty")?;
-                // Same split as the simple arm.
+                let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 AND qty >= ?1 RETURNING qty")?;
+                // Same split as the simple arm: the qty guard routes a
+                // short or missing ingredient row to insufficient stock
+                // instead of the schema CHECK.
                 let new_qty: Result<i64, rusqlite::Error> = update_stmt
                     .query_row(params![deduct_qty, now, &ingredient_product_id], |r| {
                         r.get(0)
