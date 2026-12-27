@@ -190,6 +190,20 @@ const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
 /// still equals the authoritative constant.
 pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;
 
+/// Maximum script file size (1 MiB) the file doors
+/// ([`LuaRuntime::load_file`], [`LuaRuntime::load_file_in_env`], and
+/// [`LuaRuntime::load_dir`] through them) will read.
+///
+/// Mirrors `kasirmu-plugin`'s loader cap of the same name/value:
+/// duplicated here rather than imported because this crate must not
+/// depend on the plugin manager, and the read site is the door a
+/// script file passes through, so the bound is enforced there too.
+/// Public so a cross-crate pin test can assert the mirror still
+/// equals the loader constant, as with [`MAX_TAX_RATE_BPS`]. The
+/// 10 MiB VM cap cannot substitute: an unbounded host read
+/// allocates the whole file before the VM sees a byte.
+pub const MAX_SCRIPT_FILE_SIZE: u64 = 1024 * 1024;
+
 /// A line item passed into Lua business-rule hooks.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CartLineData {
@@ -440,9 +454,12 @@ impl LuaRuntime {
     }
 
     /// Load a Lua script from a file path.
+    ///
+    /// The file must be a regular file of at most
+    /// [`MAX_SCRIPT_FILE_SIZE`] bytes; oversized and
+    /// non-regular files refuse before anything executes.
     pub fn load_file(&self, path: impl AsRef<Path>) -> Result<(), LuaError> {
-        let code = std::fs::read_to_string(path.as_ref())
-            .map_err(|e| LuaError::Load(format!("read {:?}: {e}", path.as_ref())))?;
+        let code = read_script_file(path.as_ref())?;
         self.load_str(&code)
     }
 
@@ -527,8 +544,7 @@ impl LuaRuntime {
         path: impl AsRef<Path>,
         env: &mlua::Table,
     ) -> Result<(), LuaError> {
-        let code = std::fs::read_to_string(path.as_ref())
-            .map_err(|e| LuaError::Load(format!("read {:?}: {e}", path.as_ref())))?;
+        let code = read_script_file(path.as_ref())?;
         self.load_str_in_env(&code, env)
     }
 
@@ -931,6 +947,43 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
+
+/// Read a script file with the [`MAX_SCRIPT_FILE_SIZE`] cap and a
+/// regular-file refusal, before any of it executes.
+///
+/// Metadata is checked before opening: opening a FIFO blocks until
+/// a writer appears, so an open-then-check shape hangs the load
+/// forever on a FIFO named like a script. The bounded `take` read
+/// then caps host allocation even if the file grows (or is swapped)
+/// between the metadata check and the read, and invalid UTF-8
+/// refuses as a load error instead of being lossy-decoded into
+/// something executable.
+fn read_script_file(path: &Path) -> Result<String, LuaError> {
+    use std::io::Read as _;
+
+    let meta =
+        std::fs::metadata(path).map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))?;
+    if !meta.is_file() {
+        return Err(LuaError::Load(format!("read {path:?}: not a regular file")));
+    }
+    if meta.len() > MAX_SCRIPT_FILE_SIZE {
+        return Err(LuaError::Load(format!(
+            "read {path:?}: exceeds maximum script file size ({MAX_SCRIPT_FILE_SIZE} bytes)"
+        )));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))?
+        .take(MAX_SCRIPT_FILE_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))?;
+    if bytes.len() as u64 > MAX_SCRIPT_FILE_SIZE {
+        return Err(LuaError::Load(format!(
+            "read {path:?}: exceeds maximum script file size ({MAX_SCRIPT_FILE_SIZE} bytes)"
+        )));
+    }
+    String::from_utf8(bytes).map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))
+}
 
 /// Build an mlua table from CartLineData.
 fn build_lines_table(lua: &mlua::Lua, lines: &[CartLineData]) -> Result<mlua::Table, LuaError> {
