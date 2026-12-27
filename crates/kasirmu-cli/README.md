@@ -152,9 +152,9 @@ initialised store (`be3dec251`, +19 lines above them).)
 - `NON_DURABLE_REFUSAL` states the non-durable-keychain refusal before the check
   at `crates/kasirmu-cli/src/commands/rekey.rs:166`.
 - `require_rekey_database` refuses a database path it would have to create
-  at `crates/kasirmu-cli/src/commands/rekey.rs:798`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:808`.
 - The keychain line prints `NOT DURABLE` right after `LONG_HELP`
-  at `crates/kasirmu-cli/src/commands/rekey.rs:854-863`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:863-872`.
 - `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
 and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:598`.
 
