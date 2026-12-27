@@ -402,3 +402,51 @@ async fn sending_to_a_dead_writer_counts_every_lost_event() {
         "all three events were lost to the dead writer, so all three must be counted"
     );
 }
+
+/// THE PIN: a writer that dies MID-drain — after taking the first event
+/// into its queue — counts exactly the events still undelivered, no more
+/// and no fewer. Distinct timing from the already-dead writer above: the
+/// refusal arrives through the parked , not the closed
+/// check, and the event already handed over is not counted again.
+#[tokio::test]
+async fn a_writer_dying_mid_drain_counts_only_the_undelivered_events() {
+    let (tx, rx) = mpsc::channel::<AuditMsg>(1);
+    let failures = Arc::new(AtomicU64::new(0));
+    let pending = std::collections::VecDeque::from([
+        AuditMsg::Row(AuditRow(entry_tagged("MID-DRAIN-1"))),
+        AuditMsg::Row(AuditRow(entry_tagged("MID-DRAIN-2"))),
+        AuditMsg::Row(AuditRow(entry_tagged("MID-DRAIN-3"))),
+    ]);
+    let drain = tokio::spawn({
+        let failures = Arc::clone(&failures);
+        let tx = tx.clone();
+        async move {
+            StoreAuditSink::send_pending(&tx, &failures, &Arc::new(AtomicU64::new(0)), pending)
+                .await
+        }
+    });
+
+    // Wait until the first event is in the writer queue and the drain is
+    // parked trying to hand over the second. Bounded, so a regression
+    // fails with a message instead of hanging the suite.
+    let parked = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while tx.capacity() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(parked.is_ok(), "the drain must fill the writer queue");
+
+    drop(rx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let delivered = tokio::time::timeout(std::time::Duration::from_secs(10), drain)
+        .await
+        .expect("the drain must finish once the writer is gone")
+        .expect("the drain task must not panic");
+
+    assert!(!delivered, "a dead writer cannot have taken every event");
+    assert_eq!(
+        failures.load(Ordering::Relaxed),
+        2,
+        "the first event was handed over; the two still undelivered must be counted"
+    );
+}
