@@ -181,7 +181,7 @@ fn custom_preset_has_no_permissions() {
         .find(|p| p.id == builtin_roles::CUSTOM)
         .expect("custom preset");
     assert_eq!(preset.name, "Custom");
-    assert!(preset.permissions.is_empty());
+    assert_eq!(preset.permissions, [] as [std::string::String; 0]);
     let json = preset.permissions_json();
     assert_eq!(json, "[]");
 }

@@ -3301,7 +3301,7 @@ fn pin_classifies_a_computed_name_built_behind_the_wrapper() {
     // suppresses only the offender.
     let (sites, _, offenders) = classify_invoke_surface(computed, true);
     assert_eq!(sites, 1, "toleration must not shrink the denominator");
-    assert!(offenders.is_empty());
+    assert_eq!(offenders, [] as [usize; 0]);
 
     // Toleration is a claim about a PATH, so it is tested as one. The four surviving
     // production computed sites live in two real files, and a fix that stopped tolerating

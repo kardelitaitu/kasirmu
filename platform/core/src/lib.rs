@@ -41,6 +41,9 @@ pub mod file_hardening;
 pub mod permission_registry;
 pub mod rbac;
 pub mod settings;
+/// Settings IPC wire DTOs (moved from kasirmu-bridge 2026-12-27; the bridge
+/// re-exports this as `settings::dto` so shell call sites are unchanged).
+pub mod settings_dto;
 pub mod staff;
 pub mod terminal_profile;
 

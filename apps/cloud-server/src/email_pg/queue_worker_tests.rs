@@ -303,7 +303,7 @@ async fn timestamp_failure_repoll_sends_nobody_pg() {
     })
     .await
     .unwrap();
-    assert!(undelivered.is_empty());
+    assert_eq!(undelivered, []);
 
     let attempts_send = attempts.clone();
     let sent = deliver_and_close_pg(
@@ -410,7 +410,7 @@ fn parse_recipients_pg_refuses_blank_entries_by_position() {
     assert!(err.contains("#2"), "{err}");
     assert!(err.contains("empty"), "{err}");
     // Empty list is not an error here; the caller warns and skips.
-    assert!(parse_recipients_pg(&[]).unwrap().is_empty());
+    assert_eq!(parse_recipients_pg(&[]).unwrap(), []);
     // Display-name form dedupes against the bare canonical address.
     let parsed = parse_recipients_pg(&[
         "Owner <owner@example.test>".to_string(),

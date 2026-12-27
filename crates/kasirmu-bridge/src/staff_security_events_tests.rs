@@ -432,5 +432,5 @@ async fn a_denied_update_records_no_security_event() {
         matches!(denied, Err(BridgeError::PermissionDenied(_))),
         "{denied:?}"
     );
-    assert!(audit_rows(&bridge).await.is_empty());
+    assert_eq!(audit_rows(&bridge).await, []);
 }

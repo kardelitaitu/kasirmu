@@ -195,7 +195,7 @@ async fn reject_drops_the_entry_and_unknown_keys_refuse() {
     let remaining = reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(8) })
         .await
         .unwrap();
-    assert!(remaining.is_empty());
+    assert_eq!(remaining, []);
     assert!(
         reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(8) })
             .await

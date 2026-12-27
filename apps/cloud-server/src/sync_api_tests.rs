@@ -2663,7 +2663,7 @@ async fn pull_response_uses_transport_types() {
     let resp = app.oneshot(req).await.unwrap();
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let pull_resp: PullResponse = serde_json::from_slice(&body_bytes).unwrap();
-    assert!(pull_resp.items.is_empty());
+    assert_eq!(pull_resp.items, []);
 }
 
 // ── Validation ──────────────────────────────────────────────────
@@ -2760,7 +2760,7 @@ async fn pull_succeeds_when_anchor_is_fresh() {
 
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let pull_resp: PullResponse = serde_json::from_slice(&body_bytes).unwrap();
-    assert!(pull_resp.items.is_empty()); // since is after the only row
+    assert_eq!(pull_resp.items, []); // since is after the only row
 }
 
 #[tokio::test]

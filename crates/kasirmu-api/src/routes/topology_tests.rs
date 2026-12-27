@@ -478,8 +478,8 @@ async fn publish_signs_payload_and_writes_audit_trail() {
     let json = body_json(resp).await;
     let signature = json["signature"].as_str().unwrap();
     let key_id = json["keyId"].as_str().unwrap();
-    assert!(!signature.is_empty());
-    assert!(!key_id.is_empty());
+    assert_ne!(signature, "");
+    assert_ne!(key_id, "");
 
     // Verify database row and audit log
     let conn = db.lock().await;
@@ -1106,7 +1106,7 @@ fn resolved_signing_key_falls_back_to_api_secret_then_dev_key() {
         && std::env::var(KASIRMU_TOPOLOGY_SIGNING_KEY_ENV).is_err()
     {
         let (key_id, key) = resolved_topology_signing_key("api-secret-value");
-        assert!(!key_id.is_empty());
+        assert_ne!(key_id, "");
         assert_eq!(key, b"api-secret-value");
         let (_, dev_key) = resolved_topology_signing_key("");
         assert!(!dev_key.is_empty(), "dev fallback key is never empty");

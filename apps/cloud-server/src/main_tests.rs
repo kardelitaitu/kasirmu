@@ -1566,7 +1566,7 @@ async fn request_id_middleware_generates_id_when_missing() {
         .expect("response must include x-request-id header")
         .to_str()
         .unwrap();
-    assert!(!req_id.is_empty());
+    assert_ne!(req_id, "");
 }
 
 #[tokio::test]

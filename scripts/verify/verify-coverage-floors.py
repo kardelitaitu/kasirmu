@@ -1167,17 +1167,16 @@ def _shell_ladder_body() -> int:
     return 0
 
 
-def main(argv=None, root=None) -> int:
-    """r197: argv and root parameterized, the r166..r196 contract -- the
-    default report and floors paths resolve under the contract root, and a
-    RELATIVE --json/--floors argument follows it too.
+def _against_base(p, base: Path):
+    """A CLI path resolved against the contract root; absolute paths win."""
+    if p is None:
+        return None
+    q = Path(p)
+    return q if q.is_absolute() else base / q
 
-    _ladder_owner=True is the owner statement the ladder guard describes: this
-    call is ABOVE the ladder, so the tail of self_test() may run it. The nested
-    --self-test in rung 5 arrives through shell_ladder(..), which passes
-    owner=False, so the guard is not the only thing standing between the run and
-    a second ladder. Root changes where the inputs are read from, nothing else;
-    the grading math is untouched."""
+
+def _parse_main_args(argv, root):
+    """(namespace with resolved --json/--floors, contract root)."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--json", type=Path, default=None,
                     help="llvm-cov JSON report to grade (default: <root>/coverage-probe.json)")
@@ -1187,32 +1186,29 @@ def main(argv=None, root=None) -> int:
                     help="prove the gate fires in both directions, then exit")
     ns = ap.parse_args(argv)
     base = ROOT if root is None else Path(root).resolve()
+    ns.json = _against_base(ns.json, base) or base / "coverage-probe.json"
+    ns.floors = _against_base(ns.floors, base) or base / "scripts" / "coverage-floors.json"
+    return ns, base
 
-    def against_base(p):
-        q = Path(p) if p is not None else None
-        if q is None:
-            return None
-        return q if q.is_absolute() else base / q
 
-    ns.json = against_base(ns.json) or base / "coverage-probe.json"
-    ns.floors = against_base(ns.floors) or base / "scripts" / "coverage-floors.json"
-
-    if ns.self_test:
-        return self_test(_ladder_owner=True)
-
+def _load_floors_and_exemptions(floors_path: Path):
+    """(floors, exemptions), or None after printing why the manifest refused."""
     try:
-        floors = load_floors(ns.floors)
+        floors = load_floors(floors_path)
     except (OSError, ValueError) as e:
-        print(f"FAIL  cannot read the floors manifest {ns.floors}: {e}", file=sys.stderr)
-        return 1
-
+        print(f"FAIL  cannot read the floors manifest {floors_path}: {e}", file=sys.stderr)
+        return None
     try:
-        exemptions = load_exemptions(ns.floors)
+        exemptions = load_exemptions(floors_path)
     except (OSError, ValueError) as e:
-        print(f"FAIL  cannot read _exemptions from the floors manifest {ns.floors}: {e}",
+        print(f"FAIL  cannot read _exemptions from the floors manifest {floors_path}: {e}",
               file=sys.stderr)
-        return 1
+        return None
+    return floors, exemptions
 
+
+def _workspace_gate_ok(base: Path, floors: dict, exemptions: dict) -> bool:
+    """Every workspace package floored or exempt; prints the refusal otherwise."""
     try:
         ws_failures = workspace_coverage_failures(base, floors, exemptions)
     except (OSError, ValueError) as e:
@@ -1221,19 +1217,23 @@ def main(argv=None, root=None) -> int:
             f"to check floor/exemption coverage: {e}",
             file=sys.stderr,
         )
-        return 1
-    if ws_failures:
-        for m in ws_failures:
-            print(m)
-        print()
-        print(
-            "coverage floors: FAIL. Every workspace package needs a floor in "
-            "scripts/coverage-floors.json or a reasoned entry in its _exemptions table."
-        )
-        return 1
+        return False
+    if not ws_failures:
+        return True
+    for m in ws_failures:
+        print(m)
+    print()
+    print(
+        "coverage floors: FAIL. Every workspace package needs a floor in "
+        "scripts/coverage-floors.json or a reasoned entry in its _exemptions table."
+    )
+    return False
 
+
+def _shell_excludes(base: Path, floors: dict):
+    """Generated-shim exclusions per floored crate, or None after printing."""
     try:
-        excludes = {
+        return {
             crate: shell_shim_excludes(base, prefix)
             for crate, prefix in CRATE_PREFIXES.items()
             if crate in floors
@@ -1244,32 +1244,36 @@ def main(argv=None, root=None) -> int:
             f"exclusion under {base / 'scripts' / 'shell-shims' / 'manifest.json'}: {e}",
             file=sys.stderr,
         )
-        return 1
+        return None
 
+
+def _load_report(json_path: Path):
+    """The llvm-cov report dict, or None after printing why it refused."""
     try:
-        report = json.loads(ns.json.read_text(encoding="utf-8"))
+        report = json.loads(json_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         print(
-            f"FAIL  cannot read the coverage report {ns.json}: {e}\n"
+            f"FAIL  cannot read the coverage report {json_path}: {e}\n"
             f"Generate one with:\n"
             f"  cargo llvm-cov nextest --workspace --all-features \\\n"
-            f"    --json --output-path {ns.json}\n"
+            f"    --json --output-path {json_path}\n"
             f"  All workspace members including the two Tauri shells are\n"
             f"  covered; generated shell shims and *.generated.rs stay out of\n"
             f"  the shell floor (see scripts/coverage-floors.json).",
             file=sys.stderr,
         )
-        return 1
-
+        return None
     if not report.get("data") or not report["data"][0].get("files"):
         print(
-            f"FAIL  {ns.json} contains no measured files -- an empty report "
-            "reads as 0% everywhere, which is a broken run, not a coverage result",
+            f"FAIL  {json_path} contains no measured files -- an empty report "
+            f"reads as 0% everywhere, which is a broken run, not a coverage result",
             file=sys.stderr,
         )
-        return 1
+        return None
+    return report
 
-    code, messages = grade(report, floors, excludes)
+
+def _print_verdict(code: int, messages: list) -> int:
     for m in messages:
         print(m)
     print()
@@ -1282,6 +1286,36 @@ def main(argv=None, root=None) -> int:
     else:
         print("coverage floors: OK.")
     return code
+
+
+def main(argv=None, root=None) -> int:
+    """r197: argv and root parameterized, the r166..r196 contract -- the
+    default report and floors paths resolve under the contract root, and a
+    RELATIVE --json/--floors argument follows it too.
+
+    _ladder_owner=True is the owner statement the ladder guard describes: this
+    call is ABOVE the ladder, so the tail of self_test() may run it. The nested
+    --self-test in rung 5 arrives through shell_ladder(..), which passes
+    owner=False, so the guard is not the only thing standing between the run and
+    a second ladder. Root changes where the inputs are read from, nothing else;
+    the grading math is untouched."""
+    ns, base = _parse_main_args(argv, root)
+    if ns.self_test:
+        return self_test(_ladder_owner=True)
+    loaded = _load_floors_and_exemptions(ns.floors)
+    if loaded is None:
+        return 1
+    floors, exemptions = loaded
+    if not _workspace_gate_ok(base, floors, exemptions):
+        return 1
+    excludes = _shell_excludes(base, floors)
+    if excludes is None:
+        return 1
+    report = _load_report(ns.json)
+    if report is None:
+        return 1
+    code, messages = grade(report, floors, excludes)
+    return _print_verdict(code, messages)
 
 
 if __name__ == "__main__":

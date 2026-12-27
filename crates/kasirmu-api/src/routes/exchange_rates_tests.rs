@@ -134,7 +134,10 @@ async fn create_list_latest_delete_roundtrip() {
         .into_response();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     let resp = list_rates(State(s.clone())).await.into_response();
-    assert!(json_body(resp).await.as_array().unwrap().is_empty());
+    assert_eq!(
+        json_body(resp).await.as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[tokio::test]
@@ -324,7 +327,7 @@ fn create_request_minimal_json_parses() {
     let req: CreateExchangeRateRequest = serde_json::from_str(json).unwrap();
     assert_eq!(req.from_currency, "USD");
     assert_eq!(req.rate_millionths, 16_000_000);
-    assert!(req.source.is_empty());
+    assert_eq!(req.source, "");
     assert!(req.effective_date.is_none());
 }
 

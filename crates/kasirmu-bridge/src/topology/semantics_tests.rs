@@ -423,7 +423,7 @@ fn s18a_semantic_validation_maps_foundation_error_onto_bridge_error() {
     match validate_semantic_json(&nodes, &wires) {
         Err(BridgeError::TopologyValidation { code, message, .. }) => {
             assert_eq!(code, "missing-branch-location");
-            assert!(!message.is_empty());
+            assert_ne!(message, "");
         }
         other => panic!("expected TopologyValidation, got {other:?}"),
     }

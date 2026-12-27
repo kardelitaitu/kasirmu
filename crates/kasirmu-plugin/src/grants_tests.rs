@@ -36,7 +36,7 @@ fn absent_grants_file_is_empty_not_an_error() {
     let dir = kasirmu_test_support::tempdir();
     let grants = load(dir.path()).unwrap();
     assert!(grants.is_empty());
-    assert!(grants.granted_for("anything").is_empty());
+    assert_eq!(grants.granted_for("anything"), []);
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn parses_a_well_formed_grants_file() {
         grants.granted_for("p"),
         &[Permission::CartRead, Permission::LogWrite]
     );
-    assert!(grants.granted_for("other").is_empty());
+    assert_eq!(grants.granted_for("other"), []);
 }
 
 #[test]
@@ -124,19 +124,19 @@ fn wrong_schema_version_is_rejected() {
 
 #[test]
 fn ungranted_is_order_independent() {
-    assert!(
+    assert_eq!(
         ungranted(
             &[Permission::CartWrite, Permission::CartRead],
             &[Permission::CartRead, Permission::CartWrite],
-        )
-        .is_empty()
+        ),
+        []
     );
-    assert!(
+    assert_eq!(
         ungranted(
             &[Permission::CartRead, Permission::CartWrite],
             &[Permission::CartWrite, Permission::CartRead],
-        )
-        .is_empty()
+        ),
+        []
     );
 }
 

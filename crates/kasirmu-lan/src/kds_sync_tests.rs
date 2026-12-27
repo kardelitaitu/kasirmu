@@ -367,7 +367,7 @@ fn old_schema_discover_still_deserializes() {
     let probe: OldDiscoverProbe = serde_json::from_str(line).unwrap();
     assert_eq!(probe.op, "discover");
     assert!(!probe.want_queue);
-    assert!(probe.station_ids.is_empty());
+    assert_eq!(probe.station_ids, [] as [std::string::String; 0]);
     assert!(probe.device_id.is_none());
 }
 

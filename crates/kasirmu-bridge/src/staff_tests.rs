@@ -1740,7 +1740,7 @@ fn bootstrap_owner_creates_user_with_owner_role() {
     assert_eq!(result.session.display_name, "Store Owner");
     assert_eq!(result.session.role_name, "Owner");
     assert_eq!(result.session.role_id, "role-owner");
-    assert!(!result.session.user_id.is_empty());
+    assert_ne!(result.session.user_id, "");
 
     // Verify directly via Store.
     let store = Store::new(&conn);
@@ -2693,7 +2693,7 @@ async fn staff_door_permission_keys_owner_lists_registry_others_refused() {
         .expect("registry carries staff:read");
     assert_eq!(read.family, "staff");
     assert!(!read.sensitive);
-    assert!(!read.description.is_empty());
+    assert_ne!(read.description, "");
     let refund = keys
         .iter()
         .find(|k| k.key == REFUND_KEY)

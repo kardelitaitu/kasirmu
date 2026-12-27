@@ -3590,7 +3590,7 @@ async fn s16_get_deployment_info_answers_a_reader() {
     let read = tb.token_granting(permissions::SETTINGS_READ).await;
     let info = get_deployment_info(&tb.ctx(), &read).await.unwrap();
     assert_eq!(info.app_version, build_deployment_info().app_version);
-    assert!(!info.app_version.is_empty());
+    assert_ne!(info.app_version, "");
 }
 
 /// The gate-free global readers answer from the global DB: receipt,
@@ -3839,7 +3839,7 @@ async fn s20c_store_queue_batch_enqueues_on_store_db_default_tenant() {
             ),
         ]
     );
-    assert!(s20c_global_queue(&ctx).await.is_empty());
+    assert_eq!(s20c_global_queue(&ctx).await, []);
 }
 
 /// Desktop policy content pin: single and batch writes enqueue on the

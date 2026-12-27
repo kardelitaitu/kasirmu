@@ -224,11 +224,11 @@ async fn fiscal_scoped_upsert_read_list_and_gates() {
         .await
         .expect("list per entity");
     assert_eq!(per_entity.len(), all.len());
-    assert!(
+    assert_eq!(
         list_document_number_sequences_for_entity_scoped(&ctx, &read, "ghost-entity")
             .await
-            .expect("list ghost entity")
-            .is_empty()
+            .expect("list ghost entity"),
+        []
     );
 
     // Schemes list is a read door; content depends on seeding, shape does not.

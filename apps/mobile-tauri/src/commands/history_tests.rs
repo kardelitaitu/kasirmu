@@ -302,7 +302,10 @@ fn eod_report_serialize() {
     assert_eq!(json["total_sales"], 50);
     assert_eq!(json["currency"], "USD");
     assert_eq!(json["void_count"], 1);
-    assert!(!json["payment_breakdown"].as_array().unwrap().is_empty());
+    assert_ne!(
+        json["payment_breakdown"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 // ── F-017: the five session-scoped twins must CHECK a permission ────────

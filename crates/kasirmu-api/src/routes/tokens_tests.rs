@@ -230,7 +230,7 @@ async fn create_token_defaults_expiry() {
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     // expires_at should be present and non-empty
-    assert!(!json["token"]["expires_at"].as_str().unwrap().is_empty());
+    assert_ne!(json["token"]["expires_at"].as_str().unwrap(), "");
 }
 
 #[test]

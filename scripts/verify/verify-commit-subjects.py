@@ -35,6 +35,26 @@ enforcing nothing.
 The exemption list (Merge/Revert/fixup!/squash!/amend!, and an empty subject) is
 extracted from the same `case` block for the same reason.
 
+BOT-GENERATED SUBJECTS
+======================
+
+One subject in the corpus is not authored by anyone here: the CodeFactor GitHub
+app commits its auto-fixes to the PR branch as `codefactor-io
+<support@codefactor.io>` with the fixed subject `[CodeFactor] Apply fixes`
+(5dd78549 on PR 160, the sole non-conforming subject in a 390-commit range).
+No hook can reach it -- the app pushes server-side -- and rejecting it leaves
+the range permanently red for a message nobody in this repo can edit without
+rewriting shared PR history. It is the same class as Merge/Revert: a
+machine-generated subject, not an authored one.
+
+The exemption is therefore pinned to the exact (author email, committer email,
+subject) triple in BOT_SUBJECTS below, and to nothing else: a human committing
+the same subject still fails, the bot committing any other non-conforming
+subject still fails, and an author-only spoof (bot author, human committer)
+still fails. Exempted commits are counted and reported, never silently
+skipped. This list lives here rather than in the hook because the hook sees
+only the message file, never the author or committer identity the pin needs.
+
 Usage:
     python3 scripts/verify/verify-commit-subjects.py --range origin/main..HEAD
     python3 scripts/verify/verify-commit-subjects.py --base <sha> [--head <sha>]
@@ -51,6 +71,7 @@ from __future__ import annotations
 import argparse
 import io
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -61,6 +82,19 @@ if hasattr(sys.stdout, "buffer"):
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ".githooks/commit-msg"
 
+# Machine-generated subjects, pinned as exact (author email, committer email,
+# subject) triples -- see "BOT-GENERATED SUBJECTS" in the module docstring.
+# Adding a row is a decision that a named service account's fixed subject is
+# not an authored subject; never widen a row to a prefix or a bare subject.
+BOT_SUBJECTS = frozenset({
+    ("support@codefactor.io", "support@codefactor.io",
+     "[CodeFactor] Apply fixes"),
+})
+
+
+def is_bot_subject(author_email: str, committer_email: str, subject: str) -> bool:
+    return (author_email, committer_email, subject) in BOT_SUBJECTS
+
 
 class GitUnreadable(Exception):
     """A git read this gate depends on failed -- not a verdict about any commit.
@@ -70,6 +104,18 @@ class GitUnreadable(Exception):
     rather than discovered downstream as a count of zero.
     """
 
+
+def _git_exe() -> str:
+    """The absolute path of the git executable, or a refusal.
+
+    subprocess is never handed the bare name "git": a partial executable
+    path resolves through whatever PATH the caller inherited, which is
+    exactly the substitution a subject gate must not be open to.
+    """
+    exe = shutil.which("git")
+    if exe is None:
+        raise GitUnreadable("the git executable on PATH")
+    return exe
 
 def git(*args: str, root=None) -> str | None:
     """The stdout of a git command run in ROOT (or `root`, the r173 parameter
@@ -87,7 +133,11 @@ def git(*args: str, root=None) -> str | None:
     scripts/verify/verify-ftl-orphans.py.
     """
     root_path = ROOT if root is None else Path(root).resolve()
-    cmd = ["git", *args]
+    try:
+        cmd = [_git_exe(), *args]
+    except GitUnreadable as exc:
+        print(f"error: cannot read the commit corpus: {exc}", file=sys.stderr)
+        return None
     try:
         proc = subprocess.run(cmd, cwd=str(root_path), capture_output=True,
                               text=True, encoding="utf-8", errors="replace",
@@ -193,6 +243,36 @@ def hook_intro(root=None) -> str | None:
     return sha or None
 
 
+def _grade_subjects(out, skip_before, exemptions, pattern):
+    """Grade one `git log` corpus: (total, bad, offenders, grandfathered, bot).
+
+    Exempt and bot-generated subjects are counted in `total`, never skipped
+    silently: the report must show how much of the corpus each exemption
+    actually covered.
+    """
+    total = bad = grandfathered = bot_exempt = 0
+    offenders: list[str] = []
+    for line in out.splitlines():
+        if line.count("\x00") < 3:
+            continue
+        sha, author_email, committer_email, subject = line.split("\x00", 3)
+        if skip_before and sha in skip_before:
+            grandfathered += 1
+            continue
+        total += 1
+        if matches_exemption(subject, exemptions):
+            continue
+        if is_bot_subject(author_email, committer_email, subject):
+            bot_exempt += 1   # machine-generated, pinned triple; counted below
+            continue
+        if not subject.strip():
+            continue          # the hook lets an empty subject through on purpose
+        if not pattern.match(subject):
+            bad += 1
+            offenders.append((sha[:8], subject))
+    return total, bad, offenders, grandfathered, bot_exempt
+
+
 def check_range(rng: str, floor: str | None = "auto", root=None) -> tuple[int, int, list[str], list[str]]:
     root_path = ROOT if root is None else Path(root).resolve()
     # r278: same guard as main() -- an absent hook is a refusal, not a crash.
@@ -216,29 +296,18 @@ def check_range(rng: str, floor: str | None = "auto", root=None) -> tuple[int, i
             raise GitUnreadable(f"the pre-rule commit set (`git rev-list {floor}`)")
         skip_before = {l.strip() for l in listing.splitlines() if l.strip()}
 
-    out = git("log", "--format=%H%x00%s", rng, root=root)
+    out = git("log", "--format=%H%x00%ae%x00%ce%x00%s", rng, root=root)
     if out is None:
         raise GitUnreadable(f"the commit corpus in the range `{rng}`")
-    total = bad = grandfathered = 0
-    offenders: list[str] = []
-    for line in out.splitlines():
-        if "\x00" not in line:
-            continue
-        sha, subject = line.split("\x00", 1)
-        if skip_before and sha in skip_before:
-            grandfathered += 1
-            continue
-        total += 1
-        if matches_exemption(subject, exemptions):
-            continue
-        if not subject.strip():
-            continue          # the hook lets an empty subject through on purpose
-        if not pattern.match(subject):
-            bad += 1
-            offenders.append((sha[:8], subject))
+    total, bad, offenders, grandfathered, bot_exempt = _grade_subjects(
+        out, skip_before, exemptions, pattern)
 
-    detail = (f" ({grandfathered} pre-rule commit(s) skipped)"
-              if grandfathered else "")
+    notes = []
+    if grandfathered:
+        notes.append(f"{grandfathered} pre-rule commit(s) skipped")
+    if bot_exempt:
+        notes.append(f"{bot_exempt} bot-generated subject(s) exempted")
+    detail = f" ({'; '.join(notes)})" if notes else ""
     print(f"  {total} commit(s) checked{detail}, {bad} non-conforming subject(s)")
     # An empty range is not a pass, it is a gate that checked nothing. Found by
     # accident: a fixture repo where `main` WAS HEAD made `main..HEAD` empty, the
@@ -364,6 +433,21 @@ def self_test() -> int:
               "fixup! feat(a): b", "squash! docs: x", "amend! ci: y"]:
         want(matches_exemption(s, ex), f"exempts {s!r}")
 
+    # The bot pin is a triple, not a subject amnesty: only the exact
+    # (author, committer, subject) the CodeFactor app produces is exempt.
+    bot = "support@codefactor.io"
+    want(is_bot_subject(bot, bot, "[CodeFactor] Apply fixes"),
+         "exempts the pinned CodeFactor bot triple")
+    want(not is_bot_subject("t@example.test", "t@example.test",
+                            "[CodeFactor] Apply fixes"),
+         "a human committing the bot subject is not exempt")
+    want(not is_bot_subject(bot, "t@example.test", "[CodeFactor] Apply fixes"),
+         "a bot-author/human-committer spoof is not exempt")
+    want(not is_bot_subject(bot, bot, "[CodeFactor] Apply more fixes"),
+         "the bot committing any other subject is not exempt")
+    want(not is_bot_subject(bot, bot, "[codefactor] Apply fixes"),
+         "the bot pin is case-exact")
+
     # A type NOT in the list must be rejected -- catches a pattern that lost its
     # alternation anchor and matches any leading word.
     want(not pat.match("nope(scope): hello"), "rejects an unknown type")
@@ -374,13 +458,12 @@ def self_test() -> int:
     # None (refusal) must stay distinct from '' (empty). Graded against a throwaway
     # repo; ROOT is rebound through globals() for the duration (self_test reads ROOT
     # earlier, so a global statement here would not compile) and restored in finally.
-    import shutil as _shutil
     import tempfile
     extra = 0
-    if _shutil.which("git"):
+    if shutil.which("git"):
         with tempfile.TemporaryDirectory() as td:
             g = Path(td)
-            subprocess.run(["git", "init", "-q"], cwd=g, capture_output=True)
+            subprocess.run([_git_exe(), "init", "-q"], cwd=g, capture_output=True, check=True)
             _saved_root = globals()["ROOT"]
             try:
                 globals()["ROOT"] = g
@@ -404,35 +487,34 @@ def self_test() -> int:
     # whose later commits are the corpus. The rule itself is the REAL hook,
     # copied in, so the extracted pattern is the one CI enforces.
     import contextlib as _ctxlib
-    import io as _io
-    if _shutil.which("git"):
+    if shutil.which("git"):
         def _mkrepo(subjects):
             g = Path(tempfile.mkdtemp())
-            subprocess.run(["git", "init", "-q"], cwd=g, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "t@example.test"],
-                           cwd=g, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "T"],
-                           cwd=g, capture_output=True)
+            subprocess.run([_git_exe(), "init", "-q"], cwd=g, capture_output=True, check=True)
+            subprocess.run([_git_exe(), "config", "user.email", "t@example.test"],
+                           cwd=g, capture_output=True, check=True)
+            subprocess.run([_git_exe(), "config", "user.name", "T"],
+                           cwd=g, capture_output=True, check=True)
             (g / ".githooks").mkdir()
             (g / ".githooks" / "commit-msg").write_text(
                 io.open(ROOT / HOOK, encoding="utf-8").read(), encoding="utf-8")
             def _c(msg):
-                subprocess.run(["git", "add", "-A"], cwd=g, capture_output=True)
-                subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", msg],
-                               cwd=g, capture_output=True)
+                subprocess.run([_git_exe(), "add", "-A"], cwd=g, capture_output=True, check=True)
+                subprocess.run([_git_exe(), "commit", "-q", "--allow-empty", "-m", msg],
+                               cwd=g, capture_output=True, check=True)
             _c("chore(hooks): add the commit-msg gate")
-            floor = subprocess.run(["git", "rev-parse", "HEAD"], cwd=g,
-                                   capture_output=True, text=True).stdout.strip()
+            floor = subprocess.run([_git_exe(), "rev-parse", "HEAD"], cwd=g,
+                                   capture_output=True, text=True, check=True).stdout.strip()
             for msg in subjects:
                 _c(msg)
-            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=g,
-                                  capture_output=True, text=True).stdout.strip()
+            head = subprocess.run([_git_exe(), "rev-parse", "HEAD"], cwd=g,
+                                  capture_output=True, text=True, check=True).stdout.strip()
             return g, floor, head
         def _shell(subjects, extra_argv=None, empty_range=False):
             g, floor, head = _mkrepo(subjects)
             rng = f"{floor}..{floor}" if empty_range else f"{floor}..{head}"
             argv = list(extra_argv or []) + ["--range", rng]
-            out, err = _io.StringIO(), _io.StringIO()
+            out, err = io.StringIO(), io.StringIO()
             rc = None
             raised = None
             with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
@@ -448,12 +530,12 @@ def self_test() -> int:
         if rc != 1 or "1 non-conforming subject(s)" not in text or "bad subject here" not in text:
             bad.append(f"a non-conforming subject must exit 1 naming it (rc={rc} text={text[-140:]!r})")
         g, floor, _head = _mkrepo(["feat(x): fine"])
-        out, err = _io.StringIO(), _io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
             rc = main(argv=["--range", f"{floor}..does-not-exist"], root=g)
         if rc != 2 or "REFUSED" not in (out.getvalue() + err.getvalue()):
             bad.append(f"an unreadable corpus must REFUSE with exit 2 (rc={rc} text={(out.getvalue()+err.getvalue())[-140:]!r})")
-        out, err = _io.StringIO(), _io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
             rc = main(argv=[], root=g)
         if rc != 2 or "need --range" not in (out.getvalue() + err.getvalue()):
@@ -509,7 +591,6 @@ def shell_ladder() -> int:
 
 def _ladder_body() -> int:
     import contextlib
-    import shutil
     import tempfile
 
     cases = 0
@@ -586,26 +667,37 @@ def _ladder_body() -> int:
         planted.parent.mkdir(parents=True, exist_ok=True)
         planted.write_text(strict_hook, encoding="utf-8")
 
-    def mkrepo(subjects, hook_text):
+    def mkrepo(subjects, hook_text, identities=None):
+        # identities: optional parallel list of (author_email, committer_email)
+        # or None per commit, for the bot-pin rungs; default is the fixture
+        # human T <t@example.test> as both author and committer.
         g = Path(tempfile.mkdtemp())
-        subprocess.run(["git", "init", "-q"], cwd=g, capture_output=True)
-        subprocess.run(["git", "config", "user.email", "t@example.test"],
-                       cwd=g, capture_output=True)
-        subprocess.run(["git", "config", "user.name", "T"], cwd=g, capture_output=True)
+        subprocess.run([_git_exe(), "init", "-q"], cwd=g, capture_output=True, check=True)
+        subprocess.run([_git_exe(), "config", "user.email", "t@example.test"],
+                       cwd=g, capture_output=True, check=True)
+        subprocess.run([_git_exe(), "config", "user.name", "T"], cwd=g, capture_output=True, check=True)
         (g / ".githooks").mkdir()
         (g / ".githooks" / "commit-msg").write_text(hook_text, encoding="utf-8")
-        for msg in subjects:
-            subprocess.run(["git", "add", "-A"], cwd=g, capture_output=True)
-            subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", msg],
-                           cwd=g, capture_output=True)
-        floor = subprocess.run(["git", "rev-parse", "HEAD~%d" % (len(subjects) - 1)],
-                               cwd=g, capture_output=True, text=True).stdout.strip()
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=g,
-                              capture_output=True, text=True).stdout.strip()
+        for i, msg in enumerate(subjects):
+            subprocess.run([_git_exe(), "add", "-A"], cwd=g, capture_output=True, check=True)
+            cmd = [_git_exe(), "commit", "-q", "--allow-empty", "-m", msg]
+            env = None
+            ident = identities[i] if identities else None
+            if ident:
+                author_email, committer_email = ident
+                cmd.append(f"--author=Fixture <{author_email}>")
+                env = {**__import__("os").environ,
+                       "GIT_COMMITTER_NAME": "Fixture",
+                       "GIT_COMMITTER_EMAIL": committer_email}
+            subprocess.run(cmd, cwd=g, capture_output=True, env=env, check=True)
+        floor = subprocess.run([_git_exe(), "rev-parse", f"HEAD~{len(subjects) - 1}"],
+                               cwd=g, capture_output=True, text=True, check=True).stdout.strip()
+        head = subprocess.run([_git_exe(), "rev-parse", "HEAD"], cwd=g,
+                              capture_output=True, text=True, check=True).stdout.strip()
         return g, floor, head
 
-    def run(subjects, hook_text=fixture_hook, argv=None):
-        g, floor, head = mkrepo(subjects, hook_text)
+    def run(subjects, hook_text=fixture_hook, argv=None, identities=None):
+        g, floor, head = mkrepo(subjects, hook_text, identities=identities)
         call = list(argv) if argv is not None else ["--range", f"{floor}..{head}"]
         out, err = io.StringIO(), io.StringIO()
         rc = None
@@ -665,6 +757,30 @@ def _ladder_body() -> int:
         rc = main(argv=[], root=g)
     rung("rung 6: a missing --range exits 2", rc, 2)
     rung("rung 6: the report asks for --range", "need --range" in (out.getvalue() + err.getvalue()), True)
+
+    # RUNGS 7-10 -- the bot pin, through main() over real git history. The
+    # pinned triple passes and is counted; every widening of it fails.
+    bot = "support@codefactor.io"
+    human = "t@example.test"
+    floor_subject = "chore(hooks): add the commit-msg gate"
+    rc, text = run([floor_subject, "[CodeFactor] Apply fixes",
+                    "feat(y): fine"],
+                   identities=[None, (bot, bot), None])
+    rung("rung 7: the pinned CodeFactor bot triple exits 0", rc, 0)
+    rung("rung 7: and is counted and reported, not skipped",
+         "2 commit(s) checked" in text
+         and "1 bot-generated subject(s) exempted" in text, True)
+    rc, text = run([floor_subject, "[CodeFactor] Apply fixes"],
+                   identities=[None, (human, human)])
+    rung("rung 8: a human committing the bot subject exits 1", rc, 1)
+    rung("rung 8: the report names the offender",
+         "[CodeFactor] Apply fixes" in text, True)
+    rc, _text = run([floor_subject, "apply some fixes"],
+                    identities=[None, (bot, bot)])
+    rung("rung 9: the bot committing another bad subject exits 1", rc, 1)
+    rc, _text = run([floor_subject, "[CodeFactor] Apply fixes"],
+                    identities=[None, (bot, human)])
+    rung("rung 10: a bot-author/human-committer spoof exits 1", rc, 1)
 
     if failures:
         print(f"verify-commit-subjects ladder: {failures}/{cases} rung(s) FAILED", file=sys.stderr)
