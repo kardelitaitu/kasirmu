@@ -1277,3 +1277,50 @@ fn export_csv_unknown_kind_is_a_validation_error() {
     assert!(matches!(cli, CliError::Validation { field: "kind", .. }));
     assert_eq!(cli.exit_code(), 4);
 }
+
+// ── CLI-DB-BLANK-PATH-01: a whitespace-only --db created a blank-named file ──
+
+/// The empty-path guard refused `""` but not `"   "`: a blank `--db`
+/// (an unset shell variable padded with spaces, a copied value with
+/// only whitespace) provisioned a real database file whose name is
+/// spaces — invisible in listings and unfindable for the operator who
+/// meant to name a store. A whitespace-only path, a whitespace-only
+/// final component, and their `file:` URI spelling are the same blank
+/// input and must refuse before anything is created.
+#[test]
+fn open_db_refuses_a_blank_whitespace_db_path_without_creating_anything() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-blank-db");
+    let blank_file = dir.path().join("   ");
+    let cases = [
+        "   ".to_string(),
+        "\t".to_string(),
+        blank_file.display().to_string(),
+        format!("file:{}/%20%20", dir.path().display()),
+    ];
+    for path in &cases {
+        let err = match open_db(path) {
+            Ok(_) => panic!("open_db({path:?}) must refuse a blank database path"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains("blank"),
+            "message for {path:?} should name the blank path: {err}"
+        );
+        assert!(
+            err.to_string().contains("var/kasir.db"),
+            "message for {path:?} should name a real default: {err}"
+        );
+    }
+    assert!(
+        !blank_file.exists(),
+        "a refused blank --db must not create the blank-named file"
+    );
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "a refused blank --db must leave the directory untouched, found: {entries:?}"
+    );
+}
