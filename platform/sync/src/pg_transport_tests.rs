@@ -367,6 +367,45 @@ fn pg_insert_params_borrows_admitted_items_in_queue_order() {
         2 * PushColumn::BINDS_PER_ROW
     );
 }
+/// The column spec is the single source the INSERT text, the
+/// placeholder numbering, and the bind list all derive from, so its
+/// internal agreement is pinned directly: exactly one literal column
+/// (status, slot 4), every other column bound with no literal text,
+/// and BINDS_PER_ROW equal to the bound count. Adding a column to
+/// ALL without updating BINDS_PER_ROW — or giving a bound column a
+/// literal — would otherwise surface only as a runtime assert (or a
+/// silently shifted bind) on a live push.
+#[test]
+fn push_column_spec_agrees_with_itself() {
+    let bound: Vec<PushColumn> = PushColumn::ALL
+        .into_iter()
+        .filter(|column| column.is_bound())
+        .collect();
+    assert_eq!(
+        bound.len(),
+        PushColumn::BINDS_PER_ROW,
+        "BINDS_PER_ROW must count the bound columns in ALL"
+    );
+    for column in bound {
+        assert_eq!(
+            column.literal(),
+            "",
+            "a bound column emits a placeholder, never literal text"
+        );
+    }
+    let literals: Vec<PushColumn> = PushColumn::ALL
+        .into_iter()
+        .filter(|column| !column.is_bound())
+        .collect();
+    assert_eq!(literals.len(), 1, "status is the only literal column");
+    assert!(matches!(literals[0], PushColumn::Status));
+    assert_eq!(literals[0].literal(), "'pending'");
+    assert!(
+        matches!(PushColumn::ALL[3], PushColumn::Status),
+        "status stays in slot 4 of the tuple"
+    );
+}
+
 // ── Identity channel: builder terminal id, no vector stamping ─────
 
 /// The PG path carries terminal identity through `origin_terminal_id`,
