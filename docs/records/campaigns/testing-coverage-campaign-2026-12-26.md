@@ -7383,3 +7383,43 @@ new token re-runs the read, so the row is briefly a skeleton again and the secon
 `findBy`/`waitFor` on the row; and `Button`'s `loading` prop does NOT disable the button,
 which is why two `fireEvent.click` calls in one `act()` DO both reach the handler and the Set
 latch (not the DOM) is what stops the replay.
+
+---
+
+## Round 135 — MemosScreen: 89.82% to 98.8% statements, 77.88% to 98.07% branches
+
+Target: `ui/src/features/memo/MemosScreen.tsx` (632 lines, 167 statements). Own-suite basis
+over `MemosScreen.test.tsx` (17 cases): statements 150/167 = 89.82%, functions 35/37,
+branches 81/104 = 77.88% (report /tmp/mm1). Dark: two badge arms, the locale fallback,
+both no-session load returns, the stale SUCCESS/FAILURE drops, five guards, three refused
+WRITE arms and the Refresh control.
+
+New file `ui/src/__tests__/memosScreenGuards.test.tsx` (12 cases, commit 91844f70c). Result
+over both suites (29 tests green): statements 165/167 = 98.8%, functions 36/37, branches
+102/104 = 98.07%, lines 150/152 = 98.68%.
+
+Cases: the stopped badge and the muted badge for any other status; no session reads neither
+the authored list nor the locations and claims no empty list; a stale SUCCESS and a stale
+FAILURE that land after the read that superseded them are both dropped (driven by swapping
+the session token, since the Refresh control is in its processing state while a read is in
+flight); a refused create keeps the typed draft and shows 'The memo action failed. Please
+try again.' with the backend text kept out; a refused publish and a refused revision each
+report the same line; a lapsed session refuses create, publish, stop AND revise (the form is
+filled first so the submit reaches the session half of the guard); Refresh re-reads the list;
+a tablet publish and stop are silent no-ops that do not even re-read; an unknown location id
+shortens to its first eight characters while a body over 80 characters ellipsises; and a row
+carrying no revision stamp still numbers the revision note without rendering NaN.
+
+Ceilings (2 statements, 2 branches, argued in the suite): `MemosScreen.tsx:66` the
+`activeLocale` fallback to 'en' and its loop arms at :63/:64 need a provider whose bundle has
+an empty `locales`, and the same render calls `l10n.getString` for the table's aria-label, so
+a bundle-less tree throws first; `MemosScreen.tsx:81` the `formatDate` catch cannot fire
+because `new Date('garbage')` does not throw — it yields an Invalid Date, which
+`toLocaleDateString` renders as 'Invalid Date'.
+
+Target rejected this round, recorded so nobody re-measures it: `ui/src/features/currency/`
+`ExchangeRateScreen.tsx` looks like 89.25% on the stale board, but against its OWN two suites
+it is already 124/126 statements = 98.41% and 56/58 branches. The two dark arms are
+`handleSave`'s `rateMillionths === null` return and `confirmDelete`'s `!deleteTarget` return;
+both duplicate a control-state predicate (`formValid` on the Save button, `open={deleteTarget
+!== null}` on the ConfirmDialog), so neither is reachable through the UI.
