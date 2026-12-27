@@ -378,7 +378,7 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] =
 /// refusing it drops no working traffic. The five writers of `sync_server_url`
 /// are crates/kasirmu-bridge/src/sync.rs:169, apps/mobile-tauri/src/commands/sync.rs:119
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
-/// crates/kasirmu-core/src/sync_auth.rs:653 and
+/// crates/kasirmu-core/src/sync_auth.rs:725 and
 /// platform/sync/src/daemon_tick.rs:385 - none calls
 /// `Store::enqueue_settings_update_superseding`
 /// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). Note that last one writes this row
