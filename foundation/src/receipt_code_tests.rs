@@ -110,6 +110,10 @@ fn resolve_receipt_date_utc_spellings_and_unresolvable_fallback() {
         "UTC+7:5",
         "UTC+",
         "UT+7",
+        "UTC7", // signless: guessing +07 would misdate the receipt
+        "GMT7",
+        "UTC+7:0a", // non-digit minute field
+        "UTC+a7",   // non-digit hour field
     ] {
         let (yymmdd, year) = resolve_receipt_date("2026-12-31T17:30:00Z", tz).unwrap();
         assert_eq!(
