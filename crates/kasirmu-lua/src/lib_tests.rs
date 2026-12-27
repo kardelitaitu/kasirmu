@@ -2147,3 +2147,82 @@ fn load_str_in_env_without_an_index_chain_refuses_and_defines_nothing() {
         "env definitions must not leak into the shared globals"
     );
 }
+
+/// A pricing hook that raises is a plugin bug and must surface as
+/// `Err(LuaError::Script)`, not silently degrade to the fail-safe
+/// `Ok(None)` that an absent or non-function hook gets: degrading
+/// would price the sale from DB rates while the merchant believes
+/// their discount/tax plugin ran. Both global pricing doors pin
+/// this, with the plugin's own message preserved for diagnosis.
+#[test]
+fn pricing_hook_that_raises_surfaces_script_error_not_no_hook() {
+    let lua = runtime();
+    lua.load_str("function apply_discount(lines) error('discount plugin exploded') end")
+        .unwrap();
+    let err = lua
+        .apply_discount(&[])
+        .expect_err("a raising apply_discount hook must refuse, not read as no hook");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "raising discount hook must be a Script error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("discount plugin exploded"),
+        "the plugin's message must survive for diagnosis, got: {err}"
+    );
+
+    let lua = runtime();
+    lua.load_str(
+        "function calc_line_tax(sku, qty, unit_price_minor, currency) \
+           error('tax plugin exploded') end",
+    )
+    .unwrap();
+    let err = lua
+        .calc_line_tax("SKU-1", 1, 100, "USD")
+        .expect_err("a raising calc_line_tax hook must refuse, not read as no hook");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "raising tax hook must be a Script error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("tax plugin exploded"),
+        "the plugin's message must survive for diagnosis, got: {err}"
+    );
+}
+
+/// The per-plugin env pricing door must refuse the same way the
+/// global door does when the lines table cannot be built (here an
+/// oversized SKU exhausts the VM memory cap): `Err`, and the hook
+/// never runs on a partial or empty substitute table.
+#[test]
+fn apply_discount_in_env_refuses_when_lines_table_cannot_be_built() {
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
+    lua.load_str_in_env(
+        "discount_calls = 0 \
+         function apply_discount(lines) discount_calls = discount_calls + 1 end",
+        &env,
+    )
+    .unwrap();
+    let lines = vec![CartLineData {
+        sku: "x".repeat(11 * 1024 * 1024),
+        qty: 1,
+        unit_price_minor: 100,
+        currency: "USD".into(),
+    }];
+    let err = lua
+        .apply_discount_in_env(&env, &lines)
+        .expect_err("oversized line data must refuse, not drop to no-discount");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "allocation failure must be a Script error, got: {err}"
+    );
+    assert_eq!(
+        env.get::<i64>("discount_calls").unwrap(),
+        0,
+        "hook must not run when its lines table could not be built"
+    );
+}
