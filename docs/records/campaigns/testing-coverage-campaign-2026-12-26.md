@@ -10593,3 +10593,44 @@ key is a closed union), and the two detail generation counters (:619, :663).
 Commit this round: 8257f4bdb (3 cases, 86 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 197 — The PIN pad's zero, the locked keys, and the no-timer unlock (2026-12-27, UI)
+
+`StaffLoginScreen.tsx` measured over its five suites: **271 -> 279 of 284 statements**
+(95.4% -> 98.2%), **13 -> 5 dark lines**, 73 tests green.
+
+Four arms the suites had never driven:
+
+- **The zero key (:622).** Every other digit on the pad is generated from a loop; the zero
+  sits in its own row between Clear and Backspace with a literal `onClick`, so no generated
+  case ever pressed it.
+- **Hardware digits and backspace while the pad is LOCKED (:366, :371 via the Escape arm).**
+  The pad buttons are disabled during a lockout, but the `role="application"` wrapper's
+  keydown handler is still bound, so the hardware path reaches `handlePinDigit` /
+  `handlePinBackspace` / `handlePinClear` — all three must refuse on `isLocked` rather than
+  let a key through. Escape also proves the back step still runs (the operator lands on the
+  username field).
+- **The no-timer unlock arm (:324-326).** A server window of `Try again in 0s` leaves
+  `remaining <= 0` when the effect runs, so the lock is cleared on the spot instead of
+  arming a timeout that would never fire.
+- **The card's own keydown forwarding (:657-658).** `handleCardKeyDown` re-dispatches to the
+  PIN handler only when focus sits on the card itself (`e.target === e.currentTarget`).
+
+Two measurement traps worth recording:
+- `dotCount()` counts PIN SLOTS, not entered digits — the pad renders as many dots as the
+  remembered length (four by default), so "one digit entered" still reads 4. Fill state is
+  `.staff-login-pin-dot--filled`.
+- A node captured with `getElementById` before the lock settles can be detached from React's
+  tree by the time the second `fireEvent` runs, so its handler silently never fires. Re-query
+  between events. A first attempt lost the backspace arm this way.
+
+Remaining dark: the logo's canvas-resize success (:74) and the `convertFileSrc` throw
+fallback (:102) — both environment-dependent; the max-length guard inside `setPin` (:360),
+which the pad never reaches because the entry auto-submits at its expected length; the
+`pin.length < PIN_MIN_LENGTH` guard in `attemptLogin` (:383), whose two callers (the Enter
+arm and the Confirm button) are both gated at the same minimum; and `handleKeyDown`'s
+`step !== 'pin'` early return (:402), which only ever binds in the PIN step.
+
+Commit this round: ad4df5efd (4 cases, 68 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
