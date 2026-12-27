@@ -10,6 +10,7 @@ import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import userEvent from '@testing-library/user-event';
 import SalesReportScreen from '@/features/reports/SalesReportScreen';
+import { useAdminGate } from '@/contexts/SubscriptionContext';
 import { HARNESS_SESSION_TOKEN } from '@/__tests__/test-utils/harnessDefaults';
 import {
   assertCaseDiscriminates,
@@ -1463,6 +1464,18 @@ describe('SalesReportScreen', () => {
     await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('sales report print failed', expect.any(Error)));
     await waitFor(() => expect(document.querySelector('.toast__message')).not.toBeNull());
     errorSpy.mockRestore();
+  });
+
+  it('renders the administrative lock instead of the report while the subscription is not active', () => {
+    // The §B gate is the screen's FIRST statement pair: with a non-active
+    // subscription the report must not mount at all, so none of its queries
+    // can fire against a workspace that is no longer paid for.
+    vi.mocked(useAdminGate).mockReturnValueOnce({ locked: true, state: 'past_due' });
+    renderScreen();
+
+    expect(document.querySelector('.tier-locked')).not.toBeNull();
+    expect(screen.queryByTestId('bar-chart')).toBeNull();
+    expect(mockGetDailyRevenue).not.toHaveBeenCalled();
   });
 
   it('returns the ranking to revenue after a spell on gross profit', async () => {
