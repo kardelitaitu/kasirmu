@@ -255,7 +255,8 @@ async fn sale_validation_refuses_negative_totals_before_the_pool() {
 #[tokio::test]
 async fn sale_validation_refuses_currency_mismatch_before_the_pool() {
     let pool = unreachable_pool().await;
-    let mutations: [(&str, fn(&mut Sale)); 6] = [
+    type CurrencyMutation = (&'static str, fn(&mut Sale));
+    let mutations: [CurrencyMutation; 6] = [
         ("total", |s: &mut Sale| s.total = usd_money(10_000)),
         ("subtotal", |s: &mut Sale| s.subtotal = usd_money(10_000)),
         ("tax_total", |s: &mut Sale| s.tax_total = usd_money(0)),
