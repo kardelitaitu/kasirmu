@@ -3062,3 +3062,53 @@ fn non_loopback_bind_requires_both_secrets() {
     assert!(validate_bind_secrets(lan, Some("  "), Some("admin")).is_err());
     validate_bind_secrets(lan, Some("secret"), Some("admin")).unwrap();
 }
+
+/// `OZ_CORS_ORIGINS=*` is the explicit dev opt-in: any origin is
+/// allowed. It must take the allow-any arm, not be treated as a
+/// literal origin named "*" that no browser ever sends.
+#[tokio::test]
+async fn cors_star_allows_any_origin() {
+    let mut state = AppState::test(fresh_conn());
+    state.cors_origins = vec!["*".to_string()];
+    let resp = router(state)
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .header("Origin", "http://anything.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap()),
+        Some("*")
+    );
+}
+
+/// A blank `OZ_CORS_ORIGINS` parses to an empty allowlist — fail
+/// closed: no origin receives CORS headers, while the request
+/// itself is still served for non-browser clients.
+#[tokio::test]
+async fn cors_empty_allowlist_denies_every_origin() {
+    let mut state = AppState::test(fresh_conn());
+    state.cors_origins = Vec::new();
+    let resp = router(state)
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .header("Origin", "https://kasir.mu")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers().get("access-control-allow-origin").is_none(),
+        "empty allowlist must deny every cross-origin request"
+    );
+}
