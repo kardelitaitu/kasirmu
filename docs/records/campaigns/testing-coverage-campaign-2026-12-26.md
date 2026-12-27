@@ -10357,3 +10357,41 @@ footer Cancel at :2910), and the remaining load/error arms around :314-:438.
 Commit this round: 1520873ec (5 cases, 107 insertions) and this record. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 191 — the token-less refusal guards (2026-12-27, UI)
+
+`TableManagementScreen.tsx`, same one-suite measurement: **887 -> 901 of 990 statements**
+(89.6% -> 91.0%), **102 -> 89 dark lines**, 104 tests green (102 before), zero regressions.
+
+Every write on this screen opens with `if (!sessionToken) { addToast(…pos-toast-auth-required…); return; }`
+— eight of those arms existed and none had ever run, because the floor plan cannot be
+loaded without a token, so the only state that reaches them is a token LOST after load.
+
+- **The edit save (:537), the delete (:614) and the quick seat (:1474)**: one case opens the
+  detail panel on an available table, drops the token, then submits the edit form (the
+  write must NOT happen and one warning toast must appear), confirms the delete, and taps
+  a quick-seat chip — three refusals, three toasts, and `mockUpdateTable` / `mockDeleteTable`
+  never called.
+- **The move (:798) and the merge (:912)**: an occupied table with an open bill, a second
+  occupied table to merge with and an available table to move to; after the token drops,
+  both confirm buttons refuse instead of running the create-first-then-delete move.
+
+**The fixture lesson is worth more than the 14 statements.** The first harness flipped the
+token by rendering a local `WorkspaceContext.Provider` whose value came from `useState`, and
+the flip did nothing: `@/contexts/WorkspaceContext` is mocked globally in `src/test-setup.ts:223`,
+so the hooks every screen calls return the mock's fixed value and a real provider in the tree
+is ignored. Measured with a temporary log in the handler: it still saw `'mock-session-token'`
+after two flips, and `listTables` was still called once, i.e. the screen had not even
+re-rendered with the new value. The working shape drives the mock itself —
+`vi.mocked(useWorkspace).mockImplementation(() => ({ ...defaultWorkspaceValue, sessionToken }))`
+— and calls `rerender()` with the same tree shape so the screen reads it again. That needed
+`defaultWorkspaceValue` exported from `ui/src/test-utils.tsx` (one-word change) and an
+`afterEach` that restores the implementation the mock factory installed, or the whole file
+after these two cases would mount screens with a null token.
+
+Ordering also bit once: the quick-seat click ran AFTER the delete confirm and the chips
+were gone, so that step now runs first, while the panel is still in its loaded state.
+
+Commit this round: 5adcca106 (2 cases, 131 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
