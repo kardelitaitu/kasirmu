@@ -630,7 +630,6 @@ fn write_csv_section<W: std::io::Write, I>(
 where
     I: IntoIterator<Item = Vec<String>>,
 {
-    use std::io::Write as _;
     w.write_all(header)
         .map_err(|e| ExportError::Internal(e.to_string()))?;
     for row in rows {
