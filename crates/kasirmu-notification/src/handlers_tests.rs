@@ -1023,3 +1023,28 @@ async fn failed_stock_alert_releases_dedupe_claim_for_redelivery() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(mock.sent_count(), 1);
 }
+
+#[test]
+fn notification_handlers_carry_registry_classification() {
+    // scripts/handler-classification.json is the census contract
+    // (ADR-62 D4): all three WhatsApp handlers are registered as
+    // command_contributor. handler_type() must agree with the
+    // registry, or a future mechanical gate reads a different seam
+    // classification than the census declares.
+    let mock = Arc::new(MockNotificationClient::new());
+    let order = order_handler(mock.clone(), Some("+6281234567890"));
+    let receipt = receipt_handler(mock.clone(), "+6281234567890");
+    let stock = stock_handler(mock, 5, "+6289876543210");
+    assert_eq!(
+        EventHandler::<SaleCompleted>::handler_type(&order),
+        HandlerType::CommandContributor
+    );
+    assert_eq!(
+        EventHandler::<SaleCompleted>::handler_type(&receipt),
+        HandlerType::CommandContributor
+    );
+    assert_eq!(
+        EventHandler::<StockAdjusted>::handler_type(&stock),
+        HandlerType::CommandContributor
+    );
+}
