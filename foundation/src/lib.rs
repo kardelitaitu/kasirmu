@@ -73,6 +73,7 @@ live work.
 //! - [`data_paths`] — data-management path policy (output-path protection, export arms/window)
 //! - [`desktop_link`] — device-link callback shapes, browser pages and redirect parsing
 //! - [`pre_pull_backup`] — pre-pull backup naming, retention and disposal
+//! - [`rate_limiter`] — sliding-window login PIN rate limiter
 //! - [`topology`] — semantic validation for the topology graph
 //! - [`topology_envelope`] — topology envelope, settings-key and template-name logic
 //! - [`topology_revision`] — topology revision shapes and normalisation rules
@@ -112,6 +113,7 @@ pub mod popularity;
 pub mod pre_pull_backup;
 pub mod products_dto;
 pub mod profile;
+pub mod rate_limiter;
 pub mod receipt_code;
 pub mod receipt_format;
 pub mod regional;
@@ -156,6 +158,7 @@ pub use loyalty::{
 };
 pub use money::{Currency, InvalidCurrencyCode, Money, format_minor};
 pub use percentage::Percentage;
+pub use rate_limiter::{DEFAULT_MAX_TRACKED_USERNAMES, LoginRateLimiter};
 pub use sales::{Refund, RefundLine, Sale, SaleLine, default_version};
 pub use sku::{LineId, Sku};
 pub use tax::{RoundingMode, TaxRate, TaxRateScope};

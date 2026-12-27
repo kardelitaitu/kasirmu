@@ -316,7 +316,10 @@ pub mod promotion_engine;
 /// Purchase orders — order stock from suppliers.
 pub mod purchase_order;
 /// Sliding-window rate limiter for login PIN attempts.
-pub mod rate_limiter;
+///
+/// Lives in `foundation` since 2026-12-28 (core-ceiling extraction);
+/// re-exported so `kasirmu_core::rate_limiter::…` call sites are unchanged.
+pub use foundation::rate_limiter;
 /// Accounts Receivable (Piutang / Jual Tempo / Kasbon) domain model — status machine and row shapes.
 pub mod receivable;
 /// Product recipes — bill-of-materials for make-from-scratch items.
