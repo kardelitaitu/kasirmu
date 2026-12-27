@@ -7469,3 +7469,66 @@ dark branches are the bundle-locale fallback and `activeLocationName ?? ''`, whe
 `activeLocationName` is itself a `string` built with a trailing `?? ''` so the nullish arm is
 structurally unreachable. `ui/src/features/currency/ExchangeRateScreen.tsx` is 124/126
 statements against its own suites with both dark arms duplicating control-state predicates.
+
+---
+
+## Round 137 — EodReportScreen: 91.81% to 97.41% statements, 72.81% to 85.43% branches
+
+TARGET `ui/src/features/sales/EodReportScreen.tsx` (1,099 lines, 232 statements) — 19 dark
+statements on the round-136 board, and the weakest BRANCH figure of any screen still above
+90% statements (72.81%). Own-suite basis (`src/__tests__/EodReportScreen.test.tsx`, 41 cases):
+statements 213/232 = 91.81%, functions 44/45 = 97.77%, branches 150/206 = 72.81%, lines
+188/201 = 93.53% (report /tmp/eod1). AFTER (report /tmp/eod9): statements 226/232 = 97.41%,
+functions 45/45 = 100%, branches 176/206 = 85.43%, lines 199/201 = 99.0%; 59 cases, 65 tests
+green with the export-permission drift guard (commit 4dc1b38be, plus 4a35aca74 for a type fix).
+
+What was dark and why it mattered: every existing case read the SCREEN. The printed sheet and
+the CSV export are the two artefacts a merchant hands to an accountant, and neither tail had a
+case — the piutang block, the mixed-currency hourly blocks, the print failure toast, and the
+whole CSV reconciliation were unreachable code that a refactor could have deleted silently.
+
+Cases added (12):
+- print with piutang collections asserts the PIUTANG COLLECTIONS block AND one hourly block per
+  currency (`  IDR` / `  USD`) — HOURLY-EXPORT-MIXED-CURRENCY-01; the on-screen hourly groups
+  also skip a whitespace-only currency row.
+- a refused print reports the toast 'Nothing was printed — check that a printer is set up and
+  reachable' and re-arms the button, instead of the old silent `catch {}`.
+- the CSV carries the piutang row when collections were taken.
+- a closed shift with null counted / expected / difference prints em dashes (three or more) and
+  contributes zero to the totals row, so no over/short tag is painted.
+- two closed shifts netting -3000 paint the negative class and 'Short' on BOTH the totals row
+  and the combined Cash Reconciliation block; two netting +3000 paint the positive twin.
+- the close-shift modal's header X dismisses it when idle (no write issued) and is IGNORED while
+  the write is in flight (the exit fade runs, `onClose` re-enters, the guard refuses).
+- a zero-sales day prints no 'Average Sale' line and 0% payment shares instead of dividing by
+  zero.
+- CSV hourly rows format in their own code and fall back to the report currency when a row
+  carries none.
+
+Ceilings, each proven by reading the control that guards the arm:
+- `EodReportScreen.tsx:307` and `:423` — `if (!report) return` in handlePrint / exportCsv; the
+  Print and Export CSV buttons carry `disabled={printing || !report}` and
+  `disabled={csvExporting || !report}` (:622, :636).
+- `:382` — `if (r.hourly_breakdown.length === 0) break;` sits inside a loop over groups built
+  from the same array, so an empty array yields no groups and the body never runs.
+- `:538` — the `return` after `if (!closeShiftTarget)`; the modal renders only while that target
+  is set.
+- `:542-543` — the invalid-balance body; the footer's Close Shift is `disabled` by the identical
+  `parseBalanceInput(...) === null || ... < 0` predicate (:1082-1087).
+- branch `:155` — the closedAt-null arm; a closed shift is filed under its closedAt day, so a
+  row with no closedAt is never in `todayClosed`.
+- branches `:39`, `:107`, `:274`, `:276` — bundle-locale and `getString(...) ?? undefined`
+  fallbacks, the same class recorded on four other screens.
+- branch `:1041` — MEASURED, not assumed: the closing-balance placeholder CONDITIONAL is dead
+  because `<Localized id="eod-close-counted-placeholder" attrs={{ placeholder: true }}>` replaces
+  the JS placeholder with the bundle value. A USD report still renders 'e.g. 150000'; the case
+  that asserted 'e.g. 150.00' failed with exactly that text and was deleted rather than kept
+  with a wrong expectation.
+
+Harness facts worth keeping: a closed-shift fixture must carry TODAY's closedAt or
+`closedShiftsOnStoreDay` drops it; the sidebar and the modal footer both render 'Close Shift',
+so the confirm is addressed through `.eod-close-shift-footer` (helper `closeModalConfirm()`);
+the totals row class is `.eod-report-shift-row--total` (not `...-total-row`); and the suite's
+deferred close gate had to become a boxed object (`{ release }`) because a bare `let` assigned
+only inside a promise executor is flow-narrowed to null at the call site (TS2349) — the repo
+typecheck count is exactly 26 production errors and it caught this twice.
