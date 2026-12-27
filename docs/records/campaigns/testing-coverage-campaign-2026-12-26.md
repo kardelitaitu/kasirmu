@@ -8131,3 +8131,69 @@ commit that clears it.
 
 Verification: 86/86 suite green; UI typecheck at the standing 26 production errors (the COUNT is the
 gate); ESLint exit 0. Commit c8d65275c.
+
+## Round 119 (small modules) - one latch, the orientation host fallbacks and two card tails
+
+Four targets, chosen from the round-114 board by percentage rather than mass: a 90%-covered
+screen hides more risk per statement than a 88%-covered one with 141 dark lines. Statements
+before -> after, functions, branches:
+
+| file | statements | functions | branches |
+| --- | --- | --- | --- |
+| ui/src/features/terminals/TerminalManagementScreen.tsx | 274/286 -> 275/286 (96.15%) | 59/59 | 136/166 -> 137/166 |
+| ui/src/hooks/useOrientation.ts | 70/77 -> 77/77 (100%) | 15/15 | 19/32 -> 31/32 |
+| ui/src/features/settings/screens/CreditFacilityCard.tsx | 73/81 -> 81/81 (100%) | 10/11 -> 11/11 | 30/36 -> 35/36 |
+| ui/src/features/settings/screens/SyncStatusScreen.tsx | 71/78 -> 78/78 (100%) | 8/9 -> 9/9 | 70/73 -> 73/73 |
+
+Commits: 3b9754905 (terminals latch), c7c1aa5c8 (the other three suites).
+
+### useOrientation - the guards exist for hosts the stub never was
+
+All seven remaining statements are host-API paths: no matchMedia, a THROWING matchMedia, a
+throwing screen.orientation getter, an orientation object with `angle` but no `lock`, the API
+withdrawn between mount and the tap, and the no-op controls on an unsupported device. Two
+shapes were needed that the naive stub misses:
+
+- a matchMedia that throws once then answers. It ALWAYS throwing crashes at mount because the
+  listener-subscription effect calls window.matchMedia unguarded (useOrientation.ts:211) - only
+  readIsLandscape's read is wrapped. Recorded as an observation for the owning lane: the
+  fallback protects the predicate, not the subscription.
+- a getter that answers the FULL API for the first two reads (render seed, supported effect) and
+  a lock-less object on the third (initial-lock effect). That read order is the only way the
+  initialLock guard at :151 sees supported=true with no lock method.
+
+### CreditFacilityCard - a frozen workspace mock hid the whole session ladder
+
+The suite's '@/contexts/WorkspaceContext' was a literal { sessionToken: 'tok-1' }, so no
+token guard could run (the round-56 ThresholdConfig class). The mock is now a store read through
+useSyncExternalStore; the ladder cases cover a null-token mount (neither read issued, card never
+claims an empty editor), a save whose session lapsed after load (refused, no write), and a
+currency answer landing after unmount (dropped, no second load).
+
+The reminder field had never been typed into with rubbish: 'soon' is refused by name
+(settings-credit-error-reminder, 'Enter a valid reminder interval.') and no write occurs. The
+empty-currency case pins the exponent instead of a currency key - the payload is
+{ enabled, reminderIntervalHours, maxLimitMinor } and nothing else, so the assertion is that
+500000 crosses UNScaled.
+
+### SyncStatusScreen - the time floor, a thrown pull and the cancel path
+
+formatRelativeTime's three floors were dark because every fixture used a two-hour-old stamp:
+under a minute reads 'just now', three days reads '3d ago', and an unparseable stamp reads
+'Never' rather than echoing the raw value. The pull THROW is a different arm from a result
+carrying error: it zeroes the counts, writes the localized 'Sync failed' into sync-pull-result
+and toasts the same copy, with the transport text kept out (ERR-05). The dialog's Cancel closes
+without calling syncPull.
+
+### TerminalManagementScreen - the latch, and why the validation arms stay dark
+
+One case: two Save clicks inside one act send exactly one register (savingRef, :525). The two
+blank-field refusals (:514-519) are CEILINGS: the popup's Save is disabled by
+saveDisabled={!form.name.trim() || !form.deviceId.trim()}, the identical expression the guards
+test, so the handler cannot be entered through any rendered control. The remaining guards
+(!editingId, bindingSavingRef, overrideSaving, !deleteTarget) sit behind modals whose own
+controls are disabled by the same predicates.
+
+Verification: 59/59 across the three suites and 41/41 across the terminals suites; UI typecheck
+at the standing 26 production errors (the COUNT is the gate - it caught one TS4111 index
+signature read in the orientation case); ESLint exit 0.
