@@ -1862,3 +1862,34 @@ fn pay_later_without_credit_terms_still_prints_the_kasbon_nota() {
     let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).to_string();
     assert!(!text.contains("NOTA PIUTANG"), "{text}");
 }
+
+#[test]
+fn format_money_prints_each_table_currency_symbol_not_a_dollar() {
+    // The receipt is the document the customer keeps: a GBP/JPY/MYR/PHP/
+    // THB/KRW/BRL store must see its own symbol, and a code outside the
+    // table prints the code itself -- never a borrowed dollar sign.
+    let cfg = ReceiptConfig {
+        show_currency: true,
+        ..default_config()
+    };
+    let money = |code: &str, minor: i64| Money {
+        minor_units: minor,
+        currency: code.parse::<Currency>().unwrap(),
+    };
+    for (code, minor, expected) in [
+        ("GBP", 1550, "\u{00a3}15.50"),
+        ("JPY", 1500, "\u{00a5}1500"),
+        ("MYR", 1550, "RM15.50"),
+        ("PHP", 1550, "\u{20b1}15.50"),
+        ("THB", 1550, "\u{0e3f}15.50"),
+        ("KRW", 1500, "\u{20a9}1500"),
+        ("BRL", 1550, "R$15.50"),
+        ("CHF", 1550, "CHF15.50"),
+    ] {
+        assert_eq!(
+            format_money(&money(code, minor), &cfg),
+            expected,
+            "{code} receipt prefix"
+        );
+    }
+}
