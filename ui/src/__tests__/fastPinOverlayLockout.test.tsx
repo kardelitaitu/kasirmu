@@ -93,6 +93,19 @@ function confirm(): void {
   fireEvent.click(screen.getByTestId("fastpin-confirm"));
 }
 
+// A refusal is settled only once the pad is usable again. Waiting for the
+// mock to have been CALLED is not enough: that passes the moment staffLogin
+// is invoked, while the overlay is still verifying -- the confirm button is
+// replaced by the spinner and the typed PIN has not been cleared yet. Typing
+// the next attempt in that window races the rejection (CI run 52041034064:
+// getByTestId("fastpin-confirm") found only the Verifying spinner).
+async function waitForPadReady(): Promise<void> {
+  await waitFor(() => {
+    expect(filled()).toBe(0);
+    expect(screen.getByLabelText("1")).not.toBeDisabled();
+  });
+}
+
 function lockoutBanner(): Element | null {
   return document.querySelector(".fastpin-rate-limit--lockout");
 }
@@ -281,6 +294,7 @@ describe("FastPINOverlay — the pad after a refusal", () => {
     typeDigits("1111");
     confirm();
     await waitFor(() => expect(mockStaffLogin).toHaveBeenCalledTimes(1));
+    await waitForPadReady();
 
     // Typed again immediately: the second call is delayed to 500ms after the
     // first rather than opening a second round trip straight away.
@@ -310,6 +324,7 @@ describe("FastPINOverlay — the pad after a refusal", () => {
       typeDigits("1111");
       confirm();
       await waitFor(() => expect(mockStaffLogin).toHaveBeenCalledTimes(attempt));
+      await waitForPadReady();
     }
 
     // The sixteenth attempt of the window never reaches the bridge.
