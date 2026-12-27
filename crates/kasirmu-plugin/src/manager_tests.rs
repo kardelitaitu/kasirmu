@@ -1996,3 +1996,58 @@ fn legacy_discount_and_tax_first_result_wins_and_nil_falls_through() {
     assert_eq!(tax.rate_bps, 500);
     assert!(!tax.is_inclusive);
 }
+
+#[test]
+fn register_hook_cap_refuses_beyond_per_plugin_limit() {
+    // oz.on caps callbacks at 128 per owner and the discount queue at
+    // 64, because the VM memory limit does not bound Rust-side growth.
+    // oz.register_hook had no cap: a script looping over distinct
+    // (event, func_name) pairs grew the hook registry without bound.
+    // The 129th distinct registration must refuse loudly and store
+    // nothing, a duplicate re-registration at the cap stays an
+    // idempotent no-op, and another plugin is unaffected.
+    let dir = kasirmu_test_support::tempdir();
+    for (name, lua) in [
+        (
+            "a-flood",
+            "for i = 1, 127 do oz.register_hook(\"sale.before_complete\", \"h\" .. i) end\n\
+             oz.register_hook(\"other.event\", \"h128\")\n\
+             local ok, err = pcall(oz.register_hook, \"sale.before_complete\", \"h129\")\n\
+             assert(not ok, \"129th distinct hook must be refused\")\n\
+             assert(string.find(tostring(err), \"limit\", 1, true), \
+                    \"refusal must name the limit, got: \" .. tostring(err))\n\
+             oz.register_hook(\"sale.before_complete\", \"h1\")\n",
+        ),
+        (
+            "b-other",
+            "oz.register_hook(\"sale.before_complete\", \"mine\")\n",
+        ),
+    ] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"script.lua\"]\n\n[permissions]\nrequired_permissions = [\"cart:read\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(plugin_dir.join("script.lua"), lua).unwrap();
+    }
+
+    grant_all_declared(dir.path());
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
+
+    let guard = mgr.hook_names.lock().unwrap();
+    let count_for = |owner: &str| {
+        guard
+            .values()
+            .flat_map(|hooks| hooks.iter())
+            .filter(|hook| hook.plugin_id == owner)
+            .count()
+    };
+    assert_eq!(count_for("a-flood"), 128, "refused hook must not be stored");
+    assert_eq!(count_for("b-other"), 1, "cap is per plugin, not global");
+}

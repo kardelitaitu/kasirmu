@@ -64,6 +64,12 @@ struct HookRef {
     func_name: String,
 }
 
+/// Maximum hooks one plugin may register across all events via
+/// `oz.register_hook`, mirroring the `oz.on` callback cap in
+/// kasirmu-lua: the VM memory limit does not bound Rust-side
+/// registry growth.
+const MAX_HOOKS_PER_PLUGIN: usize = 128;
+
 /// Environment variable holding the plugin-signing public key (PEM).
 ///
 /// Read once at [`PluginManager::new`]. Signing is required for
@@ -570,12 +576,31 @@ impl PluginManager {
             let register_hook_fn = lua
                 .create_function(move |_, (event, func_name): (String, String)| {
                     if let Ok(mut guard) = hn.lock() {
-                        let hooks = guard.entry(event).or_default();
-                        let duplicate = hooks
-                            .iter()
-                            .any(|hook| hook.plugin_id == owner && hook.func_name == func_name);
+                        let duplicate = guard.get(&event).is_some_and(|hooks| {
+                            hooks
+                                .iter()
+                                .any(|hook| hook.plugin_id == owner && hook.func_name == func_name)
+                        });
                         if !duplicate {
-                            hooks.push(HookRef {
+                            // Cap per plugin across all events, mirroring
+                            // the oz.on callback cap: the VM memory limit
+                            // does not bound Rust-side registry growth, so
+                            // a script looping over distinct pairs could
+                            // otherwise grow this map without bound.
+                            // Duplicates are checked first so re-registering
+                            // at the cap stays an idempotent no-op.
+                            let owned = guard
+                                .values()
+                                .flat_map(|hooks| hooks.iter())
+                                .filter(|hook| hook.plugin_id == owner)
+                                .count();
+                            if owned >= MAX_HOOKS_PER_PLUGIN {
+                                return Err(mlua::Error::RuntimeError(format!(
+                                    "oz.register_hook: hook limit ({MAX_HOOKS_PER_PLUGIN}) \
+                                     reached for this plugin"
+                                )));
+                            }
+                            guard.entry(event).or_default().push(HookRef {
                                 plugin_id: owner.clone(),
                                 func_name,
                             });
