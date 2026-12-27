@@ -605,7 +605,21 @@ fn extract_table_references(sql: &str) -> Vec<String> {
             }
             if j > after {
                 let name = lower[skip_ws_start(&lower, after)..j].to_string();
-                if !cte_names.contains(&name) {
+                if !name.is_empty() {
+                    if !cte_names.contains(&name) {
+                        out.push(name);
+                    }
+                    // A FROM clause may comma-join further tables
+                    // (`FROM sales, products`); every one of them is a
+                    // table reference, not just the first name read above.
+                    if kw == "from" {
+                        extract_comma_joined_tables(&lower, j, &cte_names, &mut out);
+                    }
+                } else if !cte_names.contains(&name) {
+                    // No bare name after the keyword (subquery, quoted or
+                    // schema-qualified form): keep the empty name so the
+                    // check fail-closes as UnknownTable instead of waving
+                    // the statement through unnamed.
                     out.push(name);
                 }
             }
@@ -613,6 +627,123 @@ fn extract_table_references(sql: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Extract the further table names in a comma-joined FROM clause, scanning
+/// from just after the clause's first table name.
+///
+/// A depth-0 comma inside the FROM clause separates table references
+/// (`FROM sales, products`, also after a JOIN ... ON condition). The scan
+/// stops at the first clause that can carry its own depth-0 commas without
+/// naming tables (WHERE/GROUP BY/ORDER BY/HAVING/LIMIT/OFFSET/WINDOW/
+/// UNION/INTERSECT/EXCEPT/RETURNING), at a statement terminator, or at the
+/// closing paren of an enclosing subquery. Commas inside parentheses (IN
+/// lists, function arguments, subqueries — whose own FROM clauses the main
+/// extraction pass reads) and inside string literals never separate tables.
+fn extract_comma_joined_tables(
+    lower: &str,
+    start: usize,
+    cte_names: &[String],
+    out: &mut Vec<String>,
+) {
+    let bytes = lower.as_bytes();
+    let mut depth: i32 = 0;
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => {
+                // Skip the string literal whole ('' is an escaped quote).
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\'' {
+                        if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                if depth == 0 {
+                    return;
+                }
+                depth -= 1;
+                i += 1;
+            }
+            b';' if depth == 0 => return,
+            b',' if depth == 0 => {
+                let name_start = skip_ws_start(lower, i + 1);
+                let mut j = name_start;
+                while j < bytes.len() && is_ident_continue(bytes[j]) {
+                    j += 1;
+                }
+                if j > name_start {
+                    let name = lower[name_start..j].to_string();
+                    if !cte_names.contains(&name) {
+                        out.push(name);
+                    }
+                    i = j;
+                } else {
+                    // Subquery or parenthesised join after the comma: its
+                    // inner FROM clauses are read by the main pass, and
+                    // scanning continues past it for further comma tables.
+                    i += 1;
+                }
+            }
+            b if depth == 0 && (b.is_ascii_alphabetic() || b == b'_') => {
+                let word_start = i;
+                while i < bytes.len() && is_ident_continue(bytes[i]) {
+                    i += 1;
+                }
+                let word = &lower[word_start..i];
+                // A qualified column (`sales.group`) is not a clause word.
+                let qualified = lower[..word_start].trim_end().ends_with('.')
+                    || lower[i..].trim_start().starts_with('.');
+                if !qualified && is_from_clause_terminator(lower, word, i) {
+                    return;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Whether `word` (ending at `after` in `lower`) opens a clause whose own
+/// commas do not name tables, ending the comma-joined FROM scan.
+/// `GROUP`/`ORDER` only terminate as `GROUP BY`/`ORDER BY`, so a bare
+/// column of that name in a JOIN condition cannot end the scan early.
+fn is_from_clause_terminator(lower: &str, word: &str, after: usize) -> bool {
+    match word {
+        "where" | "having" | "limit" | "offset" | "window" | "union" | "intersect" | "except"
+        | "returning" => true,
+        // An UPSERT tail (`... FROM t ON CONFLICT (...) DO UPDATE SET
+        // a = ?1, b = ?2`) carries SET-list commas; a JOIN ... ON
+        // condition must NOT terminate, or a comma table after it is missed.
+        "on" => {
+            let next = skip_ws_start(lower, after);
+            lower[next..].starts_with("conflict")
+                && lower[next + "conflict".len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+        }
+        "group" | "order" => {
+            let next = skip_ws_start(lower, after);
+            lower[next..].starts_with("by")
+                && lower[next + 2..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+        }
+        _ => false,
+    }
 }
 
 /// First non-whitespace index at or after `from`.

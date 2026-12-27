@@ -68,6 +68,68 @@ fn join_on_two_own_tables_passes() {
     assert!(check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite).is_ok());
 }
 
+/// Extraction must name EVERY table in a comma-joined FROM list, not just
+/// the first: `FROM sales, products` named only `sales`, so an ungranted
+/// foreign read (or an UPDATE ... FROM foreign read) passed the check.
+#[test]
+fn comma_joined_foreign_table_is_foreign() {
+    for sql in [
+        "SELECT * FROM sales, products",
+        "SELECT * FROM sales s, products p",
+        "SELECT * FROM sales, sale_lines, products",
+        "SELECT * FROM sales JOIN sale_lines ON sale_lines.sale_id = sales.id, products",
+        "UPDATE sales SET total_minor = 0 FROM sales s, products",
+        "WITH recent AS (SELECT id FROM sales) SELECT * FROM recent, products",
+    ] {
+        let err = check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite).unwrap_err();
+        assert!(
+            matches!(err, NamespaceError::Foreign { ref table, .. } if table == "products"),
+            "{sql} -> {err:?}"
+        );
+    }
+}
+
+#[test]
+fn comma_joined_own_and_granted_tables_pass() {
+    assert!(
+        check_statement(
+            SALES,
+            &Grants::none(),
+            "SELECT * FROM sales, sale_lines",
+            Posture::ReadWrite
+        )
+        .is_ok()
+    );
+    let grants = Grants::read([INVENTORY]);
+    assert!(
+        check_statement(
+            SALES,
+            &grants,
+            "SELECT * FROM sales, products",
+            Posture::ReadWrite
+        )
+        .is_ok()
+    );
+}
+
+/// Commas that are not table separators must not invent tables: IN lists,
+/// function arguments, GROUP/ORDER BY lists, RETURNING lists, string
+/// literals, and a following statement's select list.
+#[test]
+fn non_table_commas_do_not_invent_tables() {
+    for sql in [
+        "SELECT * FROM sales WHERE id IN (?1, ?2) AND status IN ('a,b', 'c')",
+        "SELECT coalesce(total_minor, 0), count(*) FROM sales GROUP BY status, currency ORDER BY status, currency",
+        "DELETE FROM sales WHERE id = ?1 RETURNING id, total_minor",
+        "SELECT * FROM sales WHERE note = 'x, products'",
+        "SELECT * FROM sales; SELECT id, total_minor FROM sales",
+        "INSERT INTO sales SELECT * FROM sale_lines ON CONFLICT(id) DO UPDATE SET total_minor = ?1, status = ?2",
+    ] {
+        check_statement(SALES, &Grants::none(), sql, Posture::ReadWrite)
+            .unwrap_or_else(|e| panic!("{sql} must pass: {e:?}"));
+    }
+}
+
 #[test]
 fn granted_foreign_read_passes() {
     let grants = Grants::read([INVENTORY]);
