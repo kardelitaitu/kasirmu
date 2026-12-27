@@ -86,7 +86,7 @@ async fn restore_prepare_refuses_a_session_without_settings_edit() {
     let err = restore_prepare(
         token,
         RestorePrepareArgs {
-            candidate_path: "/tmp/whatever.db".into(),
+            candidate_path: "/data/kasirmu/whatever.db".into(),
             confirm_store_name: "whatever".into(),
         },
         st,
@@ -116,7 +116,7 @@ async fn restore_prepare_admits_a_session_with_settings_edit() {
     let err = restore_prepare(
         token,
         RestorePrepareArgs {
-            candidate_path: "/tmp/does-not-exist.db".into(),
+            candidate_path: "/data/kasirmu/does-not-exist.db".into(),
             confirm_store_name: "whatever".into(),
         },
         st,

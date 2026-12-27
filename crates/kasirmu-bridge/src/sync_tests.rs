@@ -3689,7 +3689,7 @@ async fn s22a_sync_doors_with_unopenable_store_refuse_internal() {
             SyncPullArgs {
                 confirm_destructive: true
             },
-            Path::new("/tmp/s22a-main.db"),
+            Path::new("/data/kasirmu/s22a-main.db"),
         )
     );
     refused!(
@@ -3988,7 +3988,7 @@ async fn s23a_poisoned_store_lock_refuses_every_scoped_door() {
             SyncPullArgs {
                 confirm_destructive: true
             },
-            Path::new("/tmp/s23a-main.db"),
+            Path::new("/data/kasirmu/s23a-main.db"),
         )
     );
 
@@ -4097,7 +4097,7 @@ async fn s23a_broken_settings_table_surfaces_from_every_door() {
             SyncPullArgs {
                 confirm_destructive: true
             },
-            Path::new("/tmp/s23a-main.db"),
+            Path::new("/data/kasirmu/s23a-main.db"),
         )
     );
     let mut scoped_ctx = bridge.ctx();
@@ -4189,7 +4189,7 @@ async fn s23a_corrupt_stored_secret_fails_closed_at_every_door() {
             SyncPullArgs {
                 confirm_destructive: true
             },
-            Path::new("/tmp/s23a-main.db"),
+            Path::new("/data/kasirmu/s23a-main.db"),
         )
         .await
         .is_err()

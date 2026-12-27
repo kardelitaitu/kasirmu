@@ -231,7 +231,7 @@ async fn s23a_builders_reach_the_ctx_and_default_matches_new() {
     // using it exercise the default while claiming the override.
     let sink = std::sync::Arc::new(S23aSink::default());
     let bridge = TestBridge::new()
-        .with_media_cache_dir("/tmp/s23a-media")
+        .with_media_cache_dir("/data/kasirmu/s23a-media")
         .with_session_ttl(-5)
         .with_picker_ticket_secret(vec![7_u8; 32])
         .with_terminal_id("term-s23a")
@@ -239,7 +239,7 @@ async fn s23a_builders_reach_the_ctx_and_default_matches_new() {
     let ctx = bridge.ctx();
     assert_eq!(
         ctx.media_cache_dir.as_deref(),
-        Some(std::path::Path::new("/tmp/s23a-media"))
+        Some(std::path::Path::new("/data/kasirmu/s23a-media"))
     );
     assert_eq!(ctx.session_ttl_seconds, -5);
     assert_eq!(ctx.picker_ticket_secret, vec![7_u8; 32]);

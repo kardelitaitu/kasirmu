@@ -488,7 +488,7 @@ fn store_db_directory_resolves_a_bare_filename_to_the_current_directory() {
 
     assert_eq!(store_db_directory("kasir.db"), PathBuf::from("."));
     assert_eq!(store_db_directory("var/kasir.db"), PathBuf::from("var"));
-    assert_eq!(store_db_directory("/tmp/kasir.db"), PathBuf::from("/tmp"));
+    assert_eq!(store_db_directory("/data/kasir.db"), PathBuf::from("/data"));
 }
 
 // ── DEMO-SEED-NO-OPENING-LEDGER-01: a demo store carried inventory rows and
