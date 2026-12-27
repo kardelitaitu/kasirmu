@@ -295,3 +295,77 @@ fn lan_client_config_debug_redacts_secrets() {
     assert!(!rendered.contains("static-secret-canary"), "{rendered}");
     assert!(rendered.contains("[redacted]"), "{rendered}");
 }
+
+#[tokio::test]
+async fn first_seen_unpinned_peer_is_reported_once_per_device_key() {
+    // Pin enrolment wiring: the forwarder reports a handshake-proven
+    // unpinned device key through the callback exactly once, so the
+    // shell can persist it as pending; the same terminal reconnecting
+    // with its stable static key must not re-report (or flood the
+    // pending list), while still being served.
+    let port = 19184;
+    let bind_addr = format!("127.0.0.1:{port}");
+    let psk = "secret-enrolment";
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let sink = Arc::clone(&seen);
+    let discover = KdsDiscoverResponse {
+        restaurant_pos_id: "pos-1".into(),
+        devices: vec![],
+        version: "0.0.44".into(),
+        transports: vec!["noise-psk-v2".into()],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.into()))
+        .with_psk_v2(PskV2Config::generate(psk).unwrap().0)
+        .with_require_psk(true)
+        .with_discovery(serde_json::to_string(&discover).unwrap())
+        .with_first_seen_peer_callback(Arc::new(move |key_hex, peer_addr| {
+            sink.lock()
+                .expect("enrolment recorder lock")
+                .push((key_hex, peer_addr));
+        }));
+    tokio::spawn(forwarder.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let static_secret = PskV2Config::fresh_static_secret_hex().unwrap();
+    for attempt in 1..=2 {
+        let config = LanClientConfig {
+            server_addr: bind_addr.clone(),
+            psk: Some(psk.into()),
+            noise_static_secret_hex: Some(static_secret.clone()),
+            device_id: Some("tablet-enrol".into()),
+            station_ids: vec![],
+            want_queue: false,
+            want_tables: false,
+        };
+        let (client_handle, mut event_rx) = start_lan_client(config);
+        let first = timeout(Duration::from_secs(5), event_rx.recv())
+            .await
+            .expect("timed out waiting for discovery")
+            .expect("channel error");
+        assert!(
+            matches!(first, LanEvent::Discovery(_)),
+            "attempt {attempt}: unpinned peer is still served, got {first:?}"
+        );
+        client_handle.stop();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let reported = seen.lock().expect("enrolment recorder lock").clone();
+        assert_eq!(
+            reported.len(),
+            1,
+            "attempt {attempt}: device key must be reported exactly once, got {reported:?}"
+        );
+        let (key_hex, peer_addr) = &reported[0];
+        assert_eq!(key_hex.len(), 64, "reported key is 32-byte hex: {key_hex}");
+        assert!(
+            key_hex.chars().all(|c| c.is_ascii_hexdigit()),
+            "reported key is hex: {key_hex}"
+        );
+        assert!(
+            peer_addr.starts_with("127.0.0.1:"),
+            "reported peer addr: {peer_addr}"
+        );
+    }
+}
