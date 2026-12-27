@@ -96,6 +96,35 @@ pub(crate) use db_open::{shm_path_for, sqlite_header_uses_wal};
 const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
 const HOSTNAME_ENV: &str = "HOSTNAME";
 
+/// Default session TTL when `session.ttl_seconds` is missing,
+/// unparseable, or negative: 24 hours. Missing must never mean
+/// "never expires" — that is an explicit operator choice (exactly
+/// 0, dev mode). A negative also reaches the mint sites as `<= 0`
+/// ("no expiry"), so it must not pass through: a typo'd or
+/// badly-synced negative falls back here instead of silently
+/// making every session immortal.
+const DEFAULT_SESSION_TTL_SECONDS: i64 = 86_400;
+
+/// Ceiling for an operator-set session TTL (366 days). The mint path
+/// stamps `expires_at = now + ttl`; an unbounded setting near
+/// `i64::MAX` overflows that addition (panic in debug, wrap to a
+/// born-expired session in release). Clamping fails closed: the
+/// session expires sooner than the absurd value asked for, never later.
+const MAX_SESSION_TTL_SECONDS: i64 = 366 * 86_400;
+
+/// Parse the `session.ttl_seconds` setting into the effective TTL.
+///
+/// Pure decision inner for [`AppState::new`]: missing/unparseable/
+/// negative falls back to [`DEFAULT_SESSION_TTL_SECONDS`], exactly 0
+/// is preserved as the documented no-expiry dev switch, and anything
+/// above [`MAX_SESSION_TTL_SECONDS`] is clamped (see that const).
+fn parse_session_ttl_seconds(raw: Option<&str>) -> i64 {
+    raw.and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|ttl| *ttl >= 0)
+        .unwrap_or(DEFAULT_SESSION_TTL_SECONDS)
+        .min(MAX_SESSION_TTL_SECONDS)
+}
+
 /// Shared application state.
 pub struct AppState {
     /// SQLite connection for the local store. Wrapped in `Arc<Mutex<..>>` so
@@ -178,8 +207,9 @@ pub struct AppState {
     pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: session mint prunes expired entries (retain) and LRU-evicts by scanning created_at under one write lock; a sharded map cannot do whole-map prune/evict atomically
 
     /// Session TTL in seconds. Read from `session.ttl_seconds` setting
-    /// at startup; defaults to 86400 (24 hours). Set to 0 to disable
-    /// session expiry (development mode).
+    /// at startup; missing/unparseable/negative defaults to 86400
+    /// (24 hours), never to no-expiry. Set to exactly 0 to disable
+    /// session expiry (development mode); values above a year clamp.
     ///
     /// Used by `create_session` to stamp `expires_at` on new sessions,
     /// and by `resolve_session` / `prune_expired_sessions` to reject
@@ -323,25 +353,18 @@ impl AppState {
 
         // If a terminal has a tenant_subscription row under a server-assigned ID but
         // is missing the 'default' key expected by client quota readers, copy it.
-        let has_default: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM tenant_subscription WHERE tenant_id = 'default')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(false);
-        if !has_default
-            && let Ok(written) = conn.execute(
-                "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key)
-                 SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key
-                 FROM tenant_subscription
-                 ORDER BY updated_at DESC
-                 LIMIT 1",
-                [],
-            )
-                && written > 0 {
-                    tracing::info!("reconciled 'default' tenant_subscription from existing tenant row");
-                }
+        // Non-fatal like the bootstrap reconcile above, but no longer silent:
+        // a failed copy leaves quota readers locked, so it must be visible.
+        match reconcile_default_tenant_subscription(&conn) {
+            Ok(true) => {
+                tracing::info!("reconciled 'default' tenant_subscription from existing tenant row")
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!(
+                error = %e,
+                "tenant_subscription reconcile failed; quota readers may stay locked"
+            ),
+        }
 
         // ── Tenant-integrity gate (fail loud) ────────────────────────
         // Desktop store DBs are scoped by construction to the `default`
@@ -383,13 +406,15 @@ impl AppState {
         let cache = platform_startup::init_cache(&redis_url, cache_ttl);
 
         // ── Session TTL ──────────────────────────────────────────────
-        // Read from settings; default 24h. 0 or missing = no expiry.
+        // Read from settings; missing/unparseable/negative = 24h
+        // (fail closed), only an explicit 0 disables expiry.
         // MUST be read before `conn` is moved into `Arc::new(Mutex::new(conn))`.
-        let session_ttl_seconds: i64 = kasirmu_core::Settings::get(&conn, "session.ttl_seconds")
-            .ok()
-            .flatten()
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(86400);
+        let session_ttl_seconds = parse_session_ttl_seconds(
+            kasirmu_core::Settings::get(&conn, "session.ttl_seconds")
+                .ok()
+                .flatten()
+                .as_deref(),
+        );
 
         // ── OZ_TERMINAL_ID for multi-terminal support ───────────────
         // On subsequent launches where MultiTerminal is already enabled,
@@ -502,6 +527,35 @@ impl AppState {
     }
 }
 
+/// Copy the newest `tenant_subscription` row to the `'default'` key
+/// when that key is missing. Returns `true` when a row was written.
+///
+/// Extracted from [`AppState::new`] so the decision is testable without
+/// a Tauri handle. Errors propagate: the caller logs them (the repair
+/// is non-fatal at boot, but a silent failure leaves quota readers
+/// locked with nothing in the log to explain why). When `'default'`
+/// already exists — or no row exists at all — this is a no-op and the
+/// existing row is never overwritten.
+fn reconcile_default_tenant_subscription(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    let has_default: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tenant_subscription WHERE tenant_id = 'default')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_default {
+        return Ok(false);
+    }
+    let written = conn.execute(
+        "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key)
+         SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key
+         FROM tenant_subscription
+         ORDER BY updated_at DESC
+         LIMIT 1",
+        [],
+    )?;
+    Ok(written > 0)
+}
+
 /// Seed the default primary store profile if the table is empty.
 ///
 /// Called once on first startup after migrations run. Subsequent
@@ -542,6 +596,34 @@ fn seed_primary_store(conn: &mut Connection) -> Result<(), rusqlite::Error> {
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Decide a session lookup under the write lock (the slow path of
+/// [`AppState::resolve_session`]).
+///
+/// Three outcomes, re-checked against the map as it is NOW, not as the
+/// read-lock fast path saw it: a live entry is returned (another thread
+/// may have refreshed/replaced the token between the two locks — the
+/// old code rejected that now-valid session anyway), an expired entry
+/// is removed and rejected, and a missing entry is rejected. Extracted
+/// so the refresh race is testable deterministically.
+fn resolve_session_locked(
+    store: &mut HashMap<String, SessionContext>,
+    token: &str,
+) -> Result<SessionContext, AppError> {
+    match store.get(token) {
+        Some(ctx) if !ctx.is_expired() => Ok(ctx.clone()),
+        Some(_) => {
+            store.remove(token);
+            // Masked, not raw: this fires on ordinary use of a stale token,
+            // and a session token is a bearer credential — anyone who reads
+            // it off a console or a support capture can act as that session
+            // without knowing the PIN.
+            tracing::info!(token = %mask_token(token), "session expired — removed from store");
+            Err(AppError::InvalidSession)
+        }
+        None => Err(AppError::InvalidSession),
+    }
 }
 
 impl AppState {
@@ -605,19 +687,31 @@ impl AppState {
             .write()
             .map_err(|e| AppError::Internal(format!("session store lock poisoned: {e}")))?;
 
-        // Double-check: another thread may have already removed or refreshed it.
-        if let Some(ctx) = store.get(token)
-            && ctx.is_expired()
-        {
-            store.remove(token);
-            // Masked, not raw: this fires on ordinary use of a stale token,
-            // and a session token is a bearer credential — anyone who reads
-            // it off a console or a support capture can act as that session
-            // without knowing the PIN.
-            tracing::info!(token = %mask_token(token), "session expired — removed from store");
-        }
+        resolve_session_locked(&mut store, token)
+    }
 
-        Err(AppError::InvalidSession)
+    /// Write guard for session REMOVAL paths, recovering from lock poison.
+    ///
+    /// Removal cannot grant access, so it must not fail open: the previous
+    /// shape returned `0`/`false` on poison, which left old-PIN sessions
+    /// live after a PIN rotation and broke org-switch's
+    /// invalidate-then-mint ordering, silently. Recovering the guard and
+    /// proceeding is strictly safer — the map is a plain `HashMap`, and a
+    /// panic mid-`retain`/`remove` leaves it structurally valid.
+    ///
+    /// Resolution deliberately does NOT recover: `resolve_session` keeps
+    /// failing closed with `Internal` on a poisoned store, so after a
+    /// panic every token is refused while removals still drain the store.
+    fn session_store_write_for_removal(
+        &self,
+    ) -> std::sync::RwLockWriteGuard<'_, HashMap<String, SessionContext>> {
+        match self.session_store.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                tracing::warn!("session store lock poisoned; recovering guard to remove sessions");
+                poisoned.into_inner()
+            }
+        }
     }
 
     /// Remove every session bound to `user_id` except the token in
@@ -627,13 +721,7 @@ impl AppState {
     /// ago and the UI follows up with a reload using the same token — while
     /// stale terminal sessions issued under the old PIN are invalidated.
     pub fn invalidate_user_sessions_except(&self, user_id: &str, keep_token: &str) -> usize {
-        let mut store = match self.session_store.write() {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("session store lock poisoned during invalidation: {e}");
-                return 0;
-            }
-        };
+        let mut store = self.session_store_write_for_removal();
         let before = store.len();
         store.retain(|token, ctx| {
             ctx.user_id != user_id || (!keep_token.is_empty() && token == keep_token)
@@ -660,13 +748,7 @@ impl AppState {
     /// once; it is deliberately distinct from `invalidate_user_sessions_except`,
     /// which sweeps every token for a user.
     pub fn invalidate_session(&self, token: &str) -> bool {
-        let mut store = match self.session_store.write() {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("session store lock poisoned during single invalidation: {e}");
-                return false;
-            }
-        };
+        let mut store = self.session_store_write_for_removal();
         store.remove(token).is_some()
     }
 
@@ -676,13 +758,7 @@ impl AppState {
     /// (every 5 minutes). Also called lazily during `create_session`
     /// when the store is approaching capacity.
     pub fn prune_expired_sessions(&self) -> usize {
-        let mut store = match self.session_store.write() {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("session store lock poisoned during prune: {e}");
-                return 0;
-            }
-        };
+        let mut store = self.session_store_write_for_removal();
         let before = store.len();
         store.retain(|token, ctx| {
             if ctx.is_expired() {
@@ -794,7 +870,13 @@ impl AppState {
                 )));
             }
         };
-        let binding: Option<String> = db
+        // `Option<Option<String>>`: outer = row exists, inner = column
+        // non-NULL. Reading the column as plain `String` turned a NULL
+        // binding into a type error (misreported as Internal), and a
+        // blank legacy binding reached `open_store("")` as a hard
+        // failure. NULL, blank, and missing row are all "no binding":
+        // the caller falls back to `session.store_id` for each.
+        let binding: Option<Option<String>> = db
             .query_row(
                 "SELECT bound_location_id FROM terminals WHERE id = ?1",
                 rusqlite::params![restaurant_pos_id],
@@ -802,11 +884,14 @@ impl AppState {
             )
             .optional()
             .map_err(|e| AppError::Internal(format!("querying terminal binding: {e}")))?;
-        binding.ok_or_else(|| {
-            AppError::Invalid(format!(
-                "restaurant POS '{restaurant_pos_id}' not found or has no store binding"
-            ))
-        })
+        binding
+            .flatten()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                AppError::Invalid(format!(
+                    "restaurant POS '{restaurant_pos_id}' not found or has no store binding"
+                ))
+            })
     }
 
     /// Resolve a session token and return only the store-scoped database
@@ -919,13 +1004,49 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
     Ok(dir.join("kasir.db"))
 }
 
+/// Bounded `try_lock` retry for [`Drop`]: poll `attempt` up to
+/// `retries` times, sleeping `interval` between failures, and return
+/// its first success. `blocking_lock` is not an option in `Drop` (the
+/// holder may be waiting on runtime shutdown), and a single
+/// `try_lock` silently skips shutdown work whenever a command is
+/// mid-flight — the bounded poll is the middle ground. Extracted so
+/// the bound itself is testable without a contended real lock.
+fn retry_bounded<T>(
+    retries: usize,
+    interval: std::time::Duration,
+    mut attempt: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    for i in 0..retries {
+        if let Some(value) = attempt() {
+            return Some(value);
+        }
+        if i + 1 < retries {
+            std::thread::sleep(interval);
+        }
+    }
+    None
+}
+
 impl Drop for AppState {
     fn drop(&mut self) {
         // Stop the local API server first: its handlers share `db`, so
         // closing the listener before the kernel drain avoids serving
-        // requests against a half-stopped backend.
-        if let Some(handle) = self.local_api.try_lock().ok().and_then(|mut g| g.take()) {
-            handle.stop();
+        // requests against a half-stopped backend. Same bounded retry
+        // as the kernel below: a single try_lock silently left the
+        // listener running whenever a lifecycle transition held the
+        // lock at drop time.
+        // Outer Option = lock acquired; inner = a handle was present.
+        // Conflating them would burn the full retry window on every
+        // drop of a state that never started the server.
+        let acquired = retry_bounded(200, std::time::Duration::from_millis(10), || {
+            self.local_api.try_lock().ok().map(|mut g| g.take())
+        });
+        match acquired {
+            Some(Some(handle)) => handle.stop(),
+            Some(None) => {}
+            None => {
+                tracing::warn!("local API lock contended at drop; listener may not have stopped");
+            }
         }
 
         // Signal kernel shutdown (M-2). This tells any kernel command
@@ -949,15 +1070,16 @@ impl Drop for AppState {
         // doesn't hang indefinitely. Increased from 50→200 for a more
         // generous shutdown window (M-2).
         const DROP_LOCK_RETRIES: usize = 200;
-        let mut stopped = false;
-        for _ in 0..DROP_LOCK_RETRIES {
-            if let Ok(mut kernel) = self.kernel.try_lock() {
-                let _ = kernel.stop_all();
-                stopped = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        let stopped = retry_bounded(
+            DROP_LOCK_RETRIES,
+            std::time::Duration::from_millis(10),
+            || {
+                self.kernel.try_lock().ok().map(|mut kernel| {
+                    let _ = kernel.stop_all();
+                })
+            },
+        )
+        .is_some();
         if !stopped {
             tracing::warn!(
                 "kernel lock contended after {}ms, skipping stop_all — \
