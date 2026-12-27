@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 6903,
+   "lines": 6953,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16564,9 +16564,11 @@
     "Round 118 — the feature-flag screen and the bundle screen, on their own suites",
     "Round 119 - the topology Apply panel driven through its own deps (118/118 statements)",
     "Round 120 - the editor's import/export and template handlers (46/46 lines)",
-    "Round 121 - the impersonation revoke contract (19/19 statements)"
+    "Round 121 - the impersonation revoke contract (19/19 statements)",
+    "Round 122 - the connection hook's manual retry (58/58 statements)",
+    "Round 123 - the toast's error-detail affordance (50/50 statements)"
    ],
-   "keywords": "amplop bindings both cabang case cashier envelope error file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing quota refund resume retur row run sinkronisasi specta src stok struk toko v1 v8"
+   "keywords": "amplop bindings both cabang case cashier envelope file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing quota refund report resume retur row run sinkronisasi specta src stok struk toko v1 v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

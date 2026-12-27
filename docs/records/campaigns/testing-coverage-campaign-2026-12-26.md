@@ -6900,3 +6900,53 @@ Verification: 6/6; UI typecheck at the standing 26 production errors; ESLint
 exit 0. The provider's throw case logs a React render error to the jsdom console
 (the virtual console reports it before any spy can swallow it); the assertion is
 unchanged.
+
+## Round 122 - the connection hook's manual retry (58/58 statements)
+
+Target: ui/src/hooks/useAuthConnection.ts. Its own suite (/tmp/uac1, 28 cases)
+measured statements 49/58 = 84.48%, functions 5/6, branches 28/36 = 77.77%. The
+gap was ONE untested API: retryNow had never been called, so its unmount guard,
+its timer clear and both supersede checks were dark.
+
+Result (/tmp/uac2, 33 cases, commit c3c4490e1): statements 58/58 = 100%,
+functions 6/6, lines 54/54, branches 35/36 = 97.22%.
+
+Cases: a manual retry re-probes immediately instead of waiting out the 5 s band
+(and the second answer can turn the pill green); retryNow after unmount probes
+nothing and schedules nothing; a resolution the retry superseded is dropped (the
+old probe answers with an outage and the pill stays connected); a rejection the
+retry superseded is dropped the same way; and a degraded answer that names no
+cause reports a bare degraded with its latency intact.
+
+CEILING (1 branch): the false half of the re-arm at useAuthConnection.ts:187. Both
+facts it tests are already tested at :132 (success) and :154 (failure), and nothing
+awaits between those returns and :187, so no interleaving can change either value
+on the way. Documented in the suite header.
+
+## Round 123 - the toast's error-detail affordance (50/50 statements)
+
+Target: ui/src/components/Toast.tsx. Own-suite basis over Toast.test.tsx +
+useToast.test.tsx + toastErrorQuality.test.ts (/tmp/toast1): statements 38/50 =
+76%, functions 11/18 = 61.11%, branches 21/39 = 53.84%. Every case passed an
+EXPLICIT id and none ever carried a detail, so generateId, useOptionalToast and
+the whole copy-detail block were dark.
+
+Result (/tmp/toast5, 26 cases in Toast.test.tsx, commit ba1758139): statements
+50/50 = 100%, functions 18/18, lines 45/45, branches 35/39 = 89.74%.
+
+Cases: useOptionalToast answers null outside a provider; addToast mints an id when
+the caller supplies none (and two adds differ); a detail toast shows and hides its
+payload through the toggle (aria-expanded both ways); the copy button writes the
+composed report (type line, message, detail, clock line) and flips to Copied! then
+back after 2000 ms; a refused clipboard leaves the label alone; a title renders; and
+the dismiss control starts the 200 ms fade (asserted through toast--exiting, because
+the item is still mounted during the fade).
+
+CEILINGS (4 branch arms, all provider-impossible): addToast always stamps
+timestamp, so the 'unknown' clock line and the absent formattedTime arm cannot run;
+handleCopy is only reachable from the copy button, which renders only under
+'detail &&', so the null-detail arm of the composed report cannot run either.
+
+TYPECHECK LESSON paid twice this round: an untyped 'vi.fn(async () => undefined)'
+has a ZERO-argument call tuple, so reading mock.calls[0][0] is TS2493 and the repo
+count moved 26 -> 27; the fix is vi.fn<(value: string) => Promise<void>>(...).
