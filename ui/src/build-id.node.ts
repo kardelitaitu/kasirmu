@@ -81,6 +81,6 @@ export function computeBuildId(): string {
  * The `define` payload both vite configs spread, pairing the constant the app
  * reads with the value it should hold.
  */
-export function buildIdDefine(): Record<string, string> {
+export function buildIdDefine(): { __BUILD_ID__: string } {
   return { __BUILD_ID__: JSON.stringify(computeBuildId()) };
 }

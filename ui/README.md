@@ -27,7 +27,7 @@ React 19 + TypeScript + Vite 8 + Tauri v2 webview.
 npm install            # one-time
 npm run dev            # vite dev server on http://localhost:1420
 npm run check:all      # chained validation: lint → typecheck → test → i18n → E2E*
-npm run typecheck      # tsc --noEmit
+npm run typecheck      # tsc -b (builds the referenced node project first)
 npm run lint           # eslint .
 npm run test           # vitest run (821 .test.* files under ui/src — re-measured 2026-10-19 with
                        #   `find ui/src -name '*.test.*'`; the 672/749 pair below was a 2026-10-11 reading — see Testing)
