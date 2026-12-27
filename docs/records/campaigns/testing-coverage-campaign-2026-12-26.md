@@ -8814,3 +8814,17 @@ CEILINGS (2 statements, recorded in the suite): AuditLogScreen.tsx:44 activeLoca
 SIDE REPAIR: the guard group went red on ui/src/features/settings/hooks/useRestore.ts:135, which cited crates/kasirmu-bridge/src/data/restore.rs:260 for the UNCONDITIONAL request write — that line now reads '}' because the file was rewritten under it. Re-pointed to :277 (`std::fs::write(&request_path, bytes)`), the actual write the comment is about. Committed in the same pathspec line; guard group back to 335/335 and useRestore's own suite 3/3.
 
 VERIFICATION: 52/52 across both audit suites; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
+## Round 157 — the topology canvas keyboard controller: 178/178 statements
+
+TARGET ui/src/features/locations/nodeTopologyEditorKeyboard.ts (591 lines), union basis over the six editor suites that mount it (/tmp/kbd1): 158/178 statements, 8/9 functions, 180/210 branches. RESULT with a new seam suite (/tmp/kbd4, 495 tests): 178/178 statements = 100%, 9/9 functions, 203/210 branches.
+
+WHY DARK: the hook's arms are keyed to STATE the editor suites never present — an open relationship picker, an open legacy-migration dialog, a finder overlay, a Branch-Location-only selection, a two-node batch delete. Driving the component cannot stage them cheaply; the hook takes every one of them as a dep, so the DEP OBJECT is the seam.
+
+NEW ui/src/__tests__/topologyEditorKeyboard.test.tsx (9 cases, 248 lines), commit fa56fcde0: renderHook over a mutable deps object, re-rendered through h.rerenderWith(over) (the hook's dep array re-arms, exactly as the editor does), plus a canvas element with real clientWidth/clientHeight so the nudge clamp is a no-op rather than an off-screen wall.
+
+Cases: the relationship picker owns the keyboard (Escape cancels it; Delete and arrows are swallowed — nothing is deleted and no history entry is pushed); the migration dialog dismisses on Escape by setting BOTH migrationDismissedRef and setMigrationOpen(false), and swallows Delete; Escape closes the finder overlay BEFORE clearSelection/clearAll can run; Delete with a Branch-Location-only selection is a no-op (the anchors are never deletable, so nothing opens); two wired targets go to the BATCH dialog (setConfirmDeleteMany(['a','b'])) rather than the single dialog or an immediate delete; Ctrl+Shift+Z is redo while plain Ctrl+Z is undo; Ctrl+I focuses the first .inspector-content input when a node is selected; and a nudge BURST shares one undo entry — two presses on the same selection push history once and refresh lastNudgeAt, while a press on a DIFFERENT selection pushes its own entry.
+
+ALIGNMENT-SNAP CASE (worth reading in the suite): with 240px nodes, a fine Shift+ArrowDown from y=3 puts A's bottom edge 7px above B's top (outside the 6px band) before the press and 6px away after it — an ENTRY. The case asserts the published guide ({ x: 0, y: 250 }) and that the committed y is 10, i.e. flush against B, not the raw 4. That entry-only correction is the rule that stops a snap eating every later nudge, and no existing suite reached it.
+
+REMAINING 7 branch arms are optional-chaining twins inside the guard expressions. VERIFICATION: 495 tests green across the seven suites; guard group 335/335; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
