@@ -13,23 +13,26 @@ next: none | perf: N/A
 //! ## Current state
 //!
 //! The TaxModule implements the [`Module`] trait and is registered
-//! with the kernel during application startup. This crate is the
-//! **contractual layer** for the tax vertical: it owns the canonical
-//! domain types (`TaxRate`, `RoundingMode`), which `kasirmu-core` re-exports
-//! (`crates/kasirmu-core/src/tax_rate.rs`), and the concrete implementation
-//! remains in its original locations:
+//! with the kernel during application startup. The canonical domain
+//! types (`TaxRate`, `RoundingMode`) live in `foundation` (ADR-61 /
+//! C26) and are re-exported here and by `kasirmu-core`
+//! (`crates/kasirmu-core/src/tax_rate.rs`). The tax-rate command DTOs
+//! and pure command bodies live in [`commands`] (moved from
+//! `kasirmu-bridge`, 2026-12-28) and are the runtime path behind the
+//! bridge's session-scoped doors; the remaining implementation layers
+//! stay in their original locations:
 //!
-//! - Backend: `crates/kasirmu-core/src/db/tax.rs` + `apps/desktop-tauri/src/commands/tax.rs`
+//! - Backend store: `crates/kasirmu-core/src/db/tax.rs`
+//! - Scoped doors: `crates/kasirmu-bridge/src/tax.rs`, shells in `apps/*/src/commands/tax.rs`
 //! - Frontend: `ui/src/features/tax/`
 //! - API: `ui/src/api/tax.ts`
-//! - Locale: `shared-ui/locales/{en,fr,es,de,zh,ja}/tax.ftl`
+//! - Locale: `shared-ui/locales/tax.ftl`
 //!
 //! The boundary between this crate and the implementation layers is
 //! pinned by the cross-layer contract tests in
 //! `modules/tax/tests/boundary_contract.rs` (manifest registration ↔
 //! type identity ↔ DB behaviour parity ↔ serde wire shape), so the
-//! pieces cannot silently drift. A future phase may physically move the
-//! implementation into this crate as the module system matures.
+//! pieces cannot silently drift.
 //!
 //! ## Module manifest
 //!
@@ -46,6 +49,7 @@ next: none | perf: N/A
 
 #![deny(unsafe_code)]
 
+pub mod commands;
 pub mod error;
 pub mod models;
 pub mod repository;

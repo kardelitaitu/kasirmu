@@ -24,6 +24,7 @@ image = { workspace = true }
 # through AsyncTransport. Spec + features live in the root workspace table.
 lettre = { workspace = true }
 modules-currency = { workspace = true }
+modules-tax = { workspace = true }
 kasirmu-core = { workspace = true }
 kasirmu-crypto = { workspace = true }
 kasirmu-hal = { workspace = true }
