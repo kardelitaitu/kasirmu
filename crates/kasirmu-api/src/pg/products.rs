@@ -699,6 +699,13 @@ pub async fn create_product(
     if initial_stock < 0 {
         return Err(PgError::Validation("initial_stock must be ≥ 0".into()));
     }
+    // MSL-45, cloud half: bind what the API reports, so a blank barcode
+    // cannot occupy the UNIQUE `uq_products_barcode` slot while reading
+    // back as absent (the index is not tenant-scoped, so one tenant's
+    // blank blocked every other tenant's), and a padded barcode occupies
+    // the trimmed slot the API reports instead of a second one beside it.
+    // The SQLite branch normalises the same way (`normalise_barcode`).
+    let barcode = barcode.map(str::trim).filter(|b| !b.is_empty());
 
     let mut client = pool
         .get()

@@ -1159,3 +1159,122 @@ async fn pg_list_products_page_boundaries_empty_zero_and_exact_multiple() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// MSL-45, cloud half: a blank barcode must not occupy the UNIQUE
+/// `uq_products_barcode` slot while reading back as absent, and a padded
+/// barcode must be stored trimmed so the slot it occupies is the barcode
+/// the API reports. The SQLite branch normalises before binding
+/// (`normalise_barcode`); the PG branch bound the raw string, so the
+/// second blank-barcode product -- in ANY tenant, the index is not
+/// tenant-scoped -- conflicted, and `" 12345 "` and `"12345"` held two
+/// slots for one barcode.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_create_product_normalises_blank_and_padded_barcodes() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_barcode").await else {
+        return;
+    };
+    let blank_a = create_product(
+        &pool,
+        "tenant-a",
+        "BC-1",
+        "Blank A",
+        usd(1),
+        None,
+        Some("   "),
+        0,
+    )
+    .await
+    .expect("first blank barcode");
+    assert_eq!(blank_a.product.barcode, None);
+    create_product(
+        &pool,
+        "tenant-b",
+        "BC-2",
+        "Blank B",
+        usd(1),
+        None,
+        Some("   "),
+        0,
+    )
+    .await
+    .expect("a second blank barcode, in another tenant, must not conflict");
+    create_product(
+        &pool,
+        "tenant-a",
+        "BC-3",
+        "No Barcode",
+        usd(1),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("a missing barcode alongside blank ones");
+
+    let padded = create_product(
+        &pool,
+        "tenant-a",
+        "BC-4",
+        "Padded",
+        usd(1),
+        None,
+        Some(" 12345 "),
+        0,
+    )
+    .await
+    .expect("padded barcode");
+    assert_eq!(
+        padded.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("12345")
+    );
+    // The stored value is the trimmed barcode, so the unpadded form is
+    // the SAME slot and conflicts instead of duplicating the barcode.
+    assert!(
+        matches!(
+            create_product(
+                &pool,
+                "tenant-a",
+                "BC-5",
+                "Dupe Barcode",
+                usd(1),
+                None,
+                Some("12345"),
+                0
+            )
+            .await,
+            Err(PgError::Conflict)
+        ),
+        "the trimmed barcode occupies the unique slot"
+    );
+    {
+        let client = pool.get().await.unwrap();
+        let stored: Vec<(String, Option<String>)> = client
+            .query("SELECT sku, barcode FROM products ORDER BY sku", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert_eq!(
+            stored,
+            vec![
+                ("BC-1".to_string(), None),
+                ("BC-2".to_string(), None),
+                ("BC-3".to_string(), None),
+                ("BC-4".to_string(), Some("12345".to_string())),
+            ],
+            "blank barcodes store NULL and padded barcodes store trimmed"
+        );
+    }
+    let fetched = get_product(&pool, "tenant-a", "BC-4")
+        .await
+        .unwrap()
+        .expect("padded product readable");
+    assert_eq!(
+        fetched.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("12345")
+    );
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
