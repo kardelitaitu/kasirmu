@@ -1273,12 +1273,13 @@ fn bigquery_insert_sends_bearer_and_classifies_the_response() {
 /// Scripted [`GcpTokenHttp`]: replays queued bodies and records every
 /// form POST, so the exchange is pinned without Google or a runtime.
 struct ScriptedTokenHttp {
-    responses: std::sync::Mutex<std::collections::VecDeque<Result<serde_json::Value, String>>>,
+    responses:
+        std::sync::Mutex<std::collections::VecDeque<Result<(u16, serde_json::Value), String>>>,
     requests: std::sync::Mutex<Vec<(String, Vec<(String, String)>)>>,
 }
 
 impl ScriptedTokenHttp {
-    fn new(responses: Vec<Result<serde_json::Value, String>>) -> Self {
+    fn new(responses: Vec<Result<(u16, serde_json::Value), String>>) -> Self {
         Self {
             responses: std::sync::Mutex::new(responses.into()),
             requests: std::sync::Mutex::new(Vec::new()),
@@ -1324,11 +1325,14 @@ fn service_account_key_json() -> String {
 
 #[test]
 fn gcp_token_exchange_sends_the_assertion_only_to_the_token_endpoint() {
-    let http = ScriptedTokenHttp::new(vec![Ok(serde_json::json!({
-        "access_token": "ya29.fake-token",
-        "expires_in": 3600,
-        "token_type": "Bearer",
-    }))]);
+    let http = ScriptedTokenHttp::new(vec![Ok((
+        200,
+        serde_json::json!({
+            "access_token": "ya29.fake-token",
+            "expires_in": 3600,
+            "token_type": "Bearer",
+        }),
+    ))]);
     let token = block_on(get_gcp_access_token_with(
         &http,
         &service_account_key_json(),
@@ -1402,10 +1406,13 @@ fn gcp_token_exchange_refusals_stay_local_or_name_the_failure() {
 
     // An OAuth error body refuses, naming the code without echoing
     // the body or the assertion that was sent.
-    let http = ScriptedTokenHttp::new(vec![Ok(serde_json::json!({
-        "error": "invalid_grant",
-        "error_description": "MARKER-SECRET-VALUE",
-    }))]);
+    let http = ScriptedTokenHttp::new(vec![Ok((
+        400,
+        serde_json::json!({
+            "error": "invalid_grant",
+            "error_description": "MARKER-SECRET-VALUE",
+        }),
+    ))]);
     let err = block_on(get_gcp_access_token_with(
         &http,
         &service_account_key_json(),
@@ -1417,15 +1424,55 @@ fn gcp_token_exchange_refusals_stay_local_or_name_the_failure() {
     assert!(!err.contains(&assertion), "assertion leaked into error");
 
     // A blank token in a 200 body is still not a token.
-    let http = ScriptedTokenHttp::new(vec![Ok(serde_json::json!({
-        "access_token": "",
-    }))]);
+    let http = ScriptedTokenHttp::new(vec![Ok((
+        200,
+        serde_json::json!({
+            "access_token": "",
+        }),
+    ))]);
     let err = block_on(get_gcp_access_token_with(
         &http,
         &service_account_key_json(),
     ))
     .unwrap_err();
     assert!(err.contains("no access_token"), "got: {err}");
+}
+
+#[test]
+fn gcp_token_exchange_refuses_a_non_2xx_response_even_when_the_body_carries_a_token() {
+    // The token endpoint's HTTP status is the grant verdict: a refusal
+    // (400/401/403) or a server/proxy failure (500, a redirect to an
+    // SSO portal) whose body happens to carry an access_token-shaped
+    // field must not be treated as a grant. Proceeding would send
+    // BigQuery inserts bearing a token Google never granted for this
+    // assertion.
+    for status in [302u16, 400, 401, 403, 500] {
+        let http = ScriptedTokenHttp::new(vec![Ok((
+            status,
+            serde_json::json!({
+                "access_token": "ya29.not-granted",
+                "error": "invalid_grant",
+            }),
+        ))]);
+        let err = block_on(get_gcp_access_token_with(
+            &http,
+            &service_account_key_json(),
+        ))
+        .unwrap_err();
+        assert!(
+            err.contains(&status.to_string()),
+            "status {status} must be named, got: {err}"
+        );
+        assert!(
+            !err.contains("ya29.not-granted"),
+            "the ungranted token must not leak into the error, got: {err}"
+        );
+        assert_eq!(
+            http.requests().len(),
+            1,
+            "status {status}: one exchange POST"
+        );
+    }
 }
 
 #[test]

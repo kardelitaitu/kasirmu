@@ -319,15 +319,16 @@ impl WarehouseHttp for ReqwestWarehouseHttp {
 /// minted for.
 const GCP_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
-/// One form POST to the GCP token endpoint, returning the parsed JSON
-/// body. The seam exists so the token-exchange orchestration — refuse
+/// One form POST to the GCP token endpoint, returning the HTTP status
+/// code plus the parsed JSON body (`Null` when the body is not JSON).
+/// The seam exists so the token-exchange orchestration — refuse
 /// a bad key before any request, send the assertion only to
 /// [`GCP_TOKEN_URL`] with the jwt-bearer grant, refuse a body with no
 /// usable token — is testable with a scripted transport instead of
 /// Google. Production uses [`ReqwestWarehouseHttp`], the only
 /// implementation that opens a socket.
 type GcpTokenPostFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'a>,
+    Box<dyn std::future::Future<Output = Result<(u16, serde_json::Value), String>> + Send + 'a>,
 >;
 
 trait GcpTokenHttp {
@@ -352,7 +353,9 @@ impl GcpTokenHttp for ReqwestWarehouseHttp {
                 .send()
                 .await
                 .map_err(|e| format!("token request: {e}"))?;
-            resp.json().await.map_err(|e| format!("parse token: {e}"))
+            let status = resp.status().as_u16();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            Ok((status, body))
         })
     }
 }
@@ -879,8 +882,13 @@ async fn get_gcp_access_token_with(
 
     // Exchange the assertion for an access token. The assertion is a
     // signed credential: it goes only to GCP_TOKEN_URL, the endpoint
-    // its `aud` claim names, with the jwt-bearer grant type.
-    let body = http
+    // its `aud` claim names, with the jwt-bearer grant type. The HTTP
+    // status is checked first and on its own: it is the grant verdict,
+    // so a non-2xx response (a refused assertion, a proxy/SSO
+    // redirect, a server failure) refuses even when its body carries
+    // an access_token-shaped field — that token was never granted for
+    // this assertion and must not travel to BigQuery as a bearer.
+    let (status, body) = http
         .post_form(
             GCP_TOKEN_URL,
             &[
@@ -889,6 +897,15 @@ async fn get_gcp_access_token_with(
             ],
         )
         .await?;
+    if !(200..300).contains(&status) {
+        return Err(match gcp_oauth_error_code(&body) {
+            Some(code) => format!(
+                "token endpoint returned {} (error: {code})",
+                status_label(status)
+            ),
+            None => format!("token endpoint returned {}", status_label(status)),
+        });
+    }
     parse_gcp_access_token(&body)
 }
 
@@ -1209,16 +1226,23 @@ fn parse_gcp_access_token(body: &serde_json::Value) -> Result<String, String> {
             return Ok(token.to_string());
         }
     }
-    let code = body["error"].as_str().filter(|code| {
+    Err(match gcp_oauth_error_code(body) {
+        Some(code) => format!("no access_token in response (error: {code})"),
+        None => "no access_token in response".to_string(),
+    })
+}
+
+/// The OAuth `error` code from a token-endpoint body, when it is
+/// code-shaped (short, no whitespace). Anything else is not echoed:
+/// the error reaches operator logs and the body's other fields are
+/// not ours to republish.
+fn gcp_oauth_error_code(body: &serde_json::Value) -> Option<&str> {
+    body["error"].as_str().filter(|code| {
         !code.is_empty()
             && code.len() <= 64
             && code
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-    });
-    Err(match code {
-        Some(code) => format!("no access_token in response (error: {code})"),
-        None => "no access_token in response".to_string(),
     })
 }
 
