@@ -12476,7 +12476,7 @@ exactly ONE configuration: one tier, one payload shape, one request order. Every
 to handle was unmeasured.
 
 The new describes live in `ui/src/__tests__/TaxConfigurationScreen.test.tsx` (`round 211` appended to
-the main file, `round 211b` at EOF); the suite went 49 → 52 cases, the file 257/262 → 259/262
+the main file, `round 211b` at EOF); the suite went 44 → 52 cases (8 new), the file 257/262 → 259/262
 statements and **174/203 → 197/203 arms** (global pair; a single-suite run reads 194 because the three
 untrusted-payload coercions at :189-193 are exercised by other suites).
 
@@ -12491,7 +12491,7 @@ untrusted-payload coercions at :189-193 are exercised by other suites).
 | :409, :414, :421 | the three stale dependency-count guards | two delete requests in flight, answered out of order — resolve the superseded one, then reject the next, then answer the current |
 | :474, :520 | a category with no assignment row | open the Drinks editor: Save starts disabled, the first tick enables it |
 | :147 | the fall-through arm of the arrow-key chain | Tab on a focused radio: no `preventDefault`, no selection move |
-| :160/:165 | `ArrowUp` / `ArrowDown` (the right operands of both `\|\|` tests) | up selects Exclusive, down selects Inclusive |
+| :143, :147 | `ArrowDown` / `ArrowUp` — the right operands of both `\|\|` tests | down selects Inclusive, up selects Exclusive |
 | :1060 | the tier-move consent's cancel | move a tier, then refuse the consent: no write, dialog gone |
 | :1073 | the category popup's own close | open Drinks' editor, close it, no assignment write |
 | :236 (else) | a rounding read that answers after the screen went | unmount with the read in flight, then resolve it |
