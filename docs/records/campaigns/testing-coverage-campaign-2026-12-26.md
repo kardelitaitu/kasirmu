@@ -7852,3 +7852,31 @@ the fallback arms only for a programmatic change.
 
 Verification: 23/23 in the suite; UI typecheck at the standing 26 production errors with
 none from the file; ESLint exit 0.
+## Round 145 — gift-card tender: the zero-total refusal and the refused lookup
+
+Date: 2026-12-27. Commit (suite) for ui/src/__tests__/GiftCardPayment.test.tsx.
+
+| file | statements | functions | branches | cases |
+|---|---|---|---|---|
+| ui/src/features/gift-cards/GiftCardPayment.tsx | 49/55 (89.09%) -> 52/55 (94.55%) | 4/4 | 27/32 (84.38%) -> 28/32 (87.5%) | 13 -> 15 |
+
+Basis: the module's own suite ui/src/__tests__/GiftCardPayment.test.tsx, before /tmp/c144g
+and after /tmp/c145.
+
+Two cases. The first drives the insufficient-amount branch: the Apply button is gated on
+the CARD's balance (cardBalance.minor <= 0), not on the amount to redeem, so a card with
+money on it against a Rp 0 sale still renders Apply; min(0, balance) is 0 and the handler
+must report 'Insufficient balance on gift card' rather than redeeming nothing and telling
+the operator it applied. That is the only totalMinor that reaches the branch, which is why
+it had never run. The second rejects the balance read and pins that the raw IPC text stays
+out of the cashier's error line (ERR-05): the visible copy is the bundle's 'Lookup failed'.
+
+Ceilings (3 statements, both behind a disabled control): GiftCardPayment.tsx:60-61 is the
+blank-code guard in handleLookup, whose Check button is disabled while
+!cardInput.trim(); :107 is the !code || !cardBalance return in handleApply, whose Apply
+button only renders once cardBalance exists and whose code is necessarily non-empty by
+then. A disabled React button never dispatches, so neither arm is reachable from the
+rendered tree.
+
+Verification: 15/15 in the suite; UI typecheck at the standing 26 production errors with
+none from the file; ESLint exit 0.
