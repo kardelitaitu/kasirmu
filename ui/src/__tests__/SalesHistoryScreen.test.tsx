@@ -2678,3 +2678,54 @@ describe('SalesHistoryScreen — a detail with optional fields absent (round 238
     view.unmount();
   });
 });
+
+// ── Two columns the fixtures never produced ──
+describe('SalesHistoryScreen — the cashier id in the search, and a sale with a display code (round 242)', () => {
+  beforeEach(() => {
+    mockPermissions.current = undefined;
+    mockListStaff.mockResolvedValue(sampleStaff);
+    mockGetSaleLineMargins.mockResolvedValue([]);
+  });
+
+  // The text search matches the CASHIER's id as well as the receipt code, the faktur
+  // number, the payment method and the raw id. Every search case in the suite typed a
+  // receipt fragment or a payment word, so this arm had never matched anything.
+  it('finds a sale by the cashier id typed into the search box', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View')).toHaveLength(3));
+
+    const search = screen.getAllByRole('textbox')[0]!;
+    fireEvent.change(search, { target: { value: 'user-2' } });
+    await waitFor(() => expect(screen.getAllByText('View')).toHaveLength(1));
+    // user-2 owns sale-002 only, and 'user-2' appears nowhere else in the list.
+    expect(document.querySelector('.sales-history-row-wrap')!.textContent).toContain('Bob');
+  });
+
+  // A sale WITH a display code prints the code and then its raw id beneath it; every
+  // fixture in the suite carries no displayCode, so the sub-line had never rendered.
+  it('prints the receipt code above its raw id when the sale has a display code', async () => {
+    mockListSalesScoped.mockResolvedValue({
+      sales: [{ ...sampleSales[0]!, displayCode: 'TRX-0013' }],
+      salesHistoryCapped: false,
+    });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('TRX-0013')).toBeInTheDocument());
+    expect(screen.getByText(/ID: sale-001/)).toBeInTheDocument();
+  });
+
+  // A sale that records no cashier at all. The search must read its missing user id as
+  // an empty string rather than throwing on it -- every fixture in the suite carried one.
+  it('searches a sale that records no cashier without throwing', async () => {
+    const { userId: _omitted, ...noCashier } = sampleSales[0]!;
+    mockListSalesScoped.mockResolvedValue({ sales: [noCashier], salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View')).toHaveLength(1));
+
+    fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'cash' } });
+    // The payment method still matches, so the row survives; the user-id read is skipped.
+    await waitFor(() => expect(screen.getAllByText('View')).toHaveLength(1));
+    fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'alice' } });
+    await waitFor(() => expect(screen.queryAllByText('View')).toHaveLength(0));
+  });
+});

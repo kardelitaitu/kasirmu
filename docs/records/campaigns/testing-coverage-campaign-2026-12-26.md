@@ -13025,3 +13025,64 @@ area's branch denominator is small; the 13 arms are the actual gain.
    where to look.
 3. **The arms left over after a lifecycle is covered are the classification arms** -- which modifier,
    which tag, which fallback glyph. They are reached by a different FIXTURE, never by another flow.
+
+## Round 242 — a sub-line and a cashier id, and a refusal the input makes impossible (2026-12-28, UI)
+
+`SalesHistoryScreen.tsx` carried 53 dark arms over 9 dark statements. The first screen was for
+duplicate work, and it paid: the suite already contains `cycles every sortable column through
+ascending and descending`, which walks all six comparators, both arrow directions and the 'none'
+side of every other column. So the comparator's arms were NOT the hole -- only operand sides and
+guards were left.
+
+### What the fixtures never produced
+
+1. **A sale with a `displayCode`.** Every fixture in the suite carries none, so the receipt cell had
+   only ever printed its fallback (`id.slice(0, 8)` + ellipsis) and the sub-line that prints the raw
+   id under a real code (`:170`) had never rendered.
+2. **A sale that records no cashier.** The search reads `(s.userId ?? '')` (`:553`); every fixture
+   carried a user id, so the fallback never ran. A fixture with the field OMITTED -- not set to a
+   value that happens to equal the fallback -- is what flips it, and the same case reaches the
+   'empty filtered' state (`:1467` alternate) because the row is then filtered out.
+3. **A search by cashier id.** `user-2` appears in no receipt code and no payment word, so a case
+   typing it finds the cashier's sale through the `userId` match alone. Worth pinning as behaviour,
+   though it flips no arm of its own.
+
+### The refusal that cannot happen
+
+The stamp modal's button is `disabled={stampNsfp.length !== 13}` and the handler re-checks the DIGIT
+count (`:776`-`:778`) after stripping non-digits. That looks like two checks on two different
+quantities -- it is one. The input's onChange is
+`setStampNsfp(e.target.value.replace(/\D/g, ''))` with `maxLength={13}`, so the field can only ever
+hold digits and its length IS the digit count. The re-check is dead.
+
+Evidence from the attempt itself: a case was written that types `26000000009a.` (13 characters,
+11 digits) and asserts the enabled button then the error text. The input ate the letter and the dot
+and the assertion failed on `expected '26000000009' to have a length of 13` -- which is the proof
+that no reachable state satisfies the guard. The case was removed rather than forced.
+
+Also recorded dead in this file: `:516` (`if (!voidTarget) return`, the overlay only opens with a
+target), `:594` (the comparator's `default` over a closed `SortKey` union), and `:715`, `:774`,
+`:843`, `:897`, `:924` (five `if (!detail) return` guards inside the detail drawer, whose buttons
+render only with a detail).
+
+### Evidence
+
+`features/sales/SalesHistoryScreen.tsx`: **53 → 50 dark arms** (461 total); statements unchanged at
+9 dark, all of them the proven-dead list above.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,753 passed, 3 skipped, 1 todo | 36,701/37,054 = 99.04% | 41,486/42,324 = 98.02% | 11,059/11,245 = 98.34% | 26,927/29,424 = 91.51% |
+| B | 16,753 passed, 3 skipped, 1 todo | 36,701/37,054 = 99.04% | 41,486/42,324 = 98.02% | 11,059/11,245 = 98.34% | 26,927/29,424 = 91.51% |
+
+Both runs proposed the same single raise, applied: `features/sales branches 87.5 -> 87.6`.
+
+### Lessons
+
+1. **An `??` arm is flipped by OMITTING the field**, never by a value equal to the fallback: the
+   instrument counts the right-hand evaluation, and a present field never asks for it.
+2. **A control that sanitizes on every keystroke makes its handler's validation dead.** The way to
+   prove it is to write the case, watch the input transform the value, and record the transform --
+   not to leave the line counted as a gap.
+3. **Check what the suite already cycles before writing a new case for it.** A sortable table's
+   comparator arms are usually complete; the misses sit in the cells the fixtures never fill.
