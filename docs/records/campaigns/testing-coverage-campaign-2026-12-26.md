@@ -12552,3 +12552,84 @@ Both exits 0; `verify-ui-coverage-floors.py` prints OK on both reports (34 areas
    guards need three different outcomes: a stale resolve, a stale reject, and a current resolve.
 4. **A dark arm can be a state the render harness never produces.** Say so and move on; do not reshape
    a 52-case suite's module graph for one branch.
+
+## Round 236 — a menu editor whose fixtures were all written by the menu editor (2026-12-28, UI)
+
+**Why.** `ui/src/features/restaurant/screens/RestaurantMenuEditorScreen.tsx` read 405/417 statements with
+52 dark branch arms. The statement count was not the interesting number: every fixture in its five suites
+was a record THIS screen had just written, so every optional key the render tree reads was present —
+`product_type`, `category`, `tax_rate_ids`, `notes`, `is_active`, a category `colour` and `icon`. A read
+from an older build, or a category inserted by another surface, carries none of them, and the file's own
+comments say those paths must survive exactly that. Eleven cases (suite 31 → 42) in
+`ui/src/__tests__/RestaurantMenuEditorScreen.test.tsx` (+309 lines) drive those shapes.
+
+**What the fixtures prove.**
+
+| fixture | cases | arms |
+|---|---|---|
+| a product with no type, no category, no tax ids, no notes, no `is_active` | renders at all (`!p.product_type`), no category / no modifiers badge, edit opens with an empty category, toggle and bulk both send `categoryId: null` | 391, 450, 500, 502, 504, 552, 554, 1810 |
+| a product whose category name matches no row, by name or by id | both lookups fall through to `null` on the write | 419 ×2 |
+| a category with no colour and no icon | rail renders without an inline accent; editing it seeds the random pair | 819, 820, 1186 |
+| a category selected in the rail | counts recompute per category, and it becomes the new item's default | 431 ×2, 433, 1016, 1192 |
+| no categories configured | new item opens with an empty default instead of `undefined` | 431 |
+| the price field | unparseable entry keeps the previous minor amount, blur resolves it to 0, an empty field stays empty through blur | 1412 ×3, 1417, 1420 |
+| a stored record that already carries modifier groups | the badge appears, the stored option price renders formatted, typing and blurring it behaves (0 for unreadable, empty for empty) | 1641, 1651 ×3, 1655, 1656, 1659, 1810 |
+| a group with two siblings | the updaters return the groups they are not editing untouched; clearing a bound lands on 1, not NaN | 636, 651, 673, 1567 |
+| a group that lost every option | the multi-select preset still leaves max 2 | 1502 |
+| renaming the selected category | the rail selection is rehomed to the new name | 871, 872 |
+| a category saved without renaming | the write still lands, the modal closes | 871 |
+
+**Result.** 405/417 → 408/417 statements, 137/137 functions, **269/321 → 305/321 arms** (36 arms on 30 lines).
+
+**The 16 arms still dark are structurally dead**, not untested:
+
+| line(s) | why it cannot run |
+|---|---|
+| 532 | bulk re-entry guard: `disabled={bulkUpdating}` is set on the same render that would make the guard true, and the two bulk buttons are the handler's only callers — a double tap in one `act()` reached the handler twice (measured), which is the opposite direction from the guard's premise |
+| 596, 620, 632, 647, 669, 687 | `if (!prev) return prev` inside `setDraft(prev => …)` — every caller is a control inside the draft form, which only renders when `draft` is non-null |
+| 691 | the `g.id !== groupId` early return in the UPDATE map: the sibling twins at 651/673 were reached with a two-group fixture, this one is not on any path that keeps a second group while patching the first |
+| 719, 728, 1404, 1416 | `priceInput` is always defined by the time these run: `EMPTY_DRAFT.priceInput` is `''`, `beginEdit`/`handleDuplicateItem` set it, and the option price input writes it on blur |
+| 830 | `if (!categoryModal) return;` — the Save button lives inside the modal |
+| 860 | `oldCat?.name ?? ''` — `beginEditCategory` is only called with a row from `categories` |
+| 2051, 2072 | the confirm handlers run only while the dialog is open, which requires the target to be set |
+
+**Pair** (`/Volumes/External/kasirmu-tmp/uicov236/{a,b}`, snapshot of HEAD + the new suite, node_modules symlinked,
+two identical `npx vitest run --coverage` passes):
+
+| run | window | files | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|---|---|
+| A | 01:10:34 – 01:13:12 | 1,016 | 16,727 passed \| 3 skipped \| 1 todo | 36,701/37,054 = 99.05 | 41,485/42,324 = 98.02 | 11,059/11,245 = 98.35 | 26,835/29,424 = 91.20 |
+| B | 01:13:13 – 01:15:34 | 1,016 | 16,727 passed \| 3 skipped \| 1 todo | 36,701/37,054 = 99.05 | 41,485/42,324 = 98.02 | 11,059/11,245 = 98.35 | 26,834/29,424 = 91.20 |
+
+Both exit 0, denominators identical, and the only difference anywhere is one branch in an unrelated file.
+
+**Ratchet — seven raises, every one confirmed by BOTH runs** (script `/Volumes/External/kasirmu-tmp/apply236.py`
+and `apply236b.py`: block-scoped exact-string replace, `json.loads` validation, flat-leaf diff asserting only
+the intended leaves moved):
+
+| scope | metric | old | new | measured |
+|---|---|---|---|---|
+| aggregate ui | branches | 89.0 | 89.2 | 91.20 |
+| features/restaurant | statements | 96.3 | 96.4 | 98.45 |
+| features/restaurant | functions | 96.5 | 96.7 | 98.75 |
+| features/restaurant | branches | 88.8 | 90.5 | 92.56 |
+| features/categories | lines | 96.2 | 96.7 | 98.70 |
+| features/categories | statements | 95.2 | 95.6 | 97.60 |
+| features/categories | branches | 89.7 | 90.4 | 92.40 |
+
+The three `features/categories` raises were owed since round 202 and both runs of THIS pair agreed on them;
+`--suggest` afterwards prints *nothing to raise* on both.
+
+**Lessons.**
+
+1. **A file that is 97% statement-covered can still be half-configured.** 405/417 statements with 52 dark arms
+   means the code ran once in the one shape its own fixtures create; rank by arms, not lines, once statements
+   saturate.
+2. **`setDraft(prev => …)` null guards are dead when every control that calls them lives inside the form they
+   guard.** Six arms in one file; the proof is "the button is in the draft form", not "I could not reach it".
+3. **A misattributed arm index costs a test.** The bulk double-tap case PASSED at two calls, which looked like a
+   broken guard; the guard is real but the button is disabled on the same render, so its premise is unreachable.
+   When a guard fires the opposite way from its name, check for a `disabled={sameState}` mirror before adding a test.
+4. **Optional keys are a coverage axis of their own.** `notes`, `category`, `tax_rate_ids`, `is_active`,
+   `colour` and `icon` each hide a `??`/`||` arm; one fixture that omits all of them flips ten arms at once.
+

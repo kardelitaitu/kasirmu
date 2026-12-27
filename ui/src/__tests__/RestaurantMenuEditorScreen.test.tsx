@@ -832,6 +832,315 @@ describe('RestaurantMenuEditorScreen', () => {
       expect(invalidateCatalog).toHaveBeenCalled();
     });
   });
+
+  // ── Round 236: the rows a read can carry that the editor never wrote ──
+  //
+  // Every fixture above was written by this screen, so every field it reads was
+  // present: a product_type, a category, tax ids, notes, an is_active flag and a
+  // category colour. A read from an older build -- or from another surface that
+  // inserts a category with no icon or colour -- carries NONE of those keys, and
+  // the screen's own comments say the components must survive it.
+  it('renders and edits a row that carries none of the optional keys', async () => {
+    const user = userEvent.setup();
+    const legacy = {
+      sku: 'LG001',
+      name: 'Legacy Dish',
+      price: { minor_units: 5000, currency: 'IDR' },
+    } as unknown as productsApi.ProductDto;
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([legacy]);
+    vi.mocked(productsApi.listCategoriesScoped).mockResolvedValue([
+      { id: 'cat-unc', name: 'Uncategorised', icon: '' } as unknown as productsApi.CategoryDto,
+    ]);
+
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => expect(screen.getByText('Legacy Dish')).toBeInTheDocument());
+
+    // The row is not dropped by the restaurant filter just because it has no type.
+    expect(screen.getByTestId('menu-item-card-LG001')).toBeInTheDocument();
+    // No category badge (the row has no category) and no modifiers badge (no notes).
+    expect(document.querySelector('.restaurant-menu-editor-badge-cat')).toBeNull();
+    expect(document.querySelector('.restaurant-menu-editor-badge-modifiers')).toBeNull();
+
+    // A category with no colour renders without an inline accent, not with an empty one.
+    const rail = screen.getByLabelText('Categories');
+    const uncBtn = within(rail).getByText('Uncategorised').closest('button') as HTMLElement;
+    expect(uncBtn.querySelector('.restaurant-menu-editor-category-icon-box')!.getAttribute('style')).toBeNull();
+
+    // A category selected in the rail becomes the default for a new item.
+    await user.click(within(screen.getByLabelText('Categories')).getByText('Uncategorised'));
+    await user.click(screen.getByTestId('restaurant-menu-editor-new-item'));
+    const draftCat = screen.getByTestId('restaurant-menu-editor-draft-category') as HTMLSelectElement;
+    expect(draftCat.value).toBe('Uncategorised');
+    await user.keyboard('{Escape}');
+
+    // Back to the whole menu so the untyped row is visible again.
+    await user.click(within(screen.getByLabelText('Categories')).getByText('All Items'));
+
+    // Editing it opens the form with an empty category rather than the string "null".
+    await user.click(screen.getByTestId('restaurant-menu-editor-edit-LG001'));
+    const catSelect = screen.getByTestId('restaurant-menu-editor-draft-category') as HTMLSelectElement;
+    expect(catSelect.value).toBe('');
+    await user.keyboard('{Escape}');
+
+    // Editing that category seeds a random icon/colour instead of leaving them blank.
+    await user.click(screen.getByTestId('restaurant-menu-editor-cat-edit-cat-unc'));
+    const nameInput = screen.getByTestId('restaurant-menu-editor-cat-input-name') as HTMLInputElement;
+    expect(nameInput.value).toBe('Uncategorised');
+    await user.keyboard('{Escape}');
+
+    // Toggling the same untyped row must not send the string "null" as its category,
+    // and the bulk path rebuilds that payload from scratch, so it is asserted too.
+    await user.click(screen.getByLabelText('Toggle availability for Legacy Dish'));
+    await waitFor(() => {
+      expect(productsApi.updateProductScoped).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ sku: 'LG001', categoryId: null, isActive: false }),
+      );
+    });
+    vi.mocked(productsApi.updateProductScoped).mockClear();
+    await user.click(screen.getByTestId('restaurant-menu-editor-bulk-avail'));
+    await waitFor(() => {
+      expect(productsApi.updateProductScoped).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ sku: 'LG001', categoryId: null, isActive: true }),
+      );
+    });
+  });
+
+  it('shows and edits the modifier groups a stored record already carries', async () => {
+    const user = userEvent.setup();
+    const spicy = {
+      sku: 'SP001',
+      name: 'Spicy Dish',
+      category: 'Mains',
+      price: { minor_units: 30000, currency: 'IDR' },
+      product_type: 'restaurant',
+      is_active: true,
+      notes: JSON.stringify([
+        {
+          id: 'mg-1', name: 'Spice', minSelections: 0, maxSelections: 1, sortOrder: 0,
+          modifiers: [{ id: 'opt-1', name: 'Extra Hot', priceMinor: 2500, sortOrder: 0, isDefault: false }],
+        },
+      ]),
+    } as unknown as productsApi.ProductDto;
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([spicy]);
+
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => expect(screen.getByText('Spicy Dish')).toBeInTheDocument());
+
+    // The card advertises the stored groups instead of looking like a plain dish.
+    expect(document.querySelector('.restaurant-menu-editor-badge-modifiers')).not.toBeNull();
+
+    await user.click(screen.getByTestId('restaurant-menu-editor-edit-SP001'));
+    expect((screen.getByTestId('modifier-option-name-0-0') as HTMLInputElement).value).toBe('Extra Hot');
+    const optPrice = screen.getByTestId('modifier-option-price-0-0') as HTMLInputElement;
+    // A stored non-zero option price is rendered formatted, not blank.
+    expect(optPrice.value).not.toBe('');
+    expect(optPrice.value).not.toBe('0');
+
+    fireEvent.change(optPrice, { target: { value: 'abc' } });
+    expect((screen.getByTestId('modifier-option-price-0-0') as HTMLInputElement).value).toBe('abc');
+    fireEvent.blur(screen.getByTestId('modifier-option-price-0-0'));
+    expect((screen.getByTestId('modifier-option-price-0-0') as HTMLInputElement).value).toBe('0');
+
+    fireEvent.change(screen.getByTestId('modifier-option-price-0-0'), { target: { value: '' } });
+    fireEvent.blur(screen.getByTestId('modifier-option-price-0-0'));
+    expect((screen.getByTestId('modifier-option-price-0-0') as HTMLInputElement).value).toBe('');
+  });
+
+  it('leaves the groups it is not editing untouched', async () => {
+    const user = userEvent.setup();
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('restaurant-menu-editor-new-item')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('restaurant-menu-editor-new-item'));
+    await user.click(screen.getByTestId('restaurant-menu-editor-add-group-btn'));
+    await user.click(screen.getByTestId('restaurant-menu-editor-add-group-btn'));
+    await user.type(screen.getByTestId('modifier-group-name-0'), 'Spice');
+    await user.type(screen.getByTestId('modifier-group-name-1'), 'Sides');
+
+    // Every updater maps over the whole list and returns the unmatched groups as they
+    // were; a single-group fixture never takes that path.
+    await user.click(screen.getByTestId('modifier-preset-opt-multi-0'));
+    await user.click(screen.getByTestId('modifier-option-add-1'));
+    expect(screen.getByTestId('modifier-option-name-1-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('modifier-option-remove-1-1'));
+    expect(screen.queryByTestId('modifier-option-name-1-1')).not.toBeInTheDocument();
+
+    // Clearing a bound parses to NaN; the clamp must land on 1 rather than NaN.
+    const max = screen.getAllByLabelText('Max choices')[1] as HTMLInputElement;
+    await user.clear(max);
+    expect(screen.getAllByLabelText('Max choices')[1]).toHaveValue(1);
+  });
+
+  it('blurs an untouched stored option price to zero instead of NaN', async () => {
+    const user = userEvent.setup();
+    const spicy = {
+      sku: 'SP002',
+      name: 'Spiced Rice',
+      category: 'Mains',
+      price: { minor_units: 20000, currency: 'IDR' },
+      product_type: 'restaurant',
+      is_active: true,
+      notes: JSON.stringify([
+        {
+          id: 'mg-9', name: 'Heat', minSelections: 0, maxSelections: 1, sortOrder: 0,
+          modifiers: [{ id: 'opt-9', name: 'Extra', priceMinor: 1500, sortOrder: 0, isDefault: false }],
+        },
+      ]),
+    } as unknown as productsApi.ProductDto;
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([spicy]);
+
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => expect(screen.getByText('Spiced Rice')).toBeInTheDocument());
+    await user.click(screen.getByTestId('restaurant-menu-editor-edit-SP002'));
+
+    // The option has no typed priceInput yet, so blur reads the absent value as an
+    // empty string and resolves it to 0 rather than propagating NaN into the draft.
+    fireEvent.blur(screen.getByTestId('modifier-option-price-0-0'));
+    expect((screen.getByTestId('modifier-option-price-0-0') as HTMLInputElement).value).toBe('0');
+  });
+
+  it('keeps the multi-select preset orderable when the group lost every option', async () => {
+    const user = userEvent.setup();
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('restaurant-menu-editor-new-item')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('restaurant-menu-editor-new-item'));
+    await user.click(screen.getByTestId('restaurant-menu-editor-add-group-btn'));
+
+    await user.click(screen.getByTestId('modifier-option-remove-0-0'));
+    expect(screen.queryByTestId('modifier-option-name-0-0')).not.toBeInTheDocument();
+
+    // With no options left the preset must still leave a satisfiable max (2), not 0.
+    await user.click(screen.getByTestId('modifier-preset-opt-multi-0'));
+    expect(screen.getByLabelText('Max choices')).toHaveValue(2);
+  });
+
+  it('rehomes the selection when the selected category is renamed', async () => {
+    const user = userEvent.setup();
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Nasi Goreng Kampung')).toBeInTheDocument();
+    });
+
+    await user.click(within(screen.getByLabelText('Categories')).getByText('Mains'));
+    await user.click(screen.getByTestId('restaurant-menu-editor-cat-edit-cat-mains'));
+    const nameInput = screen.getByTestId('restaurant-menu-editor-cat-input-name') as HTMLInputElement;
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Main Courses');
+    await user.click(screen.getByTestId('restaurant-menu-editor-cat-save'));
+
+    // The rail selection follows the rename; otherwise the grid is filtered by a
+    // category name no row carries any more and shows an empty menu.
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Main Courses' })).toBeInTheDocument();
+    });
+  });
+
+  it('sends null for a category name no row matches, on both write paths', async () => {
+    const user = userEvent.setup();
+    const ghost = {
+      sku: 'MH001',
+      name: 'Mystery Dish',
+      category: 'Ghost',
+      price: { minor_units: 5000, currency: 'IDR' },
+      product_type: 'restaurant',
+      is_active: true,
+    } as unknown as productsApi.ProductDto;
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([ghost]);
+
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => expect(screen.getByText('Mystery Dish')).toBeInTheDocument());
+
+    // 'Ghost' matches no category by name and no category by id, so the resolver
+    // falls through both lookups and the write carries null instead of a bogus id.
+    await user.click(screen.getByLabelText('Toggle availability for Mystery Dish'));
+    await waitFor(() => {
+      expect(productsApi.updateProductScoped).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ sku: 'MH001', categoryId: null, taxRateIds: [], notes: null }),
+      );
+    });
+
+    // The bulk path builds its payload independently; the same row must not resurrect
+    // a stale array or the string 'null' there either.
+    vi.mocked(productsApi.updateProductScoped).mockClear();
+    await user.click(screen.getByTestId('restaurant-menu-editor-bulk-avail'));
+    await waitFor(() => {
+      expect(productsApi.updateProductScoped).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ sku: 'MH001', isActive: true, categoryId: null, taxRateIds: [], notes: null }),
+      );
+    });
+  });
+
+  it('keeps the typed price through an unparseable entry and clears it on blur', async () => {
+    const user = userEvent.setup();
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('restaurant-menu-editor-new-item')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('restaurant-menu-editor-new-item'));
+    await user.type(screen.getByTestId('restaurant-menu-editor-name'), 'Mystery Price');
+
+    const price = screen.getByTestId('restaurant-menu-editor-price') as HTMLInputElement;
+    fireEvent.change(price, { target: { value: 'abc' } });
+    // Unparseable and non-empty: the draft keeps the previous minor amount.
+    expect(price.value).toBe('abc');
+    fireEvent.blur(price);
+    // Blur resolves to zero rather than leaving a NaN-priced draft behind.
+    expect((screen.getByTestId('restaurant-menu-editor-price') as HTMLInputElement).value).toBe('0');
+
+    fireEvent.change(screen.getByTestId('restaurant-menu-editor-price'), { target: { value: '' } });
+    fireEvent.blur(screen.getByTestId('restaurant-menu-editor-price'));
+    expect((screen.getByTestId('restaurant-menu-editor-price') as HTMLInputElement).value).toBe('');
+
+    const form = screen.getByTestId('restaurant-menu-editor-form');
+    await user.click(within(form).getByRole('button', { name: /save/i }));
+    await waitFor(() => {
+      expect(productsApi.createProductScoped).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ name: 'Mystery Price', priceMinor: 0 }),
+      );
+    });
+  });
+
+  it('saves a category whose name was not changed', async () => {
+    const user = userEvent.setup();
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('restaurant-menu-editor-cat-edit-cat-mains')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('restaurant-menu-editor-cat-edit-cat-mains'));
+    await user.click(screen.getByTestId('restaurant-menu-editor-cat-save'));
+
+    await waitFor(() => {
+      expect(productsApi.updateCategoryScoped).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ id: 'cat-mains', name: 'Mains' }),
+      );
+    });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('opens a new item with no default category when none are configured', async () => {
+    const user = userEvent.setup();
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([]);
+    vi.mocked(productsApi.listCategoriesScoped).mockResolvedValue([]);
+
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('restaurant-menu-editor-new-item')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('restaurant-menu-editor-new-item'));
+
+    const draftCat = screen.getByTestId('restaurant-menu-editor-draft-category') as HTMLSelectElement;
+    expect(draftCat.value).toBe('');
+  });
 });
 
 describe('RestaurantMenuEditorScreen — a modifier group must stay orderable', () => {

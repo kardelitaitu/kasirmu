@@ -1619,7 +1619,7 @@
     "lines": 97.0,
     "statements": 96.0,
     "functions": 96.3,
-    "branches": 89.0
+    "branches": 89.2
   },
   "ui_area_floors": {
     "api": { "prefixes": ["api"], "lines": 97.9, "statements": 97.8, "functions": 97.7, "branches": 88.7 },
@@ -1629,7 +1629,7 @@
     "features/analytics": { "prefixes": ["features/analytics"], "lines": 97.4, "statements": 95.6, "functions": 96.2, "branches": 87.3 },
     "features/audit": { "prefixes": ["features/audit"], "lines": 97.2, "statements": 97.2, "functions": 98.0, "branches": 94.0 },
     "features/auth": { "prefixes": ["features/auth"], "lines": 97.4, "statements": 96.5, "functions": 97.3, "branches": 89.2 },
-    "features/categories": { "prefixes": ["features/categories"], "lines": 96.2, "statements": 95.2, "functions": 98.0, "branches": 89.7 },
+    "features/categories": { "prefixes": ["features/categories"], "lines": 96.7, "statements": 95.6, "functions": 98.0, "branches": 90.4 },
     "features/customers": { "prefixes": ["features/customers"], "lines": 97.1, "statements": 95.5, "functions": 98.0, "branches": 90.8 },
     "features/inventory": { "prefixes": ["features/inventory"], "lines": 97.2, "statements": 97.0, "functions": 98.0, "branches": 90.6 },
     "features/kds": { "prefixes": ["features/kds"], "lines": 97.3, "statements": 96.5, "functions": 96.5, "branches": 91.3 },
@@ -1638,7 +1638,7 @@
     "features/products": { "prefixes": ["features/products"], "lines": 98.0, "statements": 97.5, "functions": 98.0, "branches": 90.1 },
     "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 84.8 },
     "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 96.9, "functions": 96.7, "branches": 86.1 },
-    "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.3, "statements": 96.3, "functions": 96.5, "branches": 88.8 },
+    "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.3, "statements": 96.4, "functions": 96.7, "branches": 90.5 },
     "features/retail": { "prefixes": ["features/retail"], "lines": 95.6, "statements": 93.0, "functions": 91.4, "branches": 86.0 },
     "features/sales": { "prefixes": ["features/sales"], "lines": 96.0, "statements": 94.7, "functions": 94.1, "branches": 87.0 },
     "features/settings": { "prefixes": ["features/settings"], "lines": 97.1, "statements": 96.5, "functions": 96.7, "branches": 90.3 },
