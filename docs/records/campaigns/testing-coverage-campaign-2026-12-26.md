@@ -11759,3 +11759,63 @@ slices above were found by chasing the control, not the catch.
 Commits: the two suites, this record, the ratchet. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 224 — three refusals the suites had never reached (2026-12-27, UI)
+
+Round 199's fresh ranking still had a pure-logic tail: files whose dark lines are one
+missing fixture away from covered rather than a missing suite. Six of them were reachable
+by construction and are now covered.
+
+**The parser's catch arms.** `menuEditorLogic.ts:201` (`parseDraftNotes`) and `:220`
+(`parseDraftModifierGroups`) both `JSON.parse` a free-text draft field and both fall back
+on a throw. The suite fed them valid JSON and `''`, never malformed JSON, so both catches
+were dark. One case — `parseDraftNotes('{invalid') === ''`,
+`parseDraftModifierGroups('[invalid') === []` — covers both. The comments field survives a
+legacy import that stored an object; that is the case the arms exist for.
+
+**The lock screen's two untested edges.** `SessionLockScreen.tsx:235-238` is
+`parseRateLimitSeconds`: prose matching gives seconds, but the server may also send a
+structured `retry_after_seconds`, and no case ever sent one. The new case rejects
+`staffLogin` with `{ message: 'rate limited', retry_after_seconds: 5 }` and asserts the
+pad is disabled and the countdown shows the 5 — proving the structured arm, not the prose
+one. `:375` is the pad's `0` key: every PIN in the suite was built from 1–4, so the last
+digit of the keypad had no case. Two presses assert dots 0 and 1 fill and nothing submits.
+
+**The validator's second refusal.** `topologyContract.ts` had two refusals that no fixture
+built: `:805-812` pushes `multiple-operation-inputs` when a second wire lands on a KDS
+`operation-in` (the suite built one feed and tested the OUTPUT fan-out), and `:900-917`
+pushes `invalid-warehouse-operation-source` when a Stock Room's `operation-in` is fed by a
+source the pairing table does not admit (a KDS). Both are asserted by code, `messageId`,
+node, wire and port, not by bare truthiness.
+
+**Recorded dead, not written:** `menuEditorLogic.ts:131` (a `default:` in a switch over a
+closed union — unreachable by type), `topologyApply.ts:243-245` (the suite already carries a
+"Ceiling, measured" note proving `normalizeTopologyGraph` maps every wire with the same id,
+so the else-fallback never runs), `SessionLockScreen.tsx:83` (a `console.warn` on a
+`getVersion` rejection — nothing observable changes), and the supply/inventory/shift/supplier
+guards behind `saveDisabled` from round 199. `topologyContract.ts:369` (the
+branch-location→workspace legacy inference) stays dark and is the next pure-logic candidate.
+
+**Pair** — the same tree as round 199 plus the three suites (`/Volumes/External/kasirmu-tmp/uicov200/{a,b}`):
+1,011 files, 16,623 passed | 3 skipped | 1 todo, both runs exit 0, and this pair agrees to
+the last digit — lines 36,682/37,054 = 98.99, statements 41,452/42,324 = 97.93, functions
+11,045/11,245 = 98.22, branches 26,664/29,424 = 90.61. Denominators shrank by one line,
+statement and function versus round 199 because other lanes' commits entered the archive.
+
+**Ratchet — thirteen raises, confirmed by both runs:** aggregate `ui` branches 88.5→88.6;
+`features/auth` lines 97.1→97.4, statements 96.2→96.5, functions 96.6→97.3, branches
+88.6→89.2; `features/categories` lines 95.4→96.2, statements 94.4→95.2, branches
+88.9→89.7 (that floor had never absorbed round 199's off-palette case, which landed after
+its pair); `features/locations` statements 96.2→96.3, branches 90.8→90.9; `features/restaurant`
+lines 97.1→97.2, statements 96.1→96.2, branches 87.2→87.3. Nothing rejected: the two runs
+proposed identical rows, so the usual min-of-pair had nothing to arbitrate.
+
+**Lesson.** The two most common dark lines in a pure-logic file are a parser's `catch` arm
+and a validator's second refusal; both are reached by one more malformed fixture, not by a
+new suite. Before writing that fixture, check the suite's own comments for a "Ceiling,
+measured" note — `topologyApply` had already proven its own branch dead and the note was
+sitting in the test file.
+
+Commits: the three suites, this record, the ratchet. Nothing pushed.
+
+Open objectives: keep improving test coverage.
