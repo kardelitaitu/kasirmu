@@ -145,7 +145,9 @@ fn duration_text_roundtrip_and_seconds() {
         assert_eq!(s.parse::<MemoDuration>().ok(), Some(d), "round-trip {s}");
     }
     assert_eq!(MemoDuration::Hours12.seconds(), 12 * 3600);
+    assert_eq!(MemoDuration::Hours24.seconds(), 24 * 3600);
     assert_eq!(MemoDuration::Days3.seconds(), 3 * 86_400);
+    assert_eq!(MemoDuration::Days7.seconds(), 7 * 86_400);
     assert_eq!(MemoDuration::Days30.seconds(), 30 * 86_400);
 }
 
@@ -182,4 +184,37 @@ fn kds_interval_is_double_the_base() {
         "KDS is 2× base, derived not hardcoded"
     );
     assert_eq!(kds_notification_interval_secs(), 30 * 60);
+}
+
+#[test]
+fn memo_scope_is_derived_from_its_targeting_set() {
+    // The persisted row carries no scope column: audience is derived from
+    // location_ids alone, so an empty set must read Organization (every
+    // terminal) and any named set Location — never the reverse, which
+    // would broadcast a location memo organization-wide or hide an
+    // organization memo from every terminal.
+    let mut memo = Memo {
+        id: "memo-1".to_string(),
+        tenant_id: "tenant-1".to_string(),
+        location_ids: vec![],
+        author_user_id: "user-1".to_string(),
+        author_role: "owner".to_string(),
+        title: "t".to_string(),
+        body: "b".to_string(),
+        status: MemoStatus::Draft,
+        duration: MemoDuration::Days7,
+        revision: 1,
+        published_at: None,
+        expires_at: None,
+        stopped_at: None,
+        stopped_by: None,
+        archived_at: None,
+        created_at: "2026-12-27T00:00:00Z".to_string(),
+        updated_at: "2026-12-27T00:00:00Z".to_string(),
+    };
+    assert_eq!(memo.scope(), MemoScope::Organization);
+    memo.location_ids = vec!["loc-1".to_string()];
+    assert_eq!(memo.scope(), MemoScope::Location);
+    memo.location_ids.push("loc-2".to_string());
+    assert_eq!(memo.scope(), MemoScope::Location);
 }
