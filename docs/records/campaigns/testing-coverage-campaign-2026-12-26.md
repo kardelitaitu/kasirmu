@@ -9889,3 +9889,103 @@ features/tables statements 96.16/94.1.
 Commit 2e5df077f (manifest only; coverage/ui/coverage-summary.json is
 gitignored and was seeded from run A for the gate).
 
+## Round 180 — the owed confirming pair, and two red HEADs that stood in front of it
+
+The crate floors in `scripts/coverage-floors.json` were raised in round 115 (commit be89f0ff7)
+from a SINGLE workspace probe. The manifest's `_measurement_protocol` asks for a second,
+identical run before a ratchet can be trusted, so this round set out to pay that pair. It could
+not start: HEAD did not build the canonical probe, for two independent reasons, and both are
+registered as findings.
+
+**Red HEAD 1 — the shared clock seam stopped both shells compiling.**
+`cargo check -p kasirmu-app --all-features` failed with eight `E0277` errors
+(`dyn Fn() -> Option<i64> cannot be shared between threads safely`) raised from
+`tauri::generate_handler!`. Commit ab0a5837f had replaced the four `now_ts: impl FnOnce()`
+seams in `crates/kasirmu-bridge/src/auth/session.rs` with `&dyn Fn() -> Option<i64>` to give
+production and tests ONE body (a good coverage trade: 354/354 lines in that file), but a bare
+trait object carries no auto traits, so the two async doors held a non-`Send` reference across
+an `await` and the Tauri command futures stopped being `Send`. The canonical CI command
+(`dev-ci.yml:387`, and the coverage job at `:830-833`) runs `--all-features`, so both were red.
+The repair (3c0ab99d3) adds the bound the compiler asked for:
+`&(dyn Fn() -> Option<i64> + Send + Sync)`. A production `fn now_ts` item and every seam-test
+closure (nothing, `&AtomicUsize`, the poisoning-clock helper's `Arc<RwLock<_>>`) already satisfy
+it, so the single-body coverage gain survives. `cargo check -p kasirmu-app --all-features` now
+exits 0, and the single-snapshot property the refactor pinned still holds:
+`cargo test -p kasirmu-bridge --lib s31b_` 1/1 and `s28b_` 8/8.
+
+**Red HEAD 2 — a relaxed validator left its older twin pinning the old ceiling.**
+The first probe attempt aborted at test 7,042 of 16,782:
+`kasirmu-core db::profile::tests::validate_email_and_phone_and_dob_and_pay` failed on three
+consecutive nextest tries with `phone "+141555501234567" must be rejected`. Commit 282ab9f71 had
+moved `foundation/src/profile.rs:181` to E.164's real ceiling (`7..=15` digits) and added a new
+`foundation/src/profile_tests.rs`, but the older pin in
+`crates/kasirmu-core/src/db/profile_tests.rs:167` still listed the now-valid 15-digit number among
+its rejected samples. The repair (807cb7213) rejects a sixteen-digit number and asserts the
+boundary positively; the crate's `profile` filter is 93/93.
+
+**The pair.** Snapshot `git archive HEAD` (3c0ab99d3) plus the phone-test repair into
+`/tmp/head156b`, with one-line `ui/dist` and `ui/dist-mobile` stubs (the Tauri build scripts
+require `frontendDist` to exist; the archive cannot carry gitignored build outputs). Two
+sequential runs of the canonical command with no edits between:
+
+    OZ_TEST_PG_URL=postgres://postgres:postgres@localhost:15432/oz_cov_confirm156 \
+    CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-headcov \
+    cargo llvm-cov clean --profraw-only && \
+    cargo llvm-cov nextest --workspace --all-features --json --output-path /tmp/probe156X.json
+
+| | run A | run B |
+|---|---|---|
+| started -> report saved | 16:03:51 -> 16:14:20 | 16:14:20 -> 16:25:33 |
+| tests | 16,782 passed, 17 skipped | 16,782 passed, 17 skipped |
+| line denominator | 142,735 across 746 files | 142,735 across 746 files (identical) |
+| lines covered | 120,874 = 84.68% | 120,860 = 84.67% |
+| crate floors gate | `coverage floors: OK.` (38 crates) | `coverage floors: OK.` (38 crates) |
+
+The pair agrees on the denominator exactly and on the covered count to 14 lines, all of them in
+`kasirmu-api` (8,065 vs 8,051); every other crate's covered count is bit-identical. The lower run
+set the floors. Per protocol the workspace total is informational (84.7%), and the gate grades
+the 38 crate floors.
+
+**The ratchet.** Twenty of the 38 crate floors were raised on that pair, `measured - 2.0`, none
+lowered. The biggest arrears were stale floors left by the round-115 probe:
+
+| crate | floor | measured | new floor |
+|---|---|---|---|
+| kasirmu-cli | 85.5 | 94.4 | 92.4 |
+| kasirmu-export | 89.1 | 98.1 | 96.1 |
+| kasirmu-local-api | 89.0 | 94.3 | 92.3 |
+| kasirmu-plugin | 90.1 | 95.4 | 93.4 |
+| kasirmu-lua | 91.1 | 96.2 | 94.2 |
+| kasirmu-api | 89.2 | 93.3 | 91.3 |
+| modules-settings | 88.5 | 95.3 | 93.3 |
+| modules-reporting | 85.5 | 100.0 | 98.0 |
+| kasirmu-hal | 90.2 | 93.5 | 91.5 |
+| kasirmu-lan | 88.3 | 91.2 | 89.2 |
+| kasirmu-core | 90.2 | 92.4 | 90.4 |
+| platform-sync | 89.7 | 92.1 | 90.1 |
+| qris-core | 91.1 | 93.2 | 91.2 |
+| modules-sales | 92.9 | 95.0 | 93.0 |
+| modules-tax | 91.5 | 93.6 | 91.6 |
+| modules-staff | 91.5 | 93.6 | 91.6 |
+| modules-currency | 95.1 | 97.3 | 95.3 |
+| kasirmu-license | 93.2 | 95.3 | 93.3 |
+| platform-core | 92.5 | 94.6 | 92.6 |
+| platform-instance-guard | 90.0 | 92.1 | 90.1 |
+
+Four crates were deliberately left alone because `measured - 2` sits BELOW their existing floor
+- foundation (floor 97.0, measured 98.9), kasirmu-crypto (92.8 / 94.4), kasirmu-notification
+(94.6 / 95.9) and platform-startup (94.4 / 96.3). Lowering a floor is a recorded act, not a side
+effect of a measurement, so they keep their tighter value. The two shells, measurable for the
+first time since the Send repair, sit at 16.5 (floor 14.5) and 43.5 (floor 41.5).
+
+**Lessons.** (1) The local habit command - `--workspace --exclude kasirmu-app --exclude
+kasirmu-mobile` - is a stale copy of a CI command that stopped excluding the shells on
+2026-12-26; a habit that hides a compile break is worse than no habit. (2) `cargo llvm-cov`
+aborts the whole run at the first red test, so a probe is also a suite gate: it found the
+phone-pin defect only because the floors now depend on the shells compiling. (3) A shared
+validator lives in two crates' tests; when one side relaxes a boundary, grep the old literal.
+
+Commits this round: 3c0ab99d3 (Send bound), d3f7996d1 (finding), 807cb7213 (phone boundary),
+7cb19200d (finding), b599f1edf (20 crate floors), and this record. Nothing pushed.
+
+Open objectives: keep improving test coverage.
