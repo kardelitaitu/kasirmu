@@ -1477,3 +1477,69 @@ fn s34b_summary_and_pin_wire_shapes_omit_absent_authority() {
     assert_eq!(json["status"], "updated");
     assert_eq!(json["prunedByNextSweep"], true);
 }
+
+// ── Slice 35b: sweep fault on a corrupt branch id ───────────────────
+
+#[test]
+fn s35b_sweep_faults_on_a_corrupt_branch_id_instead_of_skipping_it() {
+    // The sweep first enumerates branches that still hold snapshots.
+    // A row whose branch_id no longer converts to text must fault
+    // that enumeration: silently skipping the branch would report
+    // retention done while its snapshots grow forever, and deflating
+    // around it would hide the corruption from the operator.
+    let conn = fresh_conn();
+    apply_n_times(&conn, 3);
+    conn.execute(
+        "UPDATE topology_revisions SET branch_id = X'FFFE' WHERE revision = 1",
+        [],
+    )
+    .unwrap();
+
+    let result = cleanup_old_topology_revisions(&conn, TOPOLOGY_REVISION_RESTORABLE_KEEP);
+    assert!(
+        matches!(
+            result,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            })
+        ),
+        "a corrupt branch id must fault the sweep: {result:?}"
+    );
+    assert_eq!(
+        restorable_count(&conn, ""),
+        2,
+        "the faulted sweep must not deflate the healthy branch either"
+    );
+}
+
+#[test]
+fn s35b_empty_authority_columns_read_as_absent_everywhere() {
+    // The insert stores "" for a missing key/signature. Both listings
+    // and the single-revision load must read that back as absent —
+    // a blank key id presented as present would send a verifier
+    // looking for a key that was never named.
+    let conn = fresh_conn();
+    apply_n_times(&conn, 1);
+
+    let listed = list_topology_revision_summaries(&conn, "", 10).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].key_id, None);
+    assert_eq!(listed[0].signature, None);
+
+    let scoped =
+        list_topology_revision_summaries_scoped(&conn, "", "default", "default", 10).unwrap();
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].key_id, None);
+    assert_eq!(scoped[0].signature, None);
+
+    match load_topology_revision_row(&conn, "", 1).unwrap() {
+        TopologyRevisionLookup::Restorable {
+            key_id, signature, ..
+        } => {
+            assert_eq!(key_id, None);
+            assert_eq!(signature, None);
+        }
+        other => panic!("expected a restorable revision, got {other:?}"),
+    }
+}

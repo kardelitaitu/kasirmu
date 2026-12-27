@@ -260,6 +260,66 @@ impl std::fmt::Debug for TopologyRevisionSummary {
     }
 }
 
+/// An authority column's stored form: empty means absent. The insert
+/// writes `""` for a missing key/signature (the columns are NOT NULL),
+/// and every reader must agree that empty is absence, never a key
+/// whose name happens to be blank.
+fn non_empty(value: String) -> Option<String> {
+    if value.is_empty() { None } else { Some(value) }
+}
+
+/// Map one `topology_revisions` row to its summary, in the SELECT
+/// column order both listings share. One mapper, so the unscoped and
+/// tenant/org-scoped histories cannot drift in shape or in which
+/// corrupt column faults the listing.
+fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TopologyRevisionSummary> {
+    let key_id: String = r.get(14)?;
+    let signature: String = r.get(15)?;
+    Ok(TopologyRevisionSummary {
+        revision: r.get(0)?,
+        change_note: r.get(1)?,
+        published_at: r.get(2)?,
+        published_by: r.get(3)?,
+        pinned: r.get::<_, i64>(4)? != 0,
+        node_count: r.get(5)?,
+        wire_count: r.get(6)?,
+        workspace_creations: r.get(7)?,
+        workspace_updates: r.get(8)?,
+        workspace_archives: r.get(9)?,
+        contract_schema_version: r.get(10)?,
+        restorable: r.get::<_, i64>(11)? != 0,
+        org_id: r.get(12)?,
+        actor: r.get(13)?,
+        key_id: non_empty(key_id),
+        signature: non_empty(signature),
+        base_revision: r.get(16)?,
+    })
+}
+
+/// The summary SELECT both listings share. The column order is the
+/// contract `summary_from_row` indexes by, so it lives in one place:
+/// a column added to one listing but not the other would silently
+/// shift every index after it in that listing alone.
+const SUMMARY_SELECT: &str = "SELECT revision, change_note, published_at, published_by, pinned,
+                node_count, wire_count, workspace_creations, workspace_updates,
+                workspace_archives, contract_schema_version,
+                (diagram IS NOT NULL) AS restorable,
+                org_id, actor, key_id, signature, base_revision
+         FROM topology_revisions";
+
+/// Run one summary listing: prepare, map, collect. A corrupt row
+/// faults the collect (see `summary_from_row`); it never yields a
+/// partial history.
+fn query_revision_summaries(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<TopologyRevisionSummary>, BridgeError> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params, summary_from_row)?;
+    rows.collect::<Result<_, _>>().map_err(Into::into)
+}
+
 /// Read history newest-first for one branch. `branch_id` is `""` for the
 /// unscoped legacy graph, matching the write path.
 pub fn list_topology_revision_summaries(
@@ -267,49 +327,11 @@ pub fn list_topology_revision_summaries(
     branch_id: &str,
     limit: u32,
 ) -> Result<Vec<TopologyRevisionSummary>, BridgeError> {
-    let mut stmt = conn.prepare(
-        "SELECT revision, change_note, published_at, published_by, pinned,
-                node_count, wire_count, workspace_creations, workspace_updates,
-                workspace_archives, contract_schema_version,
-                (diagram IS NOT NULL) AS restorable,
-                org_id, actor, key_id, signature, base_revision
-         FROM topology_revisions
-         WHERE branch_id = ?1
-         ORDER BY revision DESC
-         LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![branch_id, limit as i64], |r| {
-        let key_id: String = r.get(14)?;
-        let signature: String = r.get(15)?;
-        Ok(TopologyRevisionSummary {
-            revision: r.get(0)?,
-            change_note: r.get(1)?,
-            published_at: r.get(2)?,
-            published_by: r.get(3)?,
-            pinned: r.get::<_, i64>(4)? != 0,
-            node_count: r.get(5)?,
-            wire_count: r.get(6)?,
-            workspace_creations: r.get(7)?,
-            workspace_updates: r.get(8)?,
-            workspace_archives: r.get(9)?,
-            contract_schema_version: r.get(10)?,
-            restorable: r.get::<_, i64>(11)? != 0,
-            org_id: r.get(12)?,
-            actor: r.get(13)?,
-            key_id: if key_id.is_empty() {
-                None
-            } else {
-                Some(key_id)
-            },
-            signature: if signature.is_empty() {
-                None
-            } else {
-                Some(signature)
-            },
-            base_revision: r.get(16)?,
-        })
-    })?;
-    rows.collect::<Result<_, _>>().map_err(Into::into)
+    query_revision_summaries(
+        conn,
+        &format!("{SUMMARY_SELECT} WHERE branch_id = ?1 ORDER BY revision DESC LIMIT ?2"),
+        params![branch_id, limit as i64],
+    )
 }
 
 /// Read history newest-first for one branch, strictly isolated by tenant and org.
@@ -322,49 +344,14 @@ pub fn list_topology_revision_summaries_scoped(
     org_id: &str,
     limit: u32,
 ) -> Result<Vec<TopologyRevisionSummary>, BridgeError> {
-    let mut stmt = conn.prepare(
-        "SELECT revision, change_note, published_at, published_by, pinned,
-                node_count, wire_count, workspace_creations, workspace_updates,
-                workspace_archives, contract_schema_version,
-                (diagram IS NOT NULL) AS restorable,
-                org_id, actor, key_id, signature, base_revision
-         FROM topology_revisions
-         WHERE branch_id = ?1 AND tenant_id = ?2 AND org_id = ?3
-         ORDER BY revision DESC
-         LIMIT ?4",
-    )?;
-    let rows = stmt.query_map(params![branch_id, tenant_id, org_id, limit as i64], |r| {
-        let key_id: String = r.get(14)?;
-        let signature: String = r.get(15)?;
-        Ok(TopologyRevisionSummary {
-            revision: r.get(0)?,
-            change_note: r.get(1)?,
-            published_at: r.get(2)?,
-            published_by: r.get(3)?,
-            pinned: r.get::<_, i64>(4)? != 0,
-            node_count: r.get(5)?,
-            wire_count: r.get(6)?,
-            workspace_creations: r.get(7)?,
-            workspace_updates: r.get(8)?,
-            workspace_archives: r.get(9)?,
-            contract_schema_version: r.get(10)?,
-            restorable: r.get::<_, i64>(11)? != 0,
-            org_id: r.get(12)?,
-            actor: r.get(13)?,
-            key_id: if key_id.is_empty() {
-                None
-            } else {
-                Some(key_id)
-            },
-            signature: if signature.is_empty() {
-                None
-            } else {
-                Some(signature)
-            },
-            base_revision: r.get(16)?,
-        })
-    })?;
-    rows.collect::<Result<_, _>>().map_err(Into::into)
+    query_revision_summaries(
+        conn,
+        &format!(
+            "{SUMMARY_SELECT} WHERE branch_id = ?1 AND tenant_id = ?2 AND org_id = ?3 \
+             ORDER BY revision DESC LIMIT ?4"
+        ),
+        params![branch_id, tenant_id, org_id, limit as i64],
+    )
 }
 
 /// Canonical payload string used for signing and verifying a topology revision (ADR-66).
@@ -541,16 +528,8 @@ pub fn load_topology_revision_row(
     else {
         return Ok(TopologyRevisionLookup::NotFound);
     };
-    let key_id = if key_id.is_empty() {
-        None
-    } else {
-        Some(key_id)
-    };
-    let signature = if signature.is_empty() {
-        None
-    } else {
-        Some(signature)
-    };
+    let key_id = non_empty(key_id);
+    let signature = non_empty(signature);
 
     match diagram {
         Some(envelope) => Ok(TopologyRevisionLookup::Restorable {

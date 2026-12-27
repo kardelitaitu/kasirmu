@@ -80,10 +80,19 @@ impl From<sync_client::QrisStatusResult> for QrisAutoStatusDto {
 /// guards are dropped before any await (std MutexGuard is not Send; the
 /// F-017 idiom shared with [`crate::sync`]).
 ///
+/// A charge passes its `(sale_id, amount_minor)` binding check, which
+/// runs under the same lock, after the not-configured refusal. The
+/// charge used to re-resolve, re-open and re-lock after this returned:
+/// those fault arms could only fire by racing a fault in between the
+/// two opens, because any standing fault already refused here. One
+/// door now owns the whole pre-network read, so the config and the
+/// sale total it is checked against are read from one snapshot.
+///
 /// [`crate::sync`]: crate::sync
 async fn session_config(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
+    sale_check: Option<(&str, i64)>,
 ) -> Result<SyncConfig, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SALES_PROCESS)
@@ -97,14 +106,20 @@ async fn session_config(
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db);
-        SyncConfig::from_settings(&store)?
+        let config = SyncConfig::from_settings(&store)?.ok_or_else(|| {
+            BridgeError::Invalid(
+                "Cloud sync is not configured — QRIS Auto needs the server URL and API token (Settings → Cloud Sync)."
+                    .into(),
+            )
+        })?;
+        // Local invariant, checked BEFORE the charge leaves the device:
+        // the amount must be this sale's own stored total, in IDR.
+        if let Some((sale_id, amount_minor)) = sale_check {
+            assert_charge_matches_the_sale(&store, sale_id, amount_minor)?;
+        }
+        config
     };
-    config.ok_or_else(|| {
-        BridgeError::Invalid(
-            "Cloud sync is not configured — QRIS Auto needs the server URL and API token (Settings → Cloud Sync)."
-                .into(),
-        )
-    })
+    Ok(config)
 }
 
 /// Refuse a QRIS charge whose amount is not the sale's own total.
@@ -153,20 +168,7 @@ pub async fn qris_auto_charge_scoped(
     amount_minor: i64,
     idempotency_key: Option<String>,
 ) -> Result<QrisAutoChargeDto, BridgeError> {
-    let config = session_config(ctx, session_token).await?;
-    // Local invariant, checked BEFORE the charge leaves the device: the amount
-    // must be this sale's own stored total, in IDR.
-    {
-        let session = ctx.resolve_session(session_token)?;
-        let conn = ctx
-            .db_manager
-            .open_store(&session.store_id)
-            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-        assert_charge_matches_the_sale(&Store::new(&db), sale_id, amount_minor)?;
-    }
+    let config = session_config(ctx, session_token, Some((sale_id, amount_minor))).await?;
     sync_client::qris_charge_on_server(&config, sale_id, amount_minor, idempotency_key.as_deref())
         .await
         .map(QrisAutoChargeDto::from)
@@ -182,7 +184,7 @@ pub async fn qris_auto_status_scoped(
     session_token: &str,
     order_id: &str,
 ) -> Result<QrisAutoStatusDto, BridgeError> {
-    let config = session_config(ctx, session_token).await?;
+    let config = session_config(ctx, session_token, None).await?;
     sync_client::qris_status_from_server(&config, order_id)
         .await
         .map(QrisAutoStatusDto::from)

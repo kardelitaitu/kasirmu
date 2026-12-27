@@ -558,3 +558,30 @@ async fn s33d_unopenable_store_is_internal_for_charge_and_status() {
         "unopenable store must refuse Internal on status: {status:?}"
     );
 }
+
+// ── Slice 35b: one pre-network door, refusal precedence ─────────────
+
+#[tokio::test]
+async fn s35b_unconfigured_refusal_precedes_the_sale_binding_check() {
+    // The charge's config read and sale binding now share one
+    // open/lock. The refusal order must not move with that merge: an
+    // unconfigured device answers "not configured" even when the
+    // sale binding would also refuse, so the cashier is sent to
+    // Settings → Cloud Sync first, not told their total is wrong.
+    let tb = Low15TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    low15_seed_sale(&tb, "s35b-sale", 10_000, "IDR");
+    let ctx = tb.ctx();
+
+    for (sale_id, amount) in [("s35b-sale", 9_999), ("s35b-sale-missing", 10_000)] {
+        let err = qris_auto_charge_scoped(&ctx, &token, sale_id, amount, None)
+            .await
+            .expect_err("unconfigured sync must refuse the charge");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("not configured")),
+            "sale {sale_id} amount {amount}: got {err:?}"
+        );
+    }
+}
