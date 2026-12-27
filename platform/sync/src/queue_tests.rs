@@ -8288,3 +8288,66 @@ fn apply_remote_legacy_refund_without_the_sale_credits_once() {
     );
     assert_eq!(inventory_qty(&store, "COFFEE"), 51);
 }
+
+/// Legacy parity: `product.deleted` through the non-atomic mirror
+/// removes the local product, a terminal that never had the sku reads
+/// the delete as already satisfied, and a payload naming no product
+/// (or a padded spelling of one) refuses instead of receipting a
+/// deletion that never happened while the product stays sellable.
+#[test]
+fn apply_remote_legacy_product_deleted_removes_and_tolerates_absent() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    assert!(store.get_product("COFFEE").unwrap().is_some());
+
+    // Padded and empty identities refuse before anything is deleted.
+    for payload in [
+        r#"{"sku":" COFFEE "}"#,
+        r#"{"sku":""}"#,
+        r#"{}"#,
+        "not json",
+    ] {
+        assert!(
+            queue
+                .apply_remote(&store, &OfflineQueueItem::new("product.deleted", payload))
+                .is_err(),
+            "product.deleted payload {payload} must refuse"
+        );
+        assert!(
+            store.get_product("COFFEE").unwrap().is_some(),
+            "a refused delete must leave the product sellable-row intact"
+        );
+    }
+
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("product.deleted", r#"{"sku":"COFFEE"}"#),
+        )
+        .unwrap();
+    assert!(
+        store.get_product("COFFEE").unwrap().is_none(),
+        "the deleted product must be gone locally"
+    );
+    assert!(
+        store.get_product("BAGEL").unwrap().is_some(),
+        "only the named product is deleted"
+    );
+
+    // Redelivery, and a delete for a sku this terminal never had, are
+    // both already satisfied.
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("product.deleted", r#"{"sku":"COFFEE"}"#),
+        )
+        .unwrap();
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("product.deleted", r#"{"sku":"NEVER-HERE"}"#),
+        )
+        .unwrap();
+}
