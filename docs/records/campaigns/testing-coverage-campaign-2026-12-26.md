@@ -7003,3 +7003,46 @@ Traps: a raw rerender after renderWithFluentSync drops the Fluent provider (the
 saving-state assertion got its own mount instead), and only a run with the json
 reporter writes coverage-final.json - the summary reporter alone left the dark-
 statement script with nothing to read.
+
+## Round 126 - the Staff performance card's currency rules (42/43 statements, 34/34 branches)
+
+Target: ui/src/features/analytics/cards/StaffCard.tsx (84 lines), 6 dark
+statements at 86.0% on the round-125 board. The card's whole reason to exist is
+its money rules - one ranked row per (staff, currency) so minor units of
+different currencies are never added together (the defect
+ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01), a KPI that joins per-currency totals
+instead of summing them, and a period delta withheld whenever either period
+spans more than one currency. None of those three rules had a test of its own.
+
+New suite: ui/src/__tests__/staffCardMoney.test.tsx, 8 cases, commit 7f3f1b9e0.
+RESULT on its own suite (/tmp/sc4): statements 42/43 = 97.67%, branches 34/34 =
+100%, lines 33/33 = 100%, functions 16/17; 137 tests green across the three
+analytics suites.
+
+Method: the shared children (Visual / Kpi / DeltaChip / ExportCsvButton /
+RankedList / CardStates) are stubbed to probes that expose their props, and
+useCardDataCompare and useMoney are mocked, so every assertion reads what the
+CARD computes rather than what a child paints - the children have their own
+suites.
+
+Cases: loading / empty / error are decided before any ranking; the currency
+suffix appears on every row only when the report is mixed (rows rank by sale
+total, so IDR 75000 leads USD 5000); a single-currency report prints bare names;
+the KPI joins per-currency totals ordered by code ('S75000 + S5000') and a
+single-currency report prints one figure; a mixed pair yields no delta even with
+compare, a mixed PREVIOUS period also yields none, and two single-currency
+periods do; no compare means no delta at all; the ranking cap is 5 unless
+expanded, and the export carries the ordered rows plus the query window; and a
+staff member with no currency totals at all falls back to a zero KPI with no
+rows.
+
+ONE ARTEFACT, PROVEN HARMLESS: statement and function maps both report the
+ExportButton arrow at StaffCard.tsx:78 col 175 as dark while the export case
+asserts exportStaffCsv was called with the exact payload - the arrow ran, the
+V8 provider attributed its id elsewhere. Recorded here rather than chased, since
+the behavioural assertion is the stronger evidence.
+
+Both fixture gaps that cost a round: rows are sorted by sale_total_minor
+descending (my first expectation assumed currency order), and a card suite that
+renders more than once in a file needs within(container) queries because the
+earlier trees stay mounted.
