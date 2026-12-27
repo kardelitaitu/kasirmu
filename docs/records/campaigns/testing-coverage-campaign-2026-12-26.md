@@ -12716,3 +12716,85 @@ The aggregate floors did not move: measured - 2.0 rounds to the values already r
    assert the queue LENGTH after each interaction rather than counting calls.
 4. The pie label arm is unreachable while recharts is mocked, and that is not a gap: the double
    replaces the library that would invoke it. Record it, do not wrap a real chart.
+
+## Round 238 — a sale detail nobody had rendered with a field missing (2026-12-28, UI)
+
+`ui/src/features/sales/SalesHistoryScreen.tsx` was statement-complete and arm-poor: 465 of 474
+statements covered, **74 branch arms dark**. The whole detail modal had only ever been rendered
+from the suite's `sampleDetail` fixture, which carries EVERY optional field: `subtotal`, `taxTotal`,
+`tenderedMinor`, `tipMinor`, `serviceChargeMinor`, `discountPercent`, a priced line with both
+`unit_price` and `line_total`, and no modifiers. So the screen's fallbacks existed, were typed,
+and had never run — and the fallbacks are exactly what a real till prints when a sale predates a
+column, was voided before tax was computed, or was captured without a payment snapshot.
+
+Three cases were appended as a new describe in `ui/src/__tests__/SalesHistoryScreen.test.tsx`
+(suite 83 → 86). **16 arms on 15 lines** went from dark to covered, measured with a targeted v8
+run (`/Volumes/External/kasirmu-tmp/sh238c`):
+
+| line | arm | what reaches it |
+|---|---|---|
+| :1935 | `detail.subtotal ?? detail.total` right | a detail row with `subtotal` absent |
+| :1939-:1942 | four `?? 0` defaults | `taxTotal` / `serviceChargeMinor` / `tipMinor` absent |
+| :1954 | discount PERCENT branch | a discount with a null `discountLabel` but `discountPercent: 30` |
+| :1963, :1971, :1979 | the three follow-up money rows | subtotal > total - discount with no service charge, no tip, no tax |
+| :2131, :2196 | per-line Tax column | one line carrying `tax_amount` while the sale's `taxTotal` is absent |
+| :2154 | `m.choice \|\| m.name` | a modifier row that only has a name |
+| :2165 | `unit_price` ternary | a line with no price snapshot |
+| :2183, :2188 | margin-derived em dash | a line the margin read skipped, next to one it answered |
+
+Arms 387 → 404 of 461. The third case also proves the margin columns are keyed off
+`lineMargins.length` and not off the line: with a single margin row the table shows Cost/Margin for
+THAT line only and a triple em dash for the other, and `margin_percent: null` prints `0.0%`
+through `(m.margin_percent ?? 0).toFixed(1)`.
+
+**Recorded dead, with the structure that makes it dead.**
+
+- `:776-:778` the 13-digit NSFP validation inside `handleConfirmStamp`. The confirm button is
+  `disabled={stampNsfp.length !== 13}` and the input strips every non-digit under `maxLength 13`,
+  so the handler can never see a length other than 13.
+- `:516`, `:715`, `:774`, `:843`, `:897`, `:924` are entry guards (`if (!x) return`) whose only
+  caller is a button rendered INSIDE the overlay that sets `x`.
+- `:587` is the `sortKey` default arm of a closed union; `:2166` is `line.qty || 1`, and a
+  completed sale cannot carry a zero-quantity line.
+- `:170`, `:272`, `:355`, `:1106` are bundle-locale fallbacks; `:1217`, `:974` are `cashierName`
+  fallbacks for a staff id that always resolves in these fixtures.
+- `:1114`, `:1119`, `:1124` and the arrow/teaser conditional expressions at `:1467`, `:1488`,
+  `:1507-:1534` read `[0,0]` while the rendered text they produce is asserted elsewhere — the
+  same v8 JSX-attribution artifact recorded in rounds 197, 211, 219 and 235. Not a gap.
+
+**Pair.** `/Volumes/External/kasirmu-tmp/uicov238/{a,b}`, 1,016 files / 16,740 passed | 3 skipped |
+1 todo, both exit 0:
+
+| metric | run A | run B | pct |
+|---|---|---|---|
+| lines | 36,701 / 37,054 | 36,701 / 37,054 | 99.04 |
+| statements | 41,486 / 42,324 | 41,486 / 42,324 | 98.02 |
+| functions | 11,059 / 11,245 | 11,059 / 11,245 | 98.34 |
+| branches | 26,880 / 29,424 | 26,877 / 29,424 | 91.35 / 91.34 |
+
+Both runs propose exactly the same two raises, so neither is jitter:
+
+| level | scope | metric | from | to | measured |
+|---|---|---|---|---|---|
+| aggregate | ui | branches | 89.2 | 89.3 | 91.35 / 91.34 |
+| area | features/sales | branches | 87.0 | 87.5 | 89.54 / 89.50 |
+
+The `utils` area now sits above its 91.9 floor in BOTH runs, so it proposes nothing; the 91.9
+raise landed last round on a one-run-only proposal and is now confirmed rather than corrected.
+`--suggest` is silent after the raise, the gate prints `ui-coverage-floors: OK (34 area(s)
+graded)` on both reports, and ESLint is clean with tsc at its 29-error baseline.
+
+**Lessons.**
+
+1. A fixture that carries every optional field is a fixture for the HAPPY path only. The cheapest
+   arm harvest on a statement-complete screen is to delete one field at a time from the object the
+   suite already uses and assert what the screen prints instead.
+2. `??` chains on money are where the arms are: each level of `a ?? b ?? c` is an arm, and the
+   only way to run the later levels is to omit the earlier ones from the fixture, not to set them
+   to zero (zero is falsy but PRESENT, and the chain never reaches the fallback).
+3. A margin/badge column gated on a sibling READ is a second render tree. Asserting the text is
+   not enough — assert that the OTHER row shows the em dash, which is what proves the gate is the
+   read and not the line.
+4. `within` had to be added to an existing `@testing-library/react` import line before the new
+   describe could scope its assertions; a suite that has never needed it will fail with
+   `ReferenceError: within is not defined` before a single assertion runs.

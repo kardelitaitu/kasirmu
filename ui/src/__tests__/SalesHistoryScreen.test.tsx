@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { screen, waitFor, act, fireEvent } from '@testing-library/react';
+import { screen, waitFor, act, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 // renderWithProviders* (not renderWithFluentSync): the reprint button now reports a
 // failed print through the toast context, so the screen needs a ToastProvider.
@@ -2552,5 +2552,129 @@ describe('SalesHistoryScreen detail generation guards (round 207)', () => {
     // The cached arm returned BEFORE the margin refresh: margins were read for the
     // first open of A and for B — never for the stale cached re-open.
     expect(mockGetSaleLineMargins).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ── Sparse detail rows (round 238) ──────────────────────────────────
+// The detail fixture every case above shares (sampleDetail) supplies EVERY
+// optional field of the sale and of its lines, so the ?? fallbacks in the
+// detail dialog -- subtotal, taxTotal, serviceCharge, tip, tendered, unit price,
+// line total, margin percent, modifier choice -- never ran their right arm.
+// These cases render the shapes the backend can legally produce.
+describe('SalesHistoryScreen — a detail with optional fields absent (round 238)', () => {
+  beforeEach(() => {
+    mockListStaff.mockResolvedValue(sampleStaff);
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    mockListRefunds.mockResolvedValue([]);
+    mockGetSaleLineMargins.mockResolvedValue([]);
+  });
+
+  async function openFirstSale() {
+    const user = userEvent.setup();
+    const view = renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View').length).toBeGreaterThan(0));
+    await user.click(screen.getAllByText('View')[0]!);
+    await waitFor(() => expect(screen.getByText('Sale Detail')).toBeInTheDocument());
+    return { user, view };
+  }
+
+  it('falls back to the total, hides empty money rows and prints an unpriced line', async () => {
+    const saleId = sampleSales[0]!.id;
+    const sparse = {
+      id: saleId, status: 'completed', createdAt: '2026-07-07T10:00:00.000Z',
+      total: { minor_units: 50000, currency: 'IDR' },
+      lineCount: 2, paymentMethod: 'cash', userId: 'user-1',
+      // Absent: subtotal, taxTotal, serviceChargeMinor, tipMinor, discountPercent,
+      // discountLabel, tenderedMinor, fakturPajak, statutoryNumber.
+      displayCode: 'R-9', taxEstimateNote: null, refundedQtyByLine: {},
+      lines: [
+        {
+          id: 'line-1', sale_id: saleId, sku: 'SKU-1', qty: 2,
+          unit_price: null, line_total: null, line_position: 1,
+          // A line that carries tax while the sale total carries none: the Tax
+          // column is per LINE, so its header must still appear.
+          tax_amount: { minor_units: 1100, currency: 'IDR' }, tax_rate_id: null,
+          tax_breakdown_json: null, serial_number: null, course: null,
+          // A modifier with no choice -- the pill prints its name.
+          modifiers_json: JSON.stringify([{ name: 'Extra shot' }]),
+        },
+        {
+          id: 'line-2', sale_id: saleId, sku: 'SKU-2', qty: 1,
+          unit_price: { minor_units: 1000, currency: 'IDR' },
+          line_total: null, line_position: 2,
+          tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null,
+          tax_breakdown_json: null, serial_number: null, course: null,
+          modifiers_json: '[]',
+        },
+      ],
+    } as unknown as SaleDetail;
+    mockGetSaleScoped.mockResolvedValue(sparse);
+    const { view } = await openFirstSale();
+    const inDialog = within(screen.getByRole('dialog'));
+
+    // No subtotal -> the TOTAL stands in for it (not a blank, not NaN).
+    expect(inDialog.getAllByText(/subtotal/i).length).toBeGreaterThan(0);
+    // No taxTotal / serviceCharge / tip / tendered -> those rows do not exist.
+    expect(inDialog.queryByText(/service charge/i)).toBeNull();
+    expect(inDialog.queryByText(/^tip/i)).toBeNull();
+    expect(inDialog.queryByText(/tendered/i)).toBeNull();
+    // A per-line tax column exists because line-1 carries tax.
+    expect(inDialog.getByText(/^tax/i)).toBeInTheDocument();
+    // The unpriced line prints an em dash where its unit price would be, and the
+    // modifier pill falls back to the modifier name.
+    expect(inDialog.getByText('Extra shot')).toBeInTheDocument();
+    expect(inDialog.getAllByText('—').length).toBeGreaterThan(0);
+    view.unmount();
+  });
+
+  it('shows the discount percentage when the sale carries no discount label', async () => {
+    mockGetSaleScoped.mockResolvedValue({
+      ...sampleDetail,
+      subtotal: { minor_units: 100000, currency: 'IDR' },
+      total: { minor_units: 70000, currency: 'IDR' },
+      taxTotal: null,
+      discountLabel: null,
+      discountPercent: 30,
+      tenderedMinor: 0,
+    } as unknown as SaleDetail);
+    const { view } = await openFirstSale();
+    const inDialog = within(screen.getByRole('dialog'));
+
+    expect(inDialog.getByText('(30%)')).toBeInTheDocument();
+    // tenderedMinor 0 is a sale with no tender recorded, not a cash sale.
+    expect(inDialog.queryByText(/tendered/i)).toBeNull();
+    view.unmount();
+  });
+
+  it('fills all three margin cells for a line the margin read skipped', async () => {
+    const twoLines = {
+      ...sampleDetail,
+      lines: [
+        sampleDetail.lines[0],
+        {
+          ...sampleDetail.lines[0]!,
+          id: 'line-2', sku: 'SKU-2', qty: 1,
+          // No price snapshot on the line: the margin columns then format in the
+          // SALE's currency rather than the line's.
+          unit_price: null,
+          line_total: null,
+        },
+      ],
+    } as unknown as SaleDetail;
+    mockGetSaleScoped.mockResolvedValue(twoLines);
+    // The margin report names ONE of the two lines: the other must still fill
+    // Cost, Margin and Margin % so the row keeps the header width.
+    mockGetSaleLineMargins.mockResolvedValue([
+      { sale_line_id: 'line-2', unit_cost_minor: 800, margin_minor: 200, margin_percent: null },
+    ]);
+    const { view } = await openFirstSale();
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getAllByText('Cost').length).toBeGreaterThan(0));
+    const inDialog = within(screen.getByRole('dialog'));
+
+    // Line-1 is absent from the read: three em dashes.
+    expect(inDialog.getAllByText('—').length).toBeGreaterThanOrEqual(3);
+    // Line-2 has a margin row with no percentage: prints 0.0%, not NaN%.
+    expect(inDialog.getByText('0.0%')).toBeInTheDocument();
+    view.unmount();
   });
 });
