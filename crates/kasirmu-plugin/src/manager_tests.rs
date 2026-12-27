@@ -2288,3 +2288,28 @@ fn fire_event_skips_hook_whose_owner_environment_is_missing() {
     assert_eq!(discounts[0].plugin_id, "b-healthy");
     assert_eq!(discounts[0].percent, 7);
 }
+
+#[test]
+fn oz_get_time_wday_uses_lua_convention_sunday_is_one() {
+    // The published contract is Lua's `os.date` convention: the
+    // plugin guide and the shipped example-discount plugin both test
+    // `now.wday == 3` for Tuesday, which is Sunday = 1. The binding
+    // used ISO `%u` (Monday = 1), so a plugin following the guide
+    // applied its Tuesday discount on Wednesday. Both clocks are
+    // UTC (`os.date("!*t")`), so they must agree on the weekday;
+    // retry a few times so a midnight-UTC crossing between the two
+    // calls cannot flake the comparison.
+    let lua = r#"
+for _ = 1, 5 do
+    local t = oz.get_time()
+    local d = os.date("!*t")
+    if t.wday == d.wday then
+        return
+    end
+end
+error("oz.get_time wday disagrees with os.date wday (Sunday must be 1)")
+"#;
+    let (_dir, root) = create_plugin_dir("wday-convention", lua, &["system:time"]);
+    PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode)
+        .expect("oz.get_time wday must follow the Lua Sunday=1 convention");
+}

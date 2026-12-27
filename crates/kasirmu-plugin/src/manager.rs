@@ -463,10 +463,11 @@ impl PluginManager {
             .create_function(|ctx, ()| {
                 let now = chrono::Utc::now();
                 let tbl = ctx.create_table()?;
-                tbl.set(
-                    "wday",
-                    now.format("%u").to_string().parse::<u32>().unwrap_or(0),
-                )?;
+                // Lua `os.date` convention (Sunday = 1), matching the
+                // plugin guide and the shipped example plugin, which
+                // test `wday == 3` for Tuesday. ISO `%u` (Monday = 1)
+                // made that example fire on Wednesday.
+                tbl.set("wday", now.weekday().num_days_from_sunday() + 1)?;
                 tbl.set("hour", now.hour())?;
                 tbl.set("min", now.minute())?;
                 tbl.set("sec", now.second())?;
