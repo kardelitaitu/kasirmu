@@ -164,3 +164,46 @@ fn a_completed_write_keeps_the_cached_handle() {
     assert!(settle_write(&mut slot, Ok(())).is_ok());
     assert_eq!(slot, Some(7));
 }
+
+fn printer_without_out_endpoint() -> UsbReceiptPrinter {
+    UsbReceiptPrinter::try_new(UsbDeviceInfo {
+        // No real device carries this VID/PID, so any attempt to open the
+        // hardware first fails with a *different* NotFound than the
+        // endpoint refusal — which is exactly the ordering under test.
+        vid: 0xFFFF,
+        pid: 0xFFFF,
+        manufacturer: "Epson".into(),
+        product: "TM-T20".into(),
+        serial: "SN010".into(),
+        interface_number: 0,
+        endpoint_in: 0x81,
+        endpoint_out: None,
+        category: DeviceCategory::Printer,
+        label: String::new(),
+    })
+}
+
+#[tokio::test]
+async fn a_printer_without_an_out_endpoint_is_refused_before_connecting() {
+    let printer = printer_without_out_endpoint();
+    let res = printer.print_raw(b"hello").await;
+    assert!(
+        matches!(res, Err(HalError::NotFound(ref m)) if m.contains("no OUT endpoint")),
+        "endpoint refusal must precede any hardware open, got {res:?}"
+    );
+    assert!(
+        printer.handle.lock().await.is_none(),
+        "a refused write must not claim/cache a device handle"
+    );
+}
+
+#[tokio::test]
+async fn cut_on_a_printer_without_an_out_endpoint_is_refused_before_connecting() {
+    let printer = printer_without_out_endpoint();
+    let res = printer.cut().await;
+    assert!(
+        matches!(res, Err(HalError::NotFound(ref m)) if m.contains("no OUT endpoint")),
+        "cut must surface the endpoint refusal, not a connect failure, got {res:?}"
+    );
+    assert!(printer.handle.lock().await.is_none());
+}
