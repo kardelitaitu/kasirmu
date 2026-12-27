@@ -325,6 +325,33 @@ pub(crate) fn run_user_update(
         }
     }
 
+    // CLI-USER-UPDATE-DUPLICATE-USERNAME-01: the core update path does not
+    // map the username UNIQUE constraint (create does), so renaming onto
+    // another user surfaced as a raw database runtime error (exit 1)
+    // instead of the conflict (exit 5) the same collision gets on create.
+    // Pre-check the normalised name within the current user's tenant —
+    // trashed rows included, because the UNIQUE index includes them.
+    if let Some(named) = username {
+        let normalised = named.trim().to_lowercase();
+        if normalised != current.username {
+            let taken: bool = store
+                .conn()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM users WHERE username = ?1 AND id <> ?2 \
+                     AND tenant_id = (SELECT tenant_id FROM users WHERE id = ?2))",
+                    rusqlite::params![normalised, id],
+                    |row| row.get(0),
+                )
+                .context("checking username availability")?;
+            if taken {
+                return Err(CliError::Conflict {
+                    message: "user already exists (username)".into(),
+                }
+                .into());
+            }
+        }
+    }
+
     let username = username.unwrap_or(&current.username);
     let display_name = display_name.unwrap_or(&current.display_name);
     let role_id = role_id.unwrap_or(&current.role_id);

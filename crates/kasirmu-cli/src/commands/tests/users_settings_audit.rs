@@ -610,6 +610,229 @@ fn user_set_pin_refuses_a_pin_outside_the_length_bounds() {
     assert_eq!(cli.exit_code(), 4);
 }
 
+/// The clap dispatcher itself: every `user` arm must reach its handler.
+/// A swapped arm (update routed to set-pin, say) would otherwise only
+/// surface in the black-box binary.
+#[test]
+fn user_dispatcher_routes_every_action_to_the_store() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    store.seed_default_roles().unwrap();
+    let hash = kasirmu_core::auth::hash_pin("4321").unwrap();
+
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::Create {
+                username: "jdoe".into(),
+                pin_hash: hash,
+                display_name: "John Doe".into(),
+                role_id: "role-staff".into(),
+            },
+        },
+    )
+    .unwrap();
+    let created = store
+        .get_user_by_username("jdoe")
+        .unwrap()
+        .expect("create arm stored the user");
+
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::List {
+                limit: Some(10),
+                offset: Some(0),
+            },
+        },
+    )
+    .unwrap();
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::Get {
+                id: created.id.clone(),
+            },
+        },
+    )
+    .unwrap();
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::Update {
+                id: created.id.clone(),
+                username: None,
+                display_name: Some("Shift Lead".into()),
+                role_id: None,
+                active: Some(false),
+            },
+        },
+    )
+    .unwrap();
+    run_user(
+        &conn,
+        UserArgs {
+            action: UserAction::SetPin {
+                id: created.id.clone(),
+                pin: "9999".into(),
+            },
+        },
+    )
+    .unwrap();
+
+    let user = store.get_user(&created.id).unwrap().expect("user exists");
+    assert_eq!(user.display_name, "Shift Lead");
+    assert!(!user.is_active);
+    assert!(kasirmu_core::auth::verify_pin("9999", &user.pin_hash).unwrap());
+}
+
+/// A full page is cut with a continuation hint, an exact page is not, and
+/// out-of-bounds paging values are typed validation refusals — never a
+/// silent unpaged dump.
+#[test]
+fn user_list_truncates_a_full_page_and_refuses_bad_bounds() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let first = make_user(&store);
+    store
+        .create_user(
+            "asmith",
+            &kasirmu_core::auth::hash_pin("4321").unwrap(),
+            "Ann Smith",
+            "role-staff",
+        )
+        .unwrap();
+    // Deactivate one so the text renderer's inactive arm runs too.
+    run_user_update(&store, &first.id, None, None, None, Some(false)).unwrap();
+    run_user_get(&store, &first.id).unwrap();
+
+    run_user_list(&store, Some(1), Some(0)).unwrap();
+    run_user_list(&store, Some(2), Some(0)).unwrap();
+    run_user_list(&store, None, Some(99)).unwrap();
+
+    for (limit, offset, field) in [
+        (Some(0), None, "limit"),
+        (Some(1001), None, "limit"),
+        (None, Some(-1), "offset"),
+    ] {
+        let error = run_user_list(&store, limit, offset).expect_err("bad bounds refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        match cli {
+            CliError::Validation { field: got, .. } => assert_eq!(got, field),
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
+}
+
+/// CLI-USER-UPDATE-DUPLICATE-USERNAME-01: duplicate usernames are conflicts
+/// (exit 5) on both create and update —
+/// never a raw database runtime error — and a refused update changes
+/// nothing. Case/whitespace variants collide after normalisation.
+#[test]
+fn user_create_and_update_duplicate_username_is_a_conflict() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let first = make_user(&store);
+    let second = store
+        .create_user(
+            "asmith",
+            &kasirmu_core::auth::hash_pin("4321").unwrap(),
+            "Ann Smith",
+            "role-staff",
+        )
+        .unwrap();
+    let hash = kasirmu_core::auth::hash_pin("4321").unwrap();
+
+    let error = run_user_create(&store, " JDOE ", &hash, "Copy", "role-staff")
+        .expect_err("duplicate create refused");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Conflict { .. }), "got {cli:?}");
+    assert_eq!(cli.exit_code(), 5);
+
+    let error = run_user_update(&store, &second.id, Some("JDoe"), None, None, None)
+        .expect_err("duplicate update refused");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Conflict { .. }), "got {cli:?}");
+    assert_eq!(cli.exit_code(), 5);
+    assert_eq!(
+        store.get_user(&second.id).unwrap().unwrap().username,
+        "asmith",
+        "a refused rename writes nothing"
+    );
+    assert_eq!(store.get_user(&first.id).unwrap().unwrap().username, "jdoe");
+}
+
+/// Updating to a role that does not exist is a typed validation refusal
+/// naming `role_id`, and the stored row is untouched.
+#[test]
+fn user_update_unknown_role_is_a_validation_refusal() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+
+    let error = run_user_update(&store, &created.id, None, None, Some("role-nope"), None)
+        .expect_err("unknown role refused");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    match cli {
+        CliError::Validation { field, message } => {
+            assert_eq!(field, "role_id");
+            assert!(message.contains("role-nope"), "{message}");
+        }
+        other => panic!("expected Validation, got {other:?}"),
+    }
+    assert_eq!(
+        store.get_user(&created.id).unwrap().unwrap().role_id,
+        "role-staff"
+    );
+}
+
+/// Set-pin bounds are on the trimmed PIN: surrounding whitespace is not
+/// part of the credential, a whitespace-only PIN is too short, 65 chars
+/// is too long, and an unknown id is not-found (exit 3) — with the stored
+/// hash untouched by every refusal.
+#[test]
+fn user_set_pin_trims_and_refuses_out_of_bounds_and_unknown() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+
+    run_user_set_pin(&store, &created.id, " 9999 ").unwrap();
+    let hash = store.get_user(&created.id).unwrap().unwrap().pin_hash;
+    assert!(kasirmu_core::auth::verify_pin("9999", &hash).unwrap());
+    assert!(!kasirmu_core::auth::verify_pin(" 9999 ", &hash).unwrap());
+
+    for pin in ["    ".to_string(), "9".repeat(65)] {
+        let error = run_user_set_pin(&store, &created.id, &pin).expect_err("refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        assert!(matches!(cli, CliError::Validation { field: "pin", .. }));
+    }
+    assert_eq!(
+        store.get_user(&created.id).unwrap().unwrap().pin_hash,
+        hash,
+        "refusals leave the stored hash untouched"
+    );
+
+    let error = run_user_set_pin(&store, "user-missing", "9999").expect_err("unknown id");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::NotFound { .. }), "got {cli:?}");
+    assert_eq!(cli.exit_code(), 3);
+}
+
+/// The JSON DTO is the credential boundary: serialising it can never carry
+/// `pin_hash`, even though the core `User` row holds one.
+#[test]
+fn user_json_dto_never_serialises_the_pin_hash() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+
+    let value = serde_json::to_value(UserJson::from(&created)).unwrap();
+    let object = value.as_object().expect("a JSON object");
+    assert!(!object.contains_key("pin_hash"));
+    assert_eq!(object["username"], "jdoe");
+    assert_eq!(object["is_active"], true);
+}
+
 // ── settings lane ─────────────────────────────────────────────────
 
 use super::settings::{run_get, run_list as settings_list, run_set, validate_setting};
