@@ -2005,6 +2005,7 @@ async fn bind_and_serve_answers_health_over_a_real_socket() {
     let server = tokio::spawn(bind_and_serve(
         std::net::SocketAddr::from(([127, 0, 0, 1], port)),
         AppState::test(fresh_conn()),
+        std::future::pending(),
     ));
     let mut last_err = String::default();
     let mut response = String::default();
@@ -2046,6 +2047,7 @@ async fn bind_and_serve_refuses_an_occupied_port() {
     let err = bind_and_serve(
         std::net::SocketAddr::from(([0, 0, 0, 0], port)),
         AppState::test(fresh_conn()),
+        std::future::pending(),
     )
     .await
     .expect_err("occupied port must refuse, not panic");
@@ -3192,4 +3194,127 @@ async fn router_with_audit_sink_records_authenticated_writes_only() {
         1,
         "a GET must not add a write-audit event"
     );
+}
+
+// ── serve composition + HSTS arm ──────────────────────────────────────
+
+/// The production arm of the security-headers middleware: HSTS rides
+/// alongside the always-on headers, and dev omits exactly HSTS. Pinned
+/// on the extracted insertion because the middleware reads
+/// `OZ_PRODUCTION` from process env, which parallel tests must not
+/// mutate; `security_headers_present_on_health` pins the dev shape
+/// end to end through the router.
+#[test]
+fn insert_security_headers_production_adds_hsts_dev_omits_it() {
+    let mut prod = axum::http::HeaderMap::new();
+    insert_security_headers(&mut prod, true);
+    assert_eq!(prod["strict-transport-security"], "max-age=31536000");
+    assert_eq!(prod["x-content-type-options"], "nosniff");
+    assert_eq!(prod["x-frame-options"], "DENY");
+    assert_eq!(prod["content-security-policy"], "default-src 'self'");
+
+    let mut dev = axum::http::HeaderMap::new();
+    insert_security_headers(&mut dev, false);
+    assert!(dev.get("strict-transport-security").is_none());
+    assert_eq!(dev["x-content-type-options"], "nosniff");
+}
+
+/// Drive `serve_with_values` expecting a startup refusal. The timeout
+/// is the point: a refusal that regressed into actually binding would
+/// serve forever, so the test must fail rather than hang the suite.
+async fn serve_refusal(
+    bind_env: Option<String>,
+    admin_key: Option<String>,
+    api_secret_env: Option<String>,
+) -> String {
+    let dir = serve_scratch_dir();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        serve_with_values(
+            dir.join("kasir.db").to_string_lossy().into_owned(),
+            admin_key,
+            api_secret_env,
+            false,
+            dir.join("images"),
+            0,
+            Vec::new(),
+            bind_env,
+        ),
+    )
+    .await
+    .expect("startup refusal must return, not bind and serve");
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+        .err()
+        .expect("this configuration must refuse to serve")
+        .to_string()
+}
+
+#[tokio::test]
+async fn serve_refuses_a_bind_value_that_is_not_an_ip() {
+    let err = serve_refusal(Some("example.com".into()), None, None).await;
+    assert!(err.contains("startup rejected"), "unexpected: {err}");
+    assert!(err.contains("OZ_API_BIND"), "unexpected: {err}");
+    assert!(err.contains("example.com"), "unexpected: {err}");
+}
+
+/// The composition pin for the non-loopback gate: each secret alone is
+/// not enough past loopback, even with the production flag off — the
+/// zero-config door must never become a LAN API with a dev-secret
+/// fallback or an open token mint.
+#[tokio::test]
+async fn serve_refuses_non_loopback_bind_without_both_secrets() {
+    let err = serve_refusal(Some("0.0.0.0".into()), Some("operator-key".into()), None).await;
+    assert!(err.contains("OZ_API_SECRET"), "unexpected: {err}");
+
+    // A whitespace-only secret is no secret.
+    let err = serve_refusal(
+        Some("0.0.0.0".into()),
+        Some("operator-key".into()),
+        Some("   ".into()),
+    )
+    .await;
+    assert!(err.contains("OZ_API_SECRET"), "unexpected: {err}");
+
+    let err = serve_refusal(Some("0.0.0.0".into()), None, Some("signing-secret".into())).await;
+    assert!(err.contains("OZ_ADMIN_KEY"), "unexpected: {err}");
+}
+
+/// Graceful shutdown: once the shutdown future resolves, the server
+/// returns Ok instead of running until killed — the exit arm
+/// `serve()` relies on when its caller drops the future.
+#[tokio::test]
+async fn bind_and_serve_returns_ok_on_graceful_shutdown() {
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(bind_and_serve(
+        std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        AppState::test(fresh_conn()),
+        async move {
+            let _ = shutdown_rx.await;
+        },
+    ));
+    // Wait until the socket actually accepts before signalling, so the
+    // Ok below proves a serving server shut down, not a bind that
+    // never happened.
+    let mut accepting = false;
+    for _ in 0..50 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            accepting = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(accepting, "server never started accepting");
+    shutdown_tx.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("graceful shutdown must complete")
+        .expect("server task must not panic")
+        .expect("graceful shutdown returns Ok");
 }
