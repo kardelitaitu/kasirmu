@@ -617,3 +617,106 @@ fn fuzz_discover_seam_matches_phase_one_refusals() {
     assert_eq!(subscription.device_id, None);
     assert_eq!(subscription.station_ids, vec!["bar".to_string()]);
 }
+
+// ── handle_peer phase arms (socket-driving) ─────────────────────────
+//
+// The decision functions above are pinned field by field; these pin
+// the phase arms in `handle_peer_with_auth` that only a real socket
+// reaches: a replay flush that fails mid-queue, a phase-3 read error,
+// and the phase-0 selector deadline.
+
+/// Spawn one plain (no-PSK, no-discovery) peer task seeded with
+/// `seed` under its legacy `Addr` replay key, retaining the buffer so
+/// the test can inspect what a failed flush re-buffered.
+async fn spawn_plain_phase_peer(
+    handler: Option<UplinkHandler>,
+    seed: Vec<String>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::net::TcpStream,
+    OfflineReplayBuffer,
+    tokio::sync::broadcast::Sender<String>,
+) {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let buffer = OfflineReplayBuffer::new();
+    for event in seed {
+        buffer
+            .push(
+                &ReplayKey::Addr("phase-peer".to_string()),
+                "phase-peer",
+                event,
+            )
+            .await;
+    }
+    let server_buffer = buffer.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "phase-peer".into(),
+            rx,
+            server_buffer,
+            None,
+            None,
+            None,
+            None,
+            None,
+            handler,
+        )
+        .await;
+    });
+    let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    (server, client, buffer, tx)
+}
+
+/// A replay flush that fails part-way must lose nothing: the failed
+/// line and every line still queued behind it go back under the key
+/// they were drained from, in order, so the next reconnect replays
+/// exactly the undelivered suffix. The peer here never reads, so the
+/// flush fills the socket buffers and the per-write deadline
+/// (`PEER_SEND_TIMEOUT`) is what fails it — the same arm a peer that
+/// stops reading mid-replay hits in production.
+#[tokio::test]
+async fn peer_phase_replay_flush_failure_rebuffers_failed_and_remaining_in_order() {
+    // ~10 MiB of replay: far past loopback socket buffers, so the
+    // flush cannot complete into a peer that never reads.
+    let events: Vec<String> = (0..160)
+        .map(|i| format!("event-{i:04}-{}", "x".repeat(64 * 1024)))
+        .collect();
+    let (server, mut client, buffer, _tx) = spawn_plain_phase_peer(None, events.clone()).await;
+
+    // The write deadline is 8s; allow generous headroom for a loaded
+    // host, but a flush that somehow delivered everything would park
+    // in phase 3 forever and must fail here, not pass vacuously.
+    tokio::time::timeout(std::time::Duration::from_secs(60), server)
+        .await
+        .expect("peer task must end after the failed replay flush")
+        .unwrap();
+
+    // Everything the kernel accepted is still readable up to the FIN.
+    // Complete lines received are exactly the events whose write
+    // succeeded; the failed event may be partially present after the
+    // last newline, but it was not delivered whole.
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    let complete = received.iter().filter(|&&b| b == b'\n').count();
+    assert!(
+        complete < events.len(),
+        "flush must have failed mid-queue, not delivered all {} events",
+        events.len()
+    );
+
+    let rebuffered = buffer
+        .drain(&ReplayKey::Addr("phase-peer".to_string()))
+        .await
+        .events;
+    assert_eq!(
+        rebuffered,
+        events[complete..],
+        "failed line plus every queued line behind it must be re-buffered in order"
+    );
+}
