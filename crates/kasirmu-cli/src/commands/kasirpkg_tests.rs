@@ -3108,3 +3108,48 @@ fn kasirpkg_import_refuses_a_user_row_without_role_id_atomically() {
         .unwrap();
     assert_eq!(users, 0);
 }
+
+#[test]
+fn kasirpkg_import_defaults_a_blank_customer_currency_to_usd() {
+    // A package customer whose currency is blank (older export, hand
+    // edit) must not land with an empty currency code — the balance
+    // columns beside it would be denominated in nothing. The import
+    // normalises blank to the schema default, USD, while a carried
+    // code is preserved.
+    let mut blank = customer_fixture("cust-blank", "Blank", None);
+    blank.currency = "  ".to_owned();
+    let mut carried = customer_fixture("cust-idr", "Carried", None);
+    carried.currency = "IDR".to_owned();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![
+            serde_json::to_value(&blank).unwrap(),
+            serde_json::to_value(&carried).unwrap(),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT currency FROM customers WHERE id = 'cust-blank'"
+        ),
+        vec!["USD".to_owned()],
+        "a blank package currency lands as the schema default"
+    );
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT currency FROM customers WHERE id = 'cust-idr'"
+        ),
+        vec!["IDR".to_owned()],
+        "a carried currency is preserved"
+    );
+}
