@@ -1772,3 +1772,29 @@ assert(
     assert_eq!(discounts.len(), 64, "the 64 legitimate discounts drain");
     assert!(discounts.iter().all(|d| d.plugin_id == "queue-cap"));
 }
+
+/// A script whose bytes are not valid UTF-8 refuses the whole plugin
+/// load, naming the script: the verified buffer is executed as text,
+/// so undecodable bytes must never reach the Lua loader (where they
+/// could be interpreted differently than the signed digest saw them).
+#[test]
+fn non_utf8_script_refuses_plugin_load() {
+    let (_dir, root) = create_plugin_dir("bad-utf8", "", &["cart:read"]);
+    std::fs::write(
+        root.join("bad-utf8").join("script.lua"),
+        [0xff, 0xfe, b'r', b'e', b't', b'u', b'r', b'n'],
+    )
+    .unwrap();
+
+    let err = PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode)
+        .expect_err("a non-UTF-8 script must refuse the plugin")
+        .to_string();
+    assert!(
+        err.contains("not valid UTF-8"),
+        "refusal must name the encoding problem, got: {err}"
+    );
+    assert!(
+        err.contains("script.lua"),
+        "refusal must name the script, got: {err}"
+    );
+}
