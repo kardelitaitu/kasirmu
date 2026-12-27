@@ -966,12 +966,44 @@ fn export_csv_output_refusals_name_the_write_step() {
         Some(as_dir.to_str().unwrap()),
     )
     .expect_err("writing over a directory must be refused");
+    // CLI-BACKUP-OUTPUT-BLANK-NAME-01: a directory output is now refused
+    // up front as typed validation, before any write is attempted.
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(
+        cli,
+        CliError::Validation {
+            field: "output",
+            ..
+        }
+    ));
+    assert_eq!(cli.exit_code(), 4);
+    assert!(as_dir.is_dir(), "the directory is left in place");
+
+    // A read-only existing file still reaches the write step, and that
+    // refusal names the step and the path.
+    let readonly = dir.path().join("daily.csv");
+    std::fs::write(&readonly, b"old report").unwrap();
+    let mut perms = std::fs::metadata(&readonly).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&readonly, perms).unwrap();
+    let err = super::run_export_window(
+        &conn,
+        "daily-summary",
+        None,
+        None,
+        Some(readonly.to_str().unwrap()),
+    )
+    .expect_err("writing over a read-only file must be refused");
     let rendered = format!("{err:#}");
     assert!(
         rendered.contains("writing the report to"),
         "the refusal must name the write step: {rendered}"
     );
-    assert!(as_dir.is_dir(), "the directory is left in place");
+    assert_eq!(
+        std::fs::read(&readonly).unwrap(),
+        b"old report",
+        "the read-only report is untouched"
+    );
 
     let blocker = dir.path().join("blocker");
     std::fs::write(&blocker, b"not a directory").unwrap();

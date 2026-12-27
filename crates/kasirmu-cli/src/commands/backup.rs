@@ -98,7 +98,25 @@ pub(crate) fn finish_backup(output: &str, verify: bool, findings: Vec<String>) -
 /// missing parent directory and the GUI export creates the output directory
 /// too. A bare filename has no non-empty parent component to create.
 pub(crate) fn ensure_output_parent(path: &str) -> Result<()> {
-    if path.trim().is_empty() {
+    // CLI-BACKUP-OUTPUT-BLANK-NAME-01: a wholly-blank output was refused,
+    // but a blank FINAL component (backups/ plus three spaces) created a
+    // real file whose name is spaces -- invisible in a listing, the same
+    // blank-named file the db-path guard refuses. An output naming an
+    // existing directory, or ending in a slash (a directory that may not
+    // exist yet), is likewise not a file the operator can reopen, and
+    // used to fall through to a raw snapshot/write error. Refuse all of
+    // these before creating the parent directory or anything else.
+    let names_no_file = path.trim().is_empty()
+        || path.ends_with(std::path::MAIN_SEPARATOR)
+        || Path::new(path).is_dir()
+        || matches!(
+            path.rsplit(std::path::MAIN_SEPARATOR).next(),
+            Some("." | "..")
+        )
+        || Path::new(path)
+            .file_name()
+            .is_none_or(|name| name.to_string_lossy().trim().is_empty());
+    if names_no_file {
         return Err(crate::error::CliError::Validation {
             field: "output",
             message: "--output must name a file path".to_string(),
