@@ -9774,3 +9774,72 @@ unused useState import that ESLint also flagged.
 
 Commit 3c11baf60 (2 files created, 1 modified; 588 insertions).
 
+
+## Round 178 — four cards and hooks whose failure arms had never run (2026-12-27)
+
+A fresh full-UI board was taken first (1006 files, 16,449 passed | 3 skipped |
+1 todo, exit 0, total statements 41,224/42,325 = 97.39%), because the previous
+ranking was eight rounds old. It also retired a stale entry:
+nodeTopologyEditorKeyboard.ts reads 178/178 in the full run, so the '12 dark at
+93.2%' figure was another suite's union arithmetic, not a gap.
+
+Chosen by own-suite measurement, not by the board's percentage: each of these
+four files was measured against its own suite with --coverage.include before a
+line was written, and in every case the board figure was a union over screens
+that mount the module.
+
+| File | Statements | Functions | Branches |
+|---|---|---|---|
+| src/features/analytics/cards/AovCard.tsx | 44/55 -> 55/55 (100%) | 10/17 -> 17/17 | 38/74 -> 62/74 |
+| src/features/sales/PromotionsModal.tsx | 52/56 -> 56/56 (100%) | 16/16 | 52/58 -> 55/58 |
+| src/features/products/useProducts.ts | 68/72 -> 72/72 (100%) | 13/14 -> 14/14 | 33/42 -> 38/42 |
+| src/features/kds/hooks/useKdsPreferences.ts | 75/81 -> 81/81 (100%) | 22/24 -> 24/24 | 24/30 -> 29/30 |
+
+What each file was hiding, and why no existing case could reach it:
+
+- AovCard's useCardDataCompare mock was a frozen literal, so the error card,
+  the loading skeleton, a previous period and an export click were
+  unreachable BY CONSTRUCTION. The mock now reads a hoisted box (default: the
+  original fixture) and the CSV helper is a spy. Six cases: the error card
+  with the backend text kept out (ERR-05); the skeleton with no chart; a list
+  carrying TWO USD buckets plus a codeless row, proving the grouping merges
+  and the orphan is dropped; a previous period of the same currency rendering
+  a real delta; a two-currency comparison WITHHOLDING it (a percentage between
+  denominations is not a number) while the KPI joins with a middle dot; and
+  the export button, whose two formatter props are INVOKED rather than merely
+  created. A seventh case calls the axis formatter the card hands the chart —
+  with the chart stubbed that arrow was created and never called, which is
+  what left its body at zero.
+- PromotionsModal never unmounted mid-flight, so the exit-timer cleanup and
+  both `cancelled` guards were dark. Three cases: unmount inside the 300ms
+  fade (onClose never fires), and a list that RESOLVES and one that REJECTS
+  after unmount.
+- useProducts had never dispatched its own invalidation event and had never
+  seen a refusal land on a superseded read. Two cases: 'catalog-invalidated'
+  with no detail and with its own token both reload, while another store's
+  token does not; and a rejection from the read a token change replaced is
+  dropped — the newer catalogue stands and no error is painted.
+- useKdsPreferences could not reach either early return because every case
+  seeded a user AND a token, and no write ever failed. Four cases: a
+  signed-out till stops loading and reads nothing; a token-less session keeps
+  the instant-restore defaults and writes nothing (asserted by calling a
+  setter and checking the scoped write never happens); a refused server read
+  keeps the cached layout; a refused write is swallowed while localStorage
+  still carries the change. Plus readLocalPrefs against an unparsable value
+  and an unknown layout.
+
+Remaining branch arms, not statements: AovCard 62/74, PromotionsModal 55/58,
+useProducts 38/42, useKdsPreferences 29/30. These are the `?? fallback`
+alternates of strings that are always present and the Fluent Localized
+ternaries; every one was checked against its smallest covering statement.
+
+Verification: 26 tests across the two hook suites, 48 across the three first
+files, 363 across the guard group (errorPolicyCompliance, screenExtraction,
+featureCommentPaths, mockFactorySurface); UI typecheck at the standing
+exactly-26 production errors; ESLint 0. One self-correction during the round:
+the AovCard single-currency KPI formats in the TILL's currency (IDR 500), not
+the bucket's code, and a two-currency dataset withholds the delta entirely —
+both assertions were corrected by the run rather than assumed.
+
+Commit 96294c4e6 (4 files, 289 insertions).
+
