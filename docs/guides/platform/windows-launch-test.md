@@ -297,7 +297,7 @@ Standard output is captured to the Tauri log directory:
 %LOCALAPPDATA%\mu.kasir.app\logs\
 ```
 
-That is `app.path().app_log_dir()`, which resolves to `%LOCALAPPDATA%\<identifier>\logs` on Windows — **not** `%APPDATA%`, which is the roaming data directory. The identifier is `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`). Expect hourly files named `kasirmu.YYYY-MM-DD-HH` with no extension, because the prefix is extended by the hourly rotation stamp (`tracing_appender::rolling::hourly`, `crates/kasirmu-logging/src/lib.rs:382`) — 30 days are kept and nothing is written to the current directory.
+That is `app.path().app_log_dir()`, which resolves to `%LOCALAPPDATA%\<identifier>\logs` on Windows — **not** `%APPDATA%`, which is the roaming data directory. The identifier is `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`). Expect hourly files named `kasirmu.YYYY-MM-DD-HH` with no extension, because the prefix is extended by the hourly rotation stamp (`tracing_appender::rolling::hourly`, `crates/kasirmu-logging/src/lib.rs:629`) — 30 days are kept and nothing is written to the current directory.
 
 ### Debug Logs
 
