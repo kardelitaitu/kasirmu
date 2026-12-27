@@ -7237,3 +7237,42 @@ the SAME predicate (formValid at :311-317) on the same render, so the handler ca
 never see a rate that fails it; and :297 `if (!deleteTarget) return;` - the confirm
 footer only exists while the dialog is open, i.e. while deleteTarget is non-null,
 and the replay that used to reach it is now refused one line earlier by the latch.
+
+## Round 131 - RegionalSettingsCard 85.22% -> 100% statements and branches
+
+Target: ui/src/features/settings/screens/RegionalSettingsCard.tsx (325 lines),
+9 dark statements at 89.8% with branches 74.35% on the round-125 board. Own-suite
+basis before (src/__tests__/regionalSettingsCard.test.tsx, 4 cases, /tmp/rg1):
+statements 75/88 = 85.22%, functions 14/16, branches 27/39 = 69.23%, lines 90%.
+AFTER (/tmp/rg4, 13 cases): statements 88/88 = 100%, branches 39/39 = 100%,
+lines 80/80 = 100%, functions 15/16.
+
+Nine cases appended (commit 3f9c5a0d4). The four-case suite had only ever
+rendered the happy card, so nothing outside it existed:
+
+- No primary location: the card says 'No location to configure yet.' and never
+  asks for a config (:88-92, the render at :192).
+- A refused config read: role=alert with the card's own fallback copy and the
+  backend text kept out (ERR-05) (:101, :182).
+- No session token: neither read is issued and the loading card stays, because
+  both effects return at their first line (:110, :115).
+- Every provenance tier, including 'organization' and 'built_in', which no
+  fixture had ever produced (provenanceKey's four arms at :39-49).
+- A write that answers with country_code null CLEARS the market-anchor field
+  (:145's `?? ''` false arm) instead of printing 'null'.
+- A stored timezone that is not one of the three presets and not the UTC
+  sentinel becomes a visibly LEGACY option and saves unchanged (:162-164), so a
+  cursor pass cannot silently rewrite a pre-ADR-#48 row.
+- A timezone picked from the presets reaches the write (:248).
+- A double Save inside ONE act() writes once. This is the case that actually
+  exercises the savingRef latch (:128): two sequential fireEvent clicks do not,
+  because React commits saving=true after the first and the button's disabled
+  attribute swallows the second. Batching them proves the LATCH is what protects
+  a replay that beats the commit, not the attribute.
+- A session that lapses after load writes nothing - pinned by re-rendering so the
+  click handler stops holding the token captured at mount (:124).
+
+Ceiling: the one dark function is the `void load(sessionToken)` arrow inside the
+load effect (RegionalSettingsCard.tsx:118); it is an expression-statement arrow
+whose body the effect itself runs, so the V8 provider attributes the id to the
+effect rather than to the arrow.

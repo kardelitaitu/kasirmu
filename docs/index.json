@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 7240,
+   "lines": 7279,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16573,7 +16573,8 @@
     "Round 127 - the Ctrl+K command palette's keyboard layer (48/48 statements, 20/20 branches)",
     "Round 128 - the UI floor ratchet paid on a fresh identical pair",
     "Round 129 - ShiftBar's guards, toasts and shift summary (113/113 statements)",
-    "Round 130 - ExchangeRateScreen 88.42% -> 98.41% and a duplicate-delete defect"
+    "Round 130 - ExchangeRateScreen 88.42% -> 98.41% and a duplicate-delete defect",
+    "Round 131 - RegionalSettingsCard 85.22% -> 100% statements and branches"
    ],
    "keywords": "amplop bindings both cabang case cashier envelope features file harga jeda karyawan kasir kuota lanjutkan lokasi open opname outlet pause pelanggan pembayaran printing quota refund report resume retur run sinkronisasi specta src stok struk toko v1 v8"
   },
