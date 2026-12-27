@@ -639,6 +639,20 @@ async fn pg_sales_refund_validation_refusals_write_nothing() {
         unit_currency_mismatch.lines[0].unit_price = usd_money(10_000);
         let mut total_currency_mismatch = refund_for(&sale, 10_000);
         total_currency_mismatch.lines[0].line_total = usd_money(10_000);
+        // MONEY-BOUNDS parity: the SQLite refund door caps the header
+        // total and both line amounts at MAX_MINOR_UNITS
+        // (crates/kasirmu-core/src/db/refunds.rs), because a crafted
+        // i64::MAX refund poisons every aggregate that nets it. The PG
+        // materializer checked only the sign, so the same payload the
+        // local ledger refuses was written to the cloud ledger verbatim
+        // (BIGINT happily stores it). Each figure is refused on its own.
+        let over = foundation::money::MAX_MINOR_UNITS + 1;
+        let mut over_ceiling_total = refund_for(&sale, 10_000);
+        over_ceiling_total.total = idr_money(over);
+        let mut over_ceiling_unit = refund_for(&sale, 10_000);
+        over_ceiling_unit.lines[0].unit_price = idr_money(i64::MAX);
+        let mut over_ceiling_line_total = refund_for(&sale, 10_000);
+        over_ceiling_line_total.lines[0].line_total = idr_money(over);
         vec![
             ("negative total", negative_total),
             ("zero qty", zero_qty),
@@ -646,6 +660,9 @@ async fn pg_sales_refund_validation_refusals_write_nothing() {
             ("negative line total", negative_line_total),
             ("unit currency mismatch", unit_currency_mismatch),
             ("line-total currency mismatch", total_currency_mismatch),
+            ("over-ceiling total", over_ceiling_total),
+            ("over-ceiling unit price", over_ceiling_unit),
+            ("over-ceiling line total", over_ceiling_line_total),
         ]
     };
 

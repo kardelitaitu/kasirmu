@@ -386,6 +386,21 @@ pub async fn materialize_refund_tx(
             "refund total must be non-negative".into(),
         ));
     }
+    // MONEY-BOUNDS parity with the SQLite refund door
+    // (crates/kasirmu-core/src/db/refunds.rs): the sign checks alone
+    // accepted a crafted i64::MAX total or line amount, which BIGINT
+    // stores happily and every aggregate netting the row then sums.
+    // The local ledger refuses each figure above MAX_MINOR_UNITS, so
+    // the cloud materializer refuses the same payloads; the checked
+    // fold keeps a many-line refund from wrapping its line sum into a
+    // small number. Refusal, never saturation.
+    if !refund.total.within_ceiling() {
+        return Err(PgError::Validation(format!(
+            "refund total {} exceeds the maximum of {} minor units",
+            refund.total.minor_units,
+            foundation::money::MAX_MINOR_UNITS
+        )));
+    }
     let cur_str = currency_str(&refund.total.currency)?;
     for line in &refund.lines {
         if line.qty <= 0 {
@@ -399,6 +414,12 @@ pub async fn materialize_refund_tx(
                 "refund line amounts must be non-negative".into(),
             ));
         }
+        if !line.unit_price.within_ceiling() || !line.line_total.within_ceiling() {
+            return Err(PgError::Validation(format!(
+                "refund line amounts exceed the maximum of {} minor units",
+                foundation::money::MAX_MINOR_UNITS
+            )));
+        }
         // The SQLite door validates line currencies equal the header and
         // stores the canonical header code; a mismatched line here is a
         // payload no local door could produce, so refuse it the same way.
@@ -410,6 +431,14 @@ pub async fn materialize_refund_tx(
             ));
         }
     }
+
+    refund
+        .lines
+        .iter()
+        .try_fold(0_i64, |acc, line| {
+            acc.checked_add(line.line_total.minor_units)
+        })
+        .ok_or_else(|| PgError::Validation("refund line totals overflow".into()))?;
 
     // RLS: scope this transaction to the tenant (LOCAL, auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
