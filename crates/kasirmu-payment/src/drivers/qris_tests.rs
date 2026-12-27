@@ -1079,3 +1079,79 @@ fn midtrans_classification_without_a_message_still_names_the_code() {
     assert!(matches!(err, PaymentError::Network(_)));
     assert!(err.to_string().contains("500"), "{err}");
 }
+
+#[tokio::test]
+async fn a_fresh_charge_in_a_terminal_or_unexpected_state_is_not_issued() {
+    // A fresh QRIS charge is `pending` until scanned. An already-expired,
+    // cancelled, or failed transaction must surface as that terminal state,
+    // and a state a fresh charge cannot be in (already settled, awaiting
+    // authorisation) must not issue a QR booked against this sale either.
+    // A terminal state with no gateway message still names the state, so
+    // the cashier is not shown an empty refusal.
+    for (key, state, message) in [
+        ("qr-expired-xcheck", "expire", "qr expired"),
+        ("qr-cancelled-xcheck", "cancel", ""),
+        ("qr-failed-xcheck", "failure", ""),
+        ("qr-settled-xcheck", "settlement", "settled"),
+        ("qr-authorize-xcheck", "authorize", "authorised"),
+    ] {
+        let body: &'static str = Box::leak(
+            format!(
+                r#"{{"status_code":"201","status_message":"{message}","transaction_id":"tx-s","order_id":"QRIS-{key}","gross_amount":"50000.00","transaction_status":"{state}","qr_string":"qr"}}"#
+            )
+            .into_boxed_str(),
+        );
+        let addr = spawn_charge_gateway(body);
+        let processor =
+            QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+        let err = processor
+            .sale(&sale_request(key))
+            .await
+            .expect_err(&format!("a fresh charge in state {state} is not a live QR"));
+        match state {
+            "expire" => assert!(matches!(err, PaymentError::Expired(_)), "{state}: {err:?}"),
+            "cancel" | "failure" => {
+                assert!(matches!(err, PaymentError::Declined(_)), "{state}: {err:?}");
+                assert!(
+                    err.to_string().contains(state),
+                    "empty gateway message must still name the state: {err}"
+                );
+            }
+            _ => {
+                assert!(
+                    matches!(err, PaymentError::InvalidResponse(_)),
+                    "{state}: {err:?}"
+                );
+                assert!(
+                    err.to_string().contains(state),
+                    "unexpected state must be named: {err}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_duplicate_sale_whose_status_query_is_unreadable_stays_a_duplicate() {
+    // Resolving a duplicate sale trusts the status query to prove the
+    // landed transaction is this sale. A status body that cannot be
+    // parsed, or whose own verdict is an error, proves nothing: the
+    // original duplicate stands rather than a guessed success or a
+    // fresh error that loses the duplicate-order handle.
+    for (key, status_body) in [
+        ("qr-dup-garbage", "not json"),
+        (
+            "qr-dup-body404",
+            r#"{"status_code":"404","status_message":"transaction not found"}"#,
+        ),
+    ] {
+        let addr = spawn_gateway(status_body);
+        let processor =
+            QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+        let err = processor
+            .sale(&sale_request(key))
+            .await
+            .expect_err("an unreadable status query must not resolve the duplicate");
+        assert!(matches!(err, PaymentError::Duplicate(_)), "{key}: {err:?}");
+    }
+}
