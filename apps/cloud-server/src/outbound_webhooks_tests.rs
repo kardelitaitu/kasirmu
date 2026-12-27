@@ -1610,3 +1610,136 @@ fn plan_delivery_refuses_payloads_missing_producer_fields() {
     assert_eq!(body["tenant_id"], "default");
     assert_eq!(body["occurred_at"], "2026-09-03T00:00:00Z");
 }
+
+// ── Blank / padded tenant identity ────────────────────────────────────
+
+/// A blank tenant is not an identity: registering under "" (or
+/// whitespace) used to succeed with 201 and a one-time secret, yet the
+/// endpoint could never match a fan-out for a real tenant — a silently
+/// dead subscription. A padded tenant (" t-1 ") is the same orphan
+/// under a look-alike key. Both must refuse loudly, on every registry
+/// verb and both backends, and write nothing.
+#[test]
+fn registry_refuses_blank_or_padded_tenant_sqlite() {
+    let db = fresh_db();
+    for tenant in ["", "   ", " t-1", "t-1 "] {
+        let err = create_endpoint_sqlite(&db, tenant, "https://e.com/h", &["*".into()])
+            .expect_err("blank/padded tenant must not register");
+        assert!(err.contains("tenant_id"), "must name tenant_id: {err}");
+        assert!(
+            list_endpoints_sqlite(&db, tenant).is_err(),
+            "list under {tenant:?} must refuse, not answer empty"
+        );
+        assert!(
+            delete_endpoint_sqlite(&db, tenant, "ep-1").is_err(),
+            "delete under {tenant:?} must refuse, not answer not-found"
+        );
+    }
+    let rows: i64 = db
+        .query_row("SELECT COUNT(*) FROM webhook_endpoints", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "a refused tenant must leave no endpoint row");
+    // The genuine tenant still registers and lists.
+    create_endpoint_sqlite(&db, "t-1", "https://e.com/h", &["*".into()]).unwrap();
+    assert_eq!(list_endpoints_sqlite(&db, "t-1").unwrap().len(), 1);
+}
+
+/// The PG registry verbs refuse before touching the pool: a dead pool
+/// proves the tenant guard, not a connection failure, is what answers.
+#[tokio::test]
+async fn registry_refuses_blank_or_padded_tenant_pg_before_pool() {
+    use deadpool_postgres::Manager;
+    use std::str::FromStr;
+
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .expect("valid dead pool URL");
+    let pool = deadpool_postgres::Pool::builder(Manager::new(config, tokio_postgres::NoTls))
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .max_size(1)
+        .wait_timeout(Some(std::time::Duration::from_millis(200)))
+        .create_timeout(Some(std::time::Duration::from_millis(200)))
+        .build()
+        .expect("dead pool build");
+    for tenant in ["", "  ", " t-1"] {
+        let err = create_endpoint_pg(&pool, tenant, "https://e.com/h", &["*".into()])
+            .await
+            .expect_err("blank/padded tenant must not register on PG");
+        assert!(err.contains("tenant_id"), "must name tenant_id: {err}");
+        assert!(list_endpoints_pg(&pool, tenant).await.is_err());
+        assert!(delete_endpoint_pg(&pool, tenant, "ep-1").await.is_err());
+    }
+}
+
+/// Admin surface: blank/padded tenant is a 400 on create, list and
+/// delete — never a 201 dead endpoint, an empty 200, or a 204.
+#[tokio::test]
+async fn admin_api_refuses_blank_or_padded_tenant() {
+    let app = router_with(None);
+    for tenant in ["", "   ", " t-1 "] {
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/webhooks")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(format!(
+                        r#"{{"tenant_id":{tenant:?},"url":"https://e.com/h","events":["*"]}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "create under {tenant:?} must refuse"
+        );
+    }
+    for uri in [
+        "/api/webhooks?tenant_id=",
+        "/api/webhooks?tenant_id=%20%20",
+        "/api/webhooks/ep-1?tenant_id=%20t-1%20",
+    ] {
+        let method = if uri.contains("ep-1") {
+            "DELETE"
+        } else {
+            "GET"
+        };
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "{method} {uri} must refuse"
+        );
+    }
+    // Nothing was registered under any spelling, and the default
+    // tenant path still works.
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/api/webhooks")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(body["endpoints"].as_array().unwrap().is_empty());
+}
