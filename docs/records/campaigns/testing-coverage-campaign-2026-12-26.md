@@ -7175,3 +7175,65 @@ JSX nullish arm is unreachable.
 Harness change: the AuthContext mock was a frozen literal, so the case for the
 active line's blank user needed it to become a hoisted authState reset in
 beforeEach; every earlier case keeps the same default session.
+
+## Round 130 - ExchangeRateScreen 88.42% -> 98.41% and a duplicate-delete defect
+
+Target: ui/src/features/currency/ExchangeRateScreen.tsx (575 lines). Own-suite
+basis before (src/__tests__/ExchangeRateScreen.test.tsx, 23 cases, /tmp/ex1):
+statements 107/121 = 88.42%, functions 26/31, branches 40/56 = 71.42%, lines 94.23%.
+AFTER (union with exchangeRateAutoSyncSwap.test.tsx, /tmp/ex9, 38 cases):
+statements 124/126 = 98.41%, functions 31/31 = 100%, branches 56/58 = 96.55%,
+lines 108/108 = 100%.
+
+THE DEFECT FOUND AND FIXED (commit 8d5ba2a41, 'fix(currency): refuse a replay of the
+delete consent that lands while the first write is in flight'). The delete consent
+had no re-entry guard. handleDeleteClick only set the target and confirmDelete
+awaited deleteExchangeRateScoped, so a confirm replay inside that window - the
+ConfirmDialog footer is still mounted because setDeleteTarget(null) only commits
+on the next render - dispatched a SECOND delete for the same id. The row is
+already gone, so the repository answers NotFound
+(modules/currency/src/repository.rs:437-450: `affected == 0` ->
+CurrencyError::NotFound) and the catch then toasts 'Failed to delete exchange
+rate' over a delete that LANDED. Same class as the Kasbon write-off (round 102)
+and the shift bar (round 129), with the same repair: a deletePendingRef cleared
+where the dialog OPENS, never in the finally block.
+
+Detector, measured before the fix: 'sends one delete for a confirm replay that
+lands while the dialog is closing' failed with 'expected vi.fn() to be called 1
+times, but got 2 times'. After the fix it passes, and a second case proves the
+latch is RELEASED by reopening (a refused delete followed by a retry lands, two
+calls).
+
+The other fourteen cases:
+
+- A slower rate read from the store the cashier left never replaces the live
+  store's rows (LOAD-07 seq guard, :125), and a FAILED abandoned read never paints
+  the error card (:139). Both driven through the hot-swap harness
+  (renderWithProvidersSync + rerenderWithProviders) rather than by remounting,
+  because a remount gives the new instance its own ref and there is no race to
+  observe - the same lesson round 81 recorded for the auto-sync guard.
+- A null list answer coerces to the empty state instead of crashing on
+  rates.length (the :136/:137 Array.isArray arms).
+- A non-manual source renders verbatim ('ecb-daily'), while 'manual' renders the
+  localized word (:432).
+- Cancel on the consent closes it and writes nothing (:247 closeDelete).
+- A refused delete toasts 'Failed to delete exchange rate', keeps the row, and
+  never prints the backend text (ERR-05) (:296-297).
+- A refused save toasts 'Failed to save exchange rate', keeps the modal open, and
+  the retry is a real second write (the save latch is released) (:279).
+- A typed source and a chosen effective date both reach the payload
+  (:273/:274/:556).
+- CLEARING the effective date omits the key entirely, so the backend resolves the
+  business date in the STORE's zone (ADR #48 Decision 3) instead of reusing a
+  terminal guess - the false arm of :274.
+- A single-store install with no session token reads and writes with '' for the
+  list commands and null for the settings scope (:90, :191, :210 token
+  fallbacks).
+- Flipping the switch OFF writes '0' and toasts its own copy (:210/:215).
+
+Two statements and two branches remain, both PROVEN dead: :276 the
+`rateMillionths === null || rateMillionths <= 0` early return - Save is disabled by
+the SAME predicate (formValid at :311-317) on the same render, so the handler can
+never see a rate that fails it; and :297 `if (!deleteTarget) return;` - the confirm
+footer only exists while the dialog is open, i.e. while deleteTarget is non-null,
+and the replay that used to reach it is now refused one line earlier by the latch.
