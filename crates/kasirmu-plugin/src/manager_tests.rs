@@ -2160,3 +2160,84 @@ end
         "tax refusal must name the plugin, got: {tax_err}"
     );
 }
+
+#[test]
+fn oz_bindings_refuse_on_poisoned_locks_instead_of_silently_dropping() {
+    // A poisoned manager lock must not turn a binding call into a
+    // silent no-op: a dropped oz.apply_discount loses money the
+    // plugin believes it queued, a dropped oz.register_hook/oz.on
+    // disarms a merchant rule, and a dropped oz.off leaves a callback
+    // firing that the plugin believes it removed. Each binding must
+    // raise, naming the poisoned lock. The manager's own
+    // apply_discount door likewise refuses when it cannot open a
+    // fresh discount scope.
+    fn poison<T: Send + 'static>(lock: &Arc<Mutex<T>>) {
+        let lock = Arc::clone(lock);
+        let handle = std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap();
+            panic!("poison the lock");
+        });
+        assert!(handle.join().is_err());
+    }
+    fn validate_err(mgr: &PluginManager) -> String {
+        mgr.validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+            .expect_err("binding on a poisoned lock must raise, not silently drop")
+            .to_string()
+    }
+
+    // oz.apply_discount + the manager apply_discount door.
+    let lua = "function validate_order(lines, total_minor, currency)\n    oz.apply_discount(\"cart\", 10)\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("poison-discount", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    poison(&mgr.pending_discounts);
+    let door_err = mgr
+        .apply_discount(&[line("SKU", 1, 1000, "IDR")])
+        .expect_err("poisoned discount queue must refuse the pricing door")
+        .to_string();
+    assert!(
+        door_err.contains("poisoned"),
+        "door refusal must name the poisoned lock, got: {door_err}"
+    );
+    let err = validate_err(&mgr);
+    assert!(
+        err.contains("poisoned"),
+        "oz.apply_discount refusal must name the poisoned lock, got: {err}"
+    );
+
+    // oz.register_hook.
+    let lua = "function validate_order(lines, total_minor, currency)\n    oz.register_hook(\"sale.before_complete\", \"validate_order\")\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("poison-hook", lua, &["cart:read"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    poison(&mgr.hook_names);
+    let err = validate_err(&mgr);
+    assert!(
+        err.contains("poisoned"),
+        "oz.register_hook refusal must name the poisoned lock, got: {err}"
+    );
+
+    // oz.on.
+    let lua = "function validate_order(lines, total_minor, currency)\n    oz.on(\"sale.before_complete\", function() end)\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("poison-on", lua, &["cart:read"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    poison(&mgr.bridge);
+    let err = validate_err(&mgr);
+    assert!(
+        err.contains("poisoned"),
+        "oz.on refusal must name the poisoned lock, got: {err}"
+    );
+
+    // oz.off.
+    let lua = "function validate_order(lines, total_minor, currency)\n    oz.off(\"sale.before_complete\")\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("poison-off", lua, &["cart:read"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    poison(&mgr.bridge);
+    let err = validate_err(&mgr);
+    assert!(
+        err.contains("poisoned"),
+        "oz.off refusal must name the poisoned lock, got: {err}"
+    );
+}

@@ -544,19 +544,27 @@ impl PluginManager {
                             "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
                         )));
                     }
-                    if let Ok(mut guard) = pd.lock() {
-                        if guard.len() >= 64 {
-                            return Err(mlua::Error::RuntimeError(
-                                "oz.apply_discount: pending discount queue is full"
-                                    .to_string(),
-                            ));
-                        }
-                        guard.push(PendingDiscount {
-                            plugin_id: owner.clone(),
-                            target,
-                            percent,
-                        });
+                    // A poisoned queue must refuse loudly: silently
+                    // dropping the discount loses money the plugin
+                    // believes it queued.
+                    let mut guard = pd.lock().map_err(|_| {
+                        mlua::Error::RuntimeError(
+                            "oz.apply_discount: pending discount queue lock poisoned \
+                             — discount refused"
+                                .to_string(),
+                        )
+                    })?;
+                    if guard.len() >= 64 {
+                        return Err(mlua::Error::RuntimeError(
+                            "oz.apply_discount: pending discount queue is full"
+                                .to_string(),
+                        ));
                     }
+                    guard.push(PendingDiscount {
+                        plugin_id: owner.clone(),
+                        target,
+                        percent,
+                    });
                     Ok(())
                 })
                 .map_err(|e| PluginError::Lua(e.to_string()))?;
@@ -575,36 +583,43 @@ impl PluginManager {
             let owner = plugin_id.to_owned();
             let register_hook_fn = lua
                 .create_function(move |_, (event, func_name): (String, String)| {
-                    if let Ok(mut guard) = hn.lock() {
-                        let duplicate = guard.get(&event).is_some_and(|hooks| {
-                            hooks
-                                .iter()
-                                .any(|hook| hook.plugin_id == owner && hook.func_name == func_name)
-                        });
-                        if !duplicate {
-                            // Cap per plugin across all events, mirroring
-                            // the oz.on callback cap: the VM memory limit
-                            // does not bound Rust-side registry growth, so
-                            // a script looping over distinct pairs could
-                            // otherwise grow this map without bound.
-                            // Duplicates are checked first so re-registering
-                            // at the cap stays an idempotent no-op.
-                            let owned = guard
-                                .values()
-                                .flat_map(|hooks| hooks.iter())
-                                .filter(|hook| hook.plugin_id == owner)
-                                .count();
-                            if owned >= MAX_HOOKS_PER_PLUGIN {
-                                return Err(mlua::Error::RuntimeError(format!(
-                                    "oz.register_hook: hook limit ({MAX_HOOKS_PER_PLUGIN}) \
-                                     reached for this plugin"
-                                )));
-                            }
-                            guard.entry(event).or_default().push(HookRef {
-                                plugin_id: owner.clone(),
-                                func_name,
-                            });
+                    // A poisoned registry must refuse loudly: a silently
+                    // dropped registration disarms a merchant rule.
+                    let mut guard = hn.lock().map_err(|_| {
+                        mlua::Error::RuntimeError(
+                            "oz.register_hook: hook registry lock poisoned \
+                             — registration refused"
+                                .to_string(),
+                        )
+                    })?;
+                    let duplicate = guard.get(&event).is_some_and(|hooks| {
+                        hooks
+                            .iter()
+                            .any(|hook| hook.plugin_id == owner && hook.func_name == func_name)
+                    });
+                    if !duplicate {
+                        // Cap per plugin across all events, mirroring
+                        // the oz.on callback cap: the VM memory limit
+                        // does not bound Rust-side registry growth, so
+                        // a script looping over distinct pairs could
+                        // otherwise grow this map without bound.
+                        // Duplicates are checked first so re-registering
+                        // at the cap stays an idempotent no-op.
+                        let owned = guard
+                            .values()
+                            .flat_map(|hooks| hooks.iter())
+                            .filter(|hook| hook.plugin_id == owner)
+                            .count();
+                        if owned >= MAX_HOOKS_PER_PLUGIN {
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "oz.register_hook: hook limit ({MAX_HOOKS_PER_PLUGIN}) \
+                                 reached for this plugin"
+                            )));
                         }
+                        guard.entry(event).or_default().push(HookRef {
+                            plugin_id: owner.clone(),
+                            func_name,
+                        });
                     }
                     Ok(())
                 })
@@ -617,11 +632,17 @@ impl PluginManager {
             let owner = plugin_id.to_owned();
             let on_fn = lua
                 .create_function(move |lua, (event, callback): (String, mlua::Function)| {
-                    if let Ok(mut guard) = br.lock() {
-                        guard
-                            .register_for(owner.clone(), lua, event, callback)
-                            .map_err(|e| mlua::Error::RuntimeError(format!("oz.on error: {e}")))?;
-                    }
+                    // A poisoned bridge must refuse loudly, matching
+                    // fire_bridge_event: a silently dropped callback
+                    // disarms a merchant rule.
+                    let mut guard = br.lock().map_err(|_| {
+                        mlua::Error::RuntimeError(
+                            "oz.on: bridge lock poisoned — callback refused".to_string(),
+                        )
+                    })?;
+                    guard
+                        .register_for(owner.clone(), lua, event, callback)
+                        .map_err(|e| mlua::Error::RuntimeError(format!("oz.on error: {e}")))?;
                     Ok(())
                 })
                 .map_err(|e| PluginError::Lua(e.to_string()))?;
@@ -632,10 +653,16 @@ impl PluginManager {
             let owner = plugin_id.to_owned();
             let off_fn = lua
                 .create_function(move |_, event: String| {
-                    if let Ok(mut guard) = br_off.lock() {
-                        // A plugin can only ever unsubscribe its own callbacks.
-                        guard.off_for(&owner, &event);
-                    }
+                    // A poisoned bridge must refuse loudly: a silently
+                    // dropped unsubscribe leaves a callback firing that
+                    // the plugin believes it removed.
+                    let mut guard = br_off.lock().map_err(|_| {
+                        mlua::Error::RuntimeError(
+                            "oz.off: bridge lock poisoned — unsubscribe refused".to_string(),
+                        )
+                    })?;
+                    // A plugin can only ever unsubscribe its own callbacks.
+                    guard.off_for(&owner, &event);
                     Ok(())
                 })
                 .map_err(|e| PluginError::Lua(e.to_string()))?;
@@ -947,8 +974,18 @@ impl PluginManager {
         // before firing sale.before_complete and draining the queue,
         // so anything queued earlier (load time, a previous sale's
         // events) is stale and must not leak into this sale.
-        if let Ok(mut guard) = self.pending_discounts.lock() {
-            guard.clear();
+        // A poisoned queue cannot open a fresh scope; proceeding
+        // would evaluate the hook against a queue whose state is
+        // unknown, so refuse loudly instead of reading as no discount.
+        match self.pending_discounts.lock() {
+            Ok(mut guard) => guard.clear(),
+            Err(_) => {
+                return Err(LuaError::Script(
+                    "pending discount queue lock poisoned — refusing to price \
+                     without a fresh discount scope"
+                        .into(),
+                ));
+            }
         }
         let lua = self.runtime.inner();
         for sandbox in &self.plugins {
