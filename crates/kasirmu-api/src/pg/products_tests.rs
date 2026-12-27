@@ -1457,3 +1457,100 @@ async fn pg_product_statements_fail_closed_when_the_schema_is_gone() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// Keyset edges the boundary test does not reach: products sharing one
+/// name walk in SKU order without repeating or skipping (the comparison
+/// is on the whole `(name, sku)` pair, not the name alone), a cursor
+/// whose row vanished mid-walk restarts from the beginning instead of
+/// serving an empty page a client would read as a complete catalogue
+/// (PAGES-01), and an over-large limit is clamped to
+/// `MAX_PRODUCT_PAGE_LIMIT` with `has_more` still telling the truth.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_products_page_same_name_tiebreak_vanished_cursor_and_clamp() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_page_keyset").await else {
+        return;
+    };
+    // Same name, inserted out of SKU order: only the (name, sku) pair
+    // orders them, and resuming after the middle one must serve exactly
+    // the last -- a name-only comparison would skip or repeat a row.
+    for sku in ["SAME-3", "SAME-1", "SAME-2"] {
+        create_product(&pool, "tenant-a", sku, "Twin", usd(100), None, None, 0)
+            .await
+            .expect("create same-name product");
+    }
+    let first = list_products_page(&pool, "tenant-a", Some(2), None)
+        .await
+        .expect("first same-name page");
+    let skus: Vec<&str> = first
+        .products
+        .iter()
+        .map(|p| p.product.sku.as_str())
+        .collect();
+    assert_eq!(skus, vec!["SAME-1", "SAME-2"]);
+    assert!(first.has_more);
+    let second = list_products_page(&pool, "tenant-a", Some(2), first.next_after.as_deref())
+        .await
+        .expect("second same-name page");
+    let skus: Vec<&str> = second
+        .products
+        .iter()
+        .map(|p| p.product.sku.as_str())
+        .collect();
+    assert_eq!(
+        skus,
+        vec!["SAME-3"],
+        "the tiebreak row is neither skipped nor repeated"
+    );
+    assert!(!second.has_more);
+    assert_eq!(second.next_after, None);
+
+    // A cursor naming no row of this tenant (deleted mid-walk, or
+    // another tenant's SKU) restarts the walk; it must never answer an
+    // empty page that reads as "catalogue complete".
+    let restarted = list_products_page(&pool, "tenant-a", Some(2), Some("SAME-GONE"))
+        .await
+        .expect("vanished-cursor page");
+    let skus: Vec<&str> = restarted
+        .products
+        .iter()
+        .map(|p| p.product.sku.as_str())
+        .collect();
+    assert_eq!(
+        skus,
+        vec!["SAME-1", "SAME-2"],
+        "a vanished cursor restarts, not truncates"
+    );
+    assert!(restarted.has_more);
+
+    // Over-large limit: clamped to the ceiling, not obeyed and not
+    // refused, and the probe row still reports has_more honestly.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id) \
+                 SELECT 'bulk-' || g, 'BULK-' || lpad(g::text, 4, '0'), \
+                        'Bulk ' || lpad(g::text, 4, '0'), 100, 'USD', 'tenant-b' \
+                 FROM generate_series(1, 502) AS g",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    let clamped = list_products_page(&pool, "tenant-b", Some(usize::MAX), None)
+        .await
+        .expect("over-large-limit page");
+    assert_eq!(
+        clamped.products.len(),
+        MAX_PRODUCT_PAGE_LIMIT,
+        "an over-large limit clamps to the ceiling"
+    );
+    assert!(
+        clamped.has_more,
+        "rows past the ceiling are reported, not hidden"
+    );
+    assert_eq!(clamped.next_after.as_deref(), Some("BULK-0500"));
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
