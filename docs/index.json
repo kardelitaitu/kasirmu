@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 9992,
+   "lines": 10024,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16637,7 +16637,8 @@
     "Round 177 — the restaurant menu's preference cluster and item action menu (2026-12-27)",
     "Round 178 — four cards and hooks whose failure arms had never run (2026-12-27)",
     "Round 179 — the UI floor ratchet, paid on a fresh identical pair (2026-12-27)",
-    "Round 180 — the owed confirming pair, and two red HEADs that stood in front of it"
+    "Round 180 — the owed confirming pair, and two red HEADs that stood in front of it",
+    "Round 181 — the till's keyboard (2026-12-27, UI)"
    ],
    "keywords": "amplop bindings cabang case cashier diskon envelope features gudang harga jeda karyawan kasir kuota lanjutkan lokasi opname outlet pause pelanggan pembayaran printing retur return sinkronisasi specta src still stok struk target tmp toko typecheck v1 v8 void"
   },

@@ -9989,3 +9989,35 @@ Commits this round: 3c0ab99d3 (Send bound), d3f7996d1 (finding), 807cb7213 (phon
 7cb19200d (finding), b599f1edf (20 crate floors), and this record. Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 181 — the till's keyboard (2026-12-27, UI)
+
+`RetailPosScreen.tsx` was the largest dark mass on the freshest board: 141 uncovered statements,
+88.27%. Six suites mount the screen and drive its buttons, but none of them presses a key, so
+the `document` keydown handler's arms (F1, F7, F8, F9, F11, `?`), five of its Escape exits
+(`:2014`-`:2018`) and the function bar's own callbacks (`:2377`-`:2385`) were dark. A shortcut
+nobody presses is a documented feature that may not work.
+
+A new describe, `RetailPosScreen hotkeys and document Escape (round 157)`, appended to
+`ui/src/__tests__/retailPosQuickReturnFlows.test.tsx`, drives: F1 with no shift (toasts
+"Open a shift first" and opens nothing), F9 twice (no shift -> open panel; shift open -> close
+form), F7 then Escape (customer search, closed by the handler's own arm at `:2016`), `?` then
+Escape (shortcut sheet), the fn bar's F3/F11/F2 (discount, quick return, clear), and the
+catalogue banner's dismiss button. The union board over the six mounting suites moved 1062 -> 1074
+of 1203 statements (88.28% -> 89.28%) and 104 -> 98 dark lines, with 183 tests green and zero
+lines regressed. Six previously-dark lines are now covered: `:2043` (F1), `:2058` (F9), `:2255`
+(banner dismiss), `:2377` (clear), `:2378` (discount), `:2385` (quick return).
+
+**Lessons.** (1) A dark-LINE count is a union of statement ordinals: F7's action statement ran
+while its `typing` guard statement did not, so the line stayed listed in the report until read
+per-ordinal. (2) A product-grid card opens the QUANTITY PICKER, not a cart line, and the line
+that flow creates carries no usable price, so `total` stays 0 and every money-gated branch -
+including the payment render gate - is unreachable from a click. An F1-pays test needs a priced
+cart, which the checkout suite builds by injecting cart state; the keyboard suite should not
+pretend otherwise, so that case was dropped rather than faked. (3) Both shift panels share
+`.retail-shift-overlay`; the close form is identified by
+`data-testid="retail-close-shift-recon"`.
+
+Commit this round: cc4103e7f (7 cases, 1 file, 113 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
