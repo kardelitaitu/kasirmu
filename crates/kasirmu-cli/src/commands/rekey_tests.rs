@@ -1672,3 +1672,82 @@ fn a_verification_disagreement_rolls_the_whole_sweep_back() {
         "the restored row still opens, so no credential was lost"
     );
 }
+
+/// A keyring that reads and writes but refuses deletes, as a locked OS
+/// store would at the last step of a rotation.
+struct UnretireableKeyring(InMemoryKeyring);
+
+impl Keyring for UnretireableKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
+        self.0.get_secret(name)
+    }
+
+    fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        self.0.set_secret(name, value)
+    }
+
+    fn delete_secret(&self, _name: &str) -> Result<bool, SecurityError> {
+        Err(SecurityError::KeyUnavailable(
+            "the store is locked".to_string(),
+        ))
+    }
+
+    fn is_durable(&self) -> bool {
+        true
+    }
+}
+
+/// Retiring the parked key is the LAST step, after the verified sweep has
+/// committed. If that delete fails, the error must surface — reporting a
+/// completed rotation while both keys remain would hide an in-flight
+/// rotation from the operator — and the state left behind must be the safe
+/// one: rows already re-encrypted under the new key and readable, the
+/// parked key still present, so re-running `--confirm` resumes and retires
+/// it instead of starting over.
+#[test]
+fn a_retire_failure_after_the_verified_sweep_surfaces_and_stays_resumable() {
+    let conn = fresh_db();
+    // A pre-M3c machine-bound licence row: the sweep MUST migrate it, so a
+    // changed row afterwards proves the sweep committed before the retire.
+    let machine_id = "machine-fp-retire-test";
+    let sealed = encrypt_api_key("retire-victim", machine_id).expect("encrypt the row");
+    set_setting(&conn, keys::LICENSE_API_KEY, &sealed);
+    set_setting(&conn, keys::MACHINE_ID, machine_id);
+    let keyring = UnretireableKeyring(InMemoryKeyring::new());
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, "parked-entry")
+        .expect("seed the parked entry");
+
+    let err = finish_confirmed_rotation(
+        &conn,
+        &keyring,
+        InstallKeyRotation {
+            new_secret: [7; 32],
+            outgoing: Some([9; 32]),
+        },
+        |_| true,
+        |_| true,
+    )
+    .expect_err("a failed retire must not report a completed rotation");
+    assert!(
+        format!("{err:#}").contains("retiring the outgoing key"),
+        "the error names the retire step, got: {err:#}"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        Some("parked-entry".to_string()),
+        "the parked key is still there to retire on resume"
+    );
+    let after = read_setting(&conn, keys::LICENSE_API_KEY);
+    assert_ne!(
+        after, sealed,
+        "the verified sweep committed before the retire was attempted"
+    );
+    assert_eq!(
+        decrypt_license_api_key(&after, machine_id).expect("the swept row still opens"),
+        "retire-victim",
+        "no credential was stranded by the failed retire"
+    );
+}
