@@ -23,9 +23,36 @@ import { SyncConflictReviewScreen } from '@/features/sync/SyncConflictReviewScre
 
 const SESSION_TOKEN = 'tok-conflicts';
 
-vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: SESSION_TOKEN }),
+// A REACTIVE workspace token, not a frozen literal. The screen guards both the
+// load and the resolve with `if (!sessionToken) return;`, and a constant mock
+// makes those guards unreachable by construction — the round-56/97/105 harness
+// defect class. The default is the live token so every pre-existing case is
+// unaffected; the session cases below flip it.
+const wsState = vi.hoisted(() => ({
+  token: 'tok-conflicts' as string,
+  subs: new Set<() => void>(),
 }));
+
+function setSessionToken(token: string) {
+  wsState.token = token;
+  for (const notify of wsState.subs) notify();
+}
+
+vi.mock('@/contexts/WorkspaceContext', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useWorkspace: () => ({
+      sessionToken: useSyncExternalStore(
+        (onChange: () => void) => {
+          wsState.subs.add(onChange);
+          return () => wsState.subs.delete(onChange);
+        },
+        () => wsState.token,
+        () => wsState.token,
+      ),
+    }),
+  };
+});
 
 const mockInvoke = vi.hoisted(() => vi.fn());
 vi.mock('@/utils/logged-invoke', () => ({
@@ -73,6 +100,7 @@ function renderScreen() {
 
 beforeEach(() => {
   mockInvoke.mockReset();
+  wsState.token = SESSION_TOKEN;
   stubListRows([]);
 });
 
@@ -256,5 +284,71 @@ describe('SyncConflictReviewScreen — resolve action wiring', () => {
       ).toBeInTheDocument(),
     );
     await waitFor(() => expect(listCalls().length).toBeGreaterThanOrEqual(2));
+  });
+});
+
+describe('SyncConflictReviewScreen — sessions and refusals (round 149)', () => {
+  it('mounts without a session, issues no read and claims no empty board', async () => {
+    wsState.token = '';
+    renderScreen();
+
+    // Nothing to await: assert the absence after a flush of the effect.
+    await waitFor(() => expect(screen.getByTestId('sync-conflict-review')).toBeInTheDocument());
+    expect(listCalls()).toHaveLength(0);
+    // Defect proved before the fix: the empty claim rendered here, telling a
+    // manager there was nothing to review on a screen that never asked.
+    expect(screen.queryByText('No conflicts to review.')).toBeNull();
+    expect(document.querySelector('.sync-conflict-review__loading')).toBeNull();
+  });
+
+  it('paints the localized load failure and keeps the backend text out', async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === 'list_sync_conflicts_scoped'
+        ? Promise.reject(new Error('db is locked'))
+        : Promise.resolve(null),
+    );
+    renderScreen();
+
+    await waitFor(() =>
+      expect(screen.getByText('Failed to load conflicts.')).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/db is locked/)).toBeNull();
+    // A refused read must not ALSO claim there is nothing to review.
+    expect(screen.queryByText('No conflicts to review.')).toBeNull();
+  });
+
+  it('paints the localized resolve failure after a rejected write', async () => {
+    stubListRows([makeConflict()]);
+    renderScreen();
+    await waitFor(() => expect(listCalls()).toHaveLength(1));
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === 'resolve_sync_conflict_scoped'
+        ? Promise.reject(new Error('disk full'))
+        : Promise.resolve([makeConflict()]),
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Accept Cloud' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('Failed to record the resolution.')).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/disk full/)).toBeNull();
+  });
+
+  it('writes nothing when the session lapses after the board loaded', async () => {
+    stubListRows([makeConflict()]);
+    renderScreen();
+    await waitFor(() => expect(listCalls()).toHaveLength(1));
+
+    // Lapse the token and let the re-render land before the click, so the
+    // handler closes over the empty token rather than the mounted one.
+    setSessionToken('');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Accept Cloud' })).toBeInTheDocument());
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Accept Cloud' }));
+    expect(
+      mockInvoke.mock.calls.filter((c) => c[0] === 'resolve_sync_conflict_scoped'),
+    ).toHaveLength(0);
   });
 });
