@@ -1,5 +1,5 @@
-//! Tax-rate command bodies (Wave A / S5) — the tauri-free half of
-//! `apps/desktop-tauri/src/commands/tax.rs`.
+//! Tax-rate command bodies (Wave A / S5) — the tauri-free half of both
+//! shells' `commands/tax.rs` (desktop first, tablet by delegation).
 //!
 //! Key types: the rate/scope/window DTOs the TaxConfigurationScreen consumes.
 //! Key functions: the pure `&Connection` bodies (`run_list_tax_rates`,
@@ -182,6 +182,13 @@ pub struct TaxRateDependencyCountsDto {
 /// module: same global-DB `Store::new`, same non-scope-aware
 /// `require_permission`, so a legacy user without an assignment row keeps
 /// behaving exactly as before.
+///
+/// Retained for the desktop shell adapter and its tests. The eight scoped
+/// doors below gate through `BridgeCtx::require_session_permission`
+/// instead — the scope-aware session gate (ADR #35 D5 / spec 0048) the
+/// tablet bodies ran — so delegating the tablet shell here does not
+/// weaken its authorization, and the desktop doors gain the same
+/// fail-closed scope check create/update already had.
 ///
 /// # Errors
 ///
@@ -476,8 +483,8 @@ fn lock_store(
 /// TAX-01: session-scoped read with `SETTINGS_READ` on the backend.
 ///
 /// Gate order mirrors the command body: resolve the session, authorize the
-/// user against the GLOBAL identity DB, then open the store connection and
-/// read.
+/// user scope-aware against the GLOBAL identity DB, then open the store
+/// connection and read.
 ///
 /// # Errors
 ///
@@ -490,12 +497,8 @@ pub async fn list_rates_scoped(
     session_token: &str,
 ) -> Result<Vec<TaxRateDto>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_tax_permission(
-        ctx,
-        &session.user_id,
-        kasirmu_core::permissions::SETTINGS_READ,
-    )
-    .await?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = lock_store(&conn)?;
     let rows = run_list_tax_rates(&db);
@@ -650,12 +653,8 @@ pub async fn delete_rate_scoped(
     id: &str,
 ) -> Result<(), BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_tax_permission(
-        ctx,
-        &session.user_id,
-        kasirmu_core::permissions::SETTINGS_EDIT,
-    )
-    .await?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = lock_store(&conn)?;
     let store = Store::new(&db);
@@ -684,12 +683,8 @@ pub async fn dependency_counts_scoped(
     id: &str,
 ) -> Result<TaxRateDependencyCountsDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_tax_permission(
-        ctx,
-        &session.user_id,
-        kasirmu_core::permissions::SETTINGS_READ,
-    )
-    .await?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = lock_store(&conn)?;
     let store = Store::new(&db);
@@ -715,12 +710,8 @@ pub async fn list_category_rates_scoped(
     session_token: &str,
 ) -> Result<Vec<CategoryTaxRateRow>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_tax_permission(
-        ctx,
-        &session.user_id,
-        kasirmu_core::permissions::SETTINGS_READ,
-    )
-    .await?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = lock_store(&conn)?;
     let rows = run_list_category_tax_rates(&db);
@@ -741,12 +732,8 @@ pub async fn set_category_rates_scoped(
     args: &SetCategoryTaxRatesArgs,
 ) -> Result<(), BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_tax_permission(
-        ctx,
-        &session.user_id,
-        kasirmu_core::permissions::SETTINGS_EDIT,
-    )
-    .await?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = lock_store(&conn)?;
     let store = Store::new(&db);
@@ -779,12 +766,8 @@ pub async fn rounding_modes_scoped(
     rate_ids: &[String],
 ) -> Result<HashMap<String, Option<RoundingMode>>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_tax_permission(
-        ctx,
-        &session.user_id,
-        kasirmu_core::permissions::SETTINGS_READ,
-    )
-    .await?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = lock_store(&conn)?;
     let refs: Vec<&str> = rate_ids.iter().map(String::as_str).collect();

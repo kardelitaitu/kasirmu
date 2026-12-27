@@ -16,8 +16,11 @@
 //!
 //! The permission gate (TAX-01) and store resolution run inside the bridge, in
 //! the same order as before: resolve the session, authorize the user against
-//! the GLOBAL identity DB (`Store::require_permission`, non-scope-aware — the
-//! gate is deliberately unchanged), then open the store-scoped connection.
+//! the GLOBAL identity DB, then open the store-scoped connection. The gate is
+//! the scope-aware session gate (`BridgeCtx::require_session_permission`,
+//! ADR #35 D5 / spec 0048) on every door — aligned with the tablet shell
+//! when its tax bodies delegated here, so a scoped member whose session
+//! context is out of scope is denied fail-closed on both shells.
 
 // Retained for the sibling test module, which reaches these through
 // `use super::*`; the command bodies themselves no longer name them.
