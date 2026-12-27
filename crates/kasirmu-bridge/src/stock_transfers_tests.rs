@@ -1906,3 +1906,125 @@ async fn stk18d_create_persists_both_terminals_notes_and_refuses_empty_ids() {
         "refused empty-id creates must have written nothing"
     );
 }
+
+// ── Slice 34e: validation lookup faults ─────────────────────────────
+
+/// When the lookup table itself is gone, create must fault as
+/// Core/Db naming the missing table — not refuse as Invalid (the id
+/// may be perfectly good; the store is broken), not wave the transfer
+/// through unvalidated, and not write a transfer either way. Each
+/// validator gets its own broken table, with a valid create first as
+/// the control that the fixture itself works.
+#[tokio::test]
+async fn s34e_create_faults_as_core_db_when_a_validation_table_is_gone() {
+    // Location validator: inventory_locations gone.
+    let tb = TestBridge::new();
+    stk18d_seed_store(&tb);
+    let token = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_TRANSFER)
+        .await;
+    let ctx = tb.ctx();
+    create_stock_transfer_scoped(
+        &ctx,
+        &token,
+        Some("loc-18d-src"),
+        Some("loc-18d-dst"),
+        None,
+        None,
+        "control",
+        &[stk18d_line("SKU-18D-A", 1)],
+    )
+    .await
+    .expect("the control create succeeds while the table exists");
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE inventory_locations")
+            .unwrap();
+    }
+    let err = create_stock_transfer_scoped(
+        &ctx,
+        &token,
+        Some("loc-18d-src"),
+        None,
+        None,
+        None,
+        "broken location lookup",
+        &[],
+    )
+    .await
+    .expect_err("a gone location table must fault, not validate");
+    assert!(
+        matches!(&err, BridgeError::Core { sub_kind: kasirmu_core::CoreErrorKind::Db, message }
+            if message.contains("inventory_locations")),
+        "the fault must name the missing location table as Core/Db: {err:?}"
+    );
+    assert_eq!(
+        list_stock_transfers_scoped(&ctx, &token)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the faulted create wrote nothing"
+    );
+
+    // Terminal validator: terminals gone.
+    let tb = TestBridge::new();
+    stk18d_seed_store(&tb);
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO terminals (id, name, device_id, is_active) VALUES
+                ('term-34e-src', 'Source Till', 'dev-34e-src', 1);",
+        )
+        .unwrap();
+    }
+    let token = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_TRANSFER)
+        .await;
+    let ctx = tb.ctx();
+    create_stock_transfer_scoped(
+        &ctx,
+        &token,
+        Some("loc-18d-src"),
+        Some("loc-18d-dst"),
+        Some("term-34e-src"),
+        None,
+        "control",
+        &[stk18d_line("SKU-18D-A", 1)],
+    )
+    .await
+    .expect("the control create succeeds while the table exists");
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE terminals")
+            .unwrap();
+    }
+    let err = create_stock_transfer_scoped(
+        &ctx,
+        &token,
+        None,
+        None,
+        Some("term-34e-src"),
+        None,
+        "broken terminal lookup",
+        &[],
+    )
+    .await
+    .expect_err("a gone terminal table must fault, not validate");
+    assert!(
+        matches!(&err, BridgeError::Core { sub_kind: kasirmu_core::CoreErrorKind::Db, message }
+            if message.contains("terminals")),
+        "the fault must name the missing terminal table as Core/Db: {err:?}"
+    );
+    assert_eq!(
+        list_stock_transfers_scoped(&ctx, &token)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the faulted create wrote nothing"
+    );
+}
