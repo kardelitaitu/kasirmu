@@ -1163,3 +1163,33 @@ fn write_csv_row_surfaces_a_failure_at_every_stage() {
         );
     }
 }
+
+#[test]
+fn custom_report_end_date_refusal_propagates_without_querying() {
+    // The end bound is checked in its own right, not only when it is
+    // the start bound that is malformed: a bad end refuses naming
+    // `end_date`, and no query runs.
+    let store = FakeReportStore {
+        refuse_dates: true,
+        ..Default::default()
+    };
+    // Start bound absent, so the end check is the one that fires.
+    let mut req = report_req("sales", &["id"]);
+    req.end_date = Some("2026-13-40".to_string());
+    let err = build_custom_report(&store, req).expect_err("bad end bound must refuse");
+    assert!(
+        matches!(
+            err,
+            ExportError::Validation {
+                field: "end_date",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        *store.date_checks.borrow(),
+        vec![("end_date", "2026-13-40".to_string())]
+    );
+    assert!(store.queries.borrow().is_empty());
+}
