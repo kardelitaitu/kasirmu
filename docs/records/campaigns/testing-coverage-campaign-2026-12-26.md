@@ -7343,3 +7343,43 @@ thrown string is only the carrier that makes the arm execute.
 
 Ceiling (1 branch): StockCountsScreen.tsx:33 `[...l10n.bundles][0]?.locales[0] ?? 'en-US'`
 — the fallback needs a bundle-less provider while every branch below calls getString.
+
+---
+
+## Round 134 — StaffTrashPanel: no own suite to 100% on all four metrics, and a leaked restore latch fixed
+
+Target: `ui/src/features/staff/components/StaffTrashPanel.tsx` (270 lines, 73 statements). The
+panel had NO suite of its own — `StaffManagementScreen.test.tsx` mounts the tab and asserts
+a double tap sends one restore, and the round-125 board's union figure was 88.9% statements
+with 75% branches. Dark in that union: the retention-count fallbacks, the no-session load
+return, both restore latches and the role failure arm.
+
+New file `ui/src/__tests__/staffTrashPanel.test.tsx` (12 cases, commit 54ec84607 for the fix
+and the suite, 7b4756094 for a lint cleanup). Result over that suite plus
+`StaffManagementScreen.test.tsx` (85 tests green): statements 73/73 = 100%, functions
+11/11 = 100%, branches 28/28 = 100%, lines 63/63 = 100%.
+
+DEFECT FIXED (commit 54ec84607, 'fix(staff): release the member restore latch when the
+session lapses'): `restoreStaff` added its `<kind>:<id>` key to `restoreInFlight` and then
+returned on a missing session WITHOUT deleting the key, while `restoreRole` three screens
+down does delete it (`if (!sessionToken) { restoreInFlight.current.delete(key); return; }`).
+One tap made while the token was missing therefore locked that row out of the panel for its
+whole life: every later tap hit the guard and returned silently. The repair mirrors the role
+twin. Detector: the case 'releases the member latch when the session lapses' failed on the old
+code with `expected "vi.fn()" to be called with arguments: [ 'tok-2', 'u-1' ]` and passes now.
+
+Cases: retention counting per row (a stamp three days old reads 87, a null stamp and an
+unparsable one both read 0) and the roles half withheld without `staff:manage_roles`; the
+no-session mount never reads and never claims an empty trash; a successful member restore
+reports the name, calls `onRestored` and re-reads both lists; a refused member restore keeps
+the live lists and the backend text out; the lapsed-session latch release for BOTH halves; a
+double tap on a member and on a role each write once; a refused role restore; the empty state
+only when neither half has a row; and a refused load painting 'Could not load the trash' with
+a Retry that re-reads.
+
+Three facts worth keeping: the no-session load returns before `setLoading(true)`, so the
+panel stays on its skeleton — an empty trash must never be claimed for a missing session; a
+new token re-runs the read, so the row is briefly a skeleton again and the second tap needs a
+`findBy`/`waitFor` on the row; and `Button`'s `loading` prop does NOT disable the button,
+which is why two `fireEvent.click` calls in one `act()` DO both reach the handler and the Set
+latch (not the DOM) is what stops the replay.
