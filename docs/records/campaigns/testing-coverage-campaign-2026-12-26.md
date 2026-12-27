@@ -10634,3 +10634,43 @@ arm and the Confirm button) are both gated at the same minimum; and `handleKeyDo
 Commit this round: ad4df5efd (4 cases, 68 insertions). Nothing pushed.
 
 Open objectives: keep improving test coverage.
+
+## Round 198 — The move/merge refusal arms, and a reading of the dark count (2026-12-27, UI)
+
+`TableManagementScreen.tsx`: **931 -> 936 of 989 statements** (94.1% -> 94.6%),
+**58 -> 53 dark entries**, 126 tests green.
+
+This round started as a hunt for a big cluster (:801-805, :817, :822, :859, :915-961) and
+turned into a correction of how the dark list reads. Those lines are NOT unexecuted handler
+bodies — the move and merge happy paths have been driven since before this campaign. They are
+the CONSEQUENT statements of guards: v8 splits `if (!destTable) return;` into the test AND
+the `return`, so "dark at :803" means "the refusal arm never fired", not "the function never
+ran". Proven directly: for the existing move case alone, line 801 shows hit counts (801, 4) and
+(801, 0) — the test executes, its `return` does not. The same off-by-one bit me in the StaffLogin
+round: :371 there was `handlePinClear`'s guard, not `handlePinBackspace`'s, because the dark
+printer reports the START line of each unexecuted statement.
+
+Four arms now fire on purpose:
+
+- **A move whose held cart cannot be read** (`getHeldCartScoped` -> null, :817). Nothing is
+  written: no hold, no delete. The dialog CLOSES rather than inviting a retry against a plan
+  the failed read just proved stale — that close is the fix the catch carries, and asserting
+  it is the point of the case.
+- **A destination that refuses `occupied`** (TBL-01 fallback, :859) — the handler retries with
+  `available`, so the table still leaves the available pool.
+- **A move over a corrupt cart payload** (:822) — the parse falls back to `{}` and the bill
+  keeps the totals the read reported.
+- **A merge of two corrupt payloads** (:960, :961) — both parsers fall back, the merge still
+  lands with the summed total and no lines, and both source bills are deleted.
+
+One fixture correction worth keeping: the refusal case first used `renderScreen()`, whose
+tree has no ToastProvider, so the operator-facing error was asserted against a DOM that never
+had it. `renderScreenWithToasts()` is the one that renders `.toast--error`.
+
+Lesson recorded for the next round: a dark-line count over a screen with many guards is
+mostly evidence about REFUSALS, not about unhit functions. Read `statementMap` per statement
+(two entries can share a line) before concluding a body is dead.
+
+Commit this round: c0a8ae4c2 (4 cases, 124 insertions). Nothing pushed.
+
+Open objectives: keep improving test coverage.
