@@ -1004,6 +1004,7 @@ fn bigquery_export_result(
         Some(serde_json::Value::Array(errors)) => {
             let mut rejected = std::collections::BTreeSet::new();
             let mut first_reason: Option<&str> = None;
+            let mut seen_first_entry = false;
             for entry in errors {
                 match entry.get("index").and_then(serde_json::Value::as_u64) {
                     Some(index) if (index as usize) < row_count => {
@@ -1020,7 +1021,11 @@ fn bigquery_export_result(
                         };
                     }
                 }
-                if first_reason.is_none() {
+                // Only the first entry's reason may be reported as
+                // the "first error"; if it is unusable, a later
+                // entry's reason is not relabelled as the first.
+                if !seen_first_entry {
+                    seen_first_entry = true;
                     first_reason = entry
                         .get("errors")
                         .and_then(serde_json::Value::as_array)

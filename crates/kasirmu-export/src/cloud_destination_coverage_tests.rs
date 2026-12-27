@@ -1551,3 +1551,82 @@ fn append_report_rows_refuses_a_row_that_cannot_serialize() {
     assert_eq!(rows[1]["data"], 2);
     assert_eq!(rows[0]["report_type"], "daily_revenue");
 }
+
+#[test]
+fn bigquery_rejected_reason_is_sanitised_before_it_is_republished() {
+    // The insertErrors reason comes from the warehouse response body,
+    // which can carry row content; only a short code-shaped reason is
+    // republished in the operator-facing message. Anything else —
+    // empty, overlong, or carrying whitespace/control characters —
+    // is dropped, and the message is the plain rejected count.
+    let cfg = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
+    for reason in [
+        "invalid\nMARKER-SECRET".to_string(),
+        "a".repeat(65),
+        String::new(),
+        "has space".to_string(),
+    ] {
+        let body = serde_json::json!({
+            "insertErrors": [
+                {"index": 0, "errors": [{"reason": reason}]},
+            ]
+        });
+        let result = bigquery_export_result(true, "200 OK", &body, &cfg, 3);
+        assert!(!result.success);
+        assert_eq!(result.rows_exported, 2);
+        assert_eq!(
+            result.message, "BigQuery rejected 1 of 3 rows",
+            "reason {reason:?} must not be republished"
+        );
+    }
+
+    // Boundary: a 64-character code-shaped reason is republished.
+    let reason = "a".repeat(64);
+    let body = serde_json::json!({
+        "insertErrors": [{"index": 0, "errors": [{"reason": reason}]}]
+    });
+    let result = bigquery_export_result(true, "200 OK", &body, &cfg, 3);
+    assert!(
+        result.message.contains(&format!("first error: {reason}")),
+        "got: {}",
+        result.message
+    );
+
+    // Only the FIRST rejected row's reason is the "first error": when
+    // that reason is unusable, a later row's reason must not be
+    // relabelled as the first.
+    let body = serde_json::json!({
+        "insertErrors": [
+            {"index": 0, "errors": [{"reason": "bad reason\nMARKER"}]},
+            {"index": 1, "errors": [{"reason": "stopped"}]},
+        ]
+    });
+    let result = bigquery_export_result(true, "200 OK", &body, &cfg, 3);
+    assert_eq!(result.message, "BigQuery rejected 2 of 3 rows");
+}
+
+#[test]
+fn status_label_names_known_codes_and_falls_back_to_the_number() {
+    assert_eq!(status_label(200), "200 OK");
+    assert_eq!(status_label(503), "503 Service Unavailable");
+    // A status outside the HTTP range (only a scripted transport can
+    // produce one) still renders as its number, never a panic.
+    assert_eq!(status_label(0), "0");
+    assert_eq!(status_label(1000), "1000");
+}
+
+#[test]
+fn gcp_token_non_2xx_without_an_error_code_names_only_the_status() {
+    // A proxy/SSO/server failure body with no OAuth error code: the
+    // refusal names the status and echoes nothing from the body.
+    let http = ScriptedTokenHttp::new(vec![Ok((
+        503,
+        serde_json::json!({ "detail": "MARKER-SECRET-VALUE" }),
+    ))]);
+    let err = block_on(get_gcp_access_token_with(
+        &http,
+        &service_account_key_json(),
+    ))
+    .unwrap_err();
+    assert_eq!(err, "token endpoint returned 503 Service Unavailable");
+}
