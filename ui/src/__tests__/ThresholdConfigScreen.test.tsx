@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import inventoryFtl from '@/locales/inventory.ftl?raw';
+import { InventoryThresholdsScreen } from '@/features/inventory/InventoryThresholdsScreen';
 import sharedFtl from '@/locales/shared.ftl?raw';
 
 // ── Mocks ─────────────────────────────────────────────────────────
@@ -542,6 +543,17 @@ describe('ThresholdConfigScreen — the guards around the writes', () => {
     // location id picked up from a neighbouring row.
     expect((document.querySelector('#dialog-location') as HTMLSelectElement).value).toBe('');
     expect((document.querySelector('#dialog-qty') as HTMLInputElement).value).toBe('5');
+  });
+
+  it('mounts the route wrapper and shows the configured thresholds through it', async () => {
+    // The wrapper is the ONLY importer of ThresholdConfigScreen: without this
+    // case the registered route `inventory-thresholds` is unexecuted even
+    // though the screen's own suite is green.
+    await renderWithProviders(<InventoryThresholdsScreen />, inventoryFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Stock Threshold Configuration')).toBeInTheDocument();
+    });
+    expect(screen.getAllByText('SKU-001').length).toBeGreaterThanOrEqual(2);
   });
 
   it('names a row whose product and location are both gone', async () => {

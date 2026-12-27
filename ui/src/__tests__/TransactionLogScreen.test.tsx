@@ -10,6 +10,7 @@ import { renderInAct } from '@/test-utils/renderInAct';
 import { ToastProvider } from '@/components/Toast';
 import userEvent from '@testing-library/user-event';
 import TransactionLogScreen from '@/features/inventory/TransactionLogScreen';
+import { InventoryLogScreen } from '@/features/inventory/InventoryLogScreen';
 import type { InventoryTransaction, InventoryLocation, InventoryTransactionLine } from '@/api/inventory';
 
 // ── Hoisted mocks ──────────────────────────────────────────────────
@@ -652,6 +653,18 @@ describe('TransactionLogScreen session, detail and filter edges (round 115)', ()
     await waitFor(() => {
       expect(document.querySelectorAll('.log-row-expandable')).toHaveLength(1);
     });
+  });
+
+  it('mounts the route wrapper and loads the log through it', async () => {
+    // The wrapper is the ONLY importer of TransactionLogScreen, so without
+    // this case the route itself is unexecuted even while the screen has a
+    // full suite: a deleted route reads as zero coverage, not as a red test.
+    mockDefaultSuccess();
+    await renderInAct(<ToastProvider><InventoryLogScreen /></ToastProvider>);
+    await waitFor(() => {
+      expect(mockListTransactions).toHaveBeenCalled();
+    });
+    expect(document.querySelector('.log-container')).toBeTruthy();
   });
 
   it('expands from a click on the row itself, not only on its button', async () => {
