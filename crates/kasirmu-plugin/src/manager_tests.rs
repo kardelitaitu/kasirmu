@@ -1888,3 +1888,55 @@ fn fire_event_skips_hook_whose_owner_is_not_loaded() {
     assert_eq!(discounts[0].plugin_id, "real-hook");
     assert_eq!(discounts[0].percent, 7);
 }
+
+#[test]
+fn raising_legacy_hooks_propagate_instead_of_silently_skipping() {
+    // A legacy hook that raises is a merchant rule that could not be
+    // evaluated. Every door must surface that as an error: validate_order
+    // returning Ok(empty) would let checkout proceed unvalidated,
+    // apply_discount returning Ok(None) would silently drop the discount,
+    // and calc_line_tax returning Ok(None) would silently fall back to the
+    // DB rate. None of the three may swallow the raise and move on.
+    let lua = r#"
+function validate_order(lines, total_minor, currency)
+    error("boom-validate")
+end
+function apply_discount(lines)
+    error("boom-discount")
+end
+function calc_line_tax(sku, qty, unit_price_minor, currency)
+    error("boom-tax")
+end
+"#;
+    let (_dir, root) = create_plugin_dir(
+        "raising-hooks",
+        lua,
+        &["cart:read", "cart:write", "tax:write"],
+    );
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+
+    let validate_err = mgr
+        .validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+        .expect_err("a raising validate_order hook must fail closed, not pass the order");
+    assert!(
+        validate_err.to_string().contains("boom-validate"),
+        "validate error must name the hook failure, got: {validate_err}"
+    );
+
+    let discount_err = mgr
+        .apply_discount(&[line("SKU", 1, 1000, "IDR")])
+        .expect_err("a raising apply_discount hook must surface, not read as no discount");
+    assert!(
+        discount_err.to_string().contains("boom-discount"),
+        "discount error must name the hook failure, got: {discount_err}"
+    );
+
+    let tax_err = mgr
+        .calc_line_tax("SKU", 1, 1000, "IDR")
+        .expect_err("a raising calc_line_tax hook must surface, not read as DB rate");
+    assert!(
+        tax_err.to_string().contains("boom-tax"),
+        "tax error must name the hook failure, got: {tax_err}"
+    );
+}
