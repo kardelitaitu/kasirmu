@@ -1960,3 +1960,47 @@ fn both_update_commands_validate_their_source_before_fetching() {
         "manifest and download clients must both refuse redirect downgrades"
     );
 }
+
+#[test]
+fn the_download_stream_is_capped_at_the_expected_size() {
+    // The storage pre-flight trusts the manifest size, but nothing bounded
+    // the stream itself: a server (or a rewritten manifest pointing at one)
+    // could send bytes forever and fill the cache volume, because the
+    // checksum only runs after the stream ends. The cap must be checked
+    // per chunk, before the chunk is written.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let cap = live
+        .iter()
+        .position(|line| line.contains("download_exceeded_expected("));
+    let write = live
+        .iter()
+        .position(|line| line.contains("file.write_all(&chunk)"));
+    assert!(
+        cap.is_some(),
+        "the download loop must cap the stream at the expected size"
+    );
+    assert!(write.is_some());
+    assert!(
+        cap.unwrap() < write.unwrap(),
+        "the cap must refuse the chunk before it is written"
+    );
+}
+
+#[test]
+fn a_chunk_crossing_the_expected_size_refuses_the_download() {
+    // Exactly at the bound is the finished APK; one byte past it is not.
+    assert!(!download_exceeded_expected(900, 100, 1000));
+    assert!(download_exceeded_expected(900, 101, 1000));
+    assert!(download_exceeded_expected(1000, 1, 1000));
+    assert!(!download_exceeded_expected(1000, 0, 1000));
+    // A partial already longer than the APK is poisoned before any request.
+    assert!(download_exceeded_expected(1001, 0, 1000));
+    // No stated size: no bound to enforce, checksum stays the arbiter.
+    assert!(!download_exceeded_expected(u64::MAX - 1, 100, 0));
+    // Saturating, never wrapping back under the bound.
+    assert!(download_exceeded_expected(u64::MAX - 1, 100, 1000));
+}

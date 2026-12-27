@@ -707,6 +707,19 @@ fn download_ended_early(received_bytes: u64, total_bytes: u64) -> bool {
     total_bytes > 0 && received_bytes < total_bytes
 }
 
+/// True when accepting `chunk_len` more bytes would exceed the manifest size.
+///
+/// The storage pre-flight trusts `expected_size_bytes`, but nothing bounded
+/// the stream itself: a server could send bytes forever and fill the cache
+/// volume, because the checksum only runs after the stream ends. A body
+/// longer than the manifest size cannot be the APK the digest names, so the
+/// chunk that crosses the bound refuses the download. `expected == 0` means
+/// the manifest stated no size; there is no bound to enforce then and the
+/// checksum stays the arbiter (the same rule as `download_ended_early`).
+fn download_exceeded_expected(received_bytes: u64, chunk_len: u64, expected_bytes: u64) -> bool {
+    expected_bytes > 0 && received_bytes.saturating_add(chunk_len) > expected_bytes
+}
+
 /// Headroom kept free after an APK download completes (100 MiB).
 ///
 /// The download stages a `.part` file and the verified APK coexists with the
@@ -873,6 +886,12 @@ pub async fn start_apk_download(
     {
         initial_offset = metadata.len();
     }
+    if download_exceeded_expected(initial_offset, 0, expected_size_bytes) {
+        // A partial already longer than the APK it claims to be a prefix of
+        // can never verify; resuming it only asks for an unsatisfiable range.
+        let _ = tokio::fs::remove_file(&part_path).await;
+        initial_offset = 0;
+    }
 
     // Two requests at most: a ranged continuation, and -- when the server
     // answers 416 Range Not Satisfiable -- one fresh request without a Range
@@ -993,6 +1012,15 @@ pub async fn start_apk_download(
             "Download stalled or failed after {received_bytes} of {total_bytes} bytes: {e}"
         ))
     })? {
+        if download_exceeded_expected(received_bytes, chunk.len() as u64, expected_size_bytes) {
+            // Longer than the manifest size cannot be the named APK. Drop
+            // the partial too: it is not a resumable prefix of anything.
+            drop(file);
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(AppError::Invalid(format!(
+                "Download exceeded the expected {expected_size_bytes} bytes; refusing it"
+            )));
+        }
         file.write_all(&chunk)
             .await
             .map_err(|e| AppError::Internal(format!("Write chunk error: {e}")))?;
