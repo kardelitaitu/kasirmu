@@ -749,3 +749,45 @@ fn a_failed_claim_is_reported_with_its_interface() {
     );
     assert_eq!(order, ["active?", "detach", "claim"]);
 }
+
+// ── pick_endpoints ───────────────────────────────────────────────
+
+#[test]
+fn an_interface_with_in_and_out_endpoints_yields_both() {
+    assert_eq!(
+        pick_endpoints([(rusb::Direction::In, 0x81), (rusb::Direction::Out, 0x02)]),
+        Some((0x81, Some(0x02)))
+    );
+    // Descriptor order does not matter.
+    assert_eq!(
+        pick_endpoints([(rusb::Direction::Out, 0x02), (rusb::Direction::In, 0x81)]),
+        Some((0x81, Some(0x02)))
+    );
+}
+
+#[test]
+fn an_in_only_interface_is_a_scanner_shape_with_no_out() {
+    assert_eq!(
+        pick_endpoints([(rusb::Direction::In, 0x81)]),
+        Some((0x81, None))
+    );
+}
+
+#[test]
+fn an_interface_with_no_in_endpoint_is_skipped_not_fabricated() {
+    assert_eq!(pick_endpoints([(rusb::Direction::Out, 0x02)]), None);
+    assert_eq!(pick_endpoints([]), None);
+}
+
+#[test]
+fn the_last_endpoint_in_each_direction_wins() {
+    assert_eq!(
+        pick_endpoints([
+            (rusb::Direction::In, 0x81),
+            (rusb::Direction::Out, 0x01),
+            (rusb::Direction::In, 0x82),
+            (rusb::Direction::Out, 0x02),
+        ]),
+        Some((0x82, Some(0x02)))
+    );
+}
