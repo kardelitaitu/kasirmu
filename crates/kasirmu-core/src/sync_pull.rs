@@ -44,13 +44,22 @@ pub struct Snapshot {
     #[serde(default)]
     pub(crate) version: u32,
     /// Products to upsert, keyed by `sku`.
-    #[serde(default)]
+    ///
+    /// REQUIRED, deliberately without `#[serde(default)]` — same
+    /// ruling as the baseline flags below and the twin
+    /// `platform_sync::transport::SyncSnapshotResponse`, whose Vec
+    /// fields carry no default. The only producer always emits all
+    /// three section keys, empty arrays included (the cloud
+    /// snapshot handler builds the envelope from `snapshot_all`;
+    /// the OpenAPI schema lists all three as required), so there
+    /// is no partial-envelope shape: an absent section is a
+    /// drifted payload, and defaulting it to empty would apply the
+    /// rest and report success with 0 pulled — indistinguishable
+    /// from a genuinely empty tenant section.
     pub(crate) products: Vec<SnapshotProduct>,
-    /// Tax rates to upsert, keyed by `id`.
-    #[serde(default)]
+    /// Tax rates to upsert, keyed by `id`. REQUIRED — see `products`.
     pub(crate) tax_rates: Vec<SnapshotTaxRate>,
-    /// Users to upsert, keyed by `username`.
-    #[serde(default)]
+    /// Users to upsert, keyed by `username`. REQUIRED — see `products`.
     pub(crate) users: Vec<SnapshotUser>,
 }
 

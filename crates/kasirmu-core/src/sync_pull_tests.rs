@@ -112,6 +112,46 @@ fn snapshot_product_and_user_baseline_flags_are_required_not_defaulted() {
     assert!(!disabled.is_active, "disabled must round-trip as disabled");
 }
 
+/// The three envelope sections must be REQUIRED, like the baseline
+/// flags above and like the twin `platform_sync::transport::
+/// SyncSnapshotResponse` (whose Vec fields carry no serde default).
+/// The only producer always emits all three keys, empty arrays
+/// included (`apps/cloud-server/src/sync_api.rs` snapshot handler
+/// builds `{"products": .., "tax_rates": .., "users": ..}` from
+/// `snapshot_all`, and the OpenAPI schema lists all three as
+/// required), so there is no partial-envelope shape on the wire:
+/// absence is a drifted/truncated payload, not "not carried".
+/// Defaulting an absent section to an empty Vec made such a payload
+/// apply the remaining sections and report success with 0 pulled
+/// for the missing one -- indistinguishable from a genuinely empty
+/// tenant section, so e.g. a dropped `users` array would silently
+/// skip operator (de)activations while the pull claimed success.
+/// An explicitly empty array stays legitimate: that is how an
+/// empty tenant section actually arrives.
+#[test]
+fn snapshot_envelope_sections_are_required_not_defaulted_to_empty() {
+    for (missing, json) in [
+        ("products", r#"{"tax_rates":[],"users":[]}"#),
+        ("tax_rates", r#"{"products":[],"users":[]}"#),
+        ("users", r#"{"products":[],"tax_rates":[]}"#),
+        ("all three", r#"{}"#),
+    ] {
+        let parsed: Result<Snapshot, _> = serde_json::from_str(json);
+        assert!(
+            parsed.is_err(),
+            "omitting {missing} must fail, not silently mean an empty section"
+        );
+    }
+
+    // Explicit empty sections still parse: an empty tenant is a
+    // real snapshot, and `version` absence stays the legacy shape.
+    let empty: Snapshot = serde_json::from_str(r#"{"products":[],"tax_rates":[],"users":[]}"#)
+        .expect("explicit empty sections must still parse");
+    assert!(empty.products.is_empty());
+    assert!(empty.tax_rates.is_empty());
+    assert!(empty.users.is_empty());
+}
+
 #[test]
 fn upsert_tax_rates_lands_the_directive_and_overwrites_unconditionally() {
     let mut conn = crate::migrations::fresh_db();
