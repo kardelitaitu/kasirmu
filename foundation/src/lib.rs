@@ -78,6 +78,7 @@ live work.
 //! - [`topology_envelope`] — topology envelope, settings-key and template-name logic
 //! - [`topology_revision`] — topology revision shapes and normalisation rules
 //! - [`sync_dto`] — cloud-sync wire types, settings validation and write plans
+//! - [`sync_wire`] — offline-queue and sync push/pull/auth/memo wire vocabulary (ADR-80)
 //! - [`workspace_type`] — workspace vertical keys
 //! - [`regional`] — regional scope chain, market presets and axis validation
 //! - [`popularity`] — product popularity scoring/forecast formula (ADR #37)
@@ -122,6 +123,7 @@ pub mod sales;
 pub mod sku;
 pub mod staff_dto;
 pub mod sync_dto;
+pub mod sync_wire;
 pub mod tax;
 pub mod terminal;
 pub mod timezone;

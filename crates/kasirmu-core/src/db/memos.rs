@@ -22,8 +22,8 @@
 use rusqlite::{OptionalExtension, params};
 
 use crate::memo::{ActiveMemo, DeliveryStatus, Memo, MemoDuration, MemoStatus, NewMemo};
-use crate::sync_client::{MemoPushRow, MemoRecipientPush};
 use crate::{CoreError, Store};
+use foundation::sync_wire::{MemoPushRow, MemoRecipientPush};
 
 /// Current UTC time in the schema's canonical ISO-8601 millisecond form.
 fn now_iso() -> String {

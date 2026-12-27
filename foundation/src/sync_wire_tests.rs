@@ -466,3 +466,277 @@ fn offline_queue_item_serde_json_field_names() {
     assert!(json.contains("\"retryCount\"") || json.contains("\"retry_count\""));
     assert!(json.contains("\"tenantId\"") || json.contains("\"tenant_id\""));
 }
+
+// ── Wire vocabulary moved from kasirmu-core (ADR-80 extraction) ──────
+
+#[test]
+fn push_outcome_wire_shape_is_tagged_snake_case() {
+    let accepted = serde_json::to_value(PushOutcome::Accepted).unwrap();
+    assert_eq!(accepted["outcome"], "accepted");
+    let rejected = serde_json::to_value(PushOutcome::Rejected {
+        reason: "duplicate id: abc".into(),
+    })
+    .unwrap();
+    assert_eq!(rejected["outcome"], "rejected");
+    assert_eq!(rejected["reason"], "duplicate id: abc");
+    let item = OfflineQueueItem::new("complete_sale", "{}");
+    let conflict: PushOutcome =
+        serde_json::from_value(serde_json::json!({"outcome": "conflict", "id": item.id,
+            "action": item.action, "payload": item.payload, "status": "pending",
+            "retry_count": 0, "last_error": null, "tenant_id": "default",
+            "created_at": item.created_at, "synced_at": null}))
+        .unwrap();
+    assert!(matches!(conflict, PushOutcome::Conflict(_)));
+}
+
+#[test]
+fn duplicate_id_predicate_matches_only_the_prefix() {
+    assert!(is_duplicate_id_rejection("duplicate id: abc"));
+    assert!(!is_duplicate_id_rejection("duplicate: abc"));
+    assert!(!is_duplicate_id_rejection("xduplicate id: abc"));
+    assert_eq!(DUPLICATE_ID_REJECTION_PREFIX, "duplicate id:");
+}
+
+#[test]
+fn classify_http_status_splits_401_and_plan_gate() {
+    assert!(matches!(
+        classify_http_status(401, r#"{"error":"token_expired"}"#),
+        SyncHttpError::AuthExpired
+    ));
+    assert!(matches!(
+        classify_http_status(401, r#"{"error":"invalid_token"}"#),
+        SyncHttpError::AuthInvalid
+    ));
+    assert!(matches!(
+        classify_http_status(401, r#"{"error":"missing_token"}"#),
+        SyncHttpError::AuthInvalid
+    ));
+    // Bare 401 from an older server: stale auth, refresh-and-retry.
+    assert!(matches!(
+        classify_http_status(401, "bare 401"),
+        SyncHttpError::AuthExpired
+    ));
+    assert!(matches!(
+        classify_http_status(403, r#"{"error":"plan_required"}"#),
+        SyncHttpError::PlanRequired
+    ));
+    match classify_http_status(403, "Forbidden") {
+        SyncHttpError::Server { status, body } => {
+            assert_eq!(status, 403);
+            assert_eq!(body, "Forbidden");
+        }
+        other => panic!("expected Server, got {other:?}"),
+    }
+    match classify_http_status(500, "boom") {
+        SyncHttpError::Server { status, .. } => assert_eq!(status, 500),
+        other => panic!("expected Server, got {other:?}"),
+    }
+}
+
+#[test]
+fn sync_http_error_messages_are_stable() {
+    assert_eq!(
+        SyncHttpError::AuthExpired.to_string(),
+        "sync server rejected authentication: token expired (HTTP 401)"
+    );
+    assert_eq!(
+        SyncHttpError::PlanRequired.to_string(),
+        "cloud sync requires a paid plan (HTTP 403 plan_required)"
+    );
+    assert_eq!(
+        SyncHttpError::Network("down".into()).to_string(),
+        "sync request failed: down"
+    );
+    assert_eq!(
+        sync_http_disabled_error().to_string(),
+        "failed to build HTTP client: sync-http feature is disabled"
+    );
+}
+
+#[test]
+fn undelivered_batch_reports_error_without_failures() {
+    let result = undelivered_batch(&SyncHttpError::Network("connection refused".into()));
+    assert_eq!(result.synced, 0);
+    assert_eq!(result.failed, 0);
+    assert!(!result.plan_required);
+    assert!(result.error.unwrap().contains("connection refused"));
+
+    let gated = undelivered_batch(&SyncHttpError::PlanRequired);
+    assert_eq!(gated.synced, 0);
+    assert_eq!(gated.failed, 0);
+    assert!(gated.plan_required);
+    assert_eq!(
+        gated.error.as_deref(),
+        Some("cloud sync requires a paid plan")
+    );
+}
+
+#[test]
+fn response_caps_match_the_batching_contract() {
+    assert_eq!(SYNC_PUSH_ACK_MAX_BYTES, 1024 * 1024);
+    assert_eq!(SYNC_ERROR_BODY_MAX_BYTES, 1024 * 1024);
+    assert_eq!(SYNC_SMALL_RESPONSE_MAX_BYTES, 1024 * 1024);
+    assert_eq!(SYNC_PULL_PAGE_MAX_BYTES, 64 * 1024 * 1024);
+    assert_eq!(SYNC_SNAPSHOT_MAX_BYTES, 64 * 1024 * 1024);
+    assert_eq!(SYNC_MEMO_LIST_MAX_BYTES, 16 * 1024 * 1024);
+}
+
+#[test]
+fn attempt_pull_and_ping_results_serialize() {
+    let attempt = SyncAttemptResult {
+        synced: 3,
+        failed: 1,
+        error: None,
+        plan_required: false,
+    };
+    let json = serde_json::to_value(&attempt).unwrap();
+    assert_eq!(json["synced"], 3);
+    // plan_required defaults when absent (older producers).
+    let legacy: SyncAttemptResult =
+        serde_json::from_value(serde_json::json!({"synced": 1, "failed": 0, "error": null}))
+            .unwrap();
+    assert!(!legacy.plan_required);
+
+    let pull = PullResult {
+        products_pulled: 2,
+        tax_rates_pulled: 1,
+        users_pulled: 4,
+        error: None,
+    };
+    assert_eq!(serde_json::to_value(&pull).unwrap()["users_pulled"], 4);
+
+    let ping = PingResult {
+        ok: true,
+        status: "Connected".into(),
+        latency_ms: Some(12),
+        auth: Some(SyncAuthHealth::Authorized),
+    };
+    let json = serde_json::to_value(&ping).unwrap();
+    assert_eq!(json["latencyMs"], 12);
+    assert_eq!(json["auth"], "authorized");
+    let no_auth = PingResult { auth: None, ..ping };
+    assert!(
+        serde_json::to_value(&no_auth)
+            .unwrap()
+            .get("auth")
+            .is_none()
+    );
+}
+
+#[test]
+fn sync_auth_health_wire_names() {
+    for (health, wire) in [
+        (SyncAuthHealth::Unauthenticated, "unauthenticated"),
+        (SyncAuthHealth::Authorized, "authorized"),
+        (SyncAuthHealth::Rejected, "rejected"),
+        (SyncAuthHealth::Unknown, "unknown"),
+    ] {
+        assert_eq!(serde_json::to_value(health).unwrap(), wire);
+    }
+}
+
+#[test]
+fn format_expiry_relative_and_fallback() {
+    let in_two_hours =
+        (chrono::Utc::now() + chrono::Duration::hours(2) + chrono::Duration::minutes(1))
+            .to_rfc3339();
+    assert_eq!(format_expiry(&in_two_hours), "expires in 2 hours");
+    let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    assert_eq!(format_expiry(&past), "expired");
+    assert_eq!(format_expiry("not-a-timestamp"), "expires not-a-timestamp");
+}
+
+#[test]
+fn should_derive_sync_url_only_when_unconfigured() {
+    assert!(should_derive_sync_url(None));
+    assert!(should_derive_sync_url(Some("")));
+    assert!(should_derive_sync_url(Some("   ")));
+    assert!(!should_derive_sync_url(Some("https://sync.example")));
+}
+
+#[test]
+fn auth_result_debug_redacts_secrets() {
+    let token = TokenResult {
+        ok: true,
+        token: Some("secret-token-value".into()),
+        status: "ok".into(),
+        expires_at: None,
+    };
+    let debug = format!("{token:?}");
+    assert!(!debug.contains("secret-token-value"), "{debug}");
+    assert!(debug.contains("<redacted>"));
+    let json = serde_json::to_value(&token).unwrap();
+    assert_eq!(json["expiresAt"], serde_json::Value::Null);
+
+    let registration = TerminalRegistrationResult {
+        ok: true,
+        terminal_id: Some("term-1".into()),
+        device_secret: Some("secret-device-value".into()),
+        status: "ok".into(),
+    };
+    let debug = format!("{registration:?}");
+    assert!(!debug.contains("secret-device-value"), "{debug}");
+
+    let plan = TenantPlanResult {
+        ok: true,
+        plan: Some("pro".into()),
+        status: "ok".into(),
+    };
+    assert_eq!(serde_json::to_value(&plan).unwrap()["plan"], "pro");
+}
+
+#[test]
+fn memo_wire_types_roundtrip() {
+    let row = MemoPushRow {
+        id: "memo-1".into(),
+        author_user_id: "user-1".into(),
+        author_role: "owner".into(),
+        title: "Title".into(),
+        body: "Body".into(),
+        status: "published".into(),
+        duration: "1d".into(),
+        revision: 2,
+        published_at: None,
+        expires_at: None,
+        stopped_at: None,
+        stopped_by: None,
+        archived_at: None,
+        created_at: "2026-12-28T00:00:00Z".into(),
+        updated_at: "2026-12-28T00:00:00Z".into(),
+        location_ids: vec!["loc-1".into()],
+        recipients: vec![MemoRecipientPush {
+            id: "rec-1".into(),
+            terminal_id: "term-1".into(),
+            delivery_status: "pending".into(),
+            delivered_at: None,
+            acknowledged_at: None,
+            acknowledged_by: None,
+        }],
+    };
+    let json = serde_json::to_value(&row).unwrap();
+    assert_eq!(json["recipients"][0]["terminal_id"], "term-1");
+
+    let ack: MemoSyncAck =
+        serde_json::from_value(serde_json::json!({"upserted": 1, "deleted": 0})).unwrap();
+    assert_eq!(ack.upserted, 1);
+    let ack_cloud: MemoAckCloud = serde_json::from_value(serde_json::json!({
+        "memo_id": "memo-1", "terminal_id": "term-1",
+        "delivery_status": "acknowledged",
+        "acknowledged_at": "2026-12-28T01:00:00Z", "changed": true
+    }))
+    .unwrap();
+    assert!(ack_cloud.changed);
+
+    let active: ActiveMemosCloudResponse = serde_json::from_value(serde_json::json!({
+        "memos": [{"id": "memo-1", "location_ids": [], "author_user_id": "user-1",
+            "author_role": "owner", "title": "T", "body": "B", "duration": "1d",
+            "revision": 1, "published_at": null, "expires_at": null,
+            "created_at": "2026-12-28T00:00:00Z", "delivery_status": "pending"}],
+        "cadence": {"base_interval_secs": 60, "kds_interval_secs": 120}
+    }))
+    .unwrap();
+    assert_eq!(active.memos.len(), 1);
+    assert_eq!(active.cadence.kds_interval_secs, 120);
+    let _: &ActiveMemoCloud = &active.memos[0];
+    let _: &MemoCadenceCloud = &active.cadence;
+}

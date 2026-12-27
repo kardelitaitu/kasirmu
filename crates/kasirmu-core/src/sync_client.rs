@@ -20,25 +20,28 @@ next: perf: batch push per-item outcomes, no N+1 (the former "add a 60s timeout 
 //! Tauri v2 command handlers can call them with `.await` without nesting
 //! Tokio runtimes.
 
-use serde::{Deserialize, Serialize};
-
 use crate::db::Store;
 use crate::error::CoreError;
 use crate::offline::OfflineQueueItem;
 
 mod types;
-pub use types::{
-    DUPLICATE_ID_REJECTION_PREFIX, PingResult, PullResult, PushOutcome, SYNC_ERROR_BODY_MAX_BYTES,
-    SYNC_MEMO_LIST_MAX_BYTES, SYNC_PULL_PAGE_MAX_BYTES, SYNC_PUSH_ACK_MAX_BYTES,
-    SYNC_SMALL_RESPONSE_MAX_BYTES, SYNC_SNAPSHOT_MAX_BYTES, SyncAttemptResult, SyncHttpError,
-    is_duplicate_id_rejection, read_sync_response_bytes, read_sync_response_json,
-    take_sync_error_text,
+pub use foundation::sync_wire::{
+    ActiveMemoCloud, ActiveMemosCloudResponse, DUPLICATE_ID_REJECTION_PREFIX, MemoAckCloud,
+    MemoCadenceCloud, MemoPushRow, MemoRecipientPush, MemoSyncAck, PingResult, PullResult,
+    PushOutcome, SYNC_ERROR_BODY_MAX_BYTES, SYNC_MEMO_LIST_MAX_BYTES, SYNC_PULL_PAGE_MAX_BYTES,
+    SYNC_PUSH_ACK_MAX_BYTES, SYNC_SMALL_RESPONSE_MAX_BYTES, SYNC_SNAPSHOT_MAX_BYTES,
+    SyncAttemptResult, SyncAuthHealth, SyncHttpError, TenantPlanResult, TerminalRegistrationResult,
+    TokenResult, is_duplicate_id_rejection, should_derive_sync_url, undelivered_batch,
 };
-// Internal to the wire types; the push path here and the sibling `sync_pull`
-// module call them, but nothing outside the crate does.
+pub use types::{read_sync_response_bytes, read_sync_response_json, take_sync_error_text};
+// Internal helpers the push/pull/auth siblings call; nothing outside
+// the crate does.
 #[cfg(test)]
-use types::classify_http_status;
-use types::{PushResponse, ensure_http_success, format_expiry};
+use foundation::sync_wire::classify_http_status;
+use foundation::sync_wire::format_expiry;
+#[cfg(any(not(feature = "sync-http"), test))]
+use foundation::sync_wire::sync_http_disabled_error;
+use types::{PushResponse, ensure_http_success};
 
 #[path = "sync_auth.rs"]
 mod sync_auth;
@@ -203,49 +206,6 @@ fn apply_sync_outcomes_inner(
     })
 }
 
-/// The result for a push batch that could not be DELIVERED.
-///
-/// A transport failure is not a verdict on any item in the batch: the server
-/// never saw them. Every push entry point must therefore report the error and
-/// leave the queue untouched, so the next retry cycle re-lists the same items.
-///
-/// This exists as one shared function because the three shells (`kasirmu-core`,
-/// `kasirmu-bridge`, `apps/mobile-tauri`) each had their own copy of the arm,
-/// and all three had the destructive one — `mark_all_failed`.
-///
-/// **Why `mark_all_failed` is the wrong answer here.** It writes
-/// `status = 'failed'`, and nothing in this repo ever writes `status = 'pending'`
-/// again (no such `UPDATE` exists), while `list_pending_offline` selects
-/// `status = 'pending'` only. A `failed` push item is therefore TERMINAL: the
-/// queued sale never reaches the cloud again, silently and permanently. That is
-/// the correct outcome for an item the server *examined and rejected*
-/// ([`apply_sync_outcomes`], `PushOutcome::Rejected`) and the wrong one for a
-/// dropped connection, a 502 from a restarting container, or a build with
-/// `sync-http` compiled out.
-///
-/// The SQLite daemon already behaves this way (`daemon_tick.rs`: `Err(e) =>
-/// { pushed = 0; ... }`, and its post-auth-refresh retry returns
-/// `(0, Some(err))`), so this aligns the immediate path with the daemon.
-/// `mark_all_failed` is kept for callers that genuinely hold a per-item verdict.
-pub fn undelivered_batch(error: &SyncHttpError) -> SyncAttemptResult {
-    // The plan gate is a distinct, non-error state the UI renders as an upgrade
-    // prompt rather than a fault; it keeps its own flag and wording.
-    if matches!(error, SyncHttpError::PlanRequired) {
-        return SyncAttemptResult {
-            synced: 0,
-            failed: 0,
-            error: Some("cloud sync requires a paid plan".into()),
-            plan_required: true,
-        };
-    }
-    SyncAttemptResult {
-        synced: 0,
-        failed: 0,
-        error: Some(error.to_string()),
-        plan_required: false,
-    }
-}
-
 /// Mark all pending items as failed with the given error message.
 ///
 /// **Only for callers holding a per-item verdict.** `failed` is terminal for a
@@ -302,34 +262,6 @@ pub fn mark_all_failed(
 #[cfg(any(not(feature = "sync-http"), test))]
 fn push_outcomes_without_http() -> Result<Vec<PushOutcome>, SyncHttpError> {
     Err(sync_http_disabled_error())
-}
-
-/// The ONE expression of "this build has no HTTP", for every disabled stub.
-///
-/// # Why this exists (C53)
-///
-/// C51 extracted the push path's disabled decision and, in doing so, left the
-/// rule expressed in six places: `ack_memo_on_server`,
-/// `fetch_active_memos_from_server`, `qris_charge_on_server`,
-/// `qris_status_from_server`, `push_outcomes_without_http` and
-/// `sync_pull::fetch_snapshot_from_server` each carried their own copy of the
-/// same literal. A change to the wording, the error type, or the advice given
-/// to an operator therefore had to be made six times, and the sixth would be
-/// missed -- which is the copy-drift trap C51's own delegation pin exists to
-/// close, one layer up from where it was applied.
-///
-/// Note the message is a CONTRACT, not cosmetic: `sync_client_tests.rs` and
-/// the mobile/bridge error paths assert on it, so unifying the production
-/// sites is what lets those assertions keep meaning something.
-///
-/// Compiled when the feature is off (where the stubs need it) or under
-/// `test`, matching `push_outcomes_without_http`'s own gating: a
-/// default build carries no dead code, and a default `cargo test` can still
-/// reach the disabled decision, because `--no-default-features` does not
-/// compile this crate at all.
-#[cfg(any(not(feature = "sync-http"), test))]
-pub(crate) fn sync_http_disabled_error() -> SyncHttpError {
-    SyncHttpError::Client("sync-http feature is disabled".into())
 }
 
 /// Shared HTTP client for sync push, memos, and QRIS operations.
@@ -411,87 +343,6 @@ pub async fn send_items_to_server(
 }
 
 // ── Memo cloud push (2026-09-07 cloud-read ruling) ─────────────────
-
-/// One recipient row of a memo the desktop pushes to the cloud.
-#[derive(Debug, Clone, Serialize)]
-pub struct MemoRecipientPush {
-    /// Recipient row id (desktop-minted).
-    pub id: String,
-    /// The terminal this row addresses.
-    pub terminal_id: String,
-    /// Delivery state (`pending`/`delivered`/`acknowledged`).
-    pub delivery_status: String,
-    /// Delivery instant, if delivered.
-    pub delivered_at: Option<String>,
-    /// Acknowledgement instant, if acknowledged.
-    pub acknowledged_at: Option<String>,
-    /// Who acknowledged.
-    pub acknowledged_by: Option<String>,
-}
-
-/// One memo of the tenant's complete pushed state.
-#[derive(Debug, Clone, Serialize)]
-pub struct MemoPushRow {
-    /// Memo id (desktop-minted, the cloud's primary key).
-    pub id: String,
-    /// Author's user id.
-    pub author_user_id: String,
-    /// Author's role snapshot at publish time.
-    pub author_role: String,
-    /// Title.
-    pub title: String,
-    /// Body.
-    pub body: String,
-    /// Lifecycle status.
-    pub status: String,
-    /// Display duration.
-    pub duration: String,
-    /// Current revision.
-    pub revision: i64,
-    /// Publish instant, if published.
-    pub published_at: Option<String>,
-    /// Expiry instant, if published.
-    pub expires_at: Option<String>,
-    /// Early-stop instant, if stopped.
-    pub stopped_at: Option<String>,
-    /// Who stopped it.
-    pub stopped_by: Option<String>,
-    /// Archival instant — the retention-deletion clock.
-    pub archived_at: Option<String>,
-    /// Creation timestamp.
-    pub created_at: String,
-    /// Last-update timestamp.
-    pub updated_at: String,
-    /// Targeted location ids; empty ⇒ Organization Memo.
-    pub location_ids: Vec<String>,
-    /// The published fan-out: one recipient per target terminal.
-    pub recipients: Vec<MemoRecipientPush>,
-}
-
-/// Server acknowledgement for a memo push.
-#[derive(Debug, Deserialize)]
-pub struct MemoSyncAck {
-    /// How many memos the server upserted.
-    pub upserted: i64,
-    /// How many stale rows it deleted (reconciliation).
-    pub deleted: i64,
-}
-
-/// Server result of a terminal memo acknowledgement.
-#[derive(Debug, Clone, Deserialize)]
-pub struct MemoAckCloud {
-    /// The memo that was acknowledged.
-    pub memo_id: String,
-    /// The terminal whose recipient row moved (server reads it from the
-    /// token claim).
-    pub terminal_id: String,
-    /// Always `acknowledged` after the call.
-    pub delivery_status: String,
-    /// When the acknowledgement landed.
-    pub acknowledged_at: String,
-    /// True when THIS call moved the row; false on an idempotent re-ack.
-    pub changed: bool,
-}
 
 /// Acknowledge a memo from this terminal through the cloud
 /// (`POST /api/v1/memos/{memo_id}/ack`, async). The terminal identity
@@ -579,57 +430,6 @@ pub async fn push_memos_to_server(
     let resp = ensure_http_success(resp).await?;
 
     read_sync_response_json(resp, SYNC_SMALL_RESPONSE_MAX_BYTES, "memo sync ack").await
-}
-
-/// One active memo served by the cloud (`GET /api/v1/memos/active`).
-///
-/// Wire-mirrors `kasirmu_api::pg::ActiveMemoPg` (snake_case field names —
-/// that struct carries no serde rename), so the tablet can map it into
-/// its display DTO without a serde rename on either side.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ActiveMemoCloud {
-    /// Memo id.
-    pub id: String,
-    /// Targeted location ids; empty ⇒ Organization Memo.
-    pub location_ids: Vec<String>,
-    /// Author's user id.
-    pub author_user_id: String,
-    /// Author's role snapshot.
-    pub author_role: String,
-    /// Title.
-    pub title: String,
-    /// Body.
-    pub body: String,
-    /// Display duration.
-    pub duration: String,
-    /// Current revision.
-    pub revision: i64,
-    /// Publish instant, if published.
-    pub published_at: Option<String>,
-    /// Expiry instant, if published.
-    pub expires_at: Option<String>,
-    /// Creation timestamp.
-    pub created_at: String,
-    /// This terminal's delivery state.
-    pub delivery_status: String,
-}
-
-/// Server-issued poll cadence (base + KDS interval in seconds).
-#[derive(Debug, Clone, Deserialize)]
-pub struct MemoCadenceCloud {
-    /// Base notification interval in seconds.
-    pub base_interval_secs: i64,
-    /// KDS interval in seconds (2 × base).
-    pub kds_interval_secs: i64,
-}
-
-/// Response envelope for `GET /api/v1/memos/active`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ActiveMemosCloudResponse {
-    /// The memos this terminal should display.
-    pub memos: Vec<ActiveMemoCloud>,
-    /// Server-issued poll cadence.
-    pub cadence: MemoCadenceCloud,
 }
 
 /// Fetch the memos a terminal should display from the cloud

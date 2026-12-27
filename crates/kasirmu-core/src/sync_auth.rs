@@ -11,53 +11,13 @@
 
 use super::*;
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::error::CoreError;
 
 #[cfg(test)]
 #[path = "sync_auth_tests.rs"]
 mod tests;
-/// Result of requesting a new API token from the cloud server.
-#[derive(Clone, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct TokenResult {
-    /// Whether the token was successfully obtained.
-    pub ok: bool,
-    /// The JWT token string (only present on success).
-    pub token: Option<String>,
-    /// Human-readable status or error message.
-    pub status: String,
-    /// Token expiry in ISO-8601 format, if the server returned one.
-    pub expires_at: Option<String>,
-}
-impl std::fmt::Debug for TokenResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokenResult")
-            .field("ok", &self.ok)
-            .field("token", &"<redacted>")
-            .field("status", &self.status)
-            .field("expires_at", &self.expires_at)
-            .finish()
-    }
-}
-
-/// Result of reading the caller's own sync plan (ADR sync-plan-gating).
-///
-/// The plan string is `free` | `pro`, or `None` when the read failed or the
-/// server is unreachable — the UI falls back to showing nothing rather than
-/// guessing.
-#[derive(Debug, Clone, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct TenantPlanResult {
-    /// Whether the server responded successfully.
-    pub ok: bool,
-    /// Effective plan (`free` | `pro`), when the read succeeded.
-    pub plan: Option<String>,
-    /// Human-readable status or error message.
-    pub status: String,
-}
-
 /// Read the caller's own sync plan from `GET /api/v1/tenants/me/plan`.
 ///
 /// Uses the stored API key (JWT) so the server resolves the tenant from the
@@ -158,30 +118,6 @@ pub fn admin_key_from_env() -> Option<String> {
     std::env::var("OZ_ADMIN_KEY")
         .ok()
         .filter(|key| !key.trim().is_empty())
-}
-
-/// Result of registering a sync terminal (ADR sync-auth-hardening P3).
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalRegistrationResult {
-    /// Whether registration succeeded.
-    pub ok: bool,
-    /// Terminal identifier (present on success).
-    pub terminal_id: Option<String>,
-    /// Plaintext device secret (present on success — shown once).
-    pub device_secret: Option<String>,
-    /// Human-readable status or error message.
-    pub status: String,
-}
-impl std::fmt::Debug for TerminalRegistrationResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TerminalRegistrationResult")
-            .field("ok", &self.ok)
-            .field("terminal_id", &self.terminal_id)
-            .field("device_secret", &"<redacted>")
-            .field("status", &self.status)
-            .finish()
-    }
 }
 
 /// Register this terminal with the sync server (ADR sync-auth-hardening P3).
@@ -599,33 +535,6 @@ pub fn persist_refreshed_api_key(conn: &Connection, key: &str) -> Result<(), Cor
     Ok(())
 }
 
-/// The authenticated half of a sync probe's answer.
-///
-/// `/health` is PUBLIC (`apps/unified/Caddyfile` routes it, and
-/// `kasirmu-api`'s `/api/v1/health` is exempt from the read gate), so a
-/// `ping_server` success proves only that a socket answered. It cannot
-/// distinguish "sync will work" from "the credential is missing or dead" —
-/// and that gap is exactly what let an enabled-but-unauthorised install draw
-/// a green dot while every push 401'd.
-///
-/// This carries the *second*, credential-bearing question so the two can be
-/// rendered as the different things they are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub enum SyncAuthHealth {
-    /// No credential is stored — the device was never linked.
-    Unauthenticated,
-    /// A credential is stored and the server accepted it.
-    Authorized,
-    /// A credential is stored and the server rejected it (401/403), so the
-    /// device is linked but its link is dead.
-    Rejected,
-    /// The credential check could not be completed (transport error, or the
-    /// `sync-http` feature is off). Distinct from `Rejected`: nothing was
-    /// refused, so nothing should be reported as refused.
-    Unknown,
-}
-
 /// Ask the server an authenticated question, to learn whether the stored
 /// credential actually works.
 ///
@@ -730,24 +639,6 @@ pub async fn ping_server(url: &str) -> PingResult {
  * are different operator problems, and a transport failure should not
  * silently erase a rejection we could have seen.
  */
-/// Whether the device should derive its sync URL from the attested origin.
-///
-/// The rule is the one the existing bootstrap already encoded, restated for a
-/// release build: **only when nothing is configured**. A missing row or an
-/// empty value is unconfigured; any real operator value wins forever, so
-/// derivation can never overwrite a deliberate setting.
-///
-/// Deliberately does NOT consider the enabled flag or a retained API key. A
-/// leftover key with no URL is still unconfigured (it is the state a wiped
-/// settings row leaves behind), and the enabled flag is what derivation is
-/// careful *not* to set.
-pub fn should_derive_sync_url(configured_url: Option<&str>) -> bool {
-    match configured_url {
-        None => true,
-        Some(url) => url.trim().is_empty(),
-    }
-}
-
 /// Point this device at the origin it already resolved (ADR #55).
 ///
 /// The unified deployment serves auth and sync from one host
