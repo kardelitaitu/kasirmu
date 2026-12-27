@@ -186,14 +186,17 @@ fn lan_passphrase_entropy_is_zero_for_empty_and_control_only_input() {
     // Control characters belong to no class (not lowercase/uppercase/
     // digit/space/punctuation/non-ASCII), so a control-only string has
     // an empty pool however long it is.
-    assert_eq!(estimate_lan_passphrase_entropy_bits(""), 0.0);
     assert_eq!(
-        estimate_lan_passphrase_entropy_bits("\t\n\r\u{b}\u{c}"),
-        0.0
+        estimate_lan_passphrase_entropy_bits("").to_bits(),
+        0.0_f64.to_bits()
     );
     assert_eq!(
-        estimate_lan_passphrase_entropy_bits(&"\t".repeat(64)),
-        0.0,
+        estimate_lan_passphrase_entropy_bits("\t\n\r\u{b}\u{c}").to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        estimate_lan_passphrase_entropy_bits(&"\t".repeat(64)).to_bits(),
+        0.0_f64.to_bits(),
         "length alone must not manufacture entropy from an empty pool"
     );
 }
