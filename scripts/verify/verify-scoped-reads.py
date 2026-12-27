@@ -1722,7 +1722,7 @@ def _schema_self_test():
                        ({"desktop": "abc"}, "a mistyped section")):
         shared = schema.primary(schema.validate(doc, ("desktop",), "probe.json"))
         try:
-            require_allowlist_shape(doc, ("desktop",), "/tmp/probe.json")
+            require_allowlist_shape(doc, ("desktop",), "probe.json")
             print(f"    FAIL case 32 {label} -- the gate accepted what the schema refuses")
             failures += 1
         except AllowlistWrongShape as exc:
