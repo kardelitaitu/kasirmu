@@ -13707,3 +13707,58 @@ keyboard effect returns before it can call it).
    the centre fallback needs the default -- a suite that only used `userEvent` left one of them
    dark forever.
 4. **Two cleanup routes on one element need a double event** to prove the second is harmless.
+
+## Round 227 — the recent list behind a session, and the pad's two limits (2026-12-28, UI)
+
+`StaffLoginScreen.tsx` had 23 dark arms over five dark statements, and the largest block was the
+effect that records a SUCCESSFUL sign-in: remember the PIN length this device just proved, and
+rewrite the recent-cashier list. That effect only runs `if (session)` -- and the suite's
+`@/contexts/AuthContext` mock hardcodes `session: null` for every case it owns. The block was
+unreachable by construction, not by oversight.
+
+### The harness change
+
+The mock's session became a `vi.hoisted` mutable object, so a case can render signed-in and drive
+the pad. Everything else in the mock stayed fixed, so no existing expectation moved.
+
+### Four cases
+
+1. **A stored list that is not an array.** `JSON.parse` succeeds on `{"junk": true}` and
+   `Array.isArray` is what protects the write; the entry the sign-in records must replace it, with
+   the session's `display_name`, not the typed username.
+2. **An array whose every entry is unusable.** The map+filter yields nothing, and the owner
+   fallback is what stops a provisioned terminal showing an empty prompt.
+3. **The pad's ceiling.** With no remembered length it never auto-submits, so a ninth press is
+   dropped at `PIN_MAX_LENGTH` (8) and the dot count proves it; a 3-digit entry then cannot be
+   submitted by the pad, by Enter, or by the confirm button.
+4. **A keyboard-only submit.** Four digits then Enter reaches `login` with the typed username --
+   the same floor the pad honours.
+
+### Evidence
+
+`features/auth/StaffLoginScreen.tsx`: dark arms **23 -> 18** of 206; dark statements **5 -> 4**;
+the pair shows one newly covered statement (41,524 -> 41,525) and branches 26,998 -> 27,003.
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,796 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,525/42,346 = 98.06% | 11,087/11,267 = 98.40% | 27,003/29,424 = 91.77% |
+| B | 16,796 passed, 3 skipped, 1 todo | 36,726/37,076 = 99.05% | 41,525/42,346 = 98.06% | 11,087/11,267 = 98.40% | 27,003/29,424 = 91.77% |
+
+Both runs agreed on both rows, applied: `features/auth statements 96.5 -> 96.6` and
+`branches 89.2 -> 90.2`.
+
+Recorded dead, each with the reason: `:383` (the in-`attemptLogin` floor refusal) -- the confirm
+button is `disabled` below the floor, so the guard can never fire from the UI; `:386` arm 1
+(`pinUser || username.trim()`) -- `pinUser` is written before the pin step opens, so the fallback is
+unreachable; `:402` (`if (step !== 'pin') return`) -- the key handler is bound to an element that
+only renders in the pin step.
+
+### Lessons
+
+1. **A hardcoded `session: null` in a mock makes every post-auth effect unreachable.** Make the
+   mock's state mutable (`vi.hoisted`) when the effect under test needs a session, and keep the rest
+   of the shape fixed so other expectations do not move.
+2. **A shape fallback needs the wrong SHAPE, not an empty value.** `Array.isArray` is only reached
+   by storing an object where a list belongs.
+3. **A control's disabled state is a claim about reachability.** If the confirm button is disabled
+   below the floor, the handler's own floor check is dead -- measure before writing the case.

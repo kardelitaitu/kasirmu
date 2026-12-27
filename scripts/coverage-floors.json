@@ -1650,7 +1650,7 @@
     "contexts": { "prefixes": ["contexts"], "lines": 96.8, "statements": 95.3, "functions": 94.5, "branches": 90.2 },
     "features/analytics": { "prefixes": ["features/analytics"], "lines": 97.4, "statements": 95.6, "functions": 96.2, "branches": 87.3 },
     "features/audit": { "prefixes": ["features/audit"], "lines": 97.2, "statements": 97.2, "functions": 98.0, "branches": 94.0 },
-    "features/auth": { "prefixes": ["features/auth"], "lines": 97.4, "statements": 96.5, "functions": 97.3, "branches": 89.2 },
+    "features/auth": { "prefixes": ["features/auth"], "lines": 97.4, "statements": 96.6, "functions": 97.3, "branches": 90.2 },
     "features/categories": { "prefixes": ["features/categories"], "lines": 96.7, "statements": 95.6, "functions": 98.0, "branches": 90.4 },
     "features/customers": { "prefixes": ["features/customers"], "lines": 97.1, "statements": 95.5, "functions": 98.0, "branches": 90.8 },
     "features/inventory": { "prefixes": ["features/inventory"], "lines": 97.2, "statements": 97.0, "functions": 98.0, "branches": 90.6 },
