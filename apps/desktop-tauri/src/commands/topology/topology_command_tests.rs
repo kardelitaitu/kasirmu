@@ -752,19 +752,26 @@ fn legacy_unknown_direction_loads_then_save_rejects() {
     );
 }
 
-// ── Empty-string ids are still accepted (no spurious rejection) ────
+// ── Empty-string ids are refused, unique or not ───────────────────
 
 #[test]
-fn save_accepts_empty_node_id_when_unique() {
+fn save_refuses_empty_node_id_even_when_unique() {
     let conn = fresh_conn();
-    // A single empty-id node is unusual but not ambiguous; only
-    // duplicates should be rejected.
+    // An empty id names nothing: every exact-match consumer downstream
+    // (wire endpoints, apply targets) would share the one blank
+    // identity, so uniqueness does not rescue it.
     let mut n = node("", "store");
     n.id = String::new();
-    save_topology_data(&conn, vec![n], vec![]).unwrap();
-    let loaded = load_topology_data(&conn).unwrap().unwrap();
-    assert_eq!(loaded.nodes.len(), 1);
-    assert_eq!(loaded.nodes[0].id, "");
+    let err = save_topology_data(&conn, vec![n], vec![]).unwrap_err();
+    assert!(
+        err.to_string().contains("invalid-identity")
+            || err.to_string().contains("non-empty identity"),
+        "{err}"
+    );
+    assert!(
+        load_topology_data(&conn).unwrap().is_none(),
+        "a refused save writes no topology"
+    );
 }
 
 // ── Save is idempotent: identical data saves twice without drift ───

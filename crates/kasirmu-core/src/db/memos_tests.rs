@@ -1455,5 +1455,5 @@ fn normalize_location_ids_trims_drops_blanks_and_dedupes_in_first_order() {
             "loc a".to_string()
         ]
     );
-    assert!(normalize_location_ids(&[]).is_empty());
+    assert_eq!(normalize_location_ids(&[]), Vec::<String>::new());
 }

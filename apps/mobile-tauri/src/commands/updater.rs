@@ -419,9 +419,7 @@ async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateM
 /// additionally requires SETTINGS_EDIT before fetching it. A custom CDN
 /// manifest stays possible for whoever could install from it anyway.
 fn non_default_manifest(custom: Option<&str>) -> Option<&str> {
-    custom
-        .map(str::trim)
-        .filter(|u| !u.is_empty() && *u != DEFAULT_MANIFEST_URL)
+    foundation::identity::trimmed_identity_ref(custom).filter(|u| *u != DEFAULT_MANIFEST_URL)
 }
 
 /// Query release manifest and check for available Android updates.
