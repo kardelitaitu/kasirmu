@@ -264,19 +264,46 @@ fn push_outcomes_without_http() -> Result<Vec<PushOutcome>, SyncHttpError> {
     Err(sync_http_disabled_error())
 }
 
+/// The one builder every credential/body-bearing core HTTP client
+/// starts from: no env/system proxy (a proxy would receive the
+/// bearer/admin-key headers, in cleartext on an http base) and no
+/// redirects (reqwest's default follows up to 10 hops to any target,
+/// stripping only its known sensitive headers — a custom
+/// `X-Admin-Key` and a 307-preserved body would reach the redirect
+/// target). The configured origin is the only origin a request may
+/// reach; a 3xx answer surfaces to the caller as a refusal.
+#[cfg(feature = "sync-http")]
+pub(crate) fn hardened_http_client_builder(timeout: std::time::Duration) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+}
+
 /// Shared HTTP client for sync push, memos, and QRIS operations.
 ///
 /// Invariant (O-H04): Retains a pooled reqwest::Client to reuse TCP+TLS connections
-/// and prevent handshake overhead on repeated sync and poll ticks.
+/// and prevent handshake overhead on repeated sync and poll ticks. A
+/// builder failure is cached as `None` and surfaced as
+/// `SyncHttpError::Client` — never a plain-client fallback, which
+/// would restore proxy honouring and redirect following.
 #[cfg(feature = "sync-http")]
-pub(crate) fn shared_sync_http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
+pub(crate) fn shared_sync_http_client() -> Result<&'static reqwest::Client, SyncHttpError> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            hardened_http_client_builder(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|e| {
+                    tracing::error!(
+                        error = %e,
+                        "could not build hardened sync HTTP client; sync HTTP is unavailable"
+                    );
+                })
+                .ok()
+        })
+        .as_ref()
+        .ok_or_else(|| SyncHttpError::Client("http client unavailable".into()))
 }
 
 /// Send a batch of offline queue items to the remote server via
@@ -288,7 +315,7 @@ pub async fn send_items_to_server(
 ) -> Result<Vec<PushOutcome>, SyncHttpError> {
     let url = format!("{}/api/sync/push", config.server_url.trim_end_matches('/'));
 
-    let mut request = shared_sync_http_client()
+    let mut request = shared_sync_http_client()?
         .post(&url)
         .header("Content-Type", "application/json");
 
@@ -361,7 +388,7 @@ pub async fn ack_memo_on_server(
         memo_id
     );
 
-    let mut request = shared_sync_http_client()
+    let mut request = shared_sync_http_client()?
         .post(&url)
         .header("Content-Type", "application/json");
 
@@ -406,7 +433,7 @@ pub async fn push_memos_to_server(
         config.server_url.trim_end_matches('/')
     );
 
-    let mut request = shared_sync_http_client()
+    let mut request = shared_sync_http_client()?
         .post(&url)
         .header("Content-Type", "application/json");
 
@@ -446,7 +473,7 @@ pub async fn fetch_active_memos_from_server(
         config.server_url.trim_end_matches('/')
     );
 
-    let mut request = shared_sync_http_client()
+    let mut request = shared_sync_http_client()?
         .get(&url)
         .query(&[("terminal_id", terminal_id)]);
 
@@ -540,7 +567,7 @@ pub async fn qris_charge_on_server(
         config.server_url.trim_end_matches('/')
     );
 
-    let mut request = shared_sync_http_client().post(&url).json(&QrisChargeBody {
+    let mut request = shared_sync_http_client()?.post(&url).json(&QrisChargeBody {
         sale_id: sale_id.to_owned(),
         amount_minor,
         idempotency_key: idempotency_key.map(str::to_owned),
@@ -588,7 +615,7 @@ pub async fn qris_status_from_server(
         order_id
     );
 
-    let mut request = shared_sync_http_client().get(&url);
+    let mut request = shared_sync_http_client()?.get(&url);
 
     if let Some(ref key) = config.api_key {
         request = request.header("Authorization", &format!("Bearer {key}"));

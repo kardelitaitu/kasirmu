@@ -251,9 +251,8 @@ pub async fn fetch_snapshot_from_server(config: &SyncConfig) -> Result<Snapshot,
     // to turn an unbounded hang into a reported failure, not to be tight:
     // a timeout short enough to cut off a legitimate large pull on a slow
     // shop link would trade one outage for another.
-    let mut request = reqwest::Client::builder()
+    let mut request = hardened_http_client_builder(std::time::Duration::from_secs(120))
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| SyncHttpError::Network(format!("http client: {e}")))?
         .get(&url)

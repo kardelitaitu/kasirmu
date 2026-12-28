@@ -988,10 +988,9 @@ fn sync_conflict_commands_use_a_bounded_client() {
         src.contains(".connect_timeout(") && src.contains(".timeout("),
         "the conflict client must bound both the connect phase and the total request",
     );
-    // The bounded helper keeps a `reqwest::Client::new()` FALLBACK for the
-    // (unreachable in practice) builder failure, matching rate_sync.rs and
-    // the payment drivers; what must not come back is a bare `Client::new()`
-    // used directly as the request builder.
+    // The bounded helper fails closed (`None`) on builder failure rather
+    // than falling back to a plain client; what must not come back is a
+    // bare `Client::new()` used directly as the request builder.
     assert!(
         !src.contains("reqwest::Client::new().get(")
             && !src.contains("reqwest::Client::new()\n        .post("),

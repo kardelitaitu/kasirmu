@@ -87,7 +87,7 @@ fn parse_bounded_knob(raw: Option<&str>, default: u64, min: u64, max: u64) -> u6
 
 /// COR-31: the scheduler's HTTP client MUST be bounded.
 ///
-/// It used to be a bare `reqwest::Client::new()`, which has no timeout at
+/// It used to be a bare plain client, which has no timeout at
 /// all. In a daemon that is worse than in a request path: a hung POST to
 /// `/api/v1/images:batch` (or the `:missing` GET) never returns, `drain_once`
 /// never completes, and the drain loop never reaches its next tick — the
@@ -101,18 +101,37 @@ const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Build the bounded client shared by the scheduler and its tests.
-pub(crate) fn bounded_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(HTTP_CONNECT_TIMEOUT)
-        .timeout(HTTP_REQUEST_TIMEOUT)
-        .build()
-        .unwrap_or_else(|e| {
+/// `no_proxy` + no redirects: the requests carry the sync bearer
+/// token and image bytes to the configured origin only. `None` on
+/// builder failure — the old plain-`Client::new()` fallback was
+/// unbounded, proxy-honouring and redirect-following, so a broken
+/// TLS stack silently downgraded every push; the scheduler now
+/// skips its cycle instead (nothing is marked, the queue retries).
+pub(crate) fn bounded_http_client() -> Option<reqwest::Client> {
+    finish_http_client_build(
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(HTTP_CONNECT_TIMEOUT)
+            .timeout(HTTP_REQUEST_TIMEOUT)
+            .build(),
+    )
+}
+
+/// Map a client-builder result to the scheduler's client: success
+/// keeps the bounded client, failure is `None` (push nothing).
+/// Split out so the failure arm is testable without breaking TLS.
+fn finish_http_client_build<E: std::fmt::Display>(
+    built: Result<reqwest::Client, E>,
+) -> Option<reqwest::Client> {
+    built
+        .map_err(|e| {
             tracing::error!(
                 error = %e,
-                "could not build bounded HTTP client for image push; falling back to an unbounded client"
+                "could not build bounded HTTP client for image push; pushes are unavailable"
             );
-            reqwest::Client::new()
         })
+        .ok()
 }
 
 /// Maximum bytes of one pushable image — the cloud upload cap
@@ -178,7 +197,7 @@ async fn read_pushable_image(cache_dir: &std::path::Path, hash: &str) -> Option<
 pub struct ImagePushScheduler {
     db: Arc<Mutex<rusqlite::Connection>>,
     cache_dir: PathBuf,
-    client: reqwest::Client,
+    client: Option<reqwest::Client>,
 }
 
 /// Peek the next push batch, returning `None` when the read FAILED.
@@ -337,6 +356,7 @@ impl ImagePushScheduler {
     /// POST the batch; `None` after marking every hash failed.
     async fn post_batch(
         &self,
+        client: &reqwest::Client,
         config: &SyncConfig,
         token: &str,
         frames: Vec<u8>,
@@ -349,8 +369,7 @@ impl ImagePushScheduler {
             "{}/api/v1/images:batch",
             config.server_url.trim_end_matches('/')
         );
-        let resp = self
-            .client
+        let resp = client
             .post(&url)
             .bearer_auth(token)
             .header("content-type", "application/octet-stream")
@@ -432,10 +451,19 @@ impl ImagePushScheduler {
             return;
         };
 
+        // Fail closed when the bounded client could not be built:
+        // skip the cycle before any queue attempt is burned.
+        let Some(client) = self.client.clone() else {
+            tracing::error!("image push: HTTP client unavailable; skipping this cycle");
+            return;
+        };
+
         // Phase 1b: fetch the server-side `missing_hashes` nudge and
         // reorder pending hashes so the cloud's missing set is pushed
         // first (spec 0046b §3.6).  On failure we fall back to queue order.
-        let missing_set = self.fetch_missing_set(&config, &token, &pending).await;
+        let missing_set = self
+            .fetch_missing_set(&client, &config, &token, &pending)
+            .await;
         let ordered = reorder_missing_first(&pending, missing_set.as_ref());
 
         let (frames, batch_hashes, missing_files) = self.read_batch_frames(&ordered).await;
@@ -454,7 +482,7 @@ impl ImagePushScheduler {
         }
 
         let Some(outcomes) = self
-            .post_batch(&config, &token, frames, &batch_hashes)
+            .post_batch(&client, &config, &token, frames, &batch_hashes)
             .await
         else {
             return;
@@ -482,6 +510,7 @@ impl ImagePushScheduler {
     /// error — the caller falls back to queue order, never blocks a push.
     async fn fetch_missing_set(
         &self,
+        client: &reqwest::Client,
         config: &SyncConfig,
         token: &str,
         pending: &[(String, i64, i32)],
@@ -495,7 +524,7 @@ impl ImagePushScheduler {
             config.server_url.trim_end_matches('/'),
             joined.join(",")
         );
-        let resp = match self.client.get(&url).bearer_auth(token).send().await {
+        let resp = match client.get(&url).bearer_auth(token).send().await {
             Ok(r) if r.status().is_success() => r,
             _ => {
                 tracing::warn!("image push: missing-set fetch failed, using queue order");

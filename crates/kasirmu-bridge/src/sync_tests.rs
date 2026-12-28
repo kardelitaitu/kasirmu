@@ -5747,27 +5747,25 @@ async fn s31d_fake_server_reads_requests_split_across_packets() {
 }
 
 #[tokio::test]
-async fn s31d_conflict_client_build_failure_falls_back_to_a_usable_client() {
+async fn s31d_conflict_client_build_failure_fails_closed() {
     // A TLS backend that will not initialise must not panic inside
-    // the conflict commands: the fallback is a plain client, and it
-    // must actually work — a fallback that cannot reach the server
-    // would turn a builder fault into a dead conflict queue. The
-    // bounded arm is pinned beside it so the helper cannot silently
-    // swap which client a successful build returns.
-    let (url, server) = s17_server(vec![
-        (200, r#"{"status":"ok"}"#.to_string()),
-        (200, r#"{"status":"ok"}"#.to_string()),
-    ])
-    .await;
-    let fallback = or_unbounded_conflict_client::<&str>(Err("tls backend unavailable"));
-    let response = fallback
-        .get(format!("{url}/health"))
-        .send()
-        .await
-        .expect("the fallback client must reach the server");
-    assert!(response.status().is_success(), "{}", response.status());
+    // the conflict commands, and must not fall back to a plain
+    // `Client::new()` either: that fallback was unbounded,
+    // proxy-honouring and redirect-following, so the bearer token
+    // could be re-aimed exactly when the TLS stack was broken.
+    // Failure is `None` (the commands surface an error); the bounded
+    // arm is pinned beside it so the helper cannot silently swap
+    // which client a successful build returns.
+    assert!(
+        finish_conflict_client_build::<&str>(Err("tls backend unavailable")).is_none(),
+        "a builder failure must fail closed, never fall back to a plain client"
+    );
 
-    let bounded = or_unbounded_conflict_client::<&str>(Ok(bounded_conflict_client()));
+    let (url, server) = s17_server(vec![(200, r#"{"status":"ok"}"#.to_string())]).await;
+    let bounded = finish_conflict_client_build::<&str>(Ok(
+        bounded_conflict_client().expect("the bounded client must build")
+    ))
+    .expect("a successful build must keep the bounded client");
     let response = bounded
         .get(format!("{url}/health"))
         .send()
@@ -5776,10 +5774,28 @@ async fn s31d_conflict_client_build_failure_falls_back_to_a_usable_client() {
     assert!(response.status().is_success(), "{}", response.status());
 
     let requests = server.await.unwrap();
-    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(requests[0].starts_with("GET /health "), "{requests:?}");
+}
+
+#[test]
+fn conflict_client_builder_is_hardened() {
+    // Behavioural proxy proof would need mutating process env, which
+    // races parallel tests; reqwest exposes neither proxy nor
+    // redirect config at runtime. Pin the builder shape on source,
+    // as the image-download client pin does.
+    let src = include_str!("sync.rs");
     assert!(
-        requests.iter().all(|r| r.starts_with("GET /health ")),
-        "{requests:?}"
+        src.contains(".no_proxy()"),
+        "the conflict client must not honour env/system proxies"
+    );
+    assert!(
+        src.contains(".redirect(reqwest::redirect::Policy::none())"),
+        "the conflict client must not follow redirects with the bearer token"
+    );
+    assert!(
+        !src.contains("reqwest::Client::new()"),
+        "no plain Client::new() fallback may return to the conflict path"
     );
 }
 

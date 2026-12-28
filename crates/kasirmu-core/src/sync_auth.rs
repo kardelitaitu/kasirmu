@@ -27,10 +27,7 @@ mod tests;
 pub async fn fetch_tenant_plan(url: &str, api_key: &str) -> TenantPlanResult {
     let plan_url = format!("{}/api/v1/tenants/me/plan", url.trim_end_matches('/'));
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-    {
+    let client = match hardened_http_client_builder(std::time::Duration::from_secs(10)).build() {
         Ok(c) => c,
         Err(e) => {
             return TenantPlanResult {
@@ -138,10 +135,7 @@ pub async fn register_terminal(
         "label": label,
     });
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-    {
+    let client = match hardened_http_client_builder(std::time::Duration::from_secs(15)).build() {
         Ok(c) => c,
         Err(e) => {
             return TerminalRegistrationResult {
@@ -255,10 +249,7 @@ pub async fn request_token_client_credentials(
         "client_secret": client_secret,
     });
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-    {
+    let client = match hardened_http_client_builder(std::time::Duration::from_secs(15)).build() {
         Ok(c) => c,
         Err(e) => {
             return TokenResult {
@@ -374,10 +365,7 @@ pub async fn request_token(url: &str, admin_key: Option<&str>) -> TokenResult {
     let token_url = format!("{}/api/v1/tokens", url.trim_end_matches('/'));
     let body = serde_json::json!({"label": "pos-terminal"});
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-    {
+    let client = match hardened_http_client_builder(std::time::Duration::from_secs(15)).build() {
         Ok(c) => c,
         Err(e) => {
             return TokenResult {
@@ -582,10 +570,7 @@ pub async fn probe_sync_auth(url: &str, api_key: Option<&str>) -> SyncAuthHealth
 pub async fn ping_server(url: &str) -> PingResult {
     let health_url = format!("{}/health", url.trim_end_matches('/'));
     let start = std::time::Instant::now();
-    match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-    {
+    match hardened_http_client_builder(std::time::Duration::from_secs(10)).build() {
         Ok(client) => match client.get(&health_url).send().await {
             Ok(resp) => {
                 // `try_from` rather than `as u64`: a health-check latency

@@ -805,17 +805,22 @@ pub async fn sync_pull_scoped(
 
 /// COR-31: a bounded client for the conflict list/resolve commands.
 ///
-/// Both commands used a bare `reqwest::Client::new()`, which has no
+/// Both commands used a bare plain client, which has no
 /// timeout at all. They are user-initiated UI calls, so an unbounded
 /// hang pins the command forever and the spinner never clears. 10s
 /// connect / 30s total matches the other bounded non-bulk JSON calls.
+/// The builder also sets `no_proxy` and refuses redirects: the
+/// requests carry the sync bearer token (and the resolve body), and
+/// neither may be re-aimed by env proxy config or a 3xx answer.
 /// O-M32: one shared client, reused across calls.
-fn bounded_conflict_client() -> reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+fn bounded_conflict_client() -> Option<reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            or_unbounded_conflict_client(
+            finish_conflict_client_build(
                 reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
                     .connect_timeout(std::time::Duration::from_secs(10))
                     .timeout(std::time::Duration::from_secs(30))
                     .build(),
@@ -824,24 +829,27 @@ fn bounded_conflict_client() -> reqwest::Client {
         .clone()
 }
 
-/// The bounded client, or — when the builder itself fails (a TLS
-/// backend that will not initialise) — a plain client rather than a
-/// panic inside a UI command. The fallback loses the timeouts, which
-/// is why it is logged at error level; it keeps the conflict queue
-/// reachable on a machine whose TLS stack is broken in a way the
-/// bounded builder trips over. Split out as a free function so the
-/// failure arm the production builder never takes in tests is the
-/// arm the tests pin (the `probe_resolved_sync_url` pattern).
-fn or_unbounded_conflict_client<E: std::fmt::Display>(
+/// The bounded client, or `None` when the builder itself fails (a
+/// TLS backend that will not initialise). The old fallback was a
+/// plain `Client::new()`: unbounded, proxy-honouring and
+/// redirect-following, so the one path taken on a broken TLS stack
+/// was the path that could hand the bearer token to a proxy or a
+/// redirect target. Failing closed (`None`, surfaced as a command
+/// error) keeps the conflict queue unreachable rather than unsafe.
+/// Split out as a free function so the failure arm the production
+/// builder never takes in tests is the arm the tests pin (the
+/// `probe_resolved_sync_url` pattern).
+fn finish_conflict_client_build<E: std::fmt::Display>(
     built: Result<reqwest::Client, E>,
-) -> reqwest::Client {
-    built.unwrap_or_else(|e| {
-        tracing::error!(
-            error = %e,
-            "could not build bounded HTTP client for sync conflicts; falling back to an unbounded client"
-        );
-        reqwest::Client::new()
-    })
+) -> Option<reqwest::Client> {
+    built
+        .map_err(|e| {
+            tracing::error!(
+                error = %e,
+                "could not build bounded HTTP client for sync conflicts; conflict commands are unavailable"
+            );
+        })
+        .ok()
 }
 
 /// The configured sync server URL and API key, from the database the
@@ -888,8 +896,9 @@ pub async fn list_sync_conflicts_scoped(
         return Ok(Vec::new());
     };
 
-    let mut request =
-        bounded_conflict_client().get(foundation::sync_dto::sync_conflicts_url(&base));
+    let client = bounded_conflict_client()
+        .ok_or_else(|| BridgeError::Internal("sync conflict HTTP client unavailable".into()))?;
+    let mut request = client.get(foundation::sync_dto::sync_conflicts_url(&base));
     for pair in foundation::sync_dto::sync_conflict_query(&args) {
         request = request.query(&[pair]);
     }
@@ -967,7 +976,9 @@ pub async fn resolve_sync_conflict_scoped(
         return Ok(false);
     };
 
-    let mut request = bounded_conflict_client()
+    let client = bounded_conflict_client()
+        .ok_or_else(|| BridgeError::Internal("sync conflict HTTP client unavailable".into()))?;
+    let mut request = client
         .post(foundation::sync_dto::sync_conflict_resolve_url(
             &base, &args.id,
         ))
