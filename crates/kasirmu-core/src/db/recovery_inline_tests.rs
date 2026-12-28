@@ -737,6 +737,51 @@ fn recovery_pre_restore_snapshot_carries_uncheckpointed_wal_frames() {
     );
 }
 
+/// The candidate side of the same WAL hazard: a backup taken from a crashed
+/// terminal can carry its newest commits only in the candidate's -wal
+/// sidecar. Validation opens the candidate through that sidecar and judges
+/// the last commit, so staging must install that same state -- a byte copy
+/// of the main file alone silently restores the last checkpoint instead.
+#[test]
+fn recovery_candidate_uncheckpointed_wal_frames_are_restored() {
+    let scratch = Scratch::new("candidate_wal");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&live, "live");
+    live_db(&candidate, "checkpointed");
+    {
+        let wal_conn = Connection::open(&candidate).unwrap();
+        wal_conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        wal_conn
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        wal_conn
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+        Store::new(&wal_conn)
+            .set_setting("restore.marker", "uncheckpointed")
+            .unwrap();
+    }
+    let wal = sidecar_path(&candidate, "-wal");
+    assert!(
+        wal.is_file() && std::fs::metadata(&wal).unwrap().len() > 0,
+        "the test must leave a non-empty candidate WAL sidecar behind"
+    );
+    // No read-write open of the candidate here: closing one would
+    // checkpoint the WAL into the main file and hide the defect.
+
+    restore_from(&candidate, &live).unwrap();
+
+    assert_eq!(
+        marker(&live),
+        "uncheckpointed",
+        "restoring a candidate must install its last commit, not its last checkpoint"
+    );
+}
+
 /// A live file SQLite cannot read is the very reason someone restores, so the
 /// snapshot must not refuse it: it keeps the bytes, so the rollback source and
 /// the operator's evidence both survive.

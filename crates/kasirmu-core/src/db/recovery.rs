@@ -624,7 +624,9 @@ fn snapshot_live_database(db_path: &Path, snapshot: &Path) -> Result<(), CoreErr
 /// Returns the raw SQLite error so the caller can tell "this file is not a
 /// database" (degrade to a byte copy) apart from every other failure.
 fn copy_through_wal(db_path: &Path, destination: &Path) -> Result<(), rusqlite::Error> {
-    let source = Connection::open(db_path)?;
+    // Read-only: staging a candidate (or snapshotting the live database)
+    // must not checkpoint or otherwise modify the source file.
+    let source = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut sink = Connection::open(destination)?;
     {
         let backup = rusqlite::backup::Backup::new(&source, &mut sink)?;
@@ -806,11 +808,22 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
         db_path.with_file_name(format!("{name}.restore-{}", uuid::Uuid::now_v7()))
     };
     let staged = (|| -> Result<(), CoreError> {
-        std::fs::copy(candidate, &temporary).map_err(|e| {
+        // Through the WAL, like the snapshot in step 3: a candidate from a
+        // crashed terminal may hold its newest commits only in its -wal
+        // sidecar, which validation judged but a byte copy of the main file
+        // would silently drop, restoring the last checkpoint instead.
+        copy_through_wal(candidate, &temporary).map_err(|e| {
             CoreError::Internal(format!(
                 "failed to stage the candidate '{}' at '{}': {e}",
                 candidate.display(),
                 temporary.display()
+            ))
+        })?;
+        // The backup API creates the staged file with default permissions;
+        // owner-only before it can be renamed over the live database.
+        platform_core::file_hardening::harden_file(&temporary).map_err(|e| {
+            CoreError::Internal(format!(
+                "failed to harden staged candidate permissions: {e}"
             ))
         })?;
         verify_file(&temporary).map_err(|e| {
