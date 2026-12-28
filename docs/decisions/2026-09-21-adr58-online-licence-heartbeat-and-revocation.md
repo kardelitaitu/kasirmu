@@ -58,6 +58,18 @@ file or a database file (`769b968e9`). The ungated backup command pair
 was deleted outright rather than gated (`bda0832be`), and the generic
 `set_setting` door was deleted in the same remediation wave (`1244da16d`) —
 settings writes go through their typed, permission-gated commands.
+
+**Amendment 2026-12-28 — the cached CRL is monotonic.** A signed CRL stays
+signature-valid forever, so `apply_crl_to_cache` refuses an incoming list
+whose `issued_at` instant is older than the cached one (compared as
+instants, never strings), and likewise an incoming list whose `issued_at`
+does not parse when the cached one does; equal instants still replace, and
+an unparseable cached value establishes no floor and is replaced. A refused
+replay restamps neither the cache nor `CRL_CHECKED_AT` — each replay must
+not push the next genuine poll a TTL further out — and the revocation
+verdict and session enforcement run against the cached list, so callers
+still sweep live sessions. This closes the stale-CDN / rolled-back-server /
+captured-response path to un-revoking whoever the newer list named.
 **Date:** 2026-09-21 (implementation recorded 2026-09-21)
 **Recorded against:** branch `0.0.39` @ `2c30e735c` (anchors and the poll interval re-measured at `f5eccee27` in audit pass 2 — see §1.3a and §2.3)
 **Supersedes (in part):** ADR #41 §2.1 "State B: Registered / Enrolled Device" — specifically its
@@ -422,6 +434,19 @@ ahead (`:584-591`). A rolled-back clock therefore does not merely fail to evade 
 **it fails the session outright**, before the window rule is reached. The ledger timestamp's real
 job in §2.3 is the forward case: moving the clock *forward* cannot manufacture an obligation, and
 the window is computed against a value that only moves with real activity.
+
+**Amendment 2026-12-28 — the window clock is `max(wall clock, ledger)`, not
+the ledger alone.** Read `now_ledger` in the pseudocode above as effective
+now: the later of the wall clock and the ledger floor, the same rule core's
+grace verdicts use. The ledger alone froze an idle till at its last sale, so
+a tenant whose wall clock had honestly entered the final 3 days never ran
+the check and a revocation verdict never reached it; the wall clock alone
+would reopen the rollback bypass (and `validate_clock_rollback` still runs
+first). A forward-moved clock can therefore now enter the window and trigger
+the check — that is the intended direction, since the check fails open on
+transport failure and only a successful verdict can lock. An unreadable or
+unparseable ledger still skips the refresh; it never substitutes the wall
+clock alone.
 
 ### Why this is better than a fixed heartbeat
 
