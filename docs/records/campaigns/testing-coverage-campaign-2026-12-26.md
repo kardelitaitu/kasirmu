@@ -15493,3 +15493,38 @@ What did NOT port cleanly, and why it is worth knowing:
 * the tablet pos.rs has no `line_unit_price` / `run_override_line_price_unchecked` dead
   helpers (they are desktop-shell wrappers), so the last case drops the block that calls
   them and says why.
+## Round 268 — the sync shims, and a daemon pair that answers without a server (2026-12-28)
+
+apps/desktop-tauri/src/commands/sync.rs measured **10 / 193 lines (5.2 %)**. Its module
+doc says thirteen of sixteen commands "live in the headless kasirmu_bridge::sync" — so
+the bridge suite covers those bodies and the shell doors that resolve the session,
+enforce the per-door permission and hand the bridge its context had never been entered.
+The only logic that is NOT mirrored in the bridge is right here: the three `pg_sync_*`
+doors and `settings_changed_sink`.
+
+New file apps/desktop-tauri/src/commands/sync_shim_tests.rs (424 lines) wired as a
+second `#[cfg(test)]` module beside the existing source-text pins. Four cases, all
+against an UNCONFIGURED store, because a door that needs a server would be a
+measurement of the network rather than of the shim:
+
+| case | doors | what it pins |
+|---|---|---|
+| settings round trip | get/update_sync_settings_scoped, get/update_pg_sync_settings_scoped | a fresh store reads "no URL, no key, disabled"; enabling with no target is REFUSED (AppError::Invalid) on both the HTTP and PG pair; a saved target reads back field for field; `has_api_key` / `has_password` are presence bools and the serialised DTO contains neither secret |
+| the settings sink | settings_changed_sink | one SettingsUpdated becomes one `settings_updated` emission carrying `changed_keys` and `terminal_id`; with `None` (headless) it is a no-op, not a panic |
+| the PG daemon pair | pg_sync_status/start/stop_scoped | a session without `sync:manage` is PermissionDenied on status AND start; a fresh daemon is not running; stopping a stopped daemon is Ok (the true arm of `stop()`); start leaves it running; a second start is the "already running" Invalid, never a silent Ok; stop clears the flag |
+| every door, unconfigured | request_sync_token, get_sync_plan, sync_run, sync_pull, list_sync_conflicts, resolve_sync_conflict | the token door answers `ok:false` with "No server URL configured"; the plan door answers `ok:false` with no plan; the run reports `Synced and failed 0` and an error naming the missing configuration; a CONSENTED pull returns the same explanation, an UNCONSENTED one is refused before anything is touched; conflicts are an empty list and a resolve decision with nowhere to go answers `false` |
+
+EVIDENCE (targeted `cargo llvm-cov nextest -p kasirmu-app --all-features -E
+"test(commands::sync)"`, report /Volumes/External/kasirmu-tmp/sync268.json): sync.rs
+**10 / 193 (5.2 %) -> 156 / 193 (80.8 %)**, dark 134 -> 42. The 42 are 17
+`#[tauri::command]` attribute lines, eleven `.await` continuations, the pg stop
+grace-period arm (it needs a run loop that refuses to exit — a stuck worker, not a
+state), and `test_sync_connection` / `test_sync_connection_scoped` (:216-241, 17 lines),
+which are deliberately NOT driven: the unscoped door falls back to the cloud probe URL
+and the scoped one to the local dev origin, so either case would be a real HTTP probe.
+
+Fixture (sync_state): fresh_db + seed_provisioned_baseline + seed_default_roles; two
+roles — `role-sync` with `["sync:manage"]` and `role-sync-viewer` with `["reports:view"]`
+— and one user each; AppState::for_test_with_conn; a tempdir StoreDatabaseManager;
+open_store("store-a") + seed_provisioned_baseline; two session tokens. The viewer token
+is what makes the permission gate a measured fact instead of an assumption.
