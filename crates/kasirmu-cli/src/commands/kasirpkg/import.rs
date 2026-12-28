@@ -483,6 +483,26 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
         };
         for (row, val) in payload.products.into_iter().enumerate() {
             let product: kasirmu_core::Product = decode_import_row(val, "products", row + 1)?;
+            // IMPORT-MONEY-SIGN-01 twin gap: the bridge import refuses a
+            // negative product price/cost by name, but this arm wrote both
+            // verbatim — price only stopped unnamed at the schema CHECK and
+            // cost (no CHECK) planted a negative margin basis. Refuse by
+            // name like the customer-balance gate below; the `?` rolls the
+            // whole import transaction back.
+            if product.price.minor_units < 0 {
+                anyhow::bail!(
+                    "package product {} carries negative price ({}); a product price cannot be negative. Nothing was imported.",
+                    product.sku,
+                    product.price.minor_units
+                );
+            }
+            if product.cost_minor < 0 {
+                anyhow::bail!(
+                    "package product {} carries negative cost ({}); a product cost cannot be negative. Nothing was imported.",
+                    product.sku,
+                    product.cost_minor
+                );
+            }
             {
                 // `?` on purpose: a non-UTF-8 currency is still a hard error
                 // and still aborts the whole import (RUST-07), and the old

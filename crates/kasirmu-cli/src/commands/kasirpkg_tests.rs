@@ -1610,6 +1610,33 @@ fn kasirpkg_import_refuses_a_negative_customer_balance() {
 }
 
 #[test]
+fn kasirpkg_import_refuses_a_negative_product_price_or_cost() {
+    // IMPORT-MONEY-SIGN-01 twin gap: the bridge import refuses a negative
+    // product price/cost, but the CLI products arm wrote both verbatim, so a
+    // hand-edited package planted a negative cost (fantastically profitable
+    // margin; price only stopped unnamed at the schema CHECK). Refuse by name and
+    // write nothing; the transaction rollback covers earlier arms.
+    for (price, cost, needle) in [(-1, 0, "negative price"), (1_000, -1, "negative cost")] {
+        let conn = import_target_db();
+        let mut payload = first_import_payload();
+        let mut prod = product_fixture("PRD-NEG", "Negative", price, Some("cat-1"));
+        prod.cost_minor = cost;
+        payload.products = vec![serde_json::to_value(prod).unwrap()];
+        let (path, _dir) = package_for(&payload);
+        let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+            .expect_err("a negative product price/cost must be refused");
+        assert!(
+            err.to_string().contains(needle),
+            "the refusal must name the field ({needle}), got: {err}"
+        );
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM products", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "a refused import writes no product row");
+    }
+}
+
+#[test]
 fn kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched() {
     // (b2) The other half of "updates, and only in the same columns". The old
     // UPDATE arms wrote a FIXED column list, so a re-import left the
