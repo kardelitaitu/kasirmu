@@ -427,3 +427,32 @@ func TestResolveIdentityDevicePathRequiresTheTenantsOwnEmail(t *testing.T) {
 		t.Error("must link to the device-claimed tenant")
 	}
 }
+
+// TestLinkIdentity_RefusesSubjectBoundToAnotherTenant pins the unique-
+// index race outcome: linkIdentity's save-failure fallback returned the
+// WINNER's record with no error, and resolveIdentityOutcome ignored the
+// returned record's tenant — so a subject bound to tenant A in a race
+// still resolved as "linked" to tenant B, and the caller issued B's
+// terminal credential on A's identity. The fallback must surface a
+// conflict the resolver maps to IdentityConflict, never a silent
+// cross-tenant link. Same-tenant re-link stays idempotent.
+func TestLinkIdentity_RefusesSubjectBoundToAnotherTenant(t *testing.T) {
+	app := newIdentityApp(t)
+
+	seedTenant(t, app, "linkracea000001", "key-a-0000000001", "active")
+	seedTenant(t, app, "linkraceb000001", "key-b-0000000001", "active")
+	tenA, tenB := "linkracea000001", "linkraceb000001"
+
+	if _, err := linkIdentity(app, tenA, providerGoogle, "sub-race-1", "a@example.com"); err != nil {
+		t.Fatalf("first link: %v", err)
+	}
+	// Idempotent for the owning tenant (duplicate callback).
+	if _, err := linkIdentity(app, tenA, providerGoogle, "sub-race-1", "a@example.com"); err != nil {
+		t.Errorf("same-tenant re-link must stay idempotent: %v", err)
+	}
+	// A different tenant must get a conflict, not the winner's record.
+	rec, err := linkIdentity(app, tenB, providerGoogle, "sub-race-1", "b@example.com")
+	if err == nil {
+		t.Fatalf("cross-tenant link must fail, got record for tenant %q", rec.GetString("tenant"))
+	}
+}

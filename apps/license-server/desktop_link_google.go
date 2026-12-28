@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,7 +97,16 @@ func loopbackRedirect(redirectURI string) bool {
 	if host != "127.0.0.1" && host != "::1" {
 		return false
 	}
-	return u.Port() != ""
+	// The callback concatenates "?link_code=...&state=..." onto this
+	// value, so a query or fragment already present would swallow the
+	// one-time code where the listener never parses it; userinfo has no
+	// business on a loopback handoff; and the port must be one a
+	// browser will actually dial.
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && port >= 1 && port <= 65535
 }
 
 // pkceChallenge derives the S256 challenge for a verifier, matching newOAuthState.
