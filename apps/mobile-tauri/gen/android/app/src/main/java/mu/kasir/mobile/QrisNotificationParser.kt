@@ -124,7 +124,16 @@ object QrisNotificationParser {
         "ditolak", "penolakan", "declined",
         "refund", "pengembalian dana", "dikembalikan", "reversal",
         "chargeback", "payment failed", "transaction failed",
-        "payment pending", "cancelled", "canceled"
+        "payment pending", "cancelled", "canceled",
+        // Promo/offer pushes from a real payment app carry the same
+        // "qris"/"pembayaran" keywords and an Rp figure, but no money
+        // has moved: a discount/voucher/offer amount read as received
+        // could auto-confirm a pending sale of that amount. Refusing
+        // is fail-safe -- a settled payment whose text also mentions a
+        // promo falls back to manual confirmation. (A cashback figure
+        // alone does not refuse: it is set aside as a non-payment
+        // figure in extractAmount, so settled+cashback still parses.)
+        "promo", "diskon", "voucher", "penawaran"
     )
 
     // Labels marking an Rp figure as something other than the paid amount:

@@ -439,6 +439,39 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun promoOfferPushesNeverParseAsPayment() {
+        // Promo/offer pushes from a real payment app carry the same
+        // "qris"/"pembayaran" keywords and an Rp figure, but no money
+        // has moved: the discount/voucher/offer amount used to parse
+        // as money arriving and could auto-confirm a pending sale of
+        // that amount.
+        for ((pkg, text) in listOf(
+            "id.dana" to "Promo QRIS! Diskon Rp 50.000 untuk pembayaran berikutnya",
+            "com.bca" to "Penawaran spesial: pembayaran QRIS hingga Rp 50.000 bebas biaya",
+            "id.dana" to "Voucher QRIS Rp 50.000 sudah masuk ke akun kamu",
+            "com.gojek.merchant" to "Promo pembayaran QRIS Rp 25.000 untuk merchant baru",
+            "ovo.id" to "Diskon pembayaran QRIS Rp 20.000 hari ini saja"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A settled payment still parses, including one that mentions a
+        // cashback figure (set aside, not a promo refusal).
+        val settled = QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "QRIS masuk Rp 50.000 dari BUDI. Cashback Rp 1.000",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",
