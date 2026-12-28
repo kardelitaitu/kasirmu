@@ -137,7 +137,20 @@ func exchangeOAuthCode(tokenEndpoint, clientID, clientSecret, redirectURI, code,
 	form.Set("grant_type", "authorization_code")
 	form.Set("redirect_uri", redirectURI)
 
-	client := &http.Client{Timeout: oauthTokenTimeout}
+	// Never follow redirects: the form body carries client_secret, the
+	// authorization code, and the PKCE verifier, and Go re-sends the body
+	// on 307/308 — following one would hand all three to whatever origin
+	// the Location header names. It would also break the premise
+	// validateIDToken relies on (the ID token is not signature-verified
+	// because it arrives directly from Google over TLS): a redirected
+	// response is some other origin minting claims. The token endpoint is
+	// a fixed Google address; a redirect surfaces below as its 3xx status.
+	client := &http.Client{
+		Timeout: oauthTokenTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.PostForm(tokenEndpoint, form)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange failed: %w", err)
