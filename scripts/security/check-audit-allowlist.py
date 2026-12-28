@@ -30,6 +30,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,11 +43,23 @@ def load_allowlist(path: Path = ALLOWLIST) -> list[dict]:
     entries = data.get("entries")
     if not isinstance(entries, list):
         raise SystemExit(f"{path}: entries must be a list")
+    seen = set()
     for e in entries:
+        if not isinstance(e, dict):
+            raise SystemExit(f"{path}: entry is not an object: {e!r}")
         for key in ("tool", "id", "expires", "reason"):
             if not e.get(key):
                 raise SystemExit(f"{path}: entry missing {key}: {e!r}")
         datetime.date.fromisoformat(e["expires"])
+        # verdict() keys entries by id per tool, so a duplicated
+        # (tool, id) would silently shadow one entry -- an expired
+        # entry hidden behind a fresh duplicate would never fail.
+        identity = (e["tool"], e["id"])
+        if identity in seen:
+            raise SystemExit(
+                f"{path}: duplicate allowlist entry {identity}; "
+                "one would silently shadow the other")
+        seen.add(identity)
     return entries
 
 
@@ -161,39 +174,101 @@ def parse_npm_audit(data: object, where: str) -> set[str]:
     return found
 
 
-def govulncheck_findings(module_dir: str, binary: str) -> set[str]:
-    resolved = shutil.which(binary)
-    if resolved is None:
+# The govulncheck JSON protocol (v1.0.0) message keys, per the pinned
+# scanner's Message struct. Anything else is a shape this parser cannot
+# grade -- a renamed "finding" key would otherwise skip every finding.
+_GOVULNCHECK_MESSAGES = {"config", "progress", "SBOM", "osv", "finding"}
+
+
+def parse_govulncheck_stream(text: str, returncode: int,
+                             stderr: str = "") -> set[str]:
+    """GO ids of symbol-called findings in one govulncheck JSON stream.
+
+    Fail CLOSED on every shape that is not a completed scan. With
+    -format json govulncheck exits 0 on a completed scan regardless of
+    findings (v1.11.0 doc.go; exit 3 is text-mode only), so a nonzero
+    exit means the scan did not complete: measured 2026-12-28, a
+    directory with no go.mod emitted a config-only stream with exit 1
+    and grading the stream alone reported it clean. A finding with no
+    osv id cannot be allowlist-graded, and one with no trace cannot be
+    classified (a real trace always carries at least one frame --
+    module, package, or symbol level), so both refuse instead of
+    vanishing. Symbol-called findings carry a multi-frame function
+    trace; module/package-only traces are "required/imported but not
+    called" and stay advisory, matching govulncheck's own verdict.
+    """
+    if returncode != 0:
         raise SystemExit(
-            f"govulncheck: binary not found or not executable: {binary}")
-    # check=False: govulncheck exits nonzero when it finds vulnerabilities;
-    # the JSON findings stream, not the exit code, is graded below.
-    proc = subprocess.run(
-        [resolved, "-format", "json", "./..."],
-        cwd=module_dir, capture_output=True, text=True, check=False)
-    if not proc.stdout.strip():
+            f"govulncheck failed (exit {returncode}); refusing to grade "
+            "a scan that did not complete as a clean one: "
+            + stderr[:400])
+    if not text.strip():
         raise SystemExit(
-            f"govulncheck produced no output (exit {proc.returncode}): "
-            + proc.stderr[:400])
-    found = set()
+            "govulncheck produced no output (exit 0); refusing to grade "
+            "it as a clean scan")
+    found: set[str] = set()
+    saw_config = False
     decoder = json.JSONDecoder()
-    text, idx = proc.stdout, 0
+    idx = 0
     while idx < len(text):
         while idx < len(text) and text[idx].isspace():
             idx += 1
         if idx >= len(text):
             break
-        doc, idx = decoder.raw_decode(text, idx)
-        finding = doc.get("finding") if isinstance(doc, dict) else None
-        if not finding:
+        try:
+            doc, idx = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(
+                f"govulncheck stream is not parseable JSON at offset "
+                f"{idx}: {exc}; refusing to grade a partial stream"
+            ) from exc
+        if not isinstance(doc, dict) or not doc:
+            raise SystemExit("govulncheck stream: message is not an object")
+        unknown = set(doc) - _GOVULNCHECK_MESSAGES
+        if unknown:
+            raise SystemExit(
+                f"govulncheck stream: unknown message key(s) "
+                f"{sorted(unknown)}; refusing to skip messages this "
+                "parser cannot grade")
+        saw_config = saw_config or "config" in doc
+        finding = doc.get("finding")
+        if finding is None:
             continue
-        trace = finding.get("trace") or []
-        # Symbol-called findings carry a multi-frame function trace;
-        # module/package-only traces are "required/imported but not
-        # called" and stay advisory, matching govulncheck's own verdict.
-        if len(trace) > 1 and any("function" in frame for frame in trace):
-            found.add(finding["osv"])
+        if not isinstance(finding, dict):
+            raise SystemExit("govulncheck stream: finding is not an object")
+        osv = finding.get("osv")
+        if not isinstance(osv, str) or not osv:
+            raise SystemExit(
+                "govulncheck stream: finding carries no osv id, so it "
+                "cannot be allowlist-graded")
+        trace = finding.get("trace")
+        if (not isinstance(trace, list) or not trace
+                or not all(isinstance(frame, dict) for frame in trace)):
+            raise SystemExit(
+                f"govulncheck stream: finding {osv} has no usable trace "
+                "to classify")
+        if len(trace) > 1 and any(frame.get("function") for frame in trace):
+            found.add(osv)
+    if not saw_config:
+        raise SystemExit(
+            "govulncheck stream: no config message; refusing to grade "
+            "output that is not a govulncheck scan as clean")
     return found
+
+
+def govulncheck_findings(module_dir: str, binary: str) -> set[str]:
+    resolved = shutil.which(binary)
+    if resolved is None:
+        raise SystemExit(
+            f"govulncheck: binary not found or not executable: {binary}")
+    # check=False: the exit code is graded inside parse_govulncheck_stream
+    # (nonzero in JSON mode means the scan did not complete), together
+    # with the stream, so the refusal can quote stderr.
+    proc = subprocess.run(
+        [resolved, "-format", "json", "./..."],
+        cwd=module_dir, capture_output=True, text=True, check=False)
+    return parse_govulncheck_stream(proc.stdout, proc.returncode,
+                                    proc.stderr)
 
 
 def self_test() -> int:
@@ -265,10 +340,91 @@ def self_test() -> int:
         bad.append(f"npm payload: high GHSA extracted, moderate ignored: {good}")
     if parse_npm_audit({"vulnerabilities": {}}, "fixture") != set():
         bad.append("npm payload: empty vulnerabilities is a clean audit")
+    # govulncheck payload parsing: the npm fail-open twin. With
+    # -format json govulncheck exits 0 on a COMPLETED scan regardless of
+    # findings (v1.11.0 doc.go; exit 3 is text-mode only), so a nonzero
+    # exit means the scan did not complete. Measured 2026-12-28:
+    # pointing the leg at a directory with no go.mod emitted a
+    # config-only stream with exit 1, and grading the stream alone
+    # reported no blocking findings, exit 0. Unknown message keys and
+    # ungradeable findings likewise refuse instead of vanishing.
+    config = {"config": {"protocol_version": "v1.0.0",
+                         "scanner_name": "govulncheck"}}
+    symbol = {"finding": {"osv": "GO-2026-0002", "trace": [
+        {"module": "example.com/dep", "package": "example.com/dep/pkg",
+         "function": "Vuln"},
+        {"module": "example.com/app", "package": "main",
+         "function": "main"}]}}
+    package_level = {"finding": {"osv": "GO-2026-0003", "trace": [
+        {"module": "example.com/dep", "package": "example.com/dep/pkg"}]}}
+
+    def stream(*docs):
+        return "\n".join(json.dumps(d) for d in docs)
+
+    def refused_govuln(label, text, returncode):
+        try:
+            parse_govulncheck_stream(text, returncode, "fixture stderr")
+        except SystemExit:
+            return
+        bad.append(f"govulncheck stream must be refused: {label}")
+
+    refused_govuln("scanner errored (config-only stream, exit 1)",
+                   stream(config), 1)
+    refused_govuln("nonzero exit even with a symbol finding (partial scan)",
+                   stream(config, symbol), 1)
+    refused_govuln("empty stream, exit 0 (wrong binary)",
+                   "", 0)
+    refused_govuln("no config message (not a govulncheck stream)",
+                   stream({"progress": {"message": "x"}}), 0)
+    refused_govuln("unknown/renamed message key",
+                   stream(config, {"findings": [symbol["finding"]]}), 0)
+    refused_govuln("symbol finding with no osv id to grade",
+                   stream(config, {"finding": {
+                       "trace": symbol["finding"]["trace"]}}), 0)
+    refused_govuln("finding with empty trace",
+                   stream(config, {"finding": {"osv": "GO-2026-0004",
+                                                "trace": []}}), 0)
+    refused_govuln("truncated/non-JSON tail after config",
+                   stream(config) + "\n{\"finding\":", 0)
+    if parse_govulncheck_stream(
+            stream(config, {"SBOM": {"modules": []}},
+                   {"progress": {"message": "x"}},
+                   {"osv": {"id": "GO-2026-0005"}}), 0) != set():
+        bad.append("govulncheck clean stream must grade clean")
+    if parse_govulncheck_stream(
+            stream(config, symbol), 0) != {"GO-2026-0002"}:
+        bad.append("govulncheck symbol-called finding must be extracted")
+    if parse_govulncheck_stream(stream(config, package_level), 0) != set():
+        bad.append("govulncheck package-level finding stays advisory")
+    # Allowlist duplicates: verdict() keys entries by id per tool, so a
+    # duplicated (tool, id) silently shadows one entry -- an expired
+    # entry hidden behind a fresh duplicate would never fail. Loading
+    # must refuse; the same id under different tools is not a duplicate.
+    with tempfile.TemporaryDirectory() as td:
+        dup = Path(td) / "allowlist.json"
+        dup.write_text(json.dumps({"entries": [
+            {"tool": "npm", "id": "GHSA-dup", "expires": "2026-01-01",
+             "reason": "expired"},
+            {"tool": "npm", "id": "GHSA-dup", "expires": "2027-01-25",
+             "reason": "shadow"},
+        ]}), encoding="utf-8")
+        try:
+            load_allowlist(dup)
+            bad.append("duplicate allowlist (tool, id) must be refused")
+        except SystemExit:
+            pass
+        dup.write_text(json.dumps({"entries": [
+            {"tool": "npm", "id": "SAME-ID", "expires": "2027-01-25",
+             "reason": "a"},
+            {"tool": "govulncheck", "id": "SAME-ID", "expires": "2027-01-25",
+             "reason": "b"},
+        ]}), encoding="utf-8")
+        if len(load_allowlist(dup)) != 2:
+            bad.append("same id under different tools is not a duplicate")
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print("SELF-TEST OK (13 cases)")
+    print("SELF-TEST OK (26 cases)")
     return 0
 
 
