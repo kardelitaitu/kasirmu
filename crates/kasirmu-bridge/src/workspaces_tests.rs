@@ -4668,3 +4668,202 @@ async fn create_workspace_instance_scoped_refuses_padded_or_control_identities()
         .unwrap();
     assert_eq!(created.name, "Front Counter POS");
 }
+
+// ── Repair-before-scope-filter / stale session role (2026-12-29 audit) ──
+//
+// Two residuals from the terminals:read gate: (1) both repair doors ran
+// the read-repair write BEFORE the assignment scope filter, so a caller
+// whose assignment excludes the workspace type still caused writes into
+// the store DB (the filtered return disclosed nothing, but the write is
+// the side effect an out-of-scope caller must not trigger); (2) the
+// session doors keyed the listing itself on the session's cached
+// role_id, so a demoted account rode the owner bypass in
+// `list_workspaces_inner` even where a permission gate re-derived.
+
+#[tokio::test]
+async fn list_workspaces_scoped_keys_on_the_account_role_not_the_session_claim() {
+    // Account is role-lite (no workspace-type grants); the session still
+    // claims role-owner, as minted before a demotion. The picker listing
+    // must answer for the account row, not the cached claim.
+    let tb = picker_state(|_| {});
+    mint_session(&tb, "stale-token", "user-cashier", "role-owner", "store-a");
+
+    let listed = list_workspaces_scoped(&tb.ctx(), "stale-token").await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&tb, listed, "free").await;
+        return;
+    }
+    let rows = listed.unwrap();
+    assert!(
+        rows.is_empty(),
+        "a demoted account must not ride the session's stale owner claim \
+         into the bypass listing, got {rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn list_workspaces_for_store_scoped_keys_on_the_account_role_not_the_session_claim() {
+    // The terminals:read gate re-derives, but the listing keyed on
+    // session.role_id: an account demoted to a terminals reader with no
+    // workspace-type grants still took the owner bypass via the stale
+    // session claim.
+    let tb = picker_state(|conn| {
+        conn.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES \
+                ('role-term', 'Terminals', 'Terminal reader', '[\"terminals:read\"]', \
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'); \
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES \
+                ('user-term', 'term', 'hash', 'Term', 'role-term', 1, \
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+    });
+    mint_session(&tb, "stale-token", "user-term", "role-owner", "store-a");
+
+    let listed = list_workspaces_for_store_scoped(&tb.ctx(), "stale-token", "store-a".into()).await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&tb, listed, "free").await;
+        return;
+    }
+    let rows = listed.unwrap();
+    assert!(
+        rows.is_empty(),
+        "terminals reader with no workspace-type grants sees no instances \
+         whatever role the session claims, got {rows:?}"
+    );
+}
+
+/// Owner whose assignment scopes workspaces to `restaurant-pos` only,
+/// a global `store-pos` row, and an emptied store-a DB: the repair
+/// fixture, with the only global row OUTSIDE the caller's assignment.
+fn out_of_scope_repair_state() -> TestBridge {
+    let tb = picker_state(|conn| {
+        Store::new(conn)
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: true,
+                    branches: vec![],
+                    workspaces_all: false,
+                    workspaces: vec!["restaurant-pos".into()],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO locations (id, name) VALUES ('store-a', 'Store A');\
+             INSERT INTO workspace_instances (id, type_key, location_id, name, description, colour, status) \
+             VALUES ('ws-global-a', 'store-pos', 'store-a', 'POS', '', NULL, 'active');",
+        )
+        .unwrap();
+    });
+    let conn = tb.db_manager().open_store("store-a").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute("DELETE FROM workspace_instances", []).unwrap();
+    db.execute("DELETE FROM locations", []).unwrap();
+    drop(db);
+    tb
+}
+
+fn repaired_row_count(tb: &TestBridge) -> i64 {
+    let conn = tb.db_manager().open_store("store-a").unwrap();
+    let db = conn.lock().unwrap();
+    db.query_row(
+        "SELECT COUNT(*) FROM workspace_instances WHERE id = 'ws-global-a'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn list_workspaces_does_not_repair_rows_outside_the_callers_assignment() {
+    let tb = out_of_scope_repair_state();
+    let secret = tb.ctx().picker_ticket_secret.clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let ticket = crate::picker::sign_picker_ticket(&secret, "user-owner", now + 300);
+
+    let listed = list_workspaces(&tb.ctx(), ticket, "store-a".into()).await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&tb, listed, "free").await;
+        return;
+    }
+    let rows = listed.unwrap();
+    assert!(
+        rows.is_empty(),
+        "out-of-scope type stays hidden, got {rows:?}"
+    );
+    assert_eq!(
+        repaired_row_count(&tb),
+        0,
+        "an assignment-out-of-scope caller must not trigger the read-repair write"
+    );
+}
+
+#[tokio::test]
+async fn list_workspaces_for_store_scoped_does_not_repair_rows_outside_the_assignment() {
+    // Branch dimension: the session context (store-a/store-pos) is IN
+    // scope, so the scope-aware terminals:read gate admits; the NAMED
+    // store-b is outside the assignment branches, which only the final
+    // filter enforced -- after the repair had already written into
+    // store-b. (The workspace-type dimension is denied at the gate
+    // itself, because the gate checks the session type.)
+    let tb = picker_state(|conn| {
+        Store::new(conn)
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-a".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO locations (id, name) VALUES ('store-b', 'Store B');             INSERT INTO workspace_instances (id, type_key, location_id, name, description, colour, status)              VALUES ('ws-global-b', 'store-pos', 'store-b', 'POS', '', NULL, 'active');",
+        )
+        .unwrap();
+    });
+    {
+        let conn = tb.db_manager().open_store("store-b").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute("DELETE FROM workspace_instances", []).unwrap();
+        db.execute("DELETE FROM locations", []).unwrap();
+    }
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+
+    let listed = list_workspaces_for_store_scoped(&tb.ctx(), "owner-token", "store-b".into()).await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&tb, listed, "free").await;
+        return;
+    }
+    let rows = listed.unwrap();
+    assert!(
+        rows.is_empty(),
+        "out-of-branch store stays hidden, got {rows:?}"
+    );
+    let conn = tb.db_manager().open_store("store-b").unwrap();
+    let db = conn.lock().unwrap();
+    let cached: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM workspace_instances WHERE id = 'ws-global-b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        cached, 0,
+        "an assignment-out-of-scope caller must not trigger the read-repair write"
+    );
+}

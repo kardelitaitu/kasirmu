@@ -16,8 +16,8 @@ use serde::Serialize;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-use kasirmu_core::db::Store;
 use kasirmu_core::db::workspaces::{CreateWorkspaceInstanceArgs, WorkspaceDto};
+use kasirmu_core::db::{Store, assignments::Assignment};
 use kasirmu_core::permissions;
 use kasirmu_core::subscription::TenantSubscription;
 
@@ -218,6 +218,29 @@ fn require_store_access(
     Ok(())
 }
 
+/// Scope-filter through the caller's assignment (ADR #35 D5): global /
+/// legacy pass all, scoped keeps in-scope store + type; applied BEFORE the
+/// read-repair so out-of-scope rows are never written by the caller.
+fn in_assignment_scope(
+    mut rows: Vec<WorkspaceDto>,
+    a: &Option<Assignment>,
+    store: &str,
+) -> Vec<WorkspaceDto> {
+    if let Some(a) = a {
+        rows.retain(|d| a.matches_scope(Some(store), Some(&d.type_key)));
+    }
+    rows
+}
+/// Live account-row role for a session (missing/inactive refused): listings
+/// must not key on the cached session role_id a demotion leaves stale.
+fn live_role_id(store: &Store<'_>, user_id: &str) -> Result<String, BridgeError> {
+    store
+        .get_user(user_id)?
+        .filter(|u| u.is_active)
+        .map(|u| u.role_id)
+        .ok_or_else(|| BridgeError::PermissionDenied("session account is not live".into()))
+}
+
 /// Load the tenant subscription: clock-rollback validated and signature
 /// verified before its tier is honoured. Absent row: Free, or refuse if
 /// `required` (quota/remediation doors must not invent a subscription).
@@ -333,22 +356,14 @@ pub async fn list_workspaces(
             global_rows
         };
 
-        if !global_rows.is_empty() {
-            repair_store_db_from_global_rows(&conn, &global_rows);
-            rows = global_rows;
+        // Scope-filter BEFORE the repair write (see helper).
+        rows = in_assignment_scope(global_rows, &assignment, &store_id);
+        if !rows.is_empty() {
+            repair_store_db_from_global_rows(&conn, &rows);
         }
     }
 
-    // 4. Scope-filter the listing through the user's assignment (ADR #35 D5
-    //    / spec 0048): global assignments and legacy users pass everything;
-    //    a scoped assignment keeps only in-scope store + workspace type.
-    Ok(match assignment {
-        Some(assignment) => rows
-            .into_iter()
-            .filter(|d| assignment.matches_scope(Some(&store_id), Some(&d.type_key)))
-            .collect(),
-        None => rows,
-    })
+    Ok(in_assignment_scope(rows, &assignment, &store_id))
 }
 
 /// List screens (nav items) for a workspace type during boot/workspace
@@ -437,11 +452,12 @@ pub async fn list_workspaces_scoped(
     // honors the signed payload's allowed_types_json — a Plus +
     // restaurant_starter bundle lists kds even though the Plus tier
     // statically excludes it (C3.2).
-    let (sub, assignment) = {
+    let (sub, assignment, role_id) = {
         let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         let sub = load_subscription(&global_db, false)?;
         let assignment = Store::new(&global_db).assignment_for_user(&session.user_id)?;
-        (sub, assignment)
+        let role_id = live_role_id(&Store::new(&global_db), &session.user_id)?;
+        (sub, assignment, role_id)
     };
     let conn = ctx
         .db_manager
@@ -452,23 +468,12 @@ pub async fn list_workspaces_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.list_workspaces_with_entitlement(
-        &session.role_id,
+        &role_id,
         Some(&session.user_id),
         &session.store_id,
         &sub,
     )?;
-    // Scope-filter through the user's assignment (scoped-sessions follow-up):
-    // global assignments and legacy users (no assignment) pass everything; a
-    // scoped assignment keeps only instances whose store (branch) and
-    // workspace type are in scope — fail closed, so a scoped member cannot
-    // switch into an out-of-scope workspace type after login.
-    Ok(match assignment {
-        Some(assignment) => rows
-            .into_iter()
-            .filter(|d| assignment.matches_scope(Some(&session.store_id), Some(&d.type_key)))
-            .collect(),
-        None => rows,
-    })
+    Ok(in_assignment_scope(rows, &assignment, &session.store_id))
 }
 
 /// Get a single workspace instance. `is_default` reflects the session user. ADR #7.
@@ -943,21 +948,22 @@ pub async fn list_workspaces_for_store_scoped(
     // be `Send`, and holding the Arc across any `.await` breaks it. That is
     // exactly how this function failed to compile once: the read-repair added a
     // second `ctx.lock_global().await` below the store open.
-    let (assignment, sub, global_rows) = {
+    let (assignment, sub, global_rows, role_id) = {
         let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         let sub = load_subscription(&global_db, false)?;
         require_store_access(&global_db, &session.user_id, &store_id)?;
         let assignment = Store::new(&global_db).assignment_for_user(&session.user_id)?;
+        let role_id = live_role_id(&Store::new(&global_db), &session.user_id)?;
         // The read-repair's source rows, fetched while the global db is already
         // locked. Cheap: it is one indexed listing, and it is only USED when the
         // store db turns out to be empty (see below).
         let global_rows = Store::new(&global_db).list_workspaces_with_entitlement(
-            &session.role_id,
+            &role_id,
             Some(&session.user_id),
             &store_id,
             &sub,
         )?;
-        (assignment, sub, global_rows)
+        (assignment, sub, global_rows, role_id)
     };
     let conn = ctx
         .db_manager
@@ -970,7 +976,7 @@ pub async fn list_workspaces_for_store_scoped(
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         Store::new(&db).list_workspaces_with_entitlement(
-            &session.role_id,
+            &role_id,
             Some(&session.user_id),
             &store_id,
             &sub,
@@ -983,30 +989,18 @@ pub async fn list_workspaces_for_store_scoped(
     // provisioned terminal whose workspaces live in the GLOBAL `kasir.db` while
     // the store file it just opened is still empty.
     //
-    // `list_workspaces_with_entitlement` is `list_workspaces_inner` plus a tier
-    // `retain`, so repairing the store DB here does not weaken the entitlement
-    // filter: the retained set is what gets returned, and the repair only writes
-    // the rows the global DB already holds for THIS user and store.
+    // Repairing does not weaken the entitlement filter: the retained set is
+    // what gets returned, and only rows held for THIS user/store are written.
     //
     // NO `.await` here: the store connection is not `Send`, so this block must
     // stay synchronous (see the note above the global-db block).
+    // Scope-filter before writing: gate checks session, not named branch.
+    let global_rows = in_assignment_scope(global_rows, &assignment, &store_id);
     if rows.is_empty() && !global_rows.is_empty() {
         repair_store_db_from_global_rows(&conn, &global_rows);
         rows = global_rows;
     }
-
-    // Scope-filter through the user's assignment: a scoped member listing an
-    // explicitly named store outside their branch scope, or a workspace type
-    // outside their workspace scope, sees nothing (fail closed) — the
-    // terminal-management screen cannot switch them into an out-of-scope
-    // workspace after login. Global assignments and legacy users pass through.
-    Ok(match assignment {
-        Some(assignment) => rows
-            .into_iter()
-            .filter(|d| assignment.matches_scope(Some(&store_id), Some(&d.type_key)))
-            .collect(),
-        None => rows,
-    })
+    Ok(in_assignment_scope(rows, &assignment, &store_id))
 }
 
 // ── Legacy Commands (backward compatible) ────────────────────────────
