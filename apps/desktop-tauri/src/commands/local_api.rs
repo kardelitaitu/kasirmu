@@ -53,13 +53,6 @@ async fn persist(state: &AppState, key: &str, value: &str) -> Result<(), AppErro
     persist_setting(&db, key, value)
 }
 
-/// Persist the enabled intent, then snapshot status.
-async fn persist_enabled(state: &AppState, enabled: bool) -> Result<LocalApiStatus, AppError> {
-    let value = if enabled { "1" } else { "0" };
-    persist(state, local_api::SETTINGS_ENABLED, value).await?;
-    build_status(state).await
-}
-
 /// Read port + secret + served-store API connection from state.
 ///
 /// The global-db guard is dropped before returning —
@@ -116,12 +109,16 @@ pub(crate) async fn start_and_store(
     Ok(())
 }
 
-/// Take the running handle out of its slot (callers hold the op lock).
-/// Scoped take: `if let Some(h) = lock.await.take()` keeps the slot
-/// guard alive through the whole body, and `start_and_store` re-locks
-/// the slot — the task would deadlock against its own guard.
-async fn take_running(state: &AppState) -> Option<local_api::LocalApiHandle> {
-    state.local_api.lock().await.take()
+/// Stop the running server, returning its port (callers hold the op
+/// lock); `None` when already stopped. The take is scoped to its own
+/// statement: `if let Some(h) = lock.await.take()` would keep the slot
+/// guard alive through the body, and `start_and_store` re-locks the
+/// slot — the task would deadlock against its own guard.
+async fn stop_running(state: &AppState) -> Option<u16> {
+    let handle = state.local_api.lock().await.take()?;
+    let port = handle.port;
+    handle.stop_async().await;
+    Some(port)
 }
 
 /// Restart the running server after a persisted mutation (port /
@@ -139,11 +136,9 @@ async fn restart_or_roll_back(
     port: Option<u16>,
     restore: impl std::future::Future<Output = Result<(), AppError>>,
 ) -> Result<(), AppError> {
-    let Some(handle) = take_running(state).await else {
+    let Some(old_port) = stop_running(state).await else {
         return Ok(());
     };
-    let old_port = handle.port;
-    handle.stop_async().await;
     let Err(err) = start_and_store(state, image_dir.clone(), port.unwrap_or(old_port)).await else {
         return Ok(());
     };
@@ -189,25 +184,35 @@ async fn run_set_enabled(
     let _op = state.local_api_op.lock().await;
 
     if !enabled {
-        if let Some(handle) = take_running(state).await {
-            handle.stop_async().await;
+        // Persist BEFORE stopping: stop is infallible, persist is not.
+        // Stopping first and then failing to persist enabled=0 would
+        // report Err with the API dead and the setting still on — boot
+        // auto-start resurrects a server the operator just turned off.
+        // Persisting first leaves a failed disable fully untouched:
+        // server up, intent on, error reported.
+        persist(state, local_api::SETTINGS_ENABLED, "0").await?;
+        stop_running(state).await;
+    } else if state.local_api.lock().await.is_some() {
+        // Already running? Idempotent success — but still persist the
+        // enabled intent: a server started without it (boot auto-start
+        // race) would otherwise report success here and stay off next
+        // boot. A persist failure here mutates nothing; it just errs.
+        persist(state, local_api::SETTINGS_ENABLED, "1").await?;
+    } else {
+        start_and_store(state, image_dir, 0).await?;
+        // Persist the enabled intent only AFTER a successful bind, so
+        // a port conflict never leaves an "enabled but not running"
+        // setting to confuse the next boot. If that persist fails,
+        // stop what was just started: reporting Err while the server
+        // keeps serving with the setting still off is the same
+        // half-apply in reverse (the next boot silently drops an API
+        // that is up right now).
+        if let Err(err) = persist(state, local_api::SETTINGS_ENABLED, "1").await {
+            stop_running(state).await;
+            return Err(err);
         }
-        return persist_enabled(state, false).await;
     }
-
-    // Already running? Idempotent success — but still persist the
-    // enabled intent: a server started without it (boot auto-start
-    // race) would otherwise report success here and stay off next boot.
-    if state.local_api.lock().await.is_some() {
-        return persist_enabled(state, true).await;
-    }
-
-    start_and_store(state, image_dir, 0).await?;
-
-    // Persist the enabled intent only AFTER a successful bind, so a
-    // port conflict never leaves an "enabled but not running" setting
-    // to confuse the next boot.
-    persist_enabled(state, true).await
+    build_status(state).await
 }
 
 /// Port change. Logic body of the scoped command; `port` is re-validated
@@ -342,8 +347,11 @@ pub async fn local_api_status_scoped(
 ///
 /// Enabling binds `127.0.0.1:<port>` against the PRIMARY STORE's
 /// database; a port conflict returns an error and leaves the setting
-/// off. Loopback-only by design — LAN exposure is not part of this
-/// surface (see the guide §10).
+/// off. A failure to persist the enabled intent likewise leaves the
+/// prior state intact in both directions: a failed disable keeps the
+/// server up and enabled, a failed enable stops what it just started.
+/// Loopback-only by design — LAN exposure is not part of this surface
+/// (see the guide §10).
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_set_enabled_scoped(

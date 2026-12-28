@@ -652,3 +652,86 @@ async fn set_store_restart_failure_restores_previous_store_and_server() {
         Some("store-b".to_string())
     );
 }
+
+/// Fault injection: refuse every write of the enabled setting, so the
+/// persist step of a toggle fails deterministically (disk-full shape)
+/// without touching the running server or other settings.
+async fn refuse_enabled_persist(state: &AppState) {
+    let db = state.db.lock().await;
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuse_enabled_insert BEFORE INSERT ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_enabled_update BEFORE UPDATE ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        key = local_api::SETTINGS_ENABLED
+    ))
+    .unwrap();
+}
+
+#[tokio::test]
+async fn disable_persist_failure_keeps_server_running_and_enabled() {
+    // Disabling stops the server BEFORE persisting enabled=0 today: if
+    // the persist then fails, the command reports Err while the API is
+    // dead and the setting still says enabled — boot auto-start
+    // resurrects a server the operator just tried to turn off, and
+    // status lies until then. A failed disable must leave the working
+    // server and the persisted intent describing each other.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    refuse_enabled_persist(&state).await;
+
+    let err = run_set_enabled(&state, image_dir.clone(), false).await;
+    assert!(err.is_err(), "persist failure must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "failed disable must not stop the server");
+    assert!(s.enabled, "persisted intent must stay enabled");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on its port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_ENABLED).unwrap(),
+        Some("1".into())
+    );
+}
+
+#[tokio::test]
+async fn enable_persist_failure_stops_just_started_server() {
+    // Twin direction: enabling binds first (so a port conflict never
+    // persists on), then persists enabled=1. If that persist fails,
+    // reporting Err while the just-started server keeps serving —
+    // with the setting still off, so the next boot silently drops an
+    // API that is up right now — is the same half-apply. A failed
+    // enable must stop what it started.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    refuse_enabled_persist(&state).await;
+
+    let err = run_set_enabled(&state, image_dir.clone(), true).await;
+    assert!(err.is_err(), "persist failure must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(!s.running, "failed enable must stop the started server");
+    assert!(!s.enabled, "persisted intent must stay disabled");
+    assert!(s.base_url.is_none());
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_err(),
+        "rolled-back server must not answer on its port"
+    );
+    let db = state.db.lock().await;
+    assert_ne!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_ENABLED).unwrap(),
+        Some("1".into()),
+        "persisted setting must not claim enabled"
+    );
+}
