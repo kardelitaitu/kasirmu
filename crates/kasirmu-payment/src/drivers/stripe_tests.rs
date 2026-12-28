@@ -672,3 +672,85 @@ async fn stripe_unbuildable_client_refuses_instead_of_plain_fallback() {
         "{err:?}"
     );
 }
+
+// ── Refund ceiling and intent echo cross-check ────────────────
+// Mutation-found survivors: dropping the refundable-ceiling check
+// (`amount > refundable`) and dropping the currency half of the
+// intent echo check both survived the whole lib suite.
+
+#[tokio::test]
+async fn stripe_refund_above_the_captured_amount_is_refused_before_submitting() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    // Partial capture: 5000 authorized, only 3000 captured, so the
+    // refundable ceiling is 3000, not the authorized amount.
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_partial"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_partial","amount":5000,"amount_received":3000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"re_1","amount":3000,"currency":"usd","status":"succeeded","payment_intent":"pi_partial"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let over = Money {
+        minor_units: 3001,
+        currency: "USD".parse().unwrap(),
+    };
+    let err = proc
+        .refund("pi_partial", Some(over), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "only the original-charge lookup may run");
+    assert_eq!(reqs[0].method.as_str(), "GET");
+
+    // Refunding exactly the captured amount still goes through.
+    let exact = Money {
+        minor_units: 3000,
+        currency: "USD".parse().unwrap(),
+    };
+    let result = proc.refund("pi_partial", Some(exact), None).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.amount_charged.minor_units, 3000);
+}
+
+#[tokio::test]
+async fn stripe_authorize_intent_echo_must_match_amount_and_currency() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for (label, body) in [
+        (
+            "amount",
+            r#"{"id":"pi_echo","amount":999,"amount_received":0,"currency":"usd","status":"requires_capture"}"#,
+        ),
+        (
+            "currency",
+            r#"{"id":"pi_echo","amount":1000,"amount_received":0,"currency":"eur","status":"requires_capture"}"#,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/payment_intents"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+        let err = proc
+            .authorize(&stripe_request(1000))
+            .await
+            .expect_err(&format!("{label}: mismatched intent echo must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
+}
