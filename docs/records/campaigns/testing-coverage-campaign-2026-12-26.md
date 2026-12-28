@@ -14564,3 +14564,64 @@ The trap worth keeping: the cart panel renders the POS-state mock's `lines`, not
 cart, so clicking a product tile cannot put anything in it. Seed the line through
 `createUsePosStateMock({ lines: [...] })` — the first draft of this case clicked a tile and found no
 override button at all.
+
+## Round 253 — a whole auth surface nobody had called (2026-12-28, backend)
+
+Ranking the workspace by dark lines from the round-252 pair put one file far above the rest:
+`crates/kasirmu-core/src/desktop_link.rs` at **148 of 364 lines dark (59.3%)**. The reason was not a
+hard seam. The file holds TWO halves — the device-link/pairing calls, which have had a suite since
+they landed, and the `/web/*` email sign-in (the website's account step), which had **none**: a
+`--all-features` run proved `request_web_login_code`, `verify_web_login_code`, `login_web_password`
+and the shared `post_web_json` mapper had never been executed by any test.
+
+Those three POSTs are the only browser-free way a merchant signs in. They cannot be called from the
+WebView (`/web/*` enforces an Origin allowlist that a Tauri origin is not on), so this Rust seam IS
+the product surface — and its error mapping is what the wizard shows: a refusal must arrive as a
+FIELD error (retype the code, retype the password) while an outage must stay an Internal.
+
+### What the seven new tests pin
+
+| test | what it holds |
+|------|----------------|
+| `request_web_login_code_posts_the_address…` | POSTs `WEB_OTP_REQUEST_PATH` with the typed address, ignores the reply body |
+| `verify_web_login_code_returns_the_session_token` | spends `WEB_OTP_VERIFY_PATH`, parses `{token}`, and the Debug impl does NOT print it |
+| `login_web_password_posts_the_address_and_the_password` | POSTs `WEB_LOGIN_PASSWORD_PATH` with both fields |
+| `a_refused_code_or_password_maps_to_its_own_field` | 401 → field `code`; 401 → field `password`; 503 (no SMTP) → field `email` |
+| `a_server_fault_or_a_torn_body_stays_internal` | 500 → Internal carrying the status; a 200 with a non-JSON body names the STEP (`sign-in code response` / `password sign-in response`); a refused connection carries the base URL |
+| `an_unactivated_device_starts_and_finishes_a_link_without_a_key` | an empty key sends `"pre_activation":true` on BOTH the start and the consume call, and no Authorization header |
+| `a_torn_link_reply_or_an_unreachable_pairing_is_internal` | a torn start reply names `link start response`; a refused pairing start/poll names the deployment URL |
+
+Two of the suites' existing cases also gained the redaction contract: `PairingSessionStart`'s poll
+token and `TerminalCredential`'s device secret must print as `<redacted>` while their non-secret
+fields still print. Those impls are what a log line would carry, and nothing had ever called them.
+
+### Measured
+
+| | lines covered | percent |
+|---|---|---|
+| pair run B (before) | 216 / 364 | 59.3% |
+| after the five web-login tests | 304 / 364 | 83.5% |
+| after the `Internal`/`login` torn-body and refused-connection cases | 320 / 364 | 87.9% |
+| after the redaction assertions | 331 / 364 | **90.9%** |
+
+115 lines in one round, and the crate moves with it: `kasirmu-core` 32,663/35,170 = 92.87% before,
+32,778/35,170 = 93.19% after (the pair's own denominator; the targeted run only executes this file's
+tests). No floor is raised here: the ratchet takes a CONFIRMING PAIR, and this measurement is one
+instrumented run on a subset.
+
+### What is still dark in the file (24 lines) and why
+
+- the `reqwest::Client::builder().build()` failure arm in both mappers — a builder with a static
+  timeout cannot fail to build, so this is dead by construction;
+- the 400/403/429 refusal mapping inside `post_json` (only the pairing calls can reach it with a
+  non-400 status in the tests written so far);
+- the error-propagation `?` lines and torn-body arms of the three calls this batch did not feed a
+  malformed 200 (`start_desktop_link`'s `?` at :228, and the consume trio at :269/:312/:316).
+
+### Lesson
+
+On the Rust side the biggest dark file can be a WHOLE SURFACE, not a set of arms: the two halves of
+`desktop_link.rs` sit 200 lines apart and only one had a suite, so the ranking called the file
+"59% covered" when the truth was "one of its two features is tested". When a file's module doc lists
+the calls by name, check each name against the test file before hunting lines — the pairing half's
+tests made the web half look defended.
