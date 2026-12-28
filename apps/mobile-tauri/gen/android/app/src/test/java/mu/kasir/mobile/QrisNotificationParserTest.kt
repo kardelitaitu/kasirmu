@@ -400,6 +400,45 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun nonSettledQrisStatesNeverParseAsPayment() {
+        // Merchant apps also notify the non-settled states of a QRIS
+        // invoice: awaiting payment, processing, failed, cancelled,
+        // expired, rejected, refunded. Those texts carry the same
+        // payment keywords ("qris", "pembayaran", even "berhasil" on a
+        // refund), so they used to parse as money arriving and could
+        // auto-confirm a sale nobody has paid for yet -- or one whose
+        // money is on its way back to the customer.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 gagal",
+            "Transaksi QRIS Rp 50.000 tidak berhasil",
+            "Menunggu pembayaran QRIS Rp 50.000",
+            "Pembayaran QRIS Rp 50.000 sedang diproses",
+            "Transaksi QRIS Rp 50.000 dibatalkan",
+            "QRIS Rp 50.000 kedaluwarsa, pembayaran belum diterima",
+            "Refund pembayaran QRIS Rp 50.000 berhasil dikembalikan ke pelanggan",
+            "Pengembalian dana QRIS Rp 50.000 berhasil",
+            "Pembayaran QRIS Rp 50.000 ditolak oleh bank",
+            "QRIS payment Rp 50.000 pending"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A settled payment still parses.
+        val settled = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",

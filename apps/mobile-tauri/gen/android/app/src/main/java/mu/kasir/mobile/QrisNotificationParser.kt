@@ -107,7 +107,24 @@ object QrisNotificationParser {
         "kamu berhasil mengirim", "anda berhasil mengirim",
         "kamu berhasil kirim", "anda berhasil kirim",
         "kamu berhasil membayar", "anda berhasil membayar",
-        "penarikan", "tarik tunai"
+        "penarikan", "tarik tunai",
+        // Non-settled QRIS states. Merchant apps notify awaiting-payment,
+        // processing, failed, cancelled, expired, rejected and refunded
+        // invoices with the same "qris"/"pembayaran" keywords (a refund
+        // even carries "berhasil"), so without these an unpaid -- or
+        // already-returned -- amount reads as money arriving and can
+        // auto-confirm the sale. Refusing is fail-safe: a settled payment
+        // whose text also mentions one of these states falls back to
+        // manual confirmation instead of confirming wrongly.
+        "gagal", "tidak berhasil", "belum berhasil", "belum diterima",
+        "belum masuk", "belum dibayar", "menunggu pembayaran",
+        "sedang diproses", "dalam proses", "pending", "tertunda",
+        "dibatalkan", "pembatalan", "transaksi batal",
+        "kedaluwarsa", "kadaluarsa", "expired",
+        "ditolak", "penolakan", "declined",
+        "refund", "pengembalian dana", "dikembalikan", "reversal",
+        "chargeback", "payment failed", "transaction failed",
+        "payment pending", "cancelled", "canceled"
     )
 
     // Labels marking an Rp figure as something other than the paid amount:
