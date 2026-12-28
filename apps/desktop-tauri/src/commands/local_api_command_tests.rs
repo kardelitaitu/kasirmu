@@ -4,18 +4,22 @@
 
 use super::*;
 use crate::state::AppState;
-use std::sync::atomic::{AtomicU16, Ordering};
 
-/// One-shot start-failure injection for the rotation bind-race test:
+/// One-shot start-failure injection for the bind-race rollback tests:
 /// armed with the running server's port, consumed by the next
 /// `start_and_store` on that port (the `cfg(test)` hook there).
-/// Port-keyed so a parallel test's start can never consume it.
-static FAIL_NEXT_START_PORT: AtomicU16 = AtomicU16::new(0);
+/// A port SET, not a single slot: two rollback tests arm in parallel
+/// and must neither overwrite nor consume each other's injection.
+static FAIL_NEXT_START_PORTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<u16>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn arm_fail_next_start(port: u16) {
+    FAIL_NEXT_START_PORTS.lock().unwrap().insert(port);
+}
 
 pub(super) fn take_fail_next_start(port: u16) -> bool {
-    FAIL_NEXT_START_PORT
-        .compare_exchange(port, 0, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
+    FAIL_NEXT_START_PORTS.lock().unwrap().remove(&port)
 }
 
 #[tokio::test]
@@ -552,7 +556,7 @@ async fn rotate_secret_restart_failure_restores_old_secret_and_server() {
         local_api::load_or_create_secret(&db).unwrap()
     };
 
-    FAIL_NEXT_START_PORT.store(port, Ordering::SeqCst);
+    arm_fail_next_start(port);
     let err = run_rotate_secret(&state, image_dir.clone()).await;
     assert!(err.is_err(), "restart failure must surface as Err");
 
@@ -575,5 +579,76 @@ async fn rotate_secret_restart_failure_restores_old_secret_and_server() {
             .await
             .is_ok(),
         "rolled-back server must answer on the old port"
+    );
+}
+
+#[tokio::test]
+async fn set_store_restart_failure_restores_previous_store_and_server() {
+    // Bind-race residue: preflight proves the target store opens and
+    // the new selection persists, then the restart bind fails (another
+    // process grabbed the port in the stop-to-start window). Reporting
+    // Err while the persisted setting points at the new store and the
+    // API is dead is the bug: boot auto-start would retry the new
+    // store while merchant scripts hit a dead port. A failed switch
+    // must restore the previous persisted selection AND restart the
+    // old server on the same port — in both directions (the rollback
+    // target is the previous selection, not always the primary).
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+
+    arm_fail_next_start(port);
+    let err = run_set_store(&state, image_dir.clone(), "store-b").await;
+    assert!(err.is_err(), "restart failure must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must be restarted after failed store switch"
+    );
+    assert_eq!(s.store_id, "default", "persisted store must roll back");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "rolled-back server must answer on the old port"
+    );
+    {
+        let db = state.db.lock().await;
+        assert_ne!(
+            kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+            Some("store-b".to_string()),
+            "persisted setting must not point at the unswitched store"
+        );
+    }
+
+    // Reverse direction: from store-b, a failed reset to primary must
+    // restore store-b, not the empty/primary selection.
+    run_set_store(&state, image_dir.clone(), "store-b")
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "store-b");
+    arm_fail_next_start(port);
+    let err = run_set_store(&state, image_dir.clone(), "").await;
+    assert!(err.is_err(), "restart failure must surface as Err");
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "store-b server must be restarted");
+    assert_eq!(s.store_id, "store-b", "previous selection must restore");
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some("store-b".to_string())
     );
 }

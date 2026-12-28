@@ -124,16 +124,38 @@ async fn take_running(state: &AppState) -> Option<local_api::LocalApiHandle> {
     state.local_api.lock().await.take()
 }
 
-/// Restart the running server on its current port (secret rotation /
-/// store switch: the changed state lives in the serve state, not the
-/// socket). No-op when stopped.
-async fn restart_running(state: &AppState, image_dir: PathBuf) -> Result<(), AppError> {
-    if let Some(handle) = take_running(state).await {
-        let port = handle.port;
-        handle.stop_async().await;
-        start_and_store(state, image_dir, port).await?;
+/// Restart the running server after a persisted mutation (port /
+/// secret / store: the changed state lives in the serve state, not
+/// the socket), rolling back on failure. `port` is the restart port
+/// (`None` = current port); `restore` undoes the persisted mutation
+/// and runs ONLY if the restart fails (bind race), after which the
+/// old server is restarted on its old port — a failed change must
+/// not kill a working API or leave the persisted setting describing
+/// a dead one. No-op when stopped (the mutation simply persists for
+/// the next enable/boot).
+async fn restart_or_roll_back(
+    state: &AppState,
+    image_dir: PathBuf,
+    port: Option<u16>,
+    restore: impl std::future::Future<Output = Result<(), AppError>>,
+) -> Result<(), AppError> {
+    let Some(handle) = take_running(state).await else {
+        return Ok(());
+    };
+    let old_port = handle.port;
+    handle.stop_async().await;
+    let Err(err) = start_and_store(state, image_dir.clone(), port.unwrap_or(old_port)).await else {
+        return Ok(());
+    };
+    let restored = async {
+        restore.await?;
+        start_and_store(state, image_dir, old_port).await
     }
-    Ok(())
+    .await;
+    Err(match restored {
+        Ok(()) => err,
+        Err(rb) => AppError::Internal(format!("{err}; rollback to {old_port} failed: {rb}")),
+    })
 }
 
 /// Build the status snapshot from current settings + running handle.
@@ -209,27 +231,12 @@ async fn run_set_port(
         previous
     };
 
-    // Restart if running so the new port takes effect immediately.
-    // stop_async guarantees the old listener is gone before re-binding
-    // (review MED-3: rapid disable→enable on the same port).
-    let Some(handle) = take_running(state).await else {
-        return build_status(state).await;
-    };
-    let old_port = handle.port;
-    handle.stop_async().await;
-    if let Err(err) = start_and_store(state, image_dir.clone(), port).await {
-        // Roll back: a taken new port must not kill a working server
-        // or leave the persisted setting describing a dead one.
-        let restored = async {
-            persist(state, local_api::SETTINGS_PORT, &previous.to_string()).await?;
-            start_and_store(state, image_dir, old_port).await
-        }
-        .await;
-        return Err(match restored {
-            Ok(()) => err,
-            Err(rb) => AppError::Internal(format!("{err}; rollback to {old_port} failed: {rb}")),
-        });
-    }
+    // Restart if running so the new port takes effect immediately;
+    // a taken new port rolls back to the previous port + old server.
+    restart_or_roll_back(state, image_dir, Some(port), async {
+        persist(state, local_api::SETTINGS_PORT, &previous.to_string()).await
+    })
+    .await?;
     build_status(state).await
 }
 
@@ -249,13 +256,7 @@ async fn run_rotate_secret(
     // Stopped rotation needs no preflight: it is also the recovery
     // path for a leaked secret and must not depend on store health.
     if state.local_api.lock().await.is_some() {
-        let store_id = {
-            let db = state.db.lock().await;
-            local_api::resolve_port(&db).map_err(AppError::Internal)?;
-            local_api::resolve_store_id(&db)
-        };
-        local_api::open_api_store_connection(&state.db_manager, &store_id)
-            .map_err(AppError::Internal)?;
+        prepare(state).await?;
     }
 
     let old_secret = {
@@ -266,30 +267,14 @@ async fn run_rotate_secret(
     };
 
     // Running server still holds the OLD secret in its AppState —
-    // restart it so the new key takes effect immediately. If the
-    // restart still fails after preflight (bind race: another process
-    // grabbed the port in the stop-to-start window), restore the old
-    // secret and restart the old server: a failed rotation must not
-    // kill the working API or silently change the credential while
-    // reporting Err (same rollback shape as the port change).
-    let port = state.local_api.lock().await.as_ref().map(|h| h.port);
-    if let Err(err) = restart_running(state, image_dir.clone()).await {
-        let Some(port) = port else {
-            return Err(err);
-        };
-        let restored = async {
-            let db = state.db.lock().await;
-            kasirmu_core::Settings::set_local_api_secret(&db, &old_secret)
-                .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))?;
-            drop(db);
-            start_and_store(state, image_dir, port).await
-        }
-        .await;
-        return Err(match restored {
-            Ok(()) => err,
-            Err(rb) => AppError::Internal(format!("{err}; rollback to {port} failed: {rb}")),
-        });
-    }
+    // restart it so the new key takes effect immediately; a restart
+    // failure restores the old secret + old server.
+    restart_or_roll_back(state, image_dir, None, async {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set_local_api_secret(&db, &old_secret)
+            .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))
+    })
+    .await?;
     build_status(state).await
 }
 
@@ -305,15 +290,22 @@ async fn run_set_store(
 ) -> Result<LocalApiStatus, AppError> {
     let _op = state.local_api_op.lock().await;
     let store_id = store_id.trim();
-    let target = {
+    let (target, previous) = {
         let db = state.db.lock().await;
-        if store_id.is_empty() {
+        // Exact previous selection (empty/absent = primary) so a
+        // rollback restores it verbatim, not an assumed primary.
+        let previous = kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let target = if store_id.is_empty() {
             local_api::primary_store_id(&db)
         } else if local_api::store_exists(&db, store_id) {
             store_id.to_string()
         } else {
             return Err(AppError::Invalid(format!("unknown store: {store_id}")));
-        }
+        };
+        (target, previous)
     };
     // Validate before mutating: a registered store whose database
     // cannot be opened must be refused here, while the working
@@ -323,7 +315,14 @@ async fn run_set_store(
     local_api::open_api_store_connection(&state.db_manager, &target).map_err(AppError::Internal)?;
     persist(state, local_api::SETTINGS_STORE, store_id).await?;
 
-    restart_running(state, image_dir).await?;
+    // If the restart still fails after preflight (bind race), restore
+    // the previous selection and restart the old server: a failed
+    // switch must not kill the working API or leave boot auto-start
+    // retrying the new store while the port is dead.
+    restart_or_roll_back(state, image_dir, None, async {
+        persist(state, local_api::SETTINGS_STORE, &previous).await
+    })
+    .await?;
     build_status(state).await
 }
 
@@ -411,7 +410,8 @@ async fn authorize_set_store_target(
 /// Choose which store the local API serves. Empty string resets to the
 /// primary store. Running servers restart against the new target; a
 /// target whose database cannot be opened is refused before the
-/// persisted setting or the running server is touched.
+/// persisted setting or the running server is touched, and a restart
+/// failure restores the previous selection + old server.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_set_store_scoped(
