@@ -198,3 +198,76 @@ fn s34a_local_ip_degrades_to_loopback_on_bind_or_connect_failure() {
     let parsed: std::net::IpAddr = ip.parse().expect("local ip must parse");
     assert!(!parsed.is_unspecified());
 }
+
+// ── storage health (extracted from the desktop shell) ───────────────
+
+/// The low-space decision is strict: one byte below the 500 MiB
+/// threshold is low, exactly at it is not, and the measured fields and
+/// threshold pass through unswapped.
+#[test]
+fn storage_health_low_space_boundary_is_strict() {
+    let threshold = platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES;
+    let below = storage_health_from(platform_instance_guard::DiskSpace {
+        available_bytes: threshold - 1,
+        total_bytes: threshold * 4,
+    });
+    assert!(below.is_low_space);
+    assert_eq!(below.available_bytes, threshold - 1);
+    assert_eq!(below.total_bytes, threshold * 4);
+    assert_eq!(below.threshold_bytes, threshold);
+
+    let at = storage_health_from(platform_instance_guard::DiskSpace {
+        available_bytes: threshold,
+        total_bytes: threshold * 4,
+    });
+    assert!(!at.is_low_space, "exactly at the threshold is not low");
+
+    let above = storage_health_from(platform_instance_guard::DiskSpace {
+        available_bytes: threshold + 1,
+        total_bytes: threshold * 4,
+    });
+    assert!(!above.is_low_space);
+}
+
+/// The wire shape is camelCase with the threshold the UI renders
+/// against, byte-identical to the desktop struct this replaced.
+#[test]
+fn storage_health_wire_shape_is_camel_case() {
+    let result = storage_health_from(platform_instance_guard::DiskSpace {
+        available_bytes: 1,
+        total_bytes: 2,
+    });
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["availableBytes"], 1);
+    assert_eq!(json["totalBytes"], 2);
+    assert_eq!(json["isLowSpace"], true);
+    assert_eq!(
+        json["thresholdBytes"],
+        platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES
+    );
+}
+
+/// A real volume measures successfully; a NUL-carrying path is refused
+/// as Internal with the desktop shell's original message, never
+/// answered for some other directory.
+#[tokio::test]
+async fn storage_health_measures_real_volume_and_refuses_nul_path() {
+    let measured = get_storage_health(std::path::Path::new(".")).await.unwrap();
+    assert!(measured.total_bytes > 0);
+    assert_eq!(
+        measured.threshold_bytes,
+        platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES
+    );
+    assert_eq!(
+        measured.is_low_space,
+        measured.available_bytes < measured.threshold_bytes
+    );
+
+    let refused = get_storage_health(std::path::Path::new("bad\0path"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, BridgeError::Internal(message) if message.starts_with("failed to query storage space: ")),
+        "unexpected refusal: {refused:?}"
+    );
+}
