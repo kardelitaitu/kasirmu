@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	netmail "net/mail"
 	"strings"
 	"time"
 
@@ -117,9 +118,31 @@ func handleTrial(app core.App) func(e *core.RequestEvent) error {
 		if platform == "" {
 			platform = "unknown"
 		}
+		// Refuse values the collection cannot store as a clean 400
+		// instead of a 500 at save time (platform is a select field,
+		// app_version is capped at 32 chars in the schema).
+		switch platform {
+		case "windows", "android", "linux", "macos", "unknown":
+		default:
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "platform must be one of windows, android, linux, macos",
+			})
+		}
 		appVersion := strings.TrimSpace(req.AppVersion)
 		if appVersion == "" {
 			appVersion = "unknown"
+		}
+		if len(appVersion) > 32 {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "app_version is too long",
+			})
+		}
+		if email := strings.ToLower(strings.TrimSpace(req.Email)); email != "" {
+			if addr, err := netmail.ParseAddress(email); err != nil || addr.Address != email {
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "invalid email address",
+				})
+			}
 		}
 
 		// ── Rate limit: shared persisted per-IP token bucket (5/hr) ──
@@ -287,7 +310,11 @@ func recordTrialClaim(app core.App, email, deviceID, tenantID, key string) (int,
 		rec.Set("tenant_id", []string{tenantID})
 	}
 	if key != "" {
-		rec.Set("trial_keys", `["`+key+`"]`)
+		// Marshal, never concatenate: a key containing a quote or
+		// backslash would corrupt the audit-trail JSON.
+		if b, err := json.Marshal([]string{key}); err == nil {
+			rec.Set("trial_keys", string(b))
+		}
 	}
 	if saveErr := app.Save(rec); saveErr != nil {
 		log.Printf("trial claim: failed to record first claim for %q: %v", email, saveErr)

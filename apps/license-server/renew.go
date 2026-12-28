@@ -147,6 +147,17 @@ func handleRenew(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// ── Trial keys never renew ──────────────────────────────
+		// A trial key mints a short segmented trial at activation
+		// (activate.go); letting it renew would convert a 14/30-day
+		// trial into a full paid term (3 years for an enterprise
+		// trial key) without a purchase.
+		if keyRecord.GetBool("is_trial") {
+			return e.JSON(http.StatusForbidden, map[string]any{
+				"error": "trial license keys cannot be used for renewal",
+			})
+		}
+
 		// ── Check key expiry ────────────────────────────────────
 		// An unused key with a past expiry date is not valid for
 		// renewal — the customer never used it before it expired.

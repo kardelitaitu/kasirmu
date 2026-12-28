@@ -41,9 +41,11 @@ func handleResume(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": err.Error()})
 		}
 
-		// Find tenant by API key
+		// Find tenant by API key. A suspended/revoked tenant gets the
+		// same refusal as renew/status — resuming must not resurrect a
+		// subscription the operator froze.
 		tenant, err := findTenantByAPIKey(app, apiKey)
-		if err != nil {
+		if err != nil || tenant.GetString("status") != "active" {
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid API key"})
 		}
 
@@ -255,6 +257,11 @@ func handleWebResumeSubscription(app core.App) func(e *core.RequestEvent) error 
 		tenant, ok := resolveWebSession(app, e)
 		if !ok {
 			return nil // response already sent
+		}
+		if tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{
+				"error": "tenant account is suspended or revoked",
+			})
 		}
 
 		if !webResumeLimiter.allow(tenant.Id) {

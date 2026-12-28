@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	netmail "net/mail"
@@ -133,15 +134,18 @@ type trialEmailLog struct {
 
 // startTrialEmailScheduler runs the trial email scanner daily at 08:00 UTC.
 // It blocks forever (intended to run as a goroutine from OnServe).
-func startTrialEmailScheduler(app core.App) {
-	// Wait for the first scan until 08:00 UTC tomorrow (or today if
-	// it's before 08:00).
-	now := time.Now().UTC()
-	next8AM := time.Date(now.Year(), now.Month(), now.Day()+1, 8, 0, 0, 0, time.UTC)
-	if now.Hour() < 8 {
-		next8AM = time.Date(now.Year(), now.Month(), now.Day(), 8, 0, 0, 0, time.UTC)
+// nextTrialEmailScan returns the next 08:00 UTC strictly after now.
+func nextTrialEmailScan(now time.Time) time.Time {
+	now = now.UTC()
+	next := time.Date(now.Year(), now.Month(), now.Day(), 8, 0, 0, 0, time.UTC)
+	if !next.After(now) {
+		next = next.AddDate(0, 0, 1)
 	}
-	time.Sleep(time.Until(next8AM))
+	return next
+}
+
+func startTrialEmailScheduler(app core.App) {
+	time.Sleep(time.Until(nextTrialEmailScan(time.Now().UTC())))
 
 	// Run immediately, then every 24 hours.
 	runTrialEmailScanner(app)
@@ -161,9 +165,13 @@ func runTrialEmailScanner(app core.App) {
 
 	log.Println("trial-email-scanner: starting daily scan")
 
-	// 1. Find all active trial subscriptions.
+	// 1. Find active subscriptions and keep the trials. Production
+	// subscriptions have no is_trial column (it lives on license_keys);
+	// the trial marker is the signed payload minted at activation, so
+	// filtering on a column silently matched nothing. isTrialSubscription
+	// accepts either marker.
 	subs, err := app.FindRecordsByFilter("subscriptions",
-		"is_trial = true && status = 'active'",
+		"status = 'active'",
 		"-created", 0, 0)
 	if err != nil {
 		log.Printf("trial-email-scanner: failed to query subscriptions: %v", err)
@@ -174,6 +182,14 @@ func runTrialEmailScanner(app core.App) {
 	sent := 0
 
 	for _, sub := range subs {
+		if !isTrialSubscription(sub) {
+			continue
+		}
+		// No milestone set exists for the 30-day enterprise trial; the
+		// 14-day templates would wrongly say it ends tomorrow.
+		if sub.GetString("tier_key") == "enterprise" {
+			continue
+		}
 		// LSE-23: PocketBase datetimes are "2006-01-02 15:04:05.000Z" (no
 		// "T"), which time.Parse(RFC3339, ...) always rejects — the old
 		// code skipped EVERY subscription, so the scanners never sent a
@@ -236,10 +252,10 @@ func runTrialEmailScanner(app core.App) {
 			// Build the email body with usage data.
 			locale := detectLocale(tenant)
 			subject := milestone.SubjectEN
-			body := fmt.Sprintf(milestone.BodyEN, salesCount, revenue, daysRemaining)
+			body := formatTrialMilestoneBody(milestone.BodyEN, salesCount, revenue, daysRemaining)
 			if locale == "id" {
 				subject = milestone.SubjectID
-				body = fmt.Sprintf(milestone.BodyID, salesCount, revenue, daysRemaining)
+				body = formatTrialMilestoneBody(milestone.BodyID, salesCount, revenue, daysRemaining)
 			}
 
 			// Send the email.
@@ -264,6 +280,32 @@ func runTrialEmailScanner(app core.App) {
 
 	// Win-back scan: find recently expired subscriptions and send re-engagement emails.
 	runWinBackScanner(app)
+}
+
+// isTrialSubscription reports whether a subscription row is a trial:
+// either an is_trial flag (test/legacy schemas) or the signed payload's
+// is_trial marker minted at activation (production).
+func isTrialSubscription(sub *core.Record) bool {
+	if sub.GetBool("is_trial") {
+		return true
+	}
+	var payload struct {
+		IsTrial bool `json:"is_trial"`
+	}
+	if err := json.Unmarshal([]byte(sub.GetString("signed_payload")), &payload); err != nil {
+		return false
+	}
+	return payload.IsTrial
+}
+
+// formatTrialMilestoneBody renders a milestone template. Day-7 bodies
+// carry %s/%d placeholders; day-14 bodies carry none, and Sprintf with
+// surplus args would append %!(EXTRA ...) garbage to the email.
+func formatTrialMilestoneBody(body, salesCount, revenue string, daysRemaining int) string {
+	if !strings.Contains(body, "%") {
+		return body
+	}
+	return fmt.Sprintf(body, salesCount, revenue, daysRemaining)
 }
 
 // emailAlreadySent checks the trial_email_log collection for an existing entry.
@@ -406,17 +448,17 @@ var winBackMilestones = []struct {
 	{
 		DayOffset: 7,
 		LogKey:    "winback_7d",
-		SubjectEN: "We miss you at kasir.mu — here's 20%% off for 3 months",
-		SubjectID: "Kami merindukan Anda di kasir.mu — diskon 20%% untuk 3 bulan",
+		SubjectEN: "We miss you at kasir.mu — here's 20% off for 3 months",
+		SubjectID: "Kami merindukan Anda di kasir.mu — diskon 20% untuk 3 bulan",
 		BodyEN: "Hi there,\n\n" +
 			"We noticed your kasir.mu subscription has ended. We'd love to have you back!\n\n" +
-			"As a welcome-back offer, here's 20%% off for the next 3 months:\n" +
+			"As a welcome-back offer, here's 20% off for the next 3 months:\n" +
 			"https://kasir.mu/pricing?offer=winback20\n\n" +
 			"Your data is still safe — upgrade now and pick up right where you left off.\n\n" +
 			"— The kasir.mu Team",
 		BodyID: "Halo,\n\n" +
 			"Kami perhatikan langganan kasir.mu Anda sudah berakhir. Kami ingin Anda kembali!\n\n" +
-			"Sebagai penawaran kembali, berikut diskon 20%% untuk 3 bulan ke depan:\n" +
+			"Sebagai penawaran kembali, berikut diskon 20% untuk 3 bulan ke depan:\n" +
 			"https://kasir.mu/pricing?offer=winback20\n\n" +
 			"Data Anda masih aman — upgrade sekarang dan lanjutkan dari mana Anda berhenti.\n\n" +
 			"— Tim kasir.mu",
@@ -424,17 +466,17 @@ var winBackMilestones = []struct {
 	{
 		DayOffset: 30,
 		LogKey:    "winback_30d",
-		SubjectEN: "Last chance: 30%% off kasir.mu — your data expires soon",
-		SubjectID: "Kesempatan terakhir: diskon 30%% kasir.mu — data Anda segera expired",
+		SubjectEN: "Last chance: 30% off kasir.mu — your data expires soon",
+		SubjectID: "Kesempatan terakhir: diskon 30% kasir.mu — data Anda segera expired",
 		BodyEN: "Hi there,\n\n" +
 			"It's been a month since your kasir.mu subscription ended. This is our final offer.\n\n" +
-			"Upgrade now with 30%% off for 3 months:\n" +
+			"Upgrade now with 30% off for 3 months:\n" +
 			"https://kasir.mu/pricing?offer=winback30\n\n" +
 			"After this, your data will be permanently deleted per our retention policy.\n\n" +
 			"— The kasir.mu Team",
 		BodyID: "Halo,\n\n" +
 			"Sudah sebulan sejak langganan kasir.mu Anda berakhir. Ini penawaran terakhir kami.\n\n" +
-			"Upgrade sekarang dengan diskon 30%% untuk 3 bulan:\n" +
+			"Upgrade sekarang dengan diskon 30% untuk 3 bulan:\n" +
 			"https://kasir.mu/pricing?offer=winback30\n\n" +
 			"Setelah ini, data Anda akan dihapus permanen sesuai kebijakan retensi kami.\n\n" +
 			"— Tim kasir.mu",
