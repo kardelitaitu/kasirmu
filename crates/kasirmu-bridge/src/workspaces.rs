@@ -280,18 +280,19 @@ async fn caller_assignment(
     ctx: &BridgeCtx<'_>,
     user_id: &str,
 ) -> Result<Option<Assignment>, BridgeError> {
-    let global = ctx.lock_global().await;
-    Ok(Store::new(&global).assignment_for_user(user_id)?)
+    Ok(Store::new(&*ctx.lock_global().await).assignment_for_user(user_id)?)
 }
 
-/// Live account-row role for a session (missing/inactive refused): listings
-/// must not key on the cached session role_id a demotion leaves stale.
+/// Live account-row role for a session (missing/inactive/trashed refused):
+/// listings must not key on the cached session role_id a demotion leaves
+/// stale, and `get_user` never selects `deleted_at`, so query raw.
 fn live_role_id(store: &Store<'_>, user_id: &str) -> Result<String, BridgeError> {
-    store
-        .get_user(user_id)?
-        .filter(|u| u.is_active)
-        .map(|u| u.role_id)
-        .ok_or_else(|| BridgeError::PermissionDenied("session account is not live".into()))
+    rusqlite::OptionalExtension::optional(store.conn().query_row(
+        "SELECT role_id FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
+        rusqlite::params![user_id],
+        |r| r.get(0),
+    ))?
+    .ok_or_else(|| BridgeError::PermissionDenied("session account is not live".into()))
 }
 
 /// Load the tenant subscription: clock-rollback validated and signature
@@ -868,6 +869,8 @@ pub async fn list_workspace_screens_scoped(
     type_key: String,
 ) -> Result<Vec<WorkspaceScreenDto>, BridgeError> {
     // ungated-ok: the picker's screen list - static layout metadata for the session store
+    let session = ctx.resolve_session(session_token)?;
+    live_role_id(&Store::new(&*ctx.lock_global().await), &session.user_id)?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()
@@ -1128,11 +1131,9 @@ fn verify_binding_hmac(
     // dead Err arm it replaces could never run.
     let mut mac =
         HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC-SHA256 accepts any key length");
-    mac.update(terminal_id.as_bytes());
-    mac.update(b":");
-    mac.update(store_id.as_bytes());
-    mac.update(b":");
-    mac.update(instance_id.as_bytes());
+    for part in [terminal_id, ":", store_id, ":", instance_id] {
+        mac.update(part.as_bytes());
+    }
     mac.verify_slice(&expected_bytes).is_ok()
 }
 

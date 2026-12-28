@@ -4914,6 +4914,67 @@ async fn get_workspace_instance_scoped_refuses_inactive_and_missing_accounts() {
 }
 
 #[tokio::test]
+async fn workspace_doors_refuse_a_trashed_but_active_account() {
+    // Trashing sets deleted_at and never clears is_active, and
+    // Store::get_user does not select deleted_at -- so live_role_id's
+    // is_active filter alone waved a trashed account through every
+    // listing/get door that relies on it (the switch_organization shape
+    // fixed in auth/session.rs). list_workspace_screens_scoped had no
+    // live-account check at all: resolve_session revalidation is
+    // windowed/fail-open and skipped on a token's first resolve, so the
+    // same stale session listed screens too.
+    let tb = picker_state(|conn| {
+        conn.execute(
+            "UPDATE users SET deleted_at = '2026-07-31T01:00:00.000Z' \
+             WHERE id = 'user-cashier'",
+            [],
+        )
+        .unwrap();
+    });
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    mint_session(
+        &tb,
+        "trashed-token",
+        "user-cashier",
+        "role-owner",
+        "store-a",
+    );
+    let ctx = tb.ctx();
+
+    assert!(
+        list_workspace_screens_scoped(&ctx, "owner-token", "store-pos".into())
+            .await
+            .is_ok(),
+        "a live account still lists screens"
+    );
+    for (door, result) in [
+        (
+            "list_scoped",
+            list_workspaces_scoped(&ctx, "trashed-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_instance",
+            get_workspace_instance_scoped(&ctx, "trashed-token", "ws-a-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "screens_scoped",
+            list_workspace_screens_scoped(&ctx, "trashed-token", "store-pos".into())
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door}: a trashed-but-active account must be refused: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn workspace_instance_write_doors_refuse_rows_outside_the_assignment() {
     // Write-side analogue of the list/get scope rules: the STAFF_UPDATE
     // gate scope-checks the SESSION context (store-a / store-pos, in
