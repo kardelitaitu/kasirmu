@@ -514,8 +514,10 @@ impl AppState {
 
         let registry = Arc::new(DriverRegistry::default());
 
-        // Load plugins from <app_data_dir>/plugins/.
-        let plugins_dir = app.path().app_data_dir().ok().map(|d| d.join("plugins"));
+        // Load plugins from <app_data_dir>/plugins/. A non-absolute
+        // resolution loads NO plugins: plugin code must never come
+        // from a directory relative to the launch CWD.
+        let plugins_dir = resolve_plugins_dir(app.path().app_data_dir());
         // A failed plugin load yields a degraded manager, not None:
         // None means "no plugins", and mapping a broken set to it let
         // checkout proceed unvalidated. The degraded manager fails
@@ -1063,10 +1065,7 @@ fn start_plugin_watcher(
 /// check for a pending restore request; `AppState::new` itself resolves the same
 /// path through here, so both agree on one location.
 pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Internal(format!("resolving app data dir: {e}")))?;
+    let dir = resolve_app_data_dir(app.path().app_data_dir()).map_err(AppError::Internal)?;
 
     // ── Data-dir migration ─────────────────────────────────────────────
     // Before the bundle identifier change (com.ozpos.app → mu.kasir.app),
@@ -1253,6 +1252,39 @@ impl AppState {
         let mut state = Self::for_test();
         state.db_manager = db_manager;
         state
+    }
+}
+
+/// Decide which app data directory the shell may use. A relative,
+/// empty or "." resolution is refused: every consumer (the live
+/// database and its legacy migration copy, the plugins directory)
+/// would otherwise read, write and execute under the launch CWD
+/// instead of the per-user app data directory. Split from the
+/// `AppHandle` lookup so the refusal paths are testable without
+/// mocking Tauri; mirrors `resolve_media_cache_dir`.
+pub(crate) fn resolve_app_data_dir<E: std::fmt::Display>(
+    resolved: Result<PathBuf, E>,
+) -> Result<PathBuf, String> {
+    match resolved {
+        Ok(dir) if dir.is_absolute() => Ok(dir),
+        Ok(dir) => Err(format!(
+            "app data dir {dir:?} is not absolute; refusing to use a directory relative to the launch CWD"
+        )),
+        Err(e) => Err(format!("resolving app data dir: {e}")),
+    }
+}
+
+/// Decide which plugins directory may load executable plugin code.
+/// `None` means no plugins are loaded and none are watched; the
+/// refusal is logged loudly rather than silently mapping to the
+/// same `None` as a healthy no-plugin install.
+fn resolve_plugins_dir<E: std::fmt::Display>(resolved: Result<PathBuf, E>) -> Option<PathBuf> {
+    match resolve_app_data_dir(resolved) {
+        Ok(dir) => Some(dir.join("plugins")),
+        Err(e) => {
+            tracing::warn!("{e}; no plugins loaded");
+            None
+        }
     }
 }
 

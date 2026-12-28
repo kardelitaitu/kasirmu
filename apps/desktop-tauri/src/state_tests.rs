@@ -1233,3 +1233,67 @@ fn media_cache_dir_absolute_path_is_kept() {
         Some(dir)
     );
 }
+
+#[test]
+fn app_data_dir_relative_path_is_refused() {
+    // A relative app data dir would put the live database (and the
+    // legacy-DB migration copy) under the launch CWD instead of the
+    // per-user app data directory.
+    for dir in [".", "", "data", "../data"] {
+        let err = resolve_app_data_dir::<&str>(Ok(PathBuf::from(dir)))
+            .expect_err("relative app data dir must be refused");
+        assert!(
+            err.contains("not absolute"),
+            "refusal for {dir:?} must name the cause, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn app_data_dir_resolution_failure_is_refused() {
+    let err = resolve_app_data_dir::<&str>(Err("no data dir"))
+        .expect_err("a failed app_data_dir() must be refused");
+    assert!(
+        err.contains("no data dir"),
+        "refusal must carry the resolution error, got: {err}"
+    );
+}
+
+#[test]
+fn app_data_dir_absolute_path_is_kept() {
+    let dir = std::env::temp_dir().join("kasirmu-app-data");
+    assert!(dir.is_absolute());
+    assert_eq!(resolve_app_data_dir::<&str>(Ok(dir.clone())), Ok(dir));
+}
+
+#[test]
+fn plugins_dir_relative_app_data_is_refused() {
+    // Plugins are executable code (Lua/WASM): a relative root would
+    // load and watch a plugin set planted under the launch CWD.
+    for dir in [".", "", "data", "../data"] {
+        assert_eq!(
+            resolve_plugins_dir::<&str>(Ok(PathBuf::from(dir))),
+            None,
+            "relative app data dir {dir:?} must load no plugins"
+        );
+    }
+}
+
+#[test]
+fn plugins_dir_resolution_failure_loads_no_plugins() {
+    assert_eq!(
+        resolve_plugins_dir::<&str>(Err("no data dir")),
+        None,
+        "a failed app_data_dir() must load no plugins"
+    );
+}
+
+#[test]
+fn plugins_dir_absolute_app_data_joins_plugins() {
+    let dir = std::env::temp_dir().join("kasirmu-app-data");
+    assert!(dir.is_absolute());
+    assert_eq!(
+        resolve_plugins_dir::<&str>(Ok(dir.clone())),
+        Some(dir.join("plugins"))
+    );
+}
