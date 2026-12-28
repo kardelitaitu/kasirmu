@@ -5218,3 +5218,64 @@ async fn set_user_workspace_instances_refuses_rows_outside_the_assignment() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn resolve_boot_store_does_not_boot_into_a_foreign_store_instance_row() {
+    // Row-scope parity with the get/write/membership doors: a validly
+    // signed binding names store-a/ws-a-1, but the ws-a-1 row living
+    // in the store-a file belongs to store-b. Existence in the file
+    // is not existence in the bound store -- booting bound would pin
+    // the terminal to an instance create_session then refuses (its
+    // row lookup keys on location_id), stranding it instead of
+    // taking the documented primary-store fallback.
+    let tb = s18b_bound_to_ghost();
+    s18b_keyring(Some("s18b-secret"));
+
+    // Control: the live bound row boots bound.
+    let res = resolve_boot_store(&tb.ctx(), Some("tablet-s18b-live".into()))
+        .await
+        .unwrap();
+    assert!(res.is_bound, "control must boot bound: {res:?}");
+    assert_eq!(res.store_id, "store-a");
+    assert_eq!(res.instance_id.as_deref(), Some("ws-a-1"));
+
+    // Move the row to a foreign store inside the same file.
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        store
+            .create_location_profile(&make_profile("store-b", "store-b"))
+            .unwrap();
+        db.execute(
+            "UPDATE workspace_instances SET location_id = 'store-b' WHERE id = 'ws-a-1'",
+            [],
+        )
+        .unwrap();
+    }
+
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let dto = Store::new(&db)
+            .get_workspace_instance("ws-a-1", None)
+            .unwrap();
+        assert_eq!(
+            dto.store_id, "store-b",
+            "fixture row must be foreign: {dto:?}"
+        );
+    }
+    // The test keyring is one-shot (take), so re-arm it: without this
+    // the second resolve would fall back on an unverifiable signature
+    // and pass for the wrong reason.
+    s18b_keyring(Some("s18b-secret"));
+    let res = resolve_boot_store(&tb.ctx(), Some("tablet-s18b-live".into()))
+        .await
+        .unwrap();
+    assert!(
+        !res.is_bound,
+        "a foreign-store instance row must not boot bound: {res:?}"
+    );
+    assert_eq!(res.store_id, "default");
+    assert_eq!(res.instance_id, None);
+}

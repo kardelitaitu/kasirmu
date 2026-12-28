@@ -1249,14 +1249,14 @@ pub async fn resolve_boot_store(
                     .lock()
                     .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
                 let store = Store::new(&db);
-                // Only `QueryReturnedNoRows` means the bound instance is
-                // genuinely gone (archived or absent) — that is the documented
-                // primary-store fallback. Any OTHER read failure means the
-                // bound store could not be read at all, and collapsing it into
-                // "not found" silently re-pinned the device to the primary
-                // store; it must refuse instead.
+                // `QueryReturnedNoRows`, or a row belonging to another
+                // store (foreign row in this file, as the get door
+                // refuses), is the documented primary-store fallback.
+                // Any OTHER read failure means the bound store could
+                // not be read at all; collapsing it into "not found"
+                // would silently re-pin the device, so it must refuse.
                 match store.get_workspace_instance(&bound_instance_id, None) {
-                    Ok(_) => true,
+                    Ok(dto) => dto.store_id == bound_store_id,
                     Err(kasirmu_core::CoreError::Db(rusqlite::Error::QueryReturnedNoRows)) => false,
                     Err(e) => return Err(e.into()),
                 }
