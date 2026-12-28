@@ -1377,3 +1377,57 @@ async fn qris_refund_empty_order_id_does_not_bypass_linkage() {
         "lookup: got {err:?}"
     );
 }
+
+#[tokio::test]
+async fn qris_void_must_name_the_requested_transaction() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // CancelResponse never parsed order_id (Midtrans cancel bodies
+    // carry it), so any non-blank transaction id in a 200 body booked
+    // a Confirmed void — including another order's cancellation,
+    // while this sale's QR stayed live and payable.
+    for (label, body) in [
+        (
+            "foreign order",
+            r#"{"transaction_id":"tx-foreign","order_id":"order-other","status_code":"200","status_message":"Success, transaction is canceled"}"#,
+        ),
+        (
+            "empty order, foreign transaction",
+            r#"{"transaction_id":"tx-foreign","order_id":"","status_code":"200","status_message":"Success, transaction is canceled"}"#,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/order-void-x/cancel"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+        let err = processor
+            .void("order-void-x")
+            .await
+            .expect_err(&format!("{label}: unlinked cancel must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
+    // The documented cancel shape echoes the requested order id with
+    // Midtrans's own transaction id: that still voids.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/order-void-x/cancel"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"transaction_id":"tx-void-x","order_id":"order-void-x","status_code":"200","status_message":"Success, transaction is canceled"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let result = processor
+        .void("order-void-x")
+        .await
+        .expect("linked cancel voids");
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Confirmed);
+    assert_eq!(result.transaction_id.as_deref(), Some("tx-void-x"));
+}

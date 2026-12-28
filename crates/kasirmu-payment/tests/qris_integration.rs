@@ -296,6 +296,7 @@ async fn refund_happy_path() {
         .and(path("/order-refund/refund"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "transaction_id": "txn_refund_001",
+            "order_id": "order-refund",
             "refund_amount": "25000",
             "status_code": "200",
             "status_message": "Success, refund transaction is created"
@@ -338,6 +339,7 @@ async fn refund_partial_amount_is_sent() {
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "transaction_id": "txn_partial_001",
+            "order_id": "order-partial",
             "refund_amount": "7500.00",
             "status_code": "200",
             "status_message": "Success, refund transaction is created"
@@ -438,6 +440,7 @@ async fn void_happy_path() {
         .and(path("/order-void/cancel"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "transaction_id": "txn_void_001",
+            "order_id": "order-void",
             "status_code": "200",
             "status_message": "Success, transaction is canceled"
         })))
@@ -730,6 +733,7 @@ async fn refund_sends_correct_json_body() {
         .and(path("/order-refund-body/refund"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "transaction_id": "txn_refund_body",
+            "order_id": "order-refund-body",
             "refund_amount": "5000",
             "status_code": "200",
             "status_message": "Success"

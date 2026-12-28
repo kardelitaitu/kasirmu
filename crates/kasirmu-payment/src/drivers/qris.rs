@@ -1190,6 +1190,8 @@ impl PaymentProcessor for QrisPaymentProcessor {
             #[serde(default)]
             transaction_id: String,
             #[serde(default)]
+            order_id: String,
+            #[serde(default)]
             status_code: String,
             #[serde(default)]
             status_message: String,
@@ -1211,6 +1213,16 @@ impl PaymentProcessor for QrisPaymentProcessor {
             return Err(PaymentError::InvalidResponse(
                 "cancel response carries no transaction id".into(),
             ));
+        }
+        // Midtrans cancel bodies echo order_id; without parsing it,
+        // any non-blank transaction id booked a Confirmed void,
+        // including another order's cancellation while this QR
+        // stayed live. Linkage by either echoed id, as in capture.
+        if cancel.order_id != transaction_id && cancel.transaction_id != transaction_id {
+            return Err(PaymentError::InvalidResponse(format!(
+                "cancel response is for order {:?}, not {transaction_id}",
+                cancel.order_id
+            )));
         }
 
         Ok(PaymentResult {
