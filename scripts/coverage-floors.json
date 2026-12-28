@@ -386,8 +386,8 @@
     "foundation": 97.4,
     "kasirmu-core": 91.2,
     "modules-inventory": 96.4,
-    "platform-sync": 91.3,
-    "kasirmu-payment": 93.5,
+    "platform-sync": 91.4,
+    "kasirmu-payment": 94.4,
     "qris-core": 93.0,
     "kasirmu-crypto": 97.7,
     "modules-sales": 95.3,
@@ -401,7 +401,7 @@
     "kasirmu-security": 92.7,
     "kasirmu-export": 96.1,
     "kasirmu-cli": 93.3,
-    "kasirmu-local-api": 93.2,
+    "kasirmu-local-api": 93.3,
     "platform-kernel": 93.8,
     "platform-core": 92.8,
     "modules-crm": 92.7,
@@ -420,8 +420,8 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 18.8,
-    "kasirmu-mobile": 41.5
+    "kasirmu-app": 42.1,
+    "kasirmu-mobile": 50.6
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",

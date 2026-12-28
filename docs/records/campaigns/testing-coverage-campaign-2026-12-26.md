@@ -15736,3 +15736,38 @@ Suite 7/7 (4 new); report `/Volumes/External/kasirmu-tmp/ic11.json`.
   door needs its own binding, which also makes the failing door name show up in the panic.
 
 Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 273 — the confirming pair that pays for the shim campaign (2026-12-28, floors)
+
+Pair `/Volumes/External/kasirmu-tmp/rustpair271` on HEAD `58edbd21d` (the commit before rounds 269-271
+landed): **17,920 tests per run**, 17 skipped, zero failures; identical 145,114-line denominator;
+workspace **89.1% / 89.0%** (129,253 / 129,173 lines).
+
+The headline number is `kasirmu-app`: **44.1% in both runs**, up from 20.8% at the round-256 pair.
+That is this campaign's shell-shim slices landing — reports, inventory, staff, settings, products,
+workspaces, pos, kds, sync, hardware, stock transfers (both shells), product variants and stock
+counts — none of which existed before round 255. Its floor had been 18.8 since the last ratchet;
+the pair now supports **42.1**.
+
+| Crate | Floor | Measured (A / B) |
+|---|---|---|
+| kasirmu-app | 18.8 -> **42.1** | 44.1 / 44.1 |
+| kasirmu-mobile | 41.5 -> **50.6** | 52.7 / 52.7 |
+| kasirmu-local-api | 93.2 -> **93.3** | 95.4 / 95.4 |
+| kasirmu-payment | 93.5 -> **94.4** | 96.4 / 96.4 |
+| platform-sync | 91.3 -> **91.4** | 93.4 / 93.4 |
+
+The phone shell moved with the same work (the ported stock-transfer and POS suites run there too),
+and the three library crates are ordinary drift. No floor was lowered.
+
+After the write: `coverage floors: OK.` on both reports, `--suggest --also` prints "nothing to raise",
+`--self-test` green.
+
+### What this pair proves about the objective
+
+The user asked to focus on `kasirmu-app`. Two confirming runs measure that work at **44.1%**, and the
+floor now sits 2.0 points below it instead of 23 points below. The 18.8 figure was honest when it was
+written — the shell had almost no command-body tests — which is why the ratchet had to be earned by a
+pair rather than by a single instrumented run.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
