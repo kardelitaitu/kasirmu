@@ -39,7 +39,7 @@ default implementation (authorize + capture in one call).
 counters, one-shot decline/timeout simulation.
 
 Real adapters: Stripe (`drivers/stripe.rs`), Square (`drivers/square.rs`),
-QRIS (`drivers/qris.rs`), Paddle (`drivers/paddle.rs`).
+QRIS (`drivers/qris.rs`), Paddle (`drivers/paddle.rs`). The three live gateway drivers (Stripe, Square, Midtrans QRIS) send through one hardened HTTP client: no environment/system proxy, redirects never followed, 10s connect / 30s total. If that client cannot be built, calls refuse with a network error instead of falling back to a plain client.
 
 **This crate is the layer above the devices, and two things follow from that** — both stated
 in [`src/lib.rs`](src/lib.rs)'s module doc, neither visible from this page until 2026-12-09:

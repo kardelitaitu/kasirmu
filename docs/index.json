@@ -984,7 +984,7 @@
     "An unreadable pull anchor is not a rewind (2026-10-04)",
     "A negative refund total CREDITED lifetime spend instead of reversing it (2026-10-04)"
    ],
-   "keywords": "above amplop appliers apps asserts because bindings call changed consumer core correct count counter crates cycle different duplicate error every extra fails field fix four guard identical item karyawan kasirmu key kuota lib line local lokasi merged never none nothing offline opname path payload pending penjualan pinned pins platform products produk quota rather recorded records remote repair replay resolve retur run section server sinkronisasi src stays stock stok store tauri terminal tests tick timeout toko update v1 winner",
+   "keywords": "above amplop appliers apps asserts because bindings call changed consumer core correct count counter crates cycle duplicate error every extra fails field fix four guard identical identity item karyawan kasirmu key kuota lib line local lokasi merged never none nothing offline opname path payload pending penjualan pinned pins platform products produk quota rather recorded records remote repair replay resolve retur run section server sinkronisasi src stays stock stok store tauri terminal tests tick timeout toko update v1 winner",
    "audited": "2026-10-11"
   },
   {
@@ -2697,7 +2697,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 563,
+   "lines": 564,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2726,7 +2726,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against amplop any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev envelope events every exchange full images install internal inventory json kasirmu kategori lib limit list live memos never openapi opname panel penjualan permission plan pos post preset primary products produk pull push rates reference refund register reports retur returns revision router row sales scope scripts secret served settings sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 valid",
+   "keywords": "against amplop any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev envelope events every exchange full http images install internal invalid inventory json kasirmu kategori lib limit list live memos never openapi opname panel penjualan permission plan pos post preset primary products produk pull push rates reference refund register retur returns revision router sales scope scripts secret served settings sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 valid",
    "audited": "2026-12-09"
   },
   {
@@ -4029,7 +4029,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "adr any api apply auth binary both cadangan cashier closed cloud compose config container data database default directory endpoint env example fails fast file flag generate health healthy host kasirmu licence lisensi migrate min missing msys name needs network never open ops ozpos parse password pengguna plan pocketbase pos private project published rate read schema secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
+   "keywords": "adr any api apply auth binary both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host kasirmu licence lisensi migrate min missing msys must name needs network never open ops ozpos parse password pengguna pocketbase pos private project rate read secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
    "audited": "2026-10-11"
   },
   {

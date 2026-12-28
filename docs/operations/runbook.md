@@ -514,7 +514,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `MIDTRANS_PRICE_TIERS` | canonical amount map | **required at boot** — `49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year` (drop bundle pair if bundle not live); checkout refuses mapped amounts disagreeing with the published price book |
 | `PADDLE_API_URL` | `https://api.paddle.com` (default) / `https://sandbox-api.paddle.com` | Paddle API base for webhook customer lookups; use the sandbox URL until the live catalog exists |
 | `PADDLE_API_KEY` | optional | server-side API key — fallback `GET /customers/{id}` when `custom_data.email` is absent (checkout passes it, so rarely needed) |
-| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | webhook timestamp replay window |
+| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | webhook timestamp replay window; accepted `1m`–`1h`, otherwise `5m` |
 | `OZ_SMTP_HOST` / `OZ_SMTP_PORT` / `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` / `OZ_SMTP_FROM` | Brevo relay creds | OTP + license-key receipt emails. Port 465 = implicit TLS, anything else = STARTTLS. `OZ_SMTP_FROM` required at boot once `OZ_SMTP_HOST` is set (sender must be verified with the relay) |
 | `OZ_WEB_ALLOWED_ORIGINS` | optional | unset = defaults already include the deployed site + localhost |
 | `OZ_WEB_SESSION_TTL` | `24h` | web session lifetime (Go duration); must be positive and within the 30-day absolute cap — invalid values fail boot in production, and sliding refresh never extends a session past 30 days from issuance |

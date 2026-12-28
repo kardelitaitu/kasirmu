@@ -16,11 +16,12 @@ data class ParsedQrisPayment(
  * Parses push notification content from Indonesian banking and e-wallet apps
  * to extract settled QRIS payments with zero payment gateway MDR fees.
  *
- * Kotlin twin of the Rust parser in `crates/qris-core/src/notification.rs`:
- * same package allowlist, same keywords, same amount and sender
- * semantics, same test vectors. Keep the two in sync — this listener
- * path is the live auto-confirm surface, so a laxer twin here reopens
- * every hole the Rust side closed.
+ * Stricter than the Rust parser in `crates/qris-core/src/notification.rs`:
+ * same package allowlist, but exact case-sensitive package matching,
+ * additional reject phrasing for non-settled, negated, promo, and plain
+ * outgoing forms, and abbreviated-amount refusal that the Rust parser
+ * does not yet implement. This listener path is the live auto-confirm
+ * surface, so it must not be relaxed to the Rust twin's current rules.
  */
 object QrisNotificationParser {
     // Candidate number tokens labelled Rp/IDR, prefix or suffix form.

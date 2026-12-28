@@ -523,7 +523,7 @@ pub(super) fn build_base_paths() -> Value {
                     "200": { "description": "Idempotent replay: the ORIGINAL sale created by an earlier request carrying the same Idempotency-Key. Same schema and same sale id as the 201 — a receipt, not an error, and never a second sale.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SaleDetail" } } } },
                     "400": { "description": "Idempotency-Key present but unstorable (over 200 bytes or outside the opaque-token charset); the key is rejected rather than silently ignored or replaced", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "422": { "description": "Empty lines array", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+                    "422": { "description": "Empty lines array, a non-positive line quantity, a blank line SKU (a padded SKU is trimmed and accepted), or another cart validation failure", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }
             }
         },

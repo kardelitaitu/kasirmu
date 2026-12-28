@@ -30,7 +30,7 @@ Audit stamp: 2026-09-09 · DSH · status: ACCURATE AFTER REPAIR (2 findings, 1 g
 > TLS, denies the PocketBase admin paths, and is the only trusted source
 > of `X-Forwarded-For` for rate-limit keys. Publishing either port on
 > all interfaces bypasses the admin deny list, makes client-IP keys
-> spoofable, and serves plain HTTP — do not do it. If a deployment
+> spoofable only from a trusted private-range peer (forwarded headers from public peers are ignored), and serves plain HTTP — do not do it. If a deployment
 > genuinely needs a non-loopback publish (proxy on another host), make
 > it an explicit, reviewed operator edit to the publish line and put a
 > firewall/TLS terminator in front; it is never the shipped default.
@@ -452,8 +452,8 @@ Read from `apps/license-server/login_lockout.go`:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LOGIN_LOCKOUT_MIN_GAP` | `5s` | Minimum gap between login attempts for one email. Go duration string; unparseable values log and fall back to the default (`:50`). |
-| `LOGIN_LOCKOUT_MAX_COOLDOWN` | `15m` | Cap on the escalating lockout (`:66`). |
+| `LOGIN_LOCKOUT_MIN_GAP` | `5s` | Minimum gap between login attempts for one email. Go duration string, accepted `1s`–`15m`; unset, unparseable, or out-of-range values log and fall back to `5s`. |
+| `LOGIN_LOCKOUT_MAX_COOLDOWN` | `15m` | Cap on the escalating lockout, accepted `1m`–`24h`; otherwise `15m`. |
 | `LOGIN_LOCKOUT_DISABLED` | unset (= limiter **on**) | Exact string `1` turns the limiter off entirely (`:151`). |
 
 > ⚠️ **`LOGIN_LOCKOUT_DISABLED` is a production-reachable kill switch.** The function comment
@@ -471,6 +471,10 @@ Read from `apps/license-server/helpers.go` (client-IP resolution for per-client 
 |---|---|---|
 | `LICENSE_CLIENTIP_MODE` | `xff` | How `normalizeClientIP` resolves the real client IP, case-insensitive (`helpers.go:188`). `off` returns `remoteIP` unchanged (legacy pre-fix behaviour); `xff` (default) takes the hop-correct entry from the LAST `X-Forwarded-For` value; `cf` prefers the single-valued `CF-Connecting-IP` header when it parses as an IP, else falls back to `xff`. Unset or empty → `xff`; any unrecognized value also maps to `xff` (fail-safe, never `off`) so a typo cannot silently collapse every client onto the loopback budget. |
 | `LICENSE_TRUSTED_HOPS` | `2` | How many `X-Forwarded-For` hops to walk back from the right end to reach the real client (`helpers.go:206`). Unset or empty → `2`; a non-integer value → `2`; any value `< 1` is clamped to `1`, so a zero or negative value — which `normalizeClientIP` would otherwise treat as "return `remoteIP`" — still yields a usable hop count rather than silently disabling the fix. |
+
+In every mode, forwarded headers are honoured only when the connection peer itself is loopback, private, or link-local; a request arriving directly from a public peer, shared address space `100.64.0.0/10`, or an unparseable peer keys on the peer address unchanged. The proxy must therefore reach this server from a private-range address or every client shares the proxy's bucket.
+
+Server-side calls to Midtrans, Paddle, Google, Discord, the FX endpoint, and the sync service never follow redirects and never honour `HTTP_PROXY`/`HTTPS_PROXY` from the environment; the container healthcheck probe follows the same policy. A 3xx from any of those endpoints is treated as an error from that endpoint, and an egress-proxy-only network path will not carry these calls. Invalid environment URLs fail closed by purpose: contact forwarding returns 503, Midtrans checkout 502, clawback confirmation 500 for retry, Paddle customer-email lookup is skipped (provisioning may return 500), and sync terminal issuance reports `terminal.issued:false`.
 
 **Worker BFF egress and rate-limit attribution (cutover gate).** When customer
 auth moves behind the Cloudflare Worker, the browser's `X-Forwarded-For` is
@@ -501,9 +505,9 @@ Read from the rate limiter and the Paddle webhook:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LICENSE_KEY_COOLDOWN` | `15m` | Cooldown applied after three failed attempts against one licence key (`ratelimit.go:354`, default `defaultKeyCooldown`). Go duration string; meant for development so a test can use a much shorter window than the production 15m. Unset or unparseable → the production default, so a typo never weakens the limit implicitly. |
+| `LICENSE_KEY_COOLDOWN` | `15m` | Cooldown applied after three failed attempts against one licence key (`ratelimit.go:354`, default `defaultKeyCooldown`). Go duration string; meant for development so a test can use a much shorter window than the production 15m. Accepted greater than zero and at most `24h`; unset, unparseable, or out-of-range → `15m`, so a typo never weakens the limit implicitly. |
 | `PADDLE_ENABLED` | enabled (unset) | `false`/`0`/`no` = declared disabled mode (ID-only beta): boot without Paddle secret/tiers, webhook `503 paddle is disabled`, health `paddle.enabled=false`. Unparseable value fails boot |
-| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | Replay window for the Paddle webhook `ts` value (`paddle_webhook.go:202`). A signed event whose timestamp is older than this is rejected as a replay. Go duration string; unset or unparseable → `5m`. |
+| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | Replay window for the Paddle webhook `ts` value (`paddle_webhook.go:202`). A signed event whose timestamp is older than this is rejected as a replay. Go duration string, accepted `1m`–`1h`; unset, unparseable, or out-of-range → `5m`. |
 
 Read from the admin surface:
 
