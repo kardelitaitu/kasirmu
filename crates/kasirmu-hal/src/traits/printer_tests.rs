@@ -74,6 +74,11 @@ async fn default_get_status_does_not_fabricate_ready() {
     let p = TestPrinter::new();
     let status = p.get_status().await.unwrap();
     assert_eq!(status.paper, PaperStatus::Unknown);
+    // No open fault is reported for cover or drawer either: false
+    // here is "unmeasured", pinned so a default flip cannot invent
+    // a cover/drawer fault (or, via has_fault, block every print).
+    assert!(!status.cover_open);
+    assert!(!status.drawer_open);
     assert!(!status.is_ready());
     // Unknown is unmeasured, not a proven fault: callers warn and
     // may still attempt the print rather than refusing every job
@@ -96,4 +101,51 @@ fn device_info_returns_identity() {
     assert_eq!(info.vendor, "Test");
     assert_eq!(info.model, "Printer");
     assert_eq!(info.serial, "SN001");
+}
+
+#[test]
+fn printer_status_ready_and_fault_matrix_never_conflates_cover_and_drawer() {
+    // Full paper x cover x drawer matrix. The bridge gates printing
+    // on has_fault() alone, so each fault source must fire on its
+    // own: cover-open with paper Ok and empty paper with the cover
+    // closed are both faults (an AND of the two would print into
+    // both). Drawer-open is neither a print fault nor a readiness
+    // blocker, and Low/Unknown paper is warn-and-continue, not a
+    // proven fault. Rows: (paper, cover_open, drawer_open, ready, fault).
+    use PaperStatus::{Empty, Low, Ok, Unknown};
+    let rows = [
+        (Ok, false, false, true, false),
+        (Ok, false, true, true, false),
+        (Ok, true, false, false, true),
+        (Ok, true, true, false, true),
+        (Low, false, false, false, false),
+        (Low, false, true, false, false),
+        (Low, true, false, false, true),
+        (Low, true, true, false, true),
+        (Empty, false, false, false, true),
+        (Empty, false, true, false, true),
+        (Empty, true, false, false, true),
+        (Empty, true, true, false, true),
+        (Unknown, false, false, false, false),
+        (Unknown, false, true, false, false),
+        (Unknown, true, false, false, true),
+        (Unknown, true, true, false, true),
+    ];
+    for (paper, cover_open, drawer_open, ready, fault) in rows {
+        let status = PrinterStatus {
+            paper,
+            cover_open,
+            drawer_open,
+        };
+        assert_eq!(
+            status.is_ready(),
+            ready,
+            "is_ready for paper={paper:?} cover={cover_open} drawer={drawer_open}"
+        );
+        assert_eq!(
+            status.has_fault(),
+            fault,
+            "has_fault for paper={paper:?} cover={cover_open} drawer={drawer_open}"
+        );
+    }
 }

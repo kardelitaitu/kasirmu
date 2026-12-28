@@ -34,9 +34,15 @@ pub enum PaperStatus {
 pub struct PrinterStatus {
     /// Paper supply level.
     pub paper: PaperStatus,
-    /// Whether the printer cover is open (e.g. jam access).
+    /// True only when the driver measured/reported the cover open
+    /// (e.g. jam access). False means no open was reported, which
+    /// for a driver with no status channel is not proven closed;
+    /// `paper == PaperStatus::Unknown` marks that unmeasured case.
     pub cover_open: bool,
-    /// Whether the cash drawer kick port reports a drawer open state.
+    /// True only when the cash drawer kick port reported the drawer
+    /// open. False likewise means no open was reported, not proven
+    /// closed, and never conflates with `cover_open`: an open drawer
+    /// is not a print fault and an open cover is not a drawer state.
     pub drawer_open: bool,
 }
 
