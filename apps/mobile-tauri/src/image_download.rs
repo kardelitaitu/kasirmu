@@ -514,6 +514,13 @@ impl ImageDownloadManager {
                 }
                 if cached_image_verifies(&entry.path(), hash).await {
                     present.insert(hash.to_owned());
+                    // A verified present file is a cache hit: refresh
+                    // its recency, or a frequently referenced image
+                    // keeps its seed-time rank and is evicted ahead
+                    // of newer entries nothing references.
+                    if let Ok(meta) = tokio::fs::metadata(entry.path()).await {
+                        self.lru.touch(hash, meta.len());
+                    }
                 } else {
                     tracing::warn!(
                         hash,
