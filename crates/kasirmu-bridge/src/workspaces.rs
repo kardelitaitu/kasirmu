@@ -60,6 +60,15 @@ pub struct WorkspaceScreenDto {
     pub sort_order: i32,
 }
 
+impl From<kasirmu_core::db::workspaces::WorkspaceScreenRow> for WorkspaceScreenDto {
+    fn from(r: kasirmu_core::db::workspaces::WorkspaceScreenRow) -> Self {
+        Self {
+            screen_key: r.screen_key,
+            sort_order: r.sort_order,
+        }
+    }
+}
+
 /// Request body for creating a workspace instance; the type lives in
 /// `modules_topology::model` (it is hashed into the topology Apply
 /// fingerprint and persisted in the recovery journal) and is
@@ -368,15 +377,8 @@ pub async fn list_workspace_screens(
     let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let rows = store.list_workspace_type_screens(&type_key)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| WorkspaceScreenDto {
-            screen_key: r.screen_key,
-            sort_order: r.sort_order,
-        })
-        .collect())
+    let rows = Store::new(&db).list_workspace_type_screens(&type_key)?;
+    Ok(rows.into_iter().map(Into::into).collect())
 }
 
 // ── Scoped Commands (ADR #7) ────────────────────────────────────────
@@ -447,18 +449,28 @@ pub async fn get_workspace_instance_scoped(
     session_token: &str,
     instance_id: String,
 ) -> Result<WorkspaceDto, BridgeError> {
-    // ungated-ok: the picker itself - every authenticated role must reach it; the store
-    // comes from the SESSION, never the wire.
+    // ungated-ok: picker read every authenticated role must reach (Auditor
+    // and Custom hold no workspaces:switch); the row must belong to the
+    // SESSION store and sit inside the caller's assignment scope, the same
+    // two rules the listing siblings apply — fetching by id alone read
+    // out-of-scope types and cross-store rows living in the session file.
     let session = ctx.resolve_session(session_token)?;
+    let assignment = Store::new(&*ctx.lock_global().await).assignment_for_user(&session.user_id)?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
+    let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let dto = store.get_workspace_instance(&instance_id, Some(&session.user_id))?;
+    let dto = Store::new(&db).get_workspace_instance(&instance_id, Some(&session.user_id))?;
+    if dto.store_id != session.store_id
+        || assignment.is_some_and(|a| !a.matches_scope(Some(&dto.store_id), Some(&dto.type_key)))
+    {
+        return Err(BridgeError::PermissionDenied(
+            "instance outside session scope".into(),
+        ));
+    }
     Ok(dto)
 }
 
@@ -769,18 +781,11 @@ pub async fn list_workspace_screens_scoped(
 ) -> Result<Vec<WorkspaceScreenDto>, BridgeError> {
     // ungated-ok: the picker's screen list - static layout metadata for the session store
     let conn = ctx.resolve_store(session_token)?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
+    let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let rows = store.list_workspace_type_screens(&type_key)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| WorkspaceScreenDto {
-            screen_key: r.screen_key,
-            sort_order: r.sort_order,
-        })
-        .collect())
+    let rows = Store::new(&db).list_workspace_type_screens(&type_key)?;
+    Ok(rows.into_iter().map(Into::into).collect())
 }
 
 /// Staff-reach gate for a caller-supplied target user (argument-trust
@@ -1016,8 +1021,7 @@ pub async fn list_all_workspaces_scoped(
     let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let rows = store.list_all_workspace_types()?;
+    let rows = Store::new(&db).list_all_workspace_types()?;
     Ok(rows
         .into_iter()
         .map(|r| WorkspaceTypeDto {

@@ -738,6 +738,80 @@ async fn scoped_assignment_filters_session_workspace_listing() {
 }
 
 #[tokio::test]
+async fn get_workspace_instance_scoped_refuses_out_of_scope_and_cross_store_rows() {
+    // The single-instance read must apply the same two scope rules its
+    // listing siblings do: the row must belong to the SESSION store (a
+    // store DB file can carry another location's rows, which is why every
+    // listing filters on location_id) and must sit inside the caller's
+    // assignment scope. Before this pin the door fetched by id alone, so a
+    // scoped member could read an out-of-scope type, and any session could
+    // read a cross-store row that happened to live in its store file.
+    let tb = picker_state(|conn| {
+        Store::new(conn)
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: true,
+                    branches: vec![],
+                    workspaces_all: false,
+                    workspaces: vec!["store-pos".into()],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    });
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        store
+            .create_workspace_instance(
+                "ws-a-rest",
+                "restaurant-pos",
+                "store-a",
+                "Restaurant",
+                "",
+                None,
+            )
+            .unwrap();
+        store
+            .create_location_profile(&make_profile("store-b", "store-b"))
+            .unwrap();
+        store
+            .create_workspace_instance("ws-b-row", "store-pos", "store-b", "POS B", "", None)
+            .unwrap();
+    }
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+
+    let in_scope = get_workspace_instance_scoped(&ctx, "owner-token", "ws-a-1".into())
+        .await
+        .unwrap();
+    assert_eq!(in_scope.instance_id, "ws-a-1");
+    assert!(
+        matches!(
+            get_workspace_instance_scoped(&ctx, "owner-token", "ws-a-rest".into()).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "out-of-scope workspace type must refuse through the get door"
+    );
+    assert!(
+        matches!(
+            get_workspace_instance_scoped(&ctx, "owner-token", "ws-b-row".into()).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "a row belonging to another store must refuse through the get door"
+    );
+    assert!(matches!(
+        get_workspace_instance_scoped(&ctx, "bad-token", "ws-a-1".into()).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
 async fn scoped_assignment_branch_dimension_denies_out_of_scope_store_for_session() {
     // Owner scoped to branch store-a only — store-b is out of scope, so
     // the terminal-management listing of store-b must yield nothing

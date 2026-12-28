@@ -1685,7 +1685,7 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "workspaces::get_workspace_instance_scoped",
         "session-justified",
-        "picker instance read, store scope-checked",
+        "picker instance read, session-store and assignment scope-checked in bridge",
     ),
     (
         "workspaces::resolve_boot_store",

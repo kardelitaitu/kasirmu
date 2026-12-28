@@ -98,7 +98,8 @@ pub async fn list_workspaces_scoped(
         .map_err(Into::into)
 }
 
-/// Get a single workspace instance. `is_default` reflects the session user. ADR #7.
+/// Get a single workspace instance in the session store and assignment
+/// scope. `is_default` reflects the session user. ADR #7.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_workspace_instance_scoped(
