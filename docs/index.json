@@ -4174,7 +4174,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account android apps asia automatically btn build cannot cart cashier cli code confirm core crates destination dmg features free kasir kasirmu merge offline open opname pajak pembayaran penjualan pos ppn printing provisionable rate receipt retail row select sideload sideloading src stock stok struk tables text toko v0",
+   "keywords": "account android apps asia automatically btn build button cannot cart cli code confirm crates destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
    "audited": "2026-12-08"
   },
   {
@@ -4202,7 +4202,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1990,
+   "lines": 1991,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
