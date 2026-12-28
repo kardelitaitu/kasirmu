@@ -133,7 +133,17 @@ pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
         over("base_total_minor", base_total)?;
     }
     for line in &sale.lines {
-        over("unit_price", line.unit_price.minor_units)?;
+        // A negative unit price under a positive line_total is not a
+        // discount; only the +/- ceiling checked it, so the import door
+        // stored it verbatim. Guarded here, where every door passes.
+        let unit_price = line.unit_price.minor_units;
+        if unit_price < 0 {
+            return Err(CoreError::Validation {
+                field: "unit_price",
+                message: format!("unit price must be non-negative, got {unit_price}"),
+            });
+        }
+        over("unit_price", unit_price)?;
         over("line_total", line.line_total.minor_units)?;
         over("tax_amount", line.tax_amount.minor_units)?;
     }
