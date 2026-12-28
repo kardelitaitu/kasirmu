@@ -6778,6 +6778,83 @@ fn compute_line_tax_overflow_doors_refuse_by_field() {
     assert_eq!(truncated.minor_units, i64::MAX / 10_000);
 }
 
+/// A stored rate outside `0..=MAX_TAX_RATE_BPS` (legacy/import/direct DB
+/// row; authoring and sync doors refuse, stored rows can predate them)
+/// must refuse at pricing: a negative exclusive rate would shrink the
+/// collectible total, inclusive -10_000 divides by zero, below that the
+/// divisor flips sign, and an over-ceiling rate overcharges. Refusal,
+/// never clamp — same contract as the Lua-override pre-pass.
+#[test]
+fn compute_line_tax_refuses_stored_rate_out_of_range() {
+    for (rate_bps, is_inclusive) in [
+        (-1000, false),
+        (-10_000, true),
+        (-10_001, true),
+        (MAX_TAX_RATE_BPS + 1, false),
+        (MAX_TAX_RATE_BPS + 1, true),
+    ] {
+        let err = compute_line_tax(10_000, rate_bps, is_inclusive, usd(), RoundingMode::HalfUp)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "rate_bps",
+                    ..
+                }
+            ),
+            "rate {rate_bps} inclusive={is_inclusive}: got {err:?}"
+        );
+    }
+    // Boundaries unchanged: 0 and a normal rate still price.
+    assert_eq!(
+        compute_line_tax(10_000, 0, false, usd(), RoundingMode::HalfUp)
+            .unwrap()
+            .minor_units,
+        0
+    );
+    assert_eq!(
+        compute_line_tax(10_000, 1000, false, usd(), RoundingMode::HalfUp)
+            .unwrap()
+            .minor_units,
+        1000
+    );
+}
+
+/// The stored-row door end to end: the schema CHECKs `rate_bps >= 0`
+/// but carries no ceiling, so an over-`MAX_TAX_RATE_BPS` default rate
+/// planted in the DB (legacy/import/direct write) must refuse
+/// `compute_sale_tax` and leave the sale total as it was — no inflated
+/// collectible amount is produced.
+#[test]
+fn compute_sale_tax_refuses_stored_over_ceiling_rate() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_tax_rate(&conn, "VAT", 1000, true, false);
+    conn.execute(
+        "UPDATE tax_rates SET rate_bps = ?1",
+        rusqlite::params![MAX_TAX_RATE_BPS + 1],
+    )
+    .unwrap();
+    seed_product_with_category(&conn, "COFFEE", None);
+    let mut sale = make_single_line_sale("COFFEE", 1, 10_000);
+    let err = s
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "rate_bps",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(sale.total.minor_units, 10_000, "total not inflated");
+    assert_eq!(sale.tax_total.minor_units, 0);
+}
+
 /// The bounded export windows return the completed sales inside the
 /// inclusive window and nothing else: pending and voided rows in the
 /// window are not revenue, and a completed sale outside it belongs to

@@ -943,15 +943,13 @@ impl Store<'_> {
 
 // ── Tax Computation ───────────────────────────────────────────────────
 
-/// Compute the tax contribution for one line/rate pair with integer-safe
-/// arithmetic (TAX-04) and an explicit rounding policy (TAX-05).
-///
-/// Exclusive tax: `base * bps / 10_000`; inclusive tax:
-/// `base * bps / (10_000 + bps)`. Uses checked multiplication and
-/// division so an extreme (bounded) rate or large amount cannot panic
-/// or silently truncate through overflow. The fractional result is then
-/// reduced per `mode` ([`RoundingMode::Truncate`] for legacy behavior,
-/// [`RoundingMode::HalfUp`] as the recommended default).
+/// Compute one line/rate tax contribution, integer-safe (TAX-04/05):
+/// exclusive `base * bps / 10_000`, inclusive `base * bps / (10_000 + bps)`,
+/// checked multiplication/division, fractional result reduced per `mode`.
+/// A rate outside `0..=MAX_TAX_RATE_BPS` refuses (never clamps): stored
+/// rows can predate the authoring/sync bounds (schema CHECKs only
+/// `>= 0`, no ceiling), and pricing one would shrink/inflate the
+/// collectible total or divide by zero at inclusive -10_000.
 fn compute_line_tax(
     base_minor: i64,
     rate_bps: i64,
@@ -959,22 +957,19 @@ fn compute_line_tax(
     currency: Currency,
     mode: RoundingMode,
 ) -> Result<Money, CoreError> {
+    if !(0..=crate::db::tax::MAX_TAX_RATE_BPS).contains(&rate_bps) {
+        return Err(CoreError::Validation {
+            field: "rate_bps",
+            message: "tax rate out of range".into(),
+        });
+    }
     let numerator = base_minor
         .checked_mul(rate_bps)
         .ok_or_else(|| CoreError::Validation {
             field: "tax",
             message: "tax multiplication overflow".into(),
         })?;
-    let divisor = if is_inclusive {
-        10_000i64
-            .checked_add(rate_bps)
-            .ok_or_else(|| CoreError::Validation {
-                field: "rate_bps",
-                message: "inclusive divisor overflow".into(),
-            })?
-    } else {
-        10_000i64
-    };
+    let divisor = 10_000 + if is_inclusive { rate_bps } else { 0 };
     let tax_minor = mode
         .divide(numerator, divisor)
         .ok_or_else(|| CoreError::Validation {
