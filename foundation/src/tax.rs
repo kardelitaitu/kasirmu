@@ -197,14 +197,22 @@ pub enum TaxRateScope {
 
 impl TaxRateScope {
     /// Classify a stored scope pair, or return `None` when the pair is
-    /// ambiguous (both set).
+    /// ambiguous (both set) or names nothing (a present-but-blank id:
+    /// NULL already means unscoped, so a blank tier is corrupt data no
+    /// tier may claim — the resolver skips such a row and falls back
+    /// to the tenant-global rate rather than pricing a blank-location
+    /// sale on it).
     #[must_use]
     pub fn classify(legal_entity_id: Option<&str>, location_id: Option<&str>) -> Option<Self> {
         match (legal_entity_id, location_id) {
             (None, None) => Some(Self::Global),
-            (Some(e), None) => Some(Self::LegalEntity(e.to_owned())),
-            (None, Some(l)) => Some(Self::Location(l.to_owned())),
-            (Some(_), Some(_)) => None,
+            (Some(e), None) if crate::identity::trimmed_identity_ref(Some(e)).is_some() => {
+                Some(Self::LegalEntity(e.to_owned()))
+            }
+            (None, Some(l)) if crate::identity::trimmed_identity_ref(Some(l)).is_some() => {
+                Some(Self::Location(l.to_owned()))
+            }
+            _ => None,
         }
     }
 

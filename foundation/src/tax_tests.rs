@@ -417,3 +417,18 @@ fn tax_rate_new_leaves_timestamps_unset_and_mints_uuid_id() {
     assert_eq!(rate.updated_at, "");
     assert!(uuid::Uuid::parse_str(&rate.id).is_ok());
 }
+
+#[test]
+fn tax_rate_scope_classify_refuses_blank_identity() {
+    // NULL means unscoped; a present-but-blank scope id names no entity
+    // or location. Classifying it as a real tier lets a corrupt stored
+    // row claim that tier in the sale resolver (a blank-location sale
+    // would match Location("") and price on this rate instead of the
+    // tenant-global fallback) and presents it as a legitimate scope in
+    // the authoring DTO. Blank must refuse like the ambiguous pair:
+    // no tier may claim the row.
+    assert_eq!(TaxRateScope::classify(Some(""), None), None);
+    assert_eq!(TaxRateScope::classify(None, Some("")), None);
+    assert_eq!(TaxRateScope::classify(Some("   "), None), None);
+    assert_eq!(TaxRateScope::classify(None, Some(" \t")), None);
+}
