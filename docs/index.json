@@ -2492,15 +2492,17 @@
    "path": "docs/decisions/2026-12-24-adr78-stock-delta-effect-keys.md",
    "class": "claims",
    "title": "ADR-78: A merged stock delta is deduped by its payload, not by its winner id",
-   "lines": 71,
+   "lines": 87,
    "headings": [
     "ADR-78: A merged stock delta is deduped by its payload, not by its winner id",
     "1. Context",
     "2. Options",
     "3. Recommendation",
-    "4. Consequences"
+    "4. Consequences",
+    "5. What this ADR does NOT decide",
+    "6. Status of the underlying finding"
    ],
-   "keywords": "again any applied applier applies both change conflict contract correct crdt deduping deterministic different field findings freeze fresh inventory ledger merge mutation opname origin owner platform receipt redelivery schema sequence sides sinkronisasi src stok struk sync wire"
+   "keywords": "amplop any applied appliers applies both change crdt dedupes envelope flat freeze fresh hash inventory keep ledger merge merges mutation opname origin pin platform queue receipt record redelivered redelivery remains schema sequence sides sinkronisasi src stale stok struk sync"
   },
   {
    "path": "docs/decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md",
