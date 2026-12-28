@@ -482,6 +482,11 @@ fn run_list_tax_rate_rounding_modes_refuses_garbled_ids() {
         " r-trunc ".into(),
         "r-trunc\u{7}".into(),
         "r-trunc\n".into(),
+        // Interior whitespace: a minted id never carries a gap, so
+        // the strict seam refuses it too (tab classifies as
+        // whitespace there, not control) with the same message.
+        "r trunc".into(),
+        "r\ttrunc".into(),
     ];
     for id in &garbled {
         for batch in [vec![id.as_str()], vec!["r-half", id.as_str()]] {
@@ -941,6 +946,8 @@ fn category_rate_garbled_ids_fault_as_validation_and_write_nothing() {
     refuse("cat-1", vec![String::new()], "tax_rate_ids");
     refuse("cat-1", vec!["  ".into()], "tax_rate_ids");
     refuse("cat-1", vec![format!(" {} ", rate.id)], "tax_rate_ids");
+    refuse("cat 1", vec![rate.id.clone()], "category_id");
+    refuse("cat-1", vec!["rate 1".into()], "tax_rate_ids");
     // One garbled id refuses the whole set, valid neighbour included.
     refuse(
         "cat-1",
@@ -1053,11 +1060,18 @@ fn delete_and_counts_garbled_or_unknown_ids_refuse_and_preserve_the_rate() {
         format!(" {} ", rate.id),
         format!("{}\u{7}", rate.id),
         format!("{}\n", rate.id),
+        format!("{} x", rate.id),
+        format!("{}\tx", rate.id),
     ];
     for id in &garbled {
         match run_delete_tax_rate(&conn, id) {
-            Err(CoreError::Validation { field, .. }) => {
+            Err(CoreError::Validation { field, message }) => {
                 assert_eq!(field, "id", "delete refusal must name the garbled field");
+                assert_eq!(
+                    message,
+                    "id must not be blank, padded with whitespace, or contain control characters",
+                    "delete refusal message is the pinned wire wording"
+                );
             }
             other => panic!("expected Validation on id for delete of {id:?}, got {other:?}"),
         }
