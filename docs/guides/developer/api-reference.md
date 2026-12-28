@@ -191,7 +191,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 
 ## Identity exactness
 
-Minted or verbatim-matched identities must be exact: blank, padded, interior-whitespace, or control-character spellings are refused rather than trimmed into another identity. This applies across staff role, shift, offline item, terminal, feature/profile/store/instance, legal-entity, topology/workspace, licence machine/trial/bundle/fingerprint, and portable-settings identities. Usernames are the deliberate exception: they trim and lowercase first, then refuse an empty, interior-whitespace, or control-character result. Tolerant stored/profile values trim padding but blank/control values are absent. Licence renewal preserves two exceptions: a blank tenant means unactivated, and an empty machine ID remains the old-client undecidable spelling. Build-integrity verdicts are the exception on the licence side: the stored and looked-up machine id is trimmed so padding cannot hide a mismatch. Terminal lookup and mirror doors (`Store::get_terminal`, `get_terminal_by_device_id`, `ensure_terminal_addressable`, and the modules-terminal `get_terminal`) refuse blank, padded, or control-character spellings with `Validation` — never resolving a shared blank row, secret included — but an interior plain space exact-matches so legacy terminal ids keep working; that interior-space allowance is specific to those doors. A blank or whitespace-only stored `terminal_secret` is absent, never an empty credential: core terminal reads (`list_terminals`, `get_terminal`, `get_terminal_by_device_id`) and the modules-terminal `get_terminal` present it as `None`, and core `create_terminal`/`update_terminal` store a blank secret as NULL, so no door can mint a credential any blank presentation matches. A padded real secret is exact credential material and round-trips verbatim, never trimmed.
+Minted or verbatim-matched identities must be exact: blank, padded, interior-whitespace, or control-character spellings are refused rather than trimmed into another identity. This applies across staff role, shift, offline item, terminal, feature/profile/store/instance, legal-entity, topology/workspace, licence machine/trial/bundle/fingerprint, and portable-settings identities. Usernames are the deliberate exception: they trim and lowercase first, then refuse an empty, interior-whitespace, or control-character result. Tolerant stored/profile values trim padding but blank/control values are absent. Licence renewal preserves two exceptions: a blank tenant means unactivated, and an empty machine ID remains the old-client undecidable spelling. Build-integrity verdicts are the exception on the licence side: the stored and looked-up machine id is trimmed so padding cannot hide a mismatch. Terminal lookup and mirror doors (`Store::get_terminal`, `get_terminal_by_device_id`, `ensure_terminal_addressable`, and the modules-terminal `get_terminal`) refuse blank, padded, or control-character spellings with `Validation` — never resolving a shared blank row, secret included — whether the inexact spelling arrives as the argument or is already stored in the row: core `list_terminals`, `get_terminal`, and `get_terminal_by_device_id` refuse a stored inexact `id` or `device_id` on projection (so one legacy inexact row fails the whole list rather than projecting), and the modules-terminal `get_terminal` refuses a stored inexact `device_id` the same way. The non-projection doors (row-id resolution, bound location, index id/code, ping/delete, binding read/clear) likewise refuse an inexact argument or stored identity rather than exact-matching a legacy blank/padded/control row; a blank identity in row-id resolution stays the absent spelling and resolves to `None`. An interior plain space exact-matches so legacy terminal ids keep working; that interior-space allowance is specific to those doors. A blank or whitespace-only stored `terminal_secret` is absent, never an empty credential: core terminal reads (`list_terminals`, `get_terminal`, `get_terminal_by_device_id`) and the modules-terminal `get_terminal` present it as `None`, and core `create_terminal`/`update_terminal` store a blank secret as NULL, so no door can mint a credential any blank presentation matches. A padded real secret is exact credential material and round-trips verbatim, never trimmed.
 
 <!-- regenerate: parse generate_handler! in both lib.rs for the surface, and the /// doc comments in commands/*.rs for the summaries -->
 ### `commands::analytics` (7)
@@ -274,7 +274,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`currency_info`** [D+T] — Currency info.
 - **`get_default_currency`** [D+T] — Get default currency.
 - **`get_default_currency_scoped`** [D+T] — Get the default currency in the store resolved from a session token. ADR #7.
-- **`list_currencies_scoped`** [D+T] — List currencies resolved from a session token. ADR #7.
+- **`list_currencies_scoped`** [D+T] — List currencies resolved from a session token. ADR #7. Requires `sales:process` or `settings:read` on both shells (every preset holds at least one).
 - **`set_default_currency_scoped`** [D+T] — Set the default currency in the store resolved from a session token. ADR #7.
 
 ### `commands::customers` (7)
@@ -541,7 +541,7 @@ Regional slice 6 — the payment rails a location accepts, as one read and one w
 - **`get_local_payment_methods_scoped`** [D+T] — Read the effective payment-rail surface for one location of the session's store.
 - **`get_payment_gateway_config_scoped`** [D+T] — Read a single payment gateway configuration for the session's store.
 - **`list_payment_gateways_scoped`** [D+T] — List all payment gateway configurations for the session's store.
-- **`set_local_payment_methods_scoped`** [D+T] — Replace the location's rail list (the card's whole-list write) and return the freshly effective set.
+- **`set_local_payment_methods_scoped`** [D+T] — Replace the location's rail list (the card's whole-list write) and return the freshly effective set. Requires `settings:edit` plus the ADR #47 location-resource check on both shells: a location-scoped assignment cannot replace a sibling location's rails.
 - **`set_payment_gateway_config_scoped`** [D+T] — Upsert a payment gateway configuration for the session's store.
 
 ### `commands::loyalty` (8)
@@ -642,9 +642,9 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`list_warehouse_products_scoped`** [T] — Session-scoped variant of `list_warehouse_products`.
 - **`lookup_by_barcode_scoped`** [D+T] — Look up a product by barcode for the store resolved from a
 - **`lookup_product_by_sku_scoped`** [D+T] — Look up a product by SKU for the store resolved from a
-- **`record_product_search_scoped`** [D+T] — Record an acted-upon product search for the popularity index.
+- **`record_product_search_scoped`** [D+T] — Record an acted-upon product search for the popularity index. Requires `products:read` on both shells, so a session that cannot read the catalog cannot inflate its ranking; the call is fire-and-forget, so a denied signal is simply not recorded.
 
-Both product lookup doors require `products:read`; the Staff preset holds that grant for register lookup, including cost-field visibility in lookup results.
+Both product lookup doors and the `record_product_search_scoped` popularity-ledger write require `products:read`; the Staff preset holds that grant for register lookup, including cost-field visibility in lookup results.
 - **`set_recipe_scoped`** [D+T] — Set or update the recipe for a composite product, store-scoped.
 - **`update_product_scoped`** [D+T] — Update a product within the store resolved from a session token.
 
