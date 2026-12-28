@@ -31,22 +31,22 @@
       "note": "Single UPDATE sync_conflicts SET status - resolves one conflict after the merge has been applied, so the row is the record of an already-committed effect. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "UPDATE sync_conflicts SET status = 'resolved', resolution = ?3, resolv"
     },
-    "apps/cloud-server/src/webhooks.rs:1119:.execute": {
+    "apps/cloud-server/src/webhooks.rs:1133:.execute": {
       "fn": "fn record_subscription_watermark",
       "note": "Single-statement autocommit upsert of the subscription ordering watermark; PG and SQLite arms are mutually exclusive branches, each one statement in its own implicit transaction, no cross-statement atomicity to lose. Baselined 2026-12-28 when the door was found unaccounted after landing.",
       "sql": "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES"
     },
-    "apps/cloud-server/src/webhooks.rs:1134:.execute": {
+    "apps/cloud-server/src/webhooks.rs:1148:.execute": {
       "fn": "fn record_subscription_watermark",
       "note": "Single-statement autocommit upsert of the subscription ordering watermark; PG and SQLite arms are mutually exclusive branches, each one statement in its own implicit transaction, no cross-statement atomicity to lose. Baselined 2026-12-28 when the door was found unaccounted after landing.",
       "sql": "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES"
     },
-    "apps/cloud-server/src/webhooks.rs:1189:.execute": {
+    "apps/cloud-server/src/webhooks.rs:1203:.execute": {
       "fn": "fn record_event_processed",
       "note": "single-statement autocommit: PG and SQLite arms are mutually exclusive branches, each one INSERT in its own implicit transaction; the dedup row is written after side effects by design (duplicate-over-lost, register CC2), so there is no cross-statement atomicity to lose here. Re-keyed 2026-12-28 after line drift from the watermark door above it.",
       "sql": "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES"
     },
-    "apps/cloud-server/src/webhooks.rs:1204:.execute": {
+    "apps/cloud-server/src/webhooks.rs:1218:.execute": {
       "fn": "fn record_event_processed",
       "note": "single-statement autocommit: PG and SQLite arms are mutually exclusive branches, each one INSERT in its own implicit transaction; the dedup row is written after side effects by design (duplicate-over-lost, register CC2), so there is no cross-statement atomicity to lose here. Re-keyed 2026-12-28 after line drift from the watermark door above it.",
       "sql": "INSERT OR IGNORE INTO processed_webhooks (event_id, provider, event_ty"
