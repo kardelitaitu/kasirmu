@@ -165,13 +165,20 @@ impl TaxRate {
     }
 
     /// Get display percentage string.
+    ///
+    /// Sign-aware: `new` refuses a negative rate, but the pub fields
+    /// and `Deserialize` let a corrupt stored/wire row carry one, and
+    /// the DTO must state it truthfully ("-1.50%") rather than garble
+    /// it through signed division/remainder ("-1.-50%").
     pub fn display_rate(&self) -> String {
-        let major = self.rate_bps / 100;
-        let frac = self.rate_bps % 100;
+        let sign = if self.rate_bps < 0 { "-" } else { "" };
+        let abs = self.rate_bps.unsigned_abs();
+        let major = abs / 100;
+        let frac = abs % 100;
         if frac == 0 {
-            format!("{major}%")
+            format!("{sign}{major}%")
         } else {
-            format!("{major}.{frac:02}%")
+            format!("{sign}{major}.{frac:02}%")
         }
     }
 }

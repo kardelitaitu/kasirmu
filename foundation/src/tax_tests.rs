@@ -432,3 +432,23 @@ fn tax_rate_scope_classify_refuses_blank_identity() {
     assert_eq!(TaxRateScope::classify(Some("   "), None), None);
     assert_eq!(TaxRateScope::classify(None, Some(" \t")), None);
 }
+
+#[test]
+fn display_rate_negative_bps_formats_with_sign() {
+    // `new` refuses a negative rate, but the fields are pub and the
+    // type deserializes, so a corrupt stored/wire row can carry one
+    // into the DTO. The display must state that rate truthfully with
+    // its sign (the currency twin formats negatives signed), not
+    // garble it into "0.-5%" / "-1.-50%", which misstates the rate an
+    // operator is being shown for a row that would price sales.
+    let rate: TaxRate = serde_json::from_str(
+        r#"{"id":"r1","name":"Corrupt","rate_bps":-150,"is_default":false,"is_inclusive":false,"created_at":"","updated_at":""}"#,
+    )
+    .unwrap();
+    assert_eq!(rate.display_rate(), "-1.50%");
+    let mut small = TaxRate::new("Corrupt", 0);
+    small.rate_bps = -5;
+    assert_eq!(small.display_rate(), "-0.05%");
+    small.rate_bps = -100;
+    assert_eq!(small.display_rate(), "-1%");
+}
