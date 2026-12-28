@@ -248,19 +248,37 @@ impl PluginManager {
                     plugins_dir = %plugins_dir.display(),
                     "plugin load failed — checkout validation will refuse                      until the plugin set is fixed or removed"
                 );
-                Self {
-                    plugins: Vec::new(),
-                    plugin_index: HashMap::new(),
-                    hook_names: Arc::new(Mutex::new(HashMap::new())),
-                    pending_discounts: Arc::new(Mutex::new(Vec::new())),
-                    bridge: Arc::new(Mutex::new(LuaEventBridge::new())),
-                    content_hash: 0,
-                    load_error: Some(e.to_string()),
-                    // A fresh VM with no plugins loaded; construction
-                    // only fails on VM-init programming errors.
-                    runtime: LuaRuntime::default(),
-                }
+                Self::degraded(e.to_string())
             }
+        }
+    }
+
+    /// A degraded manager recording why no plugin set could be
+    /// loaded, for shells whose plugin root itself was refused
+    /// (unresolvable or non-absolute app data dir) before any load
+    /// could be attempted.
+    ///
+    /// This is deliberately NOT the same state as a healthy empty
+    /// load or an absent manager: bridge checkout/preview doors skip
+    /// `validate_order` entirely when no manager is installed, so
+    /// mapping a refused root to "no manager" would let checkout
+    /// proceed without the merchant rules a loaded set would
+    /// enforce. The degraded manager fails [`Self::validate_order`]
+    /// closed and keeps `reason` operator-visible via
+    /// [`Self::load_error`], while pricing hooks fail safe to DB
+    /// rates exactly as on a failed load.
+    pub fn degraded(reason: impl Into<String>) -> Self {
+        Self {
+            plugins: Vec::new(),
+            plugin_index: HashMap::new(),
+            hook_names: Arc::new(Mutex::new(HashMap::new())),
+            pending_discounts: Arc::new(Mutex::new(Vec::new())),
+            bridge: Arc::new(Mutex::new(LuaEventBridge::new())),
+            content_hash: 0,
+            load_error: Some(reason.into()),
+            // A fresh VM with no plugins loaded; construction
+            // only fails on VM-init programming errors.
+            runtime: LuaRuntime::default(),
         }
     }
 

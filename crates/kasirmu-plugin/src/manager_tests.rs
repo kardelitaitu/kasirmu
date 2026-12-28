@@ -2353,3 +2353,23 @@ oz.register_hook("sale.before_complete", "h")
     assert_eq!(queued.len(), 1, "ordinary hook must still fire");
     assert_eq!(queued[0].percent, 3);
 }
+
+#[test]
+fn degraded_manager_refuses_validate_order_but_prices_at_db_rates() {
+    // A shell whose plugin root was refused before any load could be
+    // attempted installs this stand-in instead of no manager at all:
+    // validate_order must fail closed (merchant rules cannot be
+    // evaluated), while pricing hooks fail safe to DB rates.
+    let mgr = PluginManager::degraded("app data dir is not absolute");
+    assert_eq!(mgr.load_error(), Some("app data dir is not absolute"));
+    let err = mgr
+        .validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+        .expect_err("a degraded manager must refuse checkout validation");
+    assert!(
+        err.to_string().contains("not absolute"),
+        "refusal must carry the degraded reason, got: {err}"
+    );
+    assert!(mgr.apply_discount(&[]).unwrap().is_none());
+    assert!(mgr.calc_line_tax("SKU", 1, 1000, "IDR").unwrap().is_none());
+    assert!(mgr.pending_discounts_snapshot().is_empty());
+}
