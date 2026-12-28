@@ -88,3 +88,17 @@ fn sealed_padded_secret_is_trimmed_before_use() {
     seal(&db, &format!("  {secret}\n"));
     assert_eq!(load_or_create_noise_static(&db).unwrap(), secret);
 }
+
+#[test]
+fn sealed_all_zero_secret_falls_back_to_ephemeral() {
+    // 64 hex zeros pass a length/hex check but are not an identity:
+    // the LAN crate refuses the all-zero static key (StaticKeyZero,
+    // the shape a corrupt or failed write produces), so presenting
+    // it fails every handshake and the reconnect loop retries the
+    // same bricked identity forever instead of falling back to the
+    // ephemeral identity. It is also a known, shared secret: every
+    // tablet that sealed it would present the same pinnable key.
+    let db = kasirmu_core::migrations::fresh_db();
+    seal(&db, &"0".repeat(64));
+    assert!(load_or_create_noise_static(&db).is_none());
+}

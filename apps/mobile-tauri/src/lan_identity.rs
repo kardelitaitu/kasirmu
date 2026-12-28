@@ -45,9 +45,16 @@ pub(crate) fn load_or_create_noise_static(db: &rusqlite::Connection) -> Option<S
     }
 }
 
-/// A Noise static secret as persisted: 32 bytes, hex-encoded.
+/// A Noise static secret as persisted: 32 bytes, hex-encoded, and
+/// not the all-zero key. The LAN crate refuses the all-zero static
+/// key (`StaticKeyZero` — the shape a corrupt or failed write
+/// produces), so accepting it here would present an identity that
+/// fails every handshake instead of falling back to ephemeral; it
+/// is also a known secret every such tablet would share.
 fn is_static_secret_hex(secret: &str) -> bool {
-    secret.len() == 64 && secret.chars().all(|c| c.is_ascii_hexdigit())
+    secret.len() == 64
+        && secret.chars().all(|c| c.is_ascii_hexdigit())
+        && secret.bytes().any(|b| b != b'0')
 }
 
 #[cfg(test)]
