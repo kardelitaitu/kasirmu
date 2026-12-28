@@ -1638,7 +1638,6 @@ async fn recipient_resolution_prefers_the_row_id_and_rejects_blank_and_foreign_r
         ("FOREIGN-DEVICE", None),
         ("term-foreign", None),
         ("   ", None),
-        (" DEVICE-A ", None),
     ] {
         assert_eq!(
             resolve_recipient_terminal_id(
@@ -1652,6 +1651,19 @@ async fn recipient_resolution_prefers_the_row_id_and_rejects_blank_and_foreign_r
             "identity {identity:?} must resolve to {expected:?}"
         );
     }
+    // A padded spelling is not the blank absent spelling above: the
+    // core resolve door refuses inexact identity outright, so it must
+    // neither trim-resolve to DEVICE-A's row nor read as merely
+    // unresolved.
+    assert_core_error(
+        resolve_recipient_terminal_id(
+            &ctx,
+            &session_for_device("user-staff", "role-staff", " DEVICE-A "),
+        )
+        .await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on identity: terminal identity must be exact, not blank/padded/control",
+    );
 }
 
 #[tokio::test]
