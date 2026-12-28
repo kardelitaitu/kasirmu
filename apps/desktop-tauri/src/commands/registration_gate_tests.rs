@@ -1660,7 +1660,7 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "shifts::get_active_shift_scoped",
         "session-justified",
-        "caller's own active shift only",
+        "caller's own active shift only; cross-user isolation pinned in bridge shifts_tests",
     ),
     (
         "workspaces::list_workspaces",
