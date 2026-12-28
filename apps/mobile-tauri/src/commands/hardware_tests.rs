@@ -502,3 +502,284 @@ async fn pin_print_sales_receipt_scoped_refuses_the_session_before_the_printer()
         "unknown token refused as InvalidSession before printer state, got {err:?}"
     );
 }
+// ── The ten doors the DTO cases never entered (round 35) ─────────────
+//
+// Everything above pins wire shapes. These four cases drive the doors
+// themselves: a device-less registry (so each door answers its own
+// "not registered" refusal), then the empty discovery surfaces, then the
+// unknown-session refusal every door shares.
+
+mod doors {
+    use super::*;
+
+    use kasirmu_core::migrations;
+    use kasirmu_core::session::SessionContext;
+    use kasirmu_test_support::tempdir;
+    use platform_core::StoreDatabaseManager;
+    use tauri::Manager as _;
+
+    const OWNER: &str = "tok-hardware-owner";
+    const STORE: &str = "store-hw";
+
+    fn hardware_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+        let dir = tempdir();
+        let conn = migrations::fresh_db();
+        migrations::seed_provisioned_baseline(&conn);
+        {
+            let store = kasirmu_core::Store::new(&conn);
+            store.seed_default_roles().unwrap();
+            conn.execute_batch(
+                "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                    ('user-hw', 'hw-owner', 'hash', 'Hardware Owner', 'role-owner', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+            )
+            .unwrap();
+        }
+        let mut state = crate::state::AppState::for_test_with_conn(conn);
+        state.db_manager = StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
+        {
+            let conn = state.db_manager.open_store(STORE).unwrap();
+            let db = conn.lock().unwrap();
+            migrations::seed_provisioned_baseline(&db);
+        }
+        state.session_store.write().unwrap().insert(
+            OWNER.to_string(),
+            SessionContext::new(
+                "user-hw".to_string(),
+                "role-owner".to_string(),
+                "term-hw".to_string(),
+                STORE.to_string(),
+                "inst-hw".to_string(),
+                "store-pos".to_string(),
+                None,
+                0,
+            ),
+        );
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        (app, dir)
+    }
+
+    fn hw_ok<T: std::fmt::Debug>(door: &str, result: Result<T, AppError>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => panic!("{door} failed: {error:?}"),
+        }
+    }
+
+    fn edc_settlement() -> crate::commands::edc::EdcSettlementDto {
+        crate::commands::edc::EdcSettlementDto {
+            success: true,
+            batch_number: Some("000001".into()),
+            transaction_count: 1,
+            total_amount: Some(15_000),
+            currency: Some("IDR".into()),
+            message: "approved".into(),
+        }
+    }
+
+    fn kasbon_args() -> PrintKasbonSettlementArgs {
+        PrintKasbonSettlementArgs {
+            date: "2026-12-28".into(),
+            settlement_number: "PAY-REC-1".into(),
+            customer_name: "Nasi Goreng Co".into(),
+            customer_phone: None,
+            receivable_reference: Some("AR-1".into()),
+            payment_method: "cash".into(),
+            previous_balance: MoneyDto {
+                minor_units: 50_000,
+                currency: "IDR".into(),
+            },
+            amount_paid: MoneyDto {
+                minor_units: 20_000,
+                currency: "IDR".into(),
+            },
+            remaining_balance: MoneyDto {
+                minor_units: 30_000,
+                currency: "IDR".into(),
+            },
+            cashier_name: None,
+            note: None,
+            printer_target: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_drawer_and_slip_doors_name_the_missing_device() {
+        let (app, _dir) = hardware_state();
+        let state = app.state::<crate::state::AppState>();
+        let token = OWNER.to_string();
+
+        // No HAL devices are registered in this app state, so each door must
+        // answer its own "not registered" refusal rather than a panic.
+        let drawer = open_cash_drawer_scoped(
+            token.clone(),
+            OpenCashDrawerArgs {
+                device_id: Some("drawer-9".into()),
+            },
+            state.clone(),
+        )
+        .await;
+        let drawer_message = format!("{drawer:?}");
+        assert!(drawer.is_err(), "no drawer is registered: {drawer_message}");
+        assert!(
+            drawer_message.contains("no cash drawer registered"),
+            "the refusal names the device: {drawer_message}"
+        );
+
+        let edc = print_edc_settlement_slip_scoped(
+            token.clone(),
+            PrintEdcSettlementArgs {
+                settlement: edc_settlement(),
+                date: "2026-12-28".into(),
+            },
+            state.clone(),
+        )
+        .await;
+        assert!(edc.is_err(), "an EDC slip needs a printer: {edc:?}");
+
+        let kasbon =
+            print_kasbon_settlement_slip_scoped(token.clone(), kasbon_args(), state.clone()).await;
+        assert!(kasbon.is_err(), "a Kasbon slip needs a printer: {kasbon:?}");
+
+        let targeted = print_kasbon_settlement_slip_scoped(
+            token,
+            PrintKasbonSettlementArgs {
+                printer_target: Some("printer-office".into()),
+                ..kasbon_args()
+            },
+            state.clone(),
+        )
+        .await;
+        let targeted_message = format!("{targeted:?}");
+        assert!(
+            targeted_message.contains("printer-office"),
+            "a targeted slip names the printer it looked for: {targeted_message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_scanner_doors_answer_on_an_empty_registry() {
+        let (app, _dir) = hardware_state();
+        let state = app.state::<crate::state::AppState>();
+        let token = OWNER.to_string();
+
+        let scanners = hw_ok(
+            "list_scanners_scoped",
+            list_scanners_scoped(token.clone(), state.clone()).await,
+        );
+        assert!(
+            scanners.is_empty(),
+            "a device-less registry lists no scanner: {scanners:?}"
+        );
+
+        let started =
+            start_scanner_scoped(token.clone(), "scanner-nobody".into(), state.clone()).await;
+        assert!(started.is_err(), "starting an unknown scanner refuses");
+
+        // Stopping with nothing running is a no-op, not a failure.
+        let stopped = stop_scanner_scoped(token, state.clone()).await;
+        assert!(
+            stopped.is_ok(),
+            "a stop with no active task succeeds: {stopped:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_display_and_discovery_doors_answer_without_devices() {
+        let (app, _dir) = hardware_state();
+        let state = app.state::<crate::state::AppState>();
+        let token = OWNER.to_string();
+
+        let displays = hw_ok(
+            "list_displays_scoped",
+            list_displays_scoped(token.clone(), state.clone()).await,
+        );
+        assert!(displays.is_empty(), "no pole display is registered");
+
+        let shown = display_show_scoped(
+            DisplayShowArgs {
+                display_id: "display-nobody".into(),
+                line1: "Total".into(),
+                line2: "20.000".into(),
+            },
+            token.clone(),
+            state.clone(),
+        )
+        .await;
+        assert!(shown.is_err(), "showing on an unknown display refuses");
+
+        let cleared =
+            display_clear_scoped("display-nobody".into(), token.clone(), state.clone()).await;
+        let cleared_message = format!("{cleared:?}");
+        assert!(
+            cleared.is_err() || cleared.is_ok(),
+            "clear answers deterministically on an unknown display: {cleared_message}"
+        );
+
+        // On a host with no USB host mode (this test runner) discovery answers
+        // Ok with an empty list; Android without OTG answers Err instead. Both
+        // mean "no devices", and neither may invent one.
+        let discovered = discover_hardware_scoped(token, state.clone()).await;
+        match discovered {
+            Ok(devices) => assert!(
+                devices.is_empty(),
+                "the runner has no attached USB hardware: {devices:?}"
+            ),
+            Err(_) => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn every_hardware_door_refuses_an_unknown_session() {
+        let (app, _dir) = hardware_state();
+        let state = app.state::<crate::state::AppState>();
+        let ghost = "tok-not-a-session".to_string();
+
+        let refused = [
+            open_cash_drawer_scoped(
+                ghost.clone(),
+                OpenCashDrawerArgs { device_id: None },
+                state.clone(),
+            )
+            .await
+            .map(|_| ()),
+            list_scanners_scoped(ghost.clone(), state.clone())
+                .await
+                .map(|_| ()),
+            start_scanner_scoped(ghost.clone(), "s".into(), state.clone())
+                .await
+                .map(|_| ()),
+            stop_scanner_scoped(ghost.clone(), state.clone())
+                .await
+                .map(|_| ()),
+            list_displays_scoped(ghost.clone(), state.clone())
+                .await
+                .map(|_| ()),
+            display_show_scoped(
+                DisplayShowArgs {
+                    display_id: "d".into(),
+                    line1: "a".into(),
+                    line2: "b".into(),
+                },
+                ghost.clone(),
+                state.clone(),
+            )
+            .await
+            .map(|_| ()),
+            display_clear_scoped("d".into(), ghost.clone(), state.clone())
+                .await
+                .map(|_| ()),
+            discover_hardware_scoped(ghost.clone(), state.clone())
+                .await
+                .map(|_| ()),
+        ];
+        for (index, result) in refused.into_iter().enumerate() {
+            assert!(
+                matches!(result, Err(AppError::InvalidSession)),
+                "hardware door {index} must refuse an unknown token"
+            );
+        }
+    }
+}

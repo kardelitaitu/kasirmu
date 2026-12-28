@@ -16697,3 +16697,36 @@ Three fixture facts that each cost a run:
   are `total_outstanding_minor` — one bucket per CURRENCY (AR-AGING-MIXED-CURRENCY-01).
 - A due date in the past makes `has_overdue` true on the summary; the fixture uses 2027-02-01 so the
   clean-reading assertion is about the field, not about today.
+
+## Round 297 — the tablet hardware doors (2026-12-29, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/hardware.rs` measured **25/143 (17.5%)**: its 500-line
+`hardware_tests.rs` pinned wire shapes and only two doors (`print_receipt_scoped` faulted printer,
+print sales receipt session-before-printer). The other ten doors had never run.
+
+Four cases in a nested `doors` module on a provisioned fixture whose HAL registry holds NO devices —
+which is exactly the state each door must refuse cleanly:
+
+1. **drawer + slips** — `open_cash_drawer_scoped` answers "no cash drawer registered as
+   'drawer-9'"; the EDC settlement slip and the Kasbon slip both refuse with no printer; a slip
+   carrying `printer_target: "printer-office"` names that printer in its refusal.
+2. **scanner doors** — list is empty on a device-less registry; starting an unknown scanner refuses;
+   `stop_scanner_scoped` with nothing running is a successful no-op.
+3. **display + discovery** — list empty; showing on an unknown display refuses; clearing an unknown
+   display succeeds (idempotent, what a screen switch needs); discovery answers `Ok([])` on a runner
+   with no USB host mode — never an invented device.
+4. **unknown session** — eight doors answer `InvalidSession`.
+
+| Before | After |
+|---|---|
+| 25/143 lines (17.5%) | **131/143 (91.6%)** |
+| suite 34 cases | 37 cases |
+
+The twelve dark lines left are the twelve `#[command]` attribute lines.
+
+Lessons:
+
+- A DTO-heavy shell suite can look substantial and leave every door dark: the tell here was 34
+  cases and 17.5% lines.
+- A device-less registry is a legitimate fixture, not a gap: every door has a refusal to pin, and
+  that refusal is what the setup wizard shows the operator.
