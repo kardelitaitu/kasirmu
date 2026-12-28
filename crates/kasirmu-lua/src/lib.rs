@@ -56,6 +56,19 @@ next: none — crate stable | perf: N/A
 //!   so repeated admitted calls cannot outrun it between
 //!   counting-hook firings. Ordinary patterns (anchored prefixes,
 //!   captures, plain find) are unaffected.
+//! - **Sort work budget**: `table.sort` is likewise one C call
+//!   executing no Lua instructions, and its cost is comparisons
+//!   times a memcmp of the compared strings' common prefix — a
+//!   table built by `table.move` doubling alternating two
+//!   strings that differ only after a 1 MB prefix measured about
+//!   2.3 s in one call. A guard estimates comparison work from
+//!   the array length and longest string element and refuses
+//!   over-budget sorts as a catchable Lua error, checking the
+//!   invocation deadline first. Shapes the estimate cannot be
+//!   honest about — an array metatable that can lie about length
+//!   or elements, a non-Lua comparator or element `__lt` running
+//!   per comparison uncounted — refuse the same way. Ordinary
+//!   sorts of plain arrays are unaffected.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
 //!   exhaustion from malicious tables or string concatenation.
 //!
@@ -428,6 +441,136 @@ fn install_pattern_guards(
     Ok(())
 }
 
+/// Budget for one `table.sort` call, in estimated comparison
+/// work (see [`sort_work_estimate`]). Calibrated from measurement
+/// in the debug test profile: sorting 262k numbers (about 4.7M
+/// comparisons) took about 140 ms, and the 4096-entry sort over
+/// strings sharing a 1 MB prefix about 2.3 s — roughly 30 ns per
+/// comparison plus memcmp at tens of GB/s. This budget admits a
+/// worst case around 60 ms of that measured cost, a fraction of
+/// the 250 ms hook budget, while ordinary plugin sorts (cart
+/// lines, SKUs) estimate orders of magnitude under it.
+const MAX_SORT_WORK: u64 = 512_000_000;
+
+/// Per-comparison cost floor in [`sort_work_estimate`], in
+/// byte-equivalents: the C sort loop's own per-comparison work
+/// (element fetch, type dispatch) costs about as much as memcmp
+/// of a few hundred bytes, so number sorts are budgeted by
+/// comparison count even though they compare no string bytes.
+const SORT_COMPARISON_OVERHEAD: u64 = 256;
+
+/// Estimate the comparison work of one `table.sort` call,
+/// saturating above [`MAX_SORT_WORK`]: roughly `n * ceil(log2 n)`
+/// comparisons, each costing the overhead plus up to the longest
+/// string element's length (a string comparison memcmps the
+/// common prefix, which an attacker makes nearly the whole
+/// string by alternating two strings that differ only at the
+/// end).
+fn sort_work_estimate(n: usize, max_string_len: usize) -> u64 {
+    if n < 2 {
+        return 0;
+    }
+    let comparisons = (n as u64).saturating_mul(u64::from(usize::BITS - (n - 1).leading_zeros()));
+    comparisons.saturating_mul(SORT_COMPARISON_OVERHEAD.saturating_add(max_string_len as u64))
+}
+
+/// Refuse a sort whose estimated comparison work exceeds
+/// [`MAX_SORT_WORK`], as an ordinary Lua error the plugin can
+/// `pcall`-catch and fall back from. The estimate is only honest
+/// for a plain array: a metatable can lie about length and
+/// elements between this scan and the sort (stateful
+/// `__len`/`__index`), and a C comparator or C `__lt` runs per
+/// comparison executing no Lua instructions for the hook to
+/// count, so those shapes refuse outright. A Lua comparator or
+/// Lua `__lt` is instruction-counted and deadline-checked by the
+/// hook, so it needs no estimate beyond the deadline check the
+/// wrapper already did.
+fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> mlua::Result<()> {
+    let refuse = |why: &str| {
+        Err(mlua::Error::RuntimeError(format!(
+            "sorting refused: {why}; sort a plain array of fewer or shorter elements"
+        )))
+    };
+    match comparator {
+        None | Some(mlua::Value::Nil) => {}
+        Some(mlua::Value::Function(f)) if f.info().what == "Lua" => {}
+        Some(_) => return refuse("the comparator is not a Lua function"),
+    }
+    if table.metatable().is_some() {
+        return refuse("the array has a metatable");
+    }
+    let n = table.raw_len();
+    let mut max_string_len = 0usize;
+    for i in 1..=n {
+        match table.raw_get::<mlua::Value>(i)? {
+            mlua::Value::String(s) => {
+                max_string_len = max_string_len.max(s.as_bytes().len());
+                if sort_work_estimate(n, max_string_len) > MAX_SORT_WORK {
+                    return refuse("estimated comparison work exceeds the sandbox budget");
+                }
+            }
+            mlua::Value::Table(element) => {
+                if let Some(metatable) = element.metatable() {
+                    match metatable.raw_get::<mlua::Value>("__lt")? {
+                        mlua::Value::Nil => {}
+                        mlua::Value::Function(f) if f.info().what == "Lua" => {}
+                        _ => return refuse("an element comparison is not a Lua function"),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if sort_work_estimate(n, max_string_len) > MAX_SORT_WORK {
+        return refuse("estimated comparison work exceeds the sandbox budget");
+    }
+    Ok(())
+}
+
+/// Wrap `table.sort` in the real `table` library with the
+/// work-budget and deadline guard, before the read-only proxy is
+/// layered over the table — the same placement as
+/// [`install_pattern_guards`], so no plugin can recover the
+/// unwrapped original. Default-comparison sort is the other
+/// stdlib C call whose cost is superlinear in its inputs while
+/// executing no Lua instructions: comparisons times a memcmp of
+/// the common prefix, over a table `table.move` doubling builds
+/// inside the instruction and memory budgets (measured about
+/// 2.3 s for 4096 entries over a 1 MB shared prefix, scaling
+/// with both). Arguments and results pass through untouched; a
+/// non-table first argument delegates so the real function raises
+/// its own type error.
+fn install_sort_guard(
+    lua: &mlua::Lua,
+    state: &Arc<Mutex<InvocationState>>,
+) -> Result<(), LuaError> {
+    let table_tbl: mlua::Table = lua
+        .globals()
+        .get("table")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let original: mlua::Function = table_tbl
+        .get("sort")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let state = Arc::clone(state);
+    let wrapper = lua
+        .create_function(
+            move |_,
+                  args: mlua::Variadic<mlua::Value>|
+                  -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                check_invocation_deadline(&state)?;
+                if let Some(mlua::Value::Table(table)) = args.first() {
+                    check_sort_budget(table, args.get(1))?;
+                }
+                original.call(args)
+            },
+        )
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    table_tbl
+        .set("sort", wrapper)
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    Ok(())
+}
+
 /// Maximum memory (in bytes) the Lua VM can allocate before being interrupted.
 /// 10 MB — enough for typical discount/tax/validation scripts.
 const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
@@ -601,10 +744,13 @@ impl LuaRuntime {
                 .set("os", safe_os)
                 .map_err(|e| LuaError::Init(e.to_string()))?;
 
-            // Pattern work budget (LUA-PATTERN-BACKTRACKING-DOS-01):
-            // wrap find/match/gmatch/gsub in the real string table
-            // before the read-only proxy below seals it.
+            // Pattern and sort work budgets
+            // (LUA-PATTERN-BACKTRACKING-DOS-01 and its table.sort
+            // twin): wrap find/match/gmatch/gsub in the real string
+            // table and sort in the real table library before the
+            // read-only proxy below seals them.
             install_pattern_guards(&lua, &state)?;
+            install_sort_guard(&lua, &state)?;
 
             // PLG-04 shared-table hardening. Per-plugin `_ENV`s chain
             // `__index` to these globals, so every plugin resolves

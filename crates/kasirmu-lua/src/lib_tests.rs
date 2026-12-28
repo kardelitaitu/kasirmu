@@ -2783,3 +2783,151 @@ fn pattern_work_estimate_counts_only_real_quantifiers() {
     // The exponential shape estimates far over budget.
     assert!(pattern_work_estimate(20, br"^.*.*.*.*.*.*.*.*x", false) > MAX_PATTERN_WORK);
 }
+
+/// Twin of LUA-PATTERN-BACKTRACKING-DOS-01: `table.sort` with the
+/// default comparison is one C call executing no Lua instructions,
+/// so neither the instruction hook nor the deadline can interrupt
+/// it. Its cost is comparisons times per-comparison cost, and a
+/// string comparison memcmps up to the common prefix — two strings
+/// sharing a 1 MB prefix, alternated through a 4096-entry table
+/// built by `table.move` doubling (few instructions, inside the
+/// memory cap), measured about 2.3 s in one call pre-fix, and
+/// scales with both table size and prefix length. The sandbox
+/// must refuse a sort whose estimated comparison work is over
+/// budget, as a catchable Lua error.
+#[test]
+fn sandbox_refuses_sort_with_expensive_string_comparisons() {
+    let lua = runtime();
+    let started = std::time::Instant::now();
+    let result = lua.load_str(
+        "local a = string.rep(\"a\", 1000000) .. \"a\" \
+         local b = string.rep(\"a\", 1000000) .. \"b\" \
+         local t = {b, a} \
+         for _ = 1, 11 do table.move(t, 1, #t, #t + 1) end \
+         table.sort(t)",
+    );
+    let err = result.expect_err("expensive sort must refuse");
+    assert!(
+        err.to_string().contains("sorting refused"),
+        "refusal must name itself, got: {err}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "refusal must be prompt, took {:?}",
+        started.elapsed()
+    );
+    // Catchable, so a plugin can fall back instead of losing the hook.
+    let fallback = lua.load_str(
+        "local a = string.rep(\"a\", 1000000) .. \"a\" \
+         local b = string.rep(\"a\", 1000000) .. \"b\" \
+         local t = {b, a} \
+         for _ = 1, 11 do table.move(t, 1, #t, #t + 1) end \
+         local ok = pcall(table.sort, t) \
+         assert(ok == false, \"pcall must observe the refusal\")",
+    );
+    assert!(
+        fallback.is_ok(),
+        "refusal must be pcall-catchable: {fallback:?}"
+    );
+}
+
+/// The estimate is only honest for a plain array compared by Lua
+/// code or by cheap C comparisons. A metatable can lie about
+/// length and elements between the guard scan and the sort
+/// (stateful `__len`/`__index`), and a C comparator or C `__lt`
+/// runs per comparison with no Lua instructions for the hook to
+/// count — each is a bypass of the work estimate, so each refuses
+/// as a catchable error instead of sorting.
+#[test]
+fn sandbox_refuses_sort_estimate_bypasses() {
+    let lua = runtime();
+    for (name, script) in [
+        (
+            "metatable array",
+            "local t = setmetatable({3, 1, 2}, {}) table.sort(t)",
+        ),
+        (
+            "C comparator",
+            "local t = {3, 1, 2} table.sort(t, string.format)",
+        ),
+        (
+            "callable-table comparator",
+            "local t = {3, 1, 2} \
+             table.sort(t, setmetatable({}, {__call = function(_, a, b) return a < b end}))",
+        ),
+        (
+            "C __lt element",
+            "local mt = {__lt = string.format} \
+             local t = {setmetatable({}, mt), setmetatable({}, mt)} \
+             table.sort(t)",
+        ),
+    ] {
+        let result = lua.load_str(script);
+        let err = result.expect_err(&format!("{name} sort must refuse"));
+        assert!(
+            err.to_string().contains("sorting refused"),
+            "{name} refusal must name itself, got: {err}"
+        );
+    }
+}
+
+/// Ordinary sorting keeps working: numbers, short strings, a Lua
+/// comparator, Lua `__lt` elements, empty and single-element
+/// arrays, and a few long strings (small table, so the estimated
+/// comparison work is inside budget).
+#[test]
+fn sandbox_keeps_legitimate_sort_working() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local n = {5, 3, 9, 1} table.sort(n) \
+         assert(n[1] == 1 and n[4] == 9) \
+         local s = {\"pear\", \"apple\", \"fig\"} table.sort(s) \
+         assert(s[1] == \"apple\" and s[3] == \"pear\") \
+         table.sort(s, function(a, b) return a > b end) \
+         assert(s[1] == \"pear\") \
+         local mt = {__lt = function(a, b) return a.v < b.v end} \
+         local o = {setmetatable({v = 2}, mt), setmetatable({v = 1}, mt)} \
+         table.sort(o) assert(o[1].v == 1) \
+         table.sort({}) table.sort({42}) \
+         local a = string.rep(\"a\", 100000) .. \"b\" \
+         local b = string.rep(\"a\", 100000) .. \"a\" \
+         local t = {a, b} table.sort(t) assert(t[1] == b)",
+    );
+    assert!(result.is_ok(), "legitimate sort use must work: {result:?}");
+}
+
+/// Like the pattern door, the sort door checks the invocation
+/// deadline before delegating: a sort is one C call, so a hook
+/// already past its deadline must abort instead of starting it.
+/// A zero hook budget makes the first sort already past deadline,
+/// while the few instructions before it never trip the hook.
+#[test]
+fn sort_calls_check_the_hook_deadline_before_running() {
+    let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order(lines, total_minor, currency) \
+           local t = {3, 1, 2} table.sort(t) return {} \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "a sort past the hook deadline must abort, got {result:?}"
+    );
+}
+
+/// Estimator pins: work is comparisons (`n * ceil(log2 n)`) times
+/// per-comparison cost (a fixed overhead plus the longest string
+/// element, whose common prefix a comparison may memcmp). The
+/// measured 4096-entry / 1 MB-prefix shape estimates far over
+/// budget; a 10k-entry SKU sort estimates far under it.
+#[test]
+fn sort_work_estimate_scales_with_comparisons_and_string_length() {
+    assert_eq!(sort_work_estimate(0, 100), 0);
+    assert_eq!(sort_work_estimate(1, 100), 0);
+    // 8 * 3 comparisons, overhead 256 + 10 string bytes.
+    assert_eq!(sort_work_estimate(8, 10), 24 * 266);
+    assert!(sort_work_estimate(4096, 1_000_001) > MAX_SORT_WORK);
+    assert!(sort_work_estimate(10_000, 20) < MAX_SORT_WORK);
+}
