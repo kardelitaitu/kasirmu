@@ -174,7 +174,12 @@ pub async fn resolve_boot_store(
     // which panics when called from inside a runtime (e.g. `#[tokio::test]`
     // on CI where HOSTNAME is set); eagerly building it for every boot
     // would also waste a D-Bus connection on the common no-binding path.
-    let binding_info: Option<(String, String, String, String)> = {
+    // No device identity at all (no caller id, no COMPUTERNAME/HOSTNAME)
+    // is the primary-store boot, bridge parity: the exact device lookup
+    // refuses a blank id, and a boot must never fail for want of a name.
+    let binding_info: Option<(String, String, String, String)> = if device_id.is_empty() {
+        None
+    } else {
         let store = Store::new(&db_guard);
         match store.get_terminal_by_device_id(&device_id)? {
             None => None,
