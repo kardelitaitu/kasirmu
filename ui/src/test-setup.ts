@@ -1,11 +1,25 @@
 // Vitest global setup: load jest-dom matchers and any browser API
 // polyfills the components need.
 
-// Node 25/26 (e.g. Homebrew default `node` on macOS) exposes a built-in
-// global `localStorage` getter without Storage methods unless
-// `--localstorage-file` is passed, shadowing jsdom's Storage implementation.
-// Provide an in-memory WebStorage fallback when `clear` is missing.
+// The suite always runs against this in-memory WebStorage under jsdom, for
+// two measured reasons:
+//  1. Node 25/26 (e.g. Homebrew default `node` on macOS) exposes a built-in
+//     global `localStorage` getter without Storage methods unless
+//     `--localstorage-file` is passed, shadowing jsdom's Storage.
+//  2. jsdom 31 returns a real Storage instance whose methods live on
+//     Storage.prototype, and an own-property spy on the instance
+//     (`vi.spyOn(localStorage, 'setItem')`) is silently ignored -- the
+//     assignment lands as a stored item, the real method still runs, and
+//     every storage-failure injection in the suite becomes a no-op
+//     (measured 2026-12-28: 12 tests across useKdsOffline, topologyExport,
+//     useCardLayout, appLayoutSidebar and RestaurantMenu). A plain object
+//     with own-property methods is spyable on every Node/jsdom pairing, so
+//     failure injection cannot silently stop working again when either
+//     runtime changes its Storage shape.
+// Outside jsdom (node-environment files) the old rule stands: only replace
+// a storage that is missing or methodless, never invent one.
 if (
+  typeof window !== 'undefined' ||
   typeof globalThis.localStorage === 'undefined' ||
   typeof globalThis.localStorage.clear !== 'function' ||
   typeof globalThis.sessionStorage === 'undefined' ||
@@ -36,6 +50,7 @@ if (
   };
   for (const name of ['localStorage', 'sessionStorage'] as const) {
     if (
+      typeof window !== 'undefined' ||
       typeof globalThis[name] === 'undefined' ||
       typeof globalThis[name].clear !== 'function'
     ) {
