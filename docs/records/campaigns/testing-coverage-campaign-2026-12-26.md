@@ -16757,3 +16757,30 @@ The remaining 196 dark lines are the two AppHandle doors (start_apk_download :84
 3. statvfs on a nonexistent path succeeds by walking to the parent, so an absent directory is NOT a probe failure - a fail-open assertion written that way is wrong and fails loudly (it did).
 
 Commit: test(coverage): drive the manifest check and both storage pre-flights.
+
+## Round 299 - the nine location doors, on both shells at once
+
+Goal round 37. The locations domain was measured 0/107 in BOTH shells and carried no test_modules entry in scripts/shell-shims/manifest.json, so the generator had never mounted a suite on either side. Its nine doors are pure delegations to kasirmu_bridge::locations, and the signatures agree door for door across desktop and tablet - so one file serves both.
+
+Wiring: test_modules {desktop: locations_tests, mobile: locations_tests} inserted as TEXT, then python3.12 scripts/dev/gen-shell-shims.py produced exactly the four-line module block on both generated files and verify-shell-shims answered OK. The same 240-line suite is checked in for each shell.
+
+### What the four cases pin
+
+1. reads - list contains the provisioned location, get_primary returns it, get_profile returns it with is_primary, and an unknown id reads as None (not an error).
+2. create + update - a name-only create takes the documented defaults (currency USD, timezone UTC, is_primary false), appears in the list, then an update moves name/address/tax/currency/timezone and a reread confirms; an unknown id refuses.
+3. promote + delete - promotion moves the primary flag (only one location is primary), the newly-primary branch itself REFUSES deletion (validation error on id: cannot delete the primary location), a fresh branch deletes cleanly, and a second delete refuses.
+4. ticket prefix - get answers None on a fresh branch, set of ' kds-a ' returns Some(KDS-A) (the door echoes the core's trim+uppercase), a reread agrees, a whitespace prefix clears the column, an unknown id refuses, and a settings:read session may read while all five write doors answer PermissionDenied.
+
+### Measured
+
+locations.rs 0/107 (0.0%) -> 98/107 (91.6%) in each shell, suite 4/4 on desktop and 4/4 on tablet. Report /Volumes/External/kasirmu-tmp/loc37.json.
+
+### Facts that cost a failed run each
+
+- resolve_scope opens the SESSION's store database, so the fixture must open store-a through the manager and seed the provisioned baseline there; a global-only fixture answers default tenant subscription not found on create.
+- The provisioned location is PINNED by baseline rows (workspace instances, grants), so it is not deletable; the deletable branch has to be created by the door.
+- There is no location row in the baseline for a prefix to attach to: the create door is the only writer of one, and get_location_ticket_prefix answers None for a missing row rather than refusing.
+- list_locations_scoped is gated on settings:read (not :edit), so it is NOT part of the write-refusal matrix.
+- seed_provisioned_baseline takes &Connection, while open_store returns Arc<Mutex<Connection>> - lock it first.
+
+Commit: test(coverage): drive the nine location doors on both shells.

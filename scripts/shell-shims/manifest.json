@@ -490,6 +490,7 @@
     },
     {
       "module": "locations",
+      "test_modules": {"desktop": "locations_tests", "mobile": "locations_tests"},
       "doc": ["Locations Tauri commands.", "Bodies live in kasirmu_bridge::locations; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [
