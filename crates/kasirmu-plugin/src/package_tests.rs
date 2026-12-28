@@ -1246,3 +1246,44 @@ fn archive_entry_with_lying_size_header_is_rejected_on_actual_stream() {
         "refusal must name the entry and the uncompressed cap, got: {err}"
     );
 }
+
+#[test]
+fn archive_with_ambiguous_entry_identity_is_rejected() {
+    // A zip central directory may repeat a name. Accepting that leaves
+    // the archive ambiguous: `entries`/`scripts()` list both copies,
+    // `entry_contents` keeps only the last, and a second manifest
+    // makes `manifest()` answer with the last copy
+    // while `read_entry("manifest.json")` can answer with the first —
+    // a validator and an extractor would read different plugins.
+    // The parser must refuse ambiguous identity instead of picking
+    // different winners per door.
+    //
+    // Exact central-directory duplicates are collapsed last-wins by
+    // the zip reader before this parser sees them (every door agrees
+    // on the survivor); the cases below are the ambiguities that do
+    // reach this parser with both copies visible.
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+    let other = br#"{"id":"other","name":"Other","version":"9.9.9"}"#;
+
+    let backslash_dup = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("scripts/a.lua", b"-- first"),
+        ("scripts\\a.lua", b"-- second"),
+    ]);
+
+    let nested_manifest =
+        build_kasirpkg(&[("manifest.json", benign), ("sub/manifest.json", other)]);
+
+    for (label, bytes) in [
+        ("backslash-normalised duplicate", backslash_dup),
+        ("second nested manifest", nested_manifest),
+    ] {
+        let err = KasirpkArchive::from_bytes(&bytes, "ambiguous.kasirpkg")
+            .expect_err("ambiguous archive must refuse")
+            .to_string();
+        assert!(
+            err.contains("duplicate") || err.contains("manifest"),
+            "{label}: refusal must name the ambiguity, got: {err}"
+        );
+    }
+}

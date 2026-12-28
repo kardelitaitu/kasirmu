@@ -279,6 +279,27 @@ impl KasirpkArchive {
             // time so a malicious archive fails closed (PLG-01).
             let name = sanitise_entry_name(file.name())?;
 
+            // Ambiguous identity is refused, not resolved per door: a
+            // second entry whose normalised name repeats an earlier one
+            // (e.g. `scripts\\a.lua` after `scripts/a.lua`) would list
+            // twice in `entries` while `entry_contents` kept only the
+            // last copy, and a second `manifest.json` anywhere would
+            // make `manifest()` answer with the last copy while
+            // `read_entry("manifest.json")` can answer with the first.
+            // (Exact central-directory duplicates never reach here:
+            // the zip reader collapses them last-wins, so every door
+            // already agrees on the surviving copy.)
+            if entry_contents.contains_key(&name) {
+                return Err(PluginError::Archive(format!(
+                    "duplicate entry name '{name}' — rejected"
+                )));
+            }
+            if manifest_found && last_component(&name) == "manifest.json" {
+                return Err(PluginError::Archive(format!(
+                    "duplicate manifest.json entry '{name}' — rejected"
+                )));
+            }
+
             // Resource limits (PLG-06): compressed size, uncompressed size, and
             // compression ratio are all checked BEFORE buffering, so a zip-bomb
             // archive cannot exhaust memory or disk during decompression.
