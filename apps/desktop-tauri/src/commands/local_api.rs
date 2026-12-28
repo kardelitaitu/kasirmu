@@ -123,8 +123,9 @@ async fn stop_running(state: &AppState) -> Option<u16> {
 
 /// Restart the running server after a persisted mutation (port /
 /// secret / store: the changed state lives in the serve state, not
-/// the socket), rolling back on failure. `port` is the restart port
-/// (`None` = current port); `restore` undoes the persisted mutation
+/// the socket), rolling back on failure; returns the resulting
+/// status. `port` is the restart port (`None` = current port);
+/// `restore` undoes the persisted mutation
 /// and runs ONLY if the restart fails (bind race), after which the
 /// old server is restarted on its old port — a failed change must
 /// not kill a working API or leave the persisted setting describing
@@ -139,12 +140,12 @@ async fn restart_or_roll_back(
     image_dir: PathBuf,
     port: Option<u16>,
     restore: impl std::future::Future<Output = Result<(), AppError>>,
-) -> Result<(), AppError> {
+) -> Result<LocalApiStatus, AppError> {
     let Some(old_port) = stop_running(state).await else {
-        return Ok(());
+        return build_status(state).await;
     };
     let Err(err) = start_and_store(state, image_dir.clone(), port.unwrap_or(old_port)).await else {
-        return Ok(());
+        return build_status(state).await;
     };
     // Restart even when the restore persist fails (see doc above):
     // the restart is unconditional, only its result is combined.
@@ -245,8 +246,7 @@ async fn run_set_port(
     restart_or_roll_back(state, image_dir, Some(port), async {
         persist(state, local_api::SETTINGS_PORT, &previous.to_string()).await
     })
-    .await?;
-    build_status(state).await
+    .await
 }
 
 /// Secret rotation. Logic body of the scoped command.
@@ -283,8 +283,7 @@ async fn run_rotate_secret(
         kasirmu_core::Settings::set_local_api_secret(&db, &old_secret)
             .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))
     })
-    .await?;
-    build_status(state).await
+    .await
 }
 
 /// Store selection. Logic body of the scoped command. `store_id` empty
@@ -331,8 +330,7 @@ async fn run_set_store(
     restart_or_roll_back(state, image_dir, None, async {
         persist(state, local_api::SETTINGS_STORE, &previous).await
     })
-    .await?;
-    build_status(state).await
+    .await
 }
 
 /// Report whether the local API is enabled/running and on which port.
