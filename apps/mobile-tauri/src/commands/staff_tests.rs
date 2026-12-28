@@ -325,7 +325,7 @@ async fn bootstrap_owner_mints_verifiable_picker_ticket() {
         Some(result.session.user_id.as_str()),
         "bootstrap must mint a ticket bound to the new owner"
     );
-    assert!(!result.picker_ticket.is_empty());
+    assert_ne!(result.picker_ticket, "");
     assert_eq!(result.session.role_id, "role-owner");
 }
 

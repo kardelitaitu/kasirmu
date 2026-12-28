@@ -1245,10 +1245,10 @@ fn build_gcp_jwt_assertion(key: &serde_json::Value, now: u64) -> Result<String, 
 /// echoes the response body: the error reaches operator logs and the
 /// body's other fields are not ours to republish.
 fn parse_gcp_access_token(body: &serde_json::Value) -> Result<String, String> {
-    if let Some(token) = body["access_token"].as_str() {
-        if !token.trim().is_empty() {
-            return Ok(token.to_string());
-        }
+    if let Some(token) = body["access_token"].as_str()
+        && !token.trim().is_empty()
+    {
+        return Ok(token.to_string());
     }
     Err(match gcp_oauth_error_code(body) {
         Some(code) => format!("no access_token in response (error: {code})"),

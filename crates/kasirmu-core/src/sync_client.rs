@@ -26,12 +26,12 @@ use crate::offline::OfflineQueueItem;
 
 mod types;
 pub use foundation::sync_wire::{
-    ActiveMemoCloud, ActiveMemosCloudResponse, DUPLICATE_ID_REJECTION_PREFIX, MemoAckCloud,
-    MemoCadenceCloud, MemoPushRow, MemoRecipientPush, MemoSyncAck, PingResult, PullResult,
-    PushOutcome, SYNC_ERROR_BODY_MAX_BYTES, SYNC_MEMO_LIST_MAX_BYTES, SYNC_PULL_PAGE_MAX_BYTES,
-    SYNC_PUSH_ACK_MAX_BYTES, SYNC_SMALL_RESPONSE_MAX_BYTES, SYNC_SNAPSHOT_MAX_BYTES,
-    SyncAttemptResult, SyncAuthHealth, SyncHttpError, TenantPlanResult, TerminalRegistrationResult,
-    TokenResult, is_duplicate_id_rejection, should_derive_sync_url, undelivered_batch,
+    DUPLICATE_ID_REJECTION_PREFIX, MemoAckCloud, MemoPushRow, MemoRecipientPush, MemoSyncAck,
+    PingResult, PullResult, PushOutcome, SYNC_ERROR_BODY_MAX_BYTES, SYNC_MEMO_LIST_MAX_BYTES,
+    SYNC_PULL_PAGE_MAX_BYTES, SYNC_PUSH_ACK_MAX_BYTES, SYNC_SMALL_RESPONSE_MAX_BYTES,
+    SYNC_SNAPSHOT_MAX_BYTES, SyncAttemptResult, SyncAuthHealth, SyncHttpError, TenantPlanResult,
+    TerminalRegistrationResult, TokenResult, is_duplicate_id_rejection, should_derive_sync_url,
+    undelivered_batch,
 };
 pub use types::{read_sync_response_bytes, read_sync_response_json, take_sync_error_text};
 // Internal helpers the push/pull/auth siblings call; nothing outside
@@ -431,6 +431,11 @@ pub async fn push_memos_to_server(
 
     read_sync_response_json(resp, SYNC_SMALL_RESPONSE_MAX_BYTES, "memo sync ack").await
 }
+
+// The cloud-served memo wire shapes live in `foundation::memo_dto`
+// with the display DTO they convert into; re-exported here so every
+// existing `kasirmu_core::sync_client::` path keeps resolving.
+pub use foundation::memo_dto::{ActiveMemoCloud, ActiveMemosCloudResponse, MemoCadenceCloud};
 
 /// Fetch the memos a terminal should display from the cloud
 /// (`GET /api/v1/memos/active?terminal_id=…`, async). The bearer token

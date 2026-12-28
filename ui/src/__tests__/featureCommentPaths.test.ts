@@ -56,7 +56,7 @@ const FEATURES = path.join(ROOT, 'ui/src/features');
  *  exemption is required rather than convenient. */
 const HISTORICAL_STAMP = /AS OF\s+[0-9a-f]{7,}|fix(?:ed)?\s+[0-9a-f]{7,}/;
 /** Repo-relative prefixes worth resolving. Anything else is prose. */
-const PREFIXES = ['.agents/', 'ui/src/', 'crates/', 'docs/', 'scripts/', 'shared-ui/'];
+const PREFIXES = ['.agents/', 'ui/src/', 'crates/', 'docs/', 'scripts/', 'shared-ui/', 'foundation/'];
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {

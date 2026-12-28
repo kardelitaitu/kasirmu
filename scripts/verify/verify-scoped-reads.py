@@ -266,7 +266,7 @@ READ_RETRY_SECONDS = 0.001
 
 # Where this gate is run with no flags, which is where a denial used to become a red build.
 # Named once so the sentence below and the case that checks it cannot drift apart.
-READER_RUNS_BARE_AT = ("dev-ci.yml:596", "scripts/check.sh:72")
+READER_RUNS_BARE_AT = (".github/workflows/dev-ci.yml:2522", "scripts/check.sh:318")
 
 
 class AllowlistUnreadable(RuntimeError):
@@ -1336,8 +1336,8 @@ def audit(shells, repo=REPO, allowlist=ALLOWLIST):
 # including the one that found F-2. An operator holding a candidate allowlist with a bad
 # member had no way to ask this gate about it, which is why a hazard could be described in
 # three scripts and survive: describing it was never the hard part, demonstrating it was.
-# One flag is the fix, and the default is untouched, so the bare runs at dev-ci.yml:596 and
-# scripts/check.sh:72 grade what they graded yesterday.
+# One flag is the fix, and the default is untouched, so the bare runs at .github/workflows/dev-ci.yml:2522 and
+# scripts/check.sh:318 grade what they graded yesterday.
 def build_argparser():
     """The parser, in a function so --self-test can assert its defaults through it.
 
@@ -1496,7 +1496,7 @@ def describe_unggraded(shells, allowlist, repo=REPO):
     at the same blind spot from the other side. Those two say how much of the GRADED shell was
     read; this says what an UNGRADED section of the same allowlist is sitting on. It exists
     because --shell defaults to "desktop" (see build_argparser), so the bare runs -- the one
-    .github/workflows/dev-ci.yml makes and the one scripts/check.sh:72 makes -- grade the
+    .github/workflows/dev-ci.yml makes and the one scripts/check.sh:318 makes -- grade the
     shell that contributes zero findings here and never mention that the other section is
     where every finding lives. Measured the moment the line landed, at 8a9954d7c: bare = 0
     findings at exit 0; --shell tablet = 101 findings at exit 1. Nothing in a log of the first
@@ -1722,7 +1722,7 @@ def _schema_self_test():
                        ({"desktop": "abc"}, "a mistyped section")):
         shared = schema.primary(schema.validate(doc, ("desktop",), "probe.json"))
         try:
-            require_allowlist_shape(doc, ("desktop",), "/tmp/probe.json")
+            require_allowlist_shape(doc, ("desktop",), "probe.json")
             print(f"    FAIL case 32 {label} -- the gate accepted what the schema refuses")
             failures += 1
         except AllowlistWrongShape as exc:
@@ -1947,7 +1947,7 @@ def _aim_self_test():
                 print(f"           | {line}")
             failures += 1
 
-    # Case 2. No flag is what dev-ci.yml:596 and scripts/check.sh:72 pass, so the default has
+    # Case 2. No flag is what .github/workflows/dev-ci.yml:2522 and scripts/check.sh:318 pass, so the default has
     # to be the same file, chosen the same way, and named as the default in the line that
     # reports it. Checked against the real parser and the real helpers rather than a restated
     # pair of literals, and without a second 1.6s walk: case 1 already drove main(), and what
@@ -3716,7 +3716,7 @@ def main(argv=None, root=None):
         # spend 1 on a VERDICT -- 'FAIL: N member(s) ... this gate could not read' and
         # 'FAIL: N unguarded ambient IPC call(s)' -- so a refusal that also returned 1 was
         # indistinguishable from a finding to anything that reads the number: CI's step,
-        # scripts/check.sh:72 and every log grep see one red code for 'the tree is broken'
+        # scripts/check.sh:318 and every log grep see one red code for 'the tree is broken'
         # and for 'nobody read a file'. 2 says this run graded nothing, which is the split
         # verify-ftl-orphans.py keeps at its _refusal() and verify-ipc-parity.py keeps at
         # its AllowlistUnusable, both for this same shared allowlist. It also goes to

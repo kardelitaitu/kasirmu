@@ -141,6 +141,49 @@ def load_floors(path: Path) -> dict[str, float]:
     return {k: float(v) for k, v in floors.items()}
 
 
+def _area_prefixes(path: Path, name: str, spec: dict) -> list[str]:
+    """The entry's prefixes (default: the area name), validated non-empty."""
+    prefixes = spec.get("prefixes", [name])
+    if (not isinstance(prefixes, list) or not prefixes
+            or not all(isinstance(p, str) and p.strip("/") for p in prefixes)):
+        raise ValueError(f"{path}: ui_area_floors[{name}] has an invalid prefixes list")
+    return [p.strip("/") for p in prefixes]
+
+
+def _area_floor_values(path: Path, name: str, spec: dict) -> dict[str, float]:
+    """One numeric floor per metric; a missing or non-numeric one refuses."""
+    floors: dict[str, float] = {}
+    for m in METRICS:
+        value = spec.get(m)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{path}: ui_area_floors[{name}] has no numeric floor for {m}")
+        floors[m] = float(value)
+    return floors
+
+
+def _parse_area_entry(path: Path, name: str, spec: object) -> dict:
+    if not isinstance(spec, dict):
+        raise ValueError(f"{path}: ui_area_floors[{name}] must be an object")
+    return {
+        "prefixes": _area_prefixes(path, name, spec),
+        "floors": _area_floor_values(path, name, spec),
+    }
+
+
+def _prefixes_overlap(p1: str, p2: str) -> bool:
+    return p1 == p2 or p1.startswith(p2 + "/") or p2.startswith(p1 + "/")
+
+
+def _check_prefix_overlaps(path: Path, out: dict[str, dict]) -> None:
+    """Prefixes across entries may not overlap: a file belongs to one area."""
+    flat = [(name, p) for name, spec in out.items() for p in spec["prefixes"]]
+    for i, (n1, p1) in enumerate(flat):
+        for n2, p2 in flat[i + 1:]:
+            if _prefixes_overlap(p1, p2):
+                raise ValueError(
+                    f"{path}: ui_area_floors prefixes overlap: {p1} ({n1}) and {p2} ({n2})")
+
+
 def load_area_floors(path: Path) -> dict[str, dict]:
     """The ui_area_floors map: area name -> {"prefixes": [str], "floors": {metric: float}}.
 
@@ -152,28 +195,8 @@ def load_area_floors(path: Path) -> dict[str, dict]:
     areas = data.get("ui_area_floors")
     if not isinstance(areas, dict) or not areas:
         raise ValueError(f"{path} has no ui_area_floors map")
-    out: dict[str, dict] = {}
-    for name, spec in areas.items():
-        if not isinstance(spec, dict):
-            raise ValueError(f"{path}: ui_area_floors[{name}] must be an object")
-        prefixes = spec.get("prefixes", [name])
-        if (not isinstance(prefixes, list) or not prefixes
-                or not all(isinstance(p, str) and p.strip("/") for p in prefixes)):
-            raise ValueError(f"{path}: ui_area_floors[{name}] has an invalid prefixes list")
-        prefixes = [p.strip("/") for p in prefixes]
-        floors = {}
-        for m in METRICS:
-            value = spec.get(m)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ValueError(f"{path}: ui_area_floors[{name}] has no numeric floor for {m}")
-            floors[m] = float(value)
-        out[name] = {"prefixes": prefixes, "floors": floors}
-    flat = [(name, p) for name, spec in out.items() for p in spec["prefixes"]]
-    for i, (n1, p1) in enumerate(flat):
-        for n2, p2 in flat[i + 1:]:
-            if p1 == p2 or p1.startswith(p2 + "/") or p2.startswith(p1 + "/"):
-                raise ValueError(
-                    f"{path}: ui_area_floors prefixes overlap: {p1} ({n1}) and {p2} ({n2})")
+    out = {name: _parse_area_entry(path, name, spec) for name, spec in areas.items()}
+    _check_prefix_overlaps(path, out)
     return out
 
 
@@ -203,8 +226,10 @@ def _relative_src_path(key: str) -> str | None:
     return None
 
 
-def area_metrics(summary: dict, prefixes: list[str]) -> dict[str, float]:
-    """Summed covered/total percentage per metric over the files matching `prefixes`."""
+def _accumulate_area(
+    summary: dict, prefixes: list[str]
+) -> tuple[dict[str, list[int]], int]:
+    """Summed [covered, total] per metric over matching files, and the count."""
     per = {m: [0, 0] for m in METRICS}
     matched = 0
     for key, block in summary.items():
@@ -220,9 +245,14 @@ def area_metrics(summary: dict, prefixes: list[str]) -> dict[str, float]:
                 raise ValueError(f"report entry {key} has no usable {m} block")
             per[m][0] += int(b["covered"])
             per[m][1] += int(b["total"])
-    if matched == 0:
-        raise ValueError(f"no report files match area prefixes {prefixes}")
-    out = {}
+    return per, matched
+
+
+def _area_percentages(
+    per: dict[str, list[int]], prefixes: list[str]
+) -> dict[str, float]:
+    """Covered/total percentage per metric; a zero denominator refuses."""
+    out: dict[str, float] = {}
     for m in METRICS:
         cov, tot = per[m]
         if tot <= 0:
@@ -230,6 +260,14 @@ def area_metrics(summary: dict, prefixes: list[str]) -> dict[str, float]:
                 f"area prefixes {prefixes} have no {m} denominator (total=0); group small areas or drop the metric")
         out[m] = cov / tot * 100.0
     return out
+
+
+def area_metrics(summary: dict, prefixes: list[str]) -> dict[str, float]:
+    """Summed covered/total percentage per metric over the files matching `prefixes`."""
+    per, matched = _accumulate_area(summary, prefixes)
+    if matched == 0:
+        raise ValueError(f"no report files match area prefixes {prefixes}")
+    return _area_percentages(per, prefixes)
 
 
 def area_measured(summary: dict, area_floors: dict[str, dict]) -> dict[str, dict[str, float]]:
@@ -254,8 +292,9 @@ def grade(summary: dict, floors: dict[str, float],
             continue
         if got[m] < floor:
             findings.append(f"{m} {got[m]:.2f}% is below its floor {floor:.1f}%")
-    for name, got_area in area_measured(summary, area_floors or {}).items():
-        a_floors = area_floors[name]["floors"]
+    areas = area_floors or {}
+    for name, got_area in area_measured(summary, areas).items():
+        a_floors = areas[name]["floors"]
         for m in METRICS:
             if got_area[m] < a_floors[m]:
                 findings.append(
@@ -305,11 +344,9 @@ def _summary(pct: dict[str, float]) -> dict:
     return {"total": {m: {"pct": pct[m]} for m in METRICS}}
 
 
-def self_test() -> int:
-    """Prove the check fires on a shortfall and stays quiet when the floors are met."""
-    floors = {"lines": 85.7, "statements": 83.1, "functions": 80.7, "branches": 76.0}
+def _self_test_aggregate(floors: dict[str, float], above: dict[str, float]) -> int:
+    """Aggregate grading: pass above, fire on one shortfall, refuse absent."""
     failures = 0
-    above = {"lines": 87.71, "statements": 85.10, "functions": 82.70, "branches": 78.02}
     code, findings = grade(_summary(above), floors)
     if code != 0 or findings:
         print(f"FAIL self-test: the real measurement was rejected: {findings}", file=sys.stderr)
@@ -321,7 +358,7 @@ def self_test() -> int:
         print(f"FAIL self-test: a single shortfall was not isolated: {findings}", file=sys.stderr)
         failures += 1
     # exactly on the floor is a pass: the floor is inclusive
-    exact = {m: floats for m, floats in floors.items()}
+    exact = dict(floors)
     code, findings = grade(_summary(exact), floors)
     if code != 0:
         print(f"FAIL self-test: a metric exactly at its floor was rejected: {findings}", file=sys.stderr)
@@ -335,17 +372,22 @@ def self_test() -> int:
         failures += 1
     except ValueError:
         pass
-    # ── per-area floors ───────────────────────────────────────────────────
+    return failures
+
+
+def _with_area(summary: dict, rel: str, covered: int, total: int) -> dict:
+    summary["/r/ui/src/" + rel] = {
+        m: {"covered": covered, "total": total,
+            "pct": (covered / total * 100) if total else 0}
+        for m in METRICS}
+    return summary
+
+
+def _self_test_areas(floors: dict[str, float], above: dict[str, float]) -> int:
+    """Per-area grading: zeroed area fires, grouped areas are weighted."""
+    failures = 0
     area_floors = {"features/demo": {"prefixes": ["features/demo"],
                                      "floors": {m: 50.0 for m in METRICS}}}
-
-    def _with_area(summary, rel, covered, total):
-        summary["/r/ui/src/" + rel] = {
-            m: {"covered": covered, "total": total,
-                "pct": (covered / total * 100) if total else 0}
-            for m in METRICS}
-        return summary
-
     # aggregate holds at 60%, the area holds at 60% -> clean
     code, findings = grade(_with_area(_summary(above), "features/demo/a.ts", 60, 100),
                            floors, area_floors)
@@ -371,24 +413,7 @@ def self_test() -> int:
         failures += 1
     except ValueError:
         pass
-    # a group entry sums covered/total across its prefixes: a 100/100 file and a
-    # 0/200 file weigh 33.33%, NOT the unweighted mean of their percentages (50%)
-    grouped = {"features/small": {"prefixes": ["features/a", "features/b"],
-                                  "floors": {m: 40.0 for m in METRICS}}}
-    g_ok = _summary(above)
-    g_ok["/r/ui/src/features/a/x.ts"] = {m: {"covered": 100, "total": 100, "pct": 100.0} for m in METRICS}
-    g_ok["/r/ui/src/features/b/y.ts"] = {m: {"covered": 0, "total": 100, "pct": 0.0} for m in METRICS}
-    code, findings = grade(g_ok, floors, grouped)
-    if code != 0:
-        print(f"FAIL self-test: a weighted 50% grouped area cleared its 40 floor wrongly: {findings}", file=sys.stderr)
-        failures += 1
-    g_low = _summary(above)
-    g_low["/r/ui/src/features/a/x.ts"] = {m: {"covered": 100, "total": 100, "pct": 100.0} for m in METRICS}
-    g_low["/r/ui/src/features/b/y.ts"] = {m: {"covered": 0, "total": 200, "pct": 0.0} for m in METRICS}
-    code, findings = grade(g_low, floors, grouped)
-    if code != 1 or not all("features/small" in f for f in findings):
-        print(f"FAIL self-test: a weighted 33.33% grouped area graded clean: {findings}", file=sys.stderr)
-        failures += 1
+    failures += _self_test_grouped_area(floors, above)
     # an area whose metric has a zero denominator refuses
     try:
         grade(_with_area(_summary(above), "features/demo/a.ts", 0, 0), floors, area_floors)
@@ -396,6 +421,13 @@ def self_test() -> int:
         failures += 1
     except ValueError:
         pass
+    return failures
+
+
+def _self_test_suggest(floors: dict[str, float], above: dict[str, float]) -> int:
+    """--suggest ratchet arithmetic: raises only, never a lowering."""
+    failures = 0
+    exact = dict(floors)
     # ── --suggest: the ratchet arithmetic ─────────────────────────────────
     # The historical pair (87.71/85.10/82.70/78.02 measured against floors at
     # exactly measured-2) earns NOTHING: this is the "pair was a no-op" case, and
@@ -405,7 +437,8 @@ def self_test() -> int:
               f" {suggestions(_summary(above), floors)}", file=sys.stderr)
         failures += 1
     # A metric that genuinely rose proposes its own raise and only that one.
-    risen = dict(above); risen["lines"] = 90.0
+    risen = dict(above)
+    risen["lines"] = 90.0
     got_s = suggestions(_summary(risen), floors)
     if got_s != [("aggregate", "ui", "lines", 85.7, 88.0)]:
         print(f"FAIL self-test: a risen aggregate metric was not proposed alone: {got_s}",
@@ -427,65 +460,208 @@ def self_test() -> int:
         print(f"FAIL self-test: a measurement below its floor proposed a change: {got_s}",
               file=sys.stderr)
         failures += 1
+    return failures
+
+
+
+
+def _grouped_summary(above: dict[str, float], b_total: int) -> dict:
+    """Aggregate above its floors, grouped area a=100/100 plus b=0/b_total."""
+    summary = _summary(above)
+    summary["/r/ui/src/features/a/x.ts"] = {m: {"covered": 100, "total": 100, "pct": 100.0} for m in METRICS}
+    summary["/r/ui/src/features/b/y.ts"] = {m: {"covered": 0, "total": b_total, "pct": 0.0} for m in METRICS}
+    return summary
+
+
+def _self_test_grouped_area(floors: dict[str, float], above: dict[str, float]) -> int:
+    # a group entry sums covered/total across its prefixes: a 100/100 file and a
+    # 0/200 file weigh 33.33%, NOT the unweighted mean of their percentages (50%)
+    failures = 0
+    grouped = {"features/small": {"prefixes": ["features/a", "features/b"],
+                                  "floors": {m: 40.0 for m in METRICS}}}
+    code, findings = grade(_grouped_summary(above, 100), floors, grouped)
+    if code != 0:
+        print(f"FAIL self-test: a weighted 50% grouped area cleared its 40 floor wrongly: {findings}", file=sys.stderr)
+        failures += 1
+    code, findings = grade(_grouped_summary(above, 200), floors, grouped)
+    if code != 1 or not all("features/small" in f for f in findings):
+        print(f"FAIL self-test: a weighted 33.33% grouped area graded clean: {findings}", file=sys.stderr)
+        failures += 1
+    return failures
+
+
+def _self_test_load_floors(tmp: str) -> int:
     # load_floors() -- the only function that touches disk, and it had no case: every
     # grade() case above builds its floors inline, so the sabotage sweep found it SURVIVED
     # on 2026-11-06. A body of `return {}` would have passed every metric vacuously.
+    failures = 0
+    good = Path(tmp) / "floors.json"
+    good.write_text(json.dumps({"ui_floors": {"lines": 85.7, "branches": 76}}), encoding="utf-8")
+    if load_floors(good) != {"lines": 85.7, "branches": 76.0}:
+        print(f"FAIL self-test: load_floors() misread a ui_floors manifest: {load_floors(good)}", file=sys.stderr)
+        failures += 1
+    # A manifest with no ui_floors map must refuse, not read as "no metric is gated".
+    cases: list[tuple[str, dict]] = [
+        ("absent", {}),
+        ("empty", {"ui_floors": {}}),
+        ("not a map", {"ui_floors": [1, 2]}),
+    ]
+    for label, body in cases:
+        bad = Path(tmp) / f"{label.replace(' ', '-')}.json"
+        bad.write_text(json.dumps(body), encoding="utf-8")
+        try:
+            load_floors(bad)
+            print(f"FAIL self-test: a {label} ui_floors manifest graded clean", file=sys.stderr)
+            failures += 1
+        except ValueError:
+            pass
+    return failures
+
+
+def _self_test_load_area_good(tmp: str) -> int:
+    """load_area_floors() reads a real entry and a group entry."""
+    failures = 0
+    area_good = Path(tmp) / "areas.json"
+    area_good.write_text(json.dumps({"ui_area_floors": {"features/demo": {
+        "lines": 80, "statements": 80, "functions": 80, "branches": 80}}}), encoding="utf-8")
+    loaded = load_area_floors(area_good)
+    if loaded != {"features/demo": {"prefixes": ["features/demo"],
+                                    "floors": {"lines": 80.0, "statements": 80.0,
+                                               "functions": 80.0, "branches": 80.0}}}:
+        print(f"FAIL self-test: load_area_floors() misread a manifest: {loaded}", file=sys.stderr)
+        failures += 1
+    area_group = Path(tmp) / "areas-group.json"
+    area_group.write_text(json.dumps({"ui_area_floors": {"features/small": {
+        "prefixes": ["features/a", "features/b"], "lines": 70, "statements": 70,
+        "functions": 70, "branches": 70}}}), encoding="utf-8")
+    if load_area_floors(area_group)["features/small"]["prefixes"] != ["features/a", "features/b"]:
+        print("FAIL self-test: load_area_floors() lost a group prefixes list", file=sys.stderr)
+        failures += 1
+    return failures
+
+
+def _self_test_load_area_refusals(tmp: str) -> int:
+    """Every malformed area-floors shape must refuse, not grade clean."""
+    failures = 0
+    full_area = {"lines": 80, "statements": 80, "functions": 80, "branches": 80}
+    cases: list[tuple[str, dict]] = [
+        ("absent", {}),
+        ("empty", {"ui_area_floors": {}}),
+        ("not a map", {"ui_area_floors": [1, 2]}),
+        ("entry not a map", {"ui_area_floors": {"features/demo": 80}}),
+        ("missing metric", {"ui_area_floors": {"features/demo": {
+            "lines": 80, "statements": 80, "functions": 80}}}),
+        ("empty prefixes", {"ui_area_floors": {"features/demo": {
+            "prefixes": [], **full_area}}}),
+        ("overlapping prefixes", {"ui_area_floors": {
+            "features/demo": dict(full_area),
+            "features/demo/sub": dict(full_area)}}),
+    ]
+    for label, area_body in cases:
+        bad = Path(tmp) / f"area-{label.replace(' ', '-')}.json"
+        bad.write_text(json.dumps(area_body), encoding="utf-8")
+        try:
+            load_area_floors(bad)
+            print(f"FAIL self-test: an area-floors manifest ({label}) graded clean", file=sys.stderr)
+            failures += 1
+        except ValueError:
+            pass
+    return failures
+
+
+def _self_test_loaders() -> int:
+    """load_floors()/load_area_floors() read real manifests, refuse malformed."""
     with _FixtureDir(parent_dir=fixture_root()) as tmp:
-        good = Path(tmp) / "floors.json"
-        good.write_text(json.dumps({"ui_floors": {"lines": 85.7, "branches": 76}}), encoding="utf-8")
-        if load_floors(good) != {"lines": 85.7, "branches": 76.0}:
-            print(f"FAIL self-test: load_floors() misread a ui_floors manifest: {load_floors(good)}", file=sys.stderr)
-            failures += 1
-        # A manifest with no ui_floors map must refuse, not read as "no metric is gated".
-        for label, body in (("absent", {}), ("empty", {"ui_floors": {}}),
-                            ("not a map", {"ui_floors": [1, 2]})):
-            bad = Path(tmp) / f"{label.replace(' ', '-')}.json"
-            bad.write_text(json.dumps(body), encoding="utf-8")
-            try:
-                load_floors(bad)
-                print(f"FAIL self-test: a {label} ui_floors manifest graded clean", file=sys.stderr)
-                failures += 1
-            except ValueError:
-                pass
-        # load_area_floors() -- a real entry and group, then every shape that must refuse.
-        area_good = Path(tmp) / "areas.json"
-        area_good.write_text(json.dumps({"ui_area_floors": {"features/demo": {
-            "lines": 80, "statements": 80, "functions": 80, "branches": 80}}}), encoding="utf-8")
-        loaded = load_area_floors(area_good)
-        if loaded != {"features/demo": {"prefixes": ["features/demo"],
-                                        "floors": {"lines": 80.0, "statements": 80.0,
-                                                   "functions": 80.0, "branches": 80.0}}}:
-            print(f"FAIL self-test: load_area_floors() misread a manifest: {loaded}", file=sys.stderr)
-            failures += 1
-        area_group = Path(tmp) / "areas-group.json"
-        area_group.write_text(json.dumps({"ui_area_floors": {"features/small": {
-            "prefixes": ["features/a", "features/b"], "lines": 70, "statements": 70,
-            "functions": 70, "branches": 70}}}), encoding="utf-8")
-        if load_area_floors(area_group)["features/small"]["prefixes"] != ["features/a", "features/b"]:
-            print("FAIL self-test: load_area_floors() lost a group prefixes list", file=sys.stderr)
-            failures += 1
-        full_area = {"lines": 80, "statements": 80, "functions": 80, "branches": 80}
-        for label, body in (
-            ("absent", {}),
-            ("empty", {"ui_area_floors": {}}),
-            ("not a map", {"ui_area_floors": [1, 2]}),
-            ("entry not a map", {"ui_area_floors": {"features/demo": 80}}),
-            ("missing metric", {"ui_area_floors": {"features/demo": {
-                "lines": 80, "statements": 80, "functions": 80}}}),
-            ("empty prefixes", {"ui_area_floors": {"features/demo": {
-                "prefixes": [], **full_area}}}),
-            ("overlapping prefixes", {"ui_area_floors": {
-                "features/demo": dict(full_area),
-                "features/demo/sub": dict(full_area)}}),
-        ):
-            bad = Path(tmp) / f"area-{label.replace(' ', '-')}.json"
-            bad.write_text(json.dumps(body), encoding="utf-8")
-            try:
-                load_area_floors(bad)
-                print(f"FAIL self-test: an area-floors manifest ({label}) graded clean", file=sys.stderr)
-                failures += 1
-            except ValueError:
-                pass
+        failures = _self_test_load_floors(tmp)
+        failures += _self_test_load_area_good(tmp)
+        failures += _self_test_load_area_refusals(tmp)
+    return failures
+
+
+def _ui_shell_case(files: dict, argv=None) -> tuple[int, str]:
+    """main() through argv and root on a throwaway fixture tree."""
+    with _FixtureDir(parent_dir=fixture_root()) as td:
+        base = Path(td)
+        for rel, content in files.items():
+            dst = base / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(content, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main(argv=[] if argv is None else argv, root=base)
+        text = out.getvalue() + err.getvalue()
+    return rc, text
+
+
+def _sum_with_area(total_pct: dict, area_cov: int, area_tot: int) -> str:
+    return json.dumps({
+        "total": {m: {"pct": total_pct[m]} for m in METRICS},
+        "/r/ui/src/features/demo/a.ts": {
+            m: {"covered": area_cov, "total": area_tot,
+                "pct": (area_cov / area_tot * 100) if area_tot else 0}
+            for m in METRICS}})
+
+
+def _self_test_shell() -> int:
+    """r184: main()'s shell -- argv and root graded against a tempdir fixture
+    carrying BOTH inputs, the r166..r183 pattern. The missing-summary case
+    is the redirect kill: a main that ignored root would grade the REAL
+    summary (which exists) and return 0 where the fixture demands 2.
+    """
+    floors_doc = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
+                                           "functions": 50, "branches": 50},
+                             "ui_area_floors": {"features/demo": {
+                                 "lines": 50, "statements": 50,
+                                 "functions": 50, "branches": 50}}})
+    sum_ok = _sum_with_area({m: 60.0 for m in METRICS}, 60, 100)
+    sum_low = _sum_with_area(
+        {m: (40.0 if m == "branches" else 60.0) for m in METRICS}, 60, 100)
+    cases: list[tuple[str, dict, int, str]] = [
+        ("a fixture at its floors must exit 0",
+         {"scripts/coverage-floors.json": floors_doc,
+          "coverage/ui/coverage-summary.json": sum_ok},
+         0, "OK (every metric"),
+        ("a shortfall must exit 1 naming the metric",
+         {"scripts/coverage-floors.json": floors_doc,
+          "coverage/ui/coverage-summary.json": sum_low},
+         1, "branches"),
+        ("a missing summary must refuse with exit 2",
+         {"scripts/coverage-floors.json": floors_doc},
+         2, "cannot read the coverage summary"),
+        ("floors without a ui_floors map must refuse rc 2",
+         {"coverage/ui/coverage-summary.json": sum_ok,
+          "scripts/coverage-floors.json": json.dumps({})},
+         2, "cannot read the floors manifest"),
+        ("a zeroed area with aggregate 60% must exit 1 naming the area",
+         {"scripts/coverage-floors.json": floors_doc,
+          "coverage/ui/coverage-summary.json":
+              _sum_with_area({m: 60.0 for m in METRICS}, 0, 100)},
+         1, "features/demo"),
+        ("an area absent from the report must refuse rc 2",
+         {"scripts/coverage-floors.json": floors_doc,
+          "coverage/ui/coverage-summary.json":
+              json.dumps({"total": {m: {"pct": 60.0} for m in METRICS}})},
+         2, "no report files match"),
+    ]
+    shell = 0
+    for label, files, want_rc, needle in cases:
+        shell += 1
+        rc, text = _ui_shell_case(files)
+        if rc != want_rc or needle not in text:
+            print(f"  x {label} (rc={rc} text={text[-120:]!r})", file=sys.stderr)
+            return 1
+    print(f"  shell: {shell} case(s) behave through main()")
+    return shell_ladder()
+
+
+def self_test() -> int:
+    """Prove the check fires on a shortfall and stays quiet when the floors are met."""
+    floors = {"lines": 85.7, "statements": 83.1, "functions": 80.7, "branches": 76.0}
+    above = {"lines": 87.71, "statements": 85.10, "functions": 82.70, "branches": 78.02}
+    failures = _self_test_aggregate(floors, above)
+    failures += _self_test_areas(floors, above)
+    failures += _self_test_suggest(floors, above)
+    failures += _self_test_loaders()
     if failures:
         print(f"self-test: {failures} FAILURE(S)", file=sys.stderr)
         return 1
@@ -495,80 +671,7 @@ def self_test() -> int:
           " pair at measured-2 earns nothing, a below-floor metric earns nothing), and"
           " load_floors()/load_area_floors() read real manifests while refusing malformed"
           " ones)")
-
-    # r184: main()'s shell -- argv and root graded against a tempdir fixture
-    # carrying BOTH inputs, the r166..r183 pattern. The missing-summary case
-    # is the redirect kill: a main that ignored root would grade the REAL
-    # summary (which exists) and return 0 where the fixture demands 2.
-    shell = 0
-    def _shell(files, argv=None):
-        with _FixtureDir(parent_dir=fixture_root()) as td:
-            base = Path(td)
-            for rel, content in files.items():
-                dst = base / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_text(content, encoding="utf-8")
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                rc = main(argv=[] if argv is None else argv, root=base)
-            return rc, out.getvalue() + err.getvalue()
-    FL = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
-                                   "functions": 50, "branches": 50},
-                     "ui_area_floors": {"features/demo": {
-                         "lines": 50, "statements": 50,
-                         "functions": 50, "branches": 50}}})
-    AREA_FILE = "/r/ui/src/features/demo/a.ts"
-
-    def sum_with(total_pct, area_cov, area_tot):
-        return json.dumps({
-            "total": {m: {"pct": total_pct[m]} for m in METRICS},
-            AREA_FILE: {m: {"covered": area_cov, "total": area_tot,
-                            "pct": (area_cov / area_tot * 100) if area_tot else 0}
-                        for m in METRICS}})
-
-    SUM_OK = sum_with({m: 60.0 for m in METRICS}, 60, 100)
-    SUM_LOW = sum_with({m: (40.0 if m == "branches" else 60.0) for m in METRICS}, 60, 100)
-    shell += 1
-    rc, text = _shell({"scripts/coverage-floors.json": FL,
-                       "coverage/ui/coverage-summary.json": SUM_OK})
-    if rc != 0 or "OK (every metric" not in text:
-        print(f"  x a fixture at its floors must exit 0 (rc={rc} text={text[-80:]!r})", file=sys.stderr)
-        return 1
-    shell += 1
-    rc, text = _shell({"scripts/coverage-floors.json": FL,
-                       "coverage/ui/coverage-summary.json": SUM_LOW})
-    if rc != 1 or "branches" not in text:
-        print(f"  x a shortfall must exit 1 naming the metric (rc={rc} text={text[-80:]!r})", file=sys.stderr)
-        return 1
-    shell += 1
-    rc, text = _shell({"scripts/coverage-floors.json": FL})
-    if rc != 2 or "cannot read the coverage summary" not in text:
-        print(f"  x a missing summary must refuse with exit 2 (rc={rc} text={text[-80:]!r})", file=sys.stderr)
-        return 1
-    shell += 1
-    rc, text = _shell({"coverage/ui/coverage-summary.json": SUM_OK,
-                       "scripts/coverage-floors.json": json.dumps({})})
-    if rc != 2 or "cannot read the floors manifest" not in text:
-        print(f"  x floors without a ui_floors map must refuse rc 2 (rc={rc})", file=sys.stderr)
-        return 1
-    shell += 1
-    rc, text = _shell({"scripts/coverage-floors.json": FL,
-                       "coverage/ui/coverage-summary.json":
-                           sum_with({m: 60.0 for m in METRICS}, 0, 100)})
-    if rc != 1 or "features/demo" not in text:
-        print(f"  x a zeroed area with aggregate 60% must exit 1 naming the area "
-              f"(rc={rc} text={text[-120:]!r})", file=sys.stderr)
-        return 1
-    shell += 1
-    rc, text = _shell({"scripts/coverage-floors.json": FL,
-                       "coverage/ui/coverage-summary.json":
-                           json.dumps({"total": {m: {"pct": 60.0} for m in METRICS}})})
-    if rc != 2 or "no report files match" not in text:
-        print(f"  x an area absent from the report must refuse rc 2 (rc={rc} text={text[-120:]!r})",
-              file=sys.stderr)
-        return 1
-    print(f"  shell: {shell} case(s) behave through main()")
-    return shell_ladder()
+    return _self_test_shell()
 
 
 _LADDER_RUNNING = False
@@ -592,6 +695,72 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+def _ladder_run(root_dir, *argv):
+    """main() under a fixture root, capturing both streams and SystemExit."""
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = main(argv=list(argv), root=str(root_dir))
+    except SystemExit as se:
+        return se.code, buf.getvalue()
+    return rc, buf.getvalue()
+
+
+def _ladder_build(tmp, files, label="fx"):
+    """A fixture root holding the given {relative path: text} files."""
+    base = Path(tempfile.mkdtemp(dir=tmp, prefix=label + "_"))
+    for rel, text in files.items():
+        dst = base / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        # io.open, not Path.write_text: its `newline` kwarg is 3.10+, and the
+        # unversioned python3 here is 3.9.6 (same floor as _FixtureDir above).
+        with io.open(dst, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+    return base
+
+
+def _ladder_case(tmp, label, files, want_rc, needle, argv=()) -> bool:
+    """One ladder rung: build the fixture, run main(), grade rc + needle."""
+    rc, said = _ladder_run(_ladder_build(tmp, files), *argv)
+    needles = (needle,) if isinstance(needle, str) else needle
+    if rc != want_rc or not all(n in said for n in needles):
+        print(f"  x {label} (rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung5(tmp, floors_doc, sum_low) -> bool:
+    # r241 (review): the original operand was `"lines" not in said`, which
+    # could never fail -- main() prints an ok/FAIL table for ALL FOUR
+    # metrics before the findings, so "lines" is always present. The rung
+    # now grades what its message claims: branches FELL and is marked FAIL,
+    # while lines stayed at 60.0 and is marked ok. The falling metric must
+    # be the only FAIL row, which is the isolation the case is named for.
+    root = _ladder_build(tmp, {"scripts/coverage-floors.json": floors_doc,
+                               "coverage/ui/coverage-summary.json": sum_low})
+    rc, said = _ladder_run(root)
+    fails = [ln for ln in said.splitlines()
+             if ln.strip().startswith(("FAIL  ", "ok    "))]
+    graded_fails = [ln for ln in fails if ln.strip().startswith("FAIL")]
+    if rc != 1 or "branches" not in said or len(graded_fails) != 1 \
+            or len(fails) != 4:
+        print("  x rung 5: a shortfall must exit 1 with branches the ONLY grading "
+              f"metric below its floor (rc={rc!r} fail-rows={graded_fails!r} "
+              f"rows={len(fails)} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung7(tmp, floors_doc, sum_ok, sum_low) -> bool:
+    """An explicit --summary wins over the fixture root, as promised."""
+    elsewhere = _ladder_build(tmp, {"rep.json": sum_low}, label="rep")
+    return _ladder_case(
+        tmp, "rung 7: an explicit --summary must override the root's default",
+        {"scripts/coverage-floors.json": floors_doc,
+         "coverage/ui/coverage-summary.json": sum_ok},
+        1, "", argv=("--summary", str(elsewhere / "rep.json")))
+
+
 def _shell_ladder_body() -> int:
     """r236: the root contract, graded on fixture trees through main().
 
@@ -605,149 +774,74 @@ def _shell_ladder_body() -> int:
     Rungs also pin what an EXPLICIT --summary/--floors does under a root, the
     override the docstring promises but no case reached before this round.
     """
-    def run(root_dir, *argv):
-        buf = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                rc = main(argv=list(argv), root=str(root_dir))
-        except SystemExit as se:
-            return se.code, buf.getvalue()
-        return rc, buf.getvalue()
-
-    def build(tmp, files, label="fx"):
-        """A fixture root holding the given {relative path: text} files."""
-        base = Path(tempfile.mkdtemp(dir=tmp, prefix=label + "_"))
-        for rel, text in files.items():
-            p = base / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            # io.open, not Path.write_text: its `newline` kwarg is 3.10+, and the
-            # unversioned python3 here is 3.9.6 (same floor as _FixtureDir above).
-            with io.open(p, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(text)
-        return base
-
-    FLOORS = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
-                                       "functions": 50, "branches": 50},
-                         "ui_area_floors": {"features/demo": {
-                             "lines": 50, "statements": 50,
-                             "functions": 50, "branches": 50}}})
-    AREA_FILE = "/r/ui/src/features/demo/a.ts"
-
-    def sum_with(total_pct, area_cov, area_tot):
-        return json.dumps({
-            "total": {m: {"pct": total_pct[m]} for m in METRICS},
-            AREA_FILE: {m: {"covered": area_cov, "total": area_tot,
-                            "pct": (area_cov / area_tot * 100) if area_tot else 0}
-                        for m in METRICS}})
-
-    SUM_OK = sum_with({m: 60.0 for m in METRICS}, 60, 100)
-    SUM_LOW = sum_with({m: (40.0 if m == "branches" else 60.0) for m in METRICS}, 60, 100)
-    SUM_ZERO_AREA = sum_with({m: 60.0 for m in METRICS}, 0, 100)
-    SUM_TOTAL_ONLY = json.dumps({"total": {m: {"pct": 60.0} for m in METRICS}})
-
+    floors_doc = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
+                                           "functions": 50, "branches": 50},
+                             "ui_area_floors": {"features/demo": {
+                                 "lines": 50, "statements": 50,
+                                 "functions": 50, "branches": 50}}})
+    sum_ok = _sum_with_area({m: 60.0 for m in METRICS}, 60, 100)
+    sum_low = _sum_with_area(
+        {m: (40.0 if m == "branches" else 60.0) for m in METRICS}, 60, 100)
+    sum_zero_area = _sum_with_area({m: 60.0 for m in METRICS}, 0, 100)
+    sum_total_only = json.dumps({"total": {m: {"pct": 60.0} for m in METRICS}})
+    summary = "coverage/ui/coverage-summary.json"
+    floors_file = "scripts/coverage-floors.json"
+    # Rungs 1-4, then the special rungs 5-7, then 8-11: order is preserved.
+    # Rung 1 is the killing rung (no summary under the fixture root must
+    # REFUSE, which a root-ignoring main cannot do); rung 8 is the arm the
+    # pre-area checker could not see (zeroed area, aggregate still 60%);
+    # rung 9 refuses a declared area the report never mentions.
+    head_cases = [
+        ("rung 1: a fixture without a summary must refuse rc 2",
+         {floors_file: floors_doc}, 2, "cannot read the coverage summary", ()),
+        ("rung 2: a summary without a total block must refuse rc 2",
+         {floors_file: floors_doc, summary: "{}"},
+         2, "not a usable coverage summary", ()),
+        ("rung 3: floors without ui_floors must refuse rc 2",
+         {floors_file: json.dumps({}), summary: sum_ok},
+         2, "cannot read the floors manifest", ()),
+        ("rung 4: a fixture at its floors must exit 0",
+         {floors_file: floors_doc, summary: sum_ok},
+         0, "OK (every metric", ()),
+    ]
+    tail_cases = [
+        ("rung 8: a zeroed area under a green aggregate must exit 1",
+         {floors_file: floors_doc, summary: sum_zero_area},
+         1, "features/demo", ()),
+        ("rung 9: an area absent from the report must refuse rc 2",
+         {floors_file: floors_doc, summary: sum_total_only},
+         2, "no report files match", ()),
+    ]
     shell = 0
     with _FixtureDir(parent_dir=fixture_root()) as tmp:
-        # rung 1 -- the killing rung: no summary under the fixture root must
-        # REFUSE, which a root-ignoring main cannot do (the real one exists).
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS})
-        rc, said = run(root)
-        if rc != 2 or "cannot read the coverage summary" not in said:
-            print("  x rung 1: a fixture without a summary must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 2 -- a summary that exists but carries no total block refuses.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": "{}"})
-        rc, said = run(root)
-        if rc != 2 or "not a usable coverage summary" not in said:
-            print("  x rung 2: a summary without a total block must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 3 -- floors without a ui_floors map refuse, naming the manifest.
-        root = build(tmp, {"scripts/coverage-floors.json": json.dumps({}),
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root)
-        if rc != 2 or "cannot read the floors manifest" not in said:
-            print("  x rung 3: floors without ui_floors must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 4 -- a fixture at its floors greens, graded from the FIXTURE.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root)
-        if rc != 0 or "OK (every metric" not in said:
-            print("  x rung 4: a fixture at its floors must exit 0 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 5 -- one shortfall fires, naming ONLY the metric that fell.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_LOW})
-        # r241 (review): the original operand was `"lines" not in said`, which
-        # could never fail -- main() prints an ok/FAIL table for ALL FOUR
-        # metrics before the findings, so "lines" is always present. The rung
-        # now grades what its message claims: branches FELL and is marked FAIL,
-        # while lines stayed at 60.0 and is marked ok. The falling metric must
-        # be the only FAIL row, which is the isolation the case is named for.
-        rc, said = run(root)
-        fails = [ln for ln in said.splitlines()
-                 if ln.strip().startswith(("FAIL  ", "ok    "))]
-        graded_fails = [ln for ln in fails if ln.strip().startswith("FAIL")]
-        if rc != 1 or "branches" not in said or len(graded_fails) != 1 \
-                or len(fails) != 4:
-            print("  x rung 5: a shortfall must exit 1 with branches the ONLY grading "
-                  "metric below its floor (rc=%r fail-rows=%r rows=%d said=%r)"
-                  % (rc, graded_fails, len(fails), said[-240:]), file=sys.stderr)
+        for label, files, want_rc, needle, argv in head_cases:
+            if not _ladder_case(tmp, label, files, want_rc, needle, argv):
+                return 1
+            shell += 1
+        if not _ladder_rung5(tmp, floors_doc, sum_low):
             return 1
         shell += 1
         # rung 6 -- --self-test dispatch flows through argv; re-entry is guarded.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root, "--self-test")
-        if rc != 0 or "self-test: OK" not in said or "ladder re-entry" not in said:
-            print("  x rung 6: --self-test through argv must pass rc 0 and skip the "
-                  "nested ladder (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        if not _ladder_case(tmp, "rung 6: --self-test through argv must pass rc 0 "
+                            "and skip the nested ladder",
+                            {floors_file: floors_doc, summary: sum_ok},
+                            0, ("self-test: OK", "ladder re-entry"),
+                            ("--self-test",)):
             return 1
         shell += 1
-        # rung 7 -- an explicit --summary wins over the fixture root, as promised.
-        elsewhere = build(tmp, {"rep.json": SUM_LOW}, label="rep")
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root, "--summary", str(elsewhere / "rep.json"))
-        if rc != 1:
-            print("  x rung 7: an explicit --summary must override the root's default "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        if not _ladder_rung7(tmp, floors_doc, sum_ok, sum_low):
             return 1
         shell += 1
-        # rung 8 -- a zeroed area with the aggregate still at 60% must exit 1,
-        # naming the area: the arm that the pre-area checker could not see.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_ZERO_AREA})
-        rc, said = run(root)
-        if rc != 1 or "features/demo" not in said:
-            print("  x rung 8: a zeroed area under a green aggregate must exit 1 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 9 -- a declared area the report never mentions must refuse rc 2,
-        # not grade as vacuously clean.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_TOTAL_ONLY})
-        rc, said = run(root)
-        if rc != 2 or "no report files match" not in said:
-            print("  x rung 9: an area absent from the report must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        for label, files, want_rc, needle, argv in tail_cases:
+            if not _ladder_case(tmp, label, files, want_rc, needle, argv):
+                return 1
+            shell += 1
         # rung 10 -- --suggest reports the raise the fixture has earned: floors at
         # 50 against a 60% measurement is 58.0, and the AREA (also 60%) proposes
-        # too, so the mode is graded on both arms, not just the aggregate.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root, "--suggest")
+        # too, so the mode is graded on both arms, not just the aggregate. Kept
+        # explicit (not a tail_cases row) because it grades the COUNT of raises.
+        root = _ladder_build(tmp, {floors_file: floors_doc, summary: sum_ok})
+        rc, said = _ladder_run(root, "--suggest")
         if rc != 0 or "ratchet candidates" not in said or "58.0" not in said \
                 or said.count("  raise  ") != 8:
             print("  x rung 10: --suggest must list the 8 earned raises (4 aggregate +"
@@ -757,23 +851,58 @@ def _shell_ladder_body() -> int:
         shell += 1
         # rung 11 -- a floor exactly at measured-2 earns nothing. This is the rung
         # that makes --suggest safe to run after every pair: a correct manifest is
-        # silent, so any output is real work rather than rounding noise.
-        PAIR = json.dumps({"ui_floors": {m: 58.0 for m in METRICS},
-                           "ui_area_floors": {"features/demo": {
-                               "lines": 58.0, "statements": 58.0,
-                               "functions": 58.0, "branches": 58.0}}})
-        root = build(tmp, {"scripts/coverage-floors.json": PAIR,
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root, "--suggest")
+        # silent, so any output is real work rather than rounding noise. Explicit
+        # because it also grades the ABSENCE of any "raise" row.
+        pair_doc = json.dumps({"ui_floors": {m: 58.0 for m in METRICS},
+                               "ui_area_floors": {"features/demo": {
+                                   "lines": 58.0, "statements": 58.0,
+                                   "functions": 58.0, "branches": 58.0}}})
+        root = _ladder_build(tmp, {floors_file: pair_doc, summary: sum_ok})
+        rc, said = _ladder_run(root, "--suggest")
         if rc != 0 or "nothing to raise" not in said or "raise  " in said:
             print("  x rung 11: a manifest at measured-2 must earn no raise "
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
-
-    print("UI-COVERAGE-FLOORS SHELL LADDER OK (%d cases through argv and root, "
-          "no repository file touched)" % shell)
+    print(f"UI-COVERAGE-FLOORS SHELL LADDER OK ({shell} cases through argv and "
+          "root, no repository file touched)")
     return 0
+
+
+def _load_grade_inputs(summary_path, floors_path):
+    """Floors, area floors and summary, or None after printing the refusal.
+
+    Floors load first, as before: a manifest refusal is reported even when
+    the summary is also unreadable.
+    """
+    try:
+        floors = load_floors(floors_path)
+        area_floors = load_area_floors(floors_path)
+    except (OSError, ValueError) as e:  # JSONDecodeError is a ValueError
+        print(f"FAIL  cannot read the floors manifest {floors_path}: {e}", file=sys.stderr)
+        return None
+    try:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        print(f"FAIL  cannot read the coverage summary {summary_path}: {e}", file=sys.stderr)
+        print("  Generate one with: cd ui && npm run test:coverage", file=sys.stderr)
+        return None
+    return floors, area_floors, summary
+
+
+def _print_coverage_report(got, floors, got_areas, area_floors) -> None:
+    """The ok/FAIL table for every metric, then one row per graded area."""
+    for m in METRICS:
+        mark = "ok  " if got[m] >= floors[m] else "FAIL"
+        print(f"  {mark}  {m:11s} {got[m]:6.2f}%  (floor {floors[m]:.1f}%)")
+    print(f"\n  areas ({len(area_floors)} graded; measured/floor in %):")
+    for name, entry in area_floors.items():
+        ga = got_areas[name]
+        af = entry["floors"]
+        ok = all(ga[m] >= af[m] for m in METRICS)
+        row = "  ".join(f"{m[0].upper()} {ga[m]:6.2f}/{af[m]:.1f}" for m in METRICS)
+        print(f"  area {'ok  ' if ok else 'FAIL'}  {name:28s} {row}")
+
 
 def main(argv=None, root=None) -> int:
     """Grade the report against the floors. r184: argv and root parameterized,
@@ -792,18 +921,10 @@ def main(argv=None, root=None) -> int:
     base = ROOT if root is None else Path(root).resolve()
     summary_path = ns.summary if ns.summary is not None else base / "coverage" / "ui" / "coverage-summary.json"
     floors_path = ns.floors if ns.floors is not None else base / "scripts" / "coverage-floors.json"
-    try:
-        floors = load_floors(floors_path)
-        area_floors = load_area_floors(floors_path)
-    except (OSError, ValueError, json.JSONDecodeError) as e:
-        print(f"FAIL  cannot read the floors manifest {floors_path}: {e}", file=sys.stderr)
+    inputs = _load_grade_inputs(summary_path, floors_path)
+    if inputs is None:
         return 2
-    try:
-        summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"FAIL  cannot read the coverage summary {summary_path}: {e}", file=sys.stderr)
-        print("  Generate one with: cd ui && npm run test:coverage", file=sys.stderr)
-        return 2
+    floors, area_floors, summary = inputs
     try:
         got_areas = area_measured(summary, area_floors)
         if ns.suggest:
@@ -822,17 +943,7 @@ def main(argv=None, root=None) -> int:
     except ValueError as e:
         print(f"FAIL  {summary_path} is not a usable coverage summary: {e}", file=sys.stderr)
         return 2
-    got = measured(summary)
-    for m in METRICS:
-        mark = "ok  " if got[m] >= floors[m] else "FAIL"
-        print(f"  {mark}  {m:11s} {got[m]:6.2f}%  (floor {floors[m]:.1f}%)")
-    print(f"\n  areas ({len(area_floors)} graded; measured/floor in %):")
-    for name, entry in area_floors.items():
-        ga = got_areas[name]
-        af = entry["floors"]
-        ok = all(ga[m] >= af[m] for m in METRICS)
-        row = "  ".join(f"{m[0].upper()} {ga[m]:6.2f}/{af[m]:.1f}" for m in METRICS)
-        print(f"  area {'ok  ' if ok else 'FAIL'}  {name:28s} {row}")
+    _print_coverage_report(measured(summary), floors, got_areas, area_floors)
     if code:
         print(f"\nFAIL: {len(findings)} metric(s) below the UI coverage floors", file=sys.stderr)
         for f in findings:
@@ -841,7 +952,6 @@ def main(argv=None, root=None) -> int:
     print(f"ui-coverage-floors: OK (every metric at or above its floor; "
           f"{len(area_floors)} area(s) graded)")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

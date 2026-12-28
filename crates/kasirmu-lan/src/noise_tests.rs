@@ -181,7 +181,7 @@ async fn noise_frame_zero_length_is_an_empty_frame_not_eof() {
     let (mut a, mut b) = tokio::io::duplex(64);
     write_frame(&mut a, &[]).await.unwrap();
     let frame = read_frame(&mut b).await.unwrap();
-    assert!(frame.is_empty());
+    assert_eq!(frame, [] as [u8; 0]);
 }
 
 #[tokio::test]
@@ -1065,16 +1065,17 @@ fn sealed_v2_material_is_not_plaintext_and_round_trips() {
 }
 #[test]
 fn the_pin_list_parses_only_a_json_array_of_32_byte_hex_keys() {
-    assert!(PskV2Config::parse_pinned_peers(None).unwrap().is_empty());
-    assert!(
-        PskV2Config::parse_pinned_peers(Some("   "))
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        PskV2Config::parse_pinned_peers(None).unwrap(),
+        [] as [[u8; 32]; 0]
     );
-    assert!(
-        PskV2Config::parse_pinned_peers(Some("[]"))
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        PskV2Config::parse_pinned_peers(Some("   ")).unwrap(),
+        [] as [[u8; 32]; 0]
+    );
+    assert_eq!(
+        PskV2Config::parse_pinned_peers(Some("[]")).unwrap(),
+        [] as [[u8; 32]; 0]
     );
     let key_hex = hex::encode([9u8; 32]);
     let parsed = PskV2Config::parse_pinned_peers(Some(&format!("[\"{key_hex}\"]"))).unwrap();

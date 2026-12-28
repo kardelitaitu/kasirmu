@@ -252,7 +252,7 @@ fn routing_inactive_device_excluded() {
     let devices = vec![device];
     let items = vec![make_line_item("SKU-1")];
     let targets = resolve_kds_targets(&items, &devices, |_| None);
-    assert!(targets.is_empty());
+    assert_eq!(targets, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -286,7 +286,7 @@ fn routing_empty_line_items_no_targets() {
     let targets = resolve_kds_targets(&items, &devices, |_| Some("station-grill".into()));
     // No line items → no station lookups → no targets from phase 1
     // No broadcast devices → no targets from phase 2
-    assert!(targets.is_empty());
+    assert_eq!(targets, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn routing_mixed_station_and_broadcast() {
 fn routing_no_devices_returns_empty() {
     let items = vec![make_line_item("SKU-1")];
     let targets = resolve_kds_targets(&items, &[], |_| None);
-    assert!(targets.is_empty());
+    assert_eq!(targets, [] as [std::string::String; 0]);
 }
 
 // ── Multi-KDS plan §7.3 additional tests ─────────────────────

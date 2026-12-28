@@ -26,7 +26,7 @@ fn permission_keys_preserves_global_wildcard() {
 #[test]
 fn permission_keys_malformed_json_is_empty() {
     let role = Role::new("role-x", "X").with_permissions_json("not-json");
-    assert!(role.permission_keys().is_empty());
+    assert_eq!(role.permission_keys(), [] as [std::string::String; 0]);
 }
 
 // Extend existing test module with comprehensive coverage.
@@ -38,7 +38,7 @@ fn role_new_sets_fields() {
     let role = Role::new("r-1", "cashier");
     assert_eq!(role.id, "r-1");
     assert_eq!(role.name, "cashier");
-    assert!(role.description.is_empty());
+    assert_eq!(role.description, "");
     assert_eq!(role.permissions, "[]");
 }
 
@@ -297,15 +297,15 @@ fn builtin_role_ids_are_distinct() {
 
 #[test]
 fn builtin_role_ids_are_non_empty() {
-    assert!(!builtin_roles::OWNER.is_empty());
-    assert!(!builtin_roles::MANAGER.is_empty());
-    assert!(!builtin_roles::STAFF.is_empty());
-    assert!(!builtin_roles::CUSTOM.is_empty());
+    assert_ne!(builtin_roles::OWNER, "");
+    assert_ne!(builtin_roles::MANAGER, "");
+    assert_ne!(builtin_roles::STAFF, "");
+    assert_ne!(builtin_roles::CUSTOM, "");
 }
 
 // ── seed_users constants ────────────────────────────────────────────
 
 #[test]
 fn seed_admin_id_is_non_empty() {
-    assert!(!seed_users::ADMIN.is_empty());
+    assert_ne!(seed_users::ADMIN, "");
 }

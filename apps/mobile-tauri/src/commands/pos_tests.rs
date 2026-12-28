@@ -37,7 +37,7 @@ fn start_cart_add_line() {
     let total = cart.total();
     assert_eq!(total.unwrap().minor_units, 700);
     assert_eq!(total.unwrap().currency, usd());
-    assert!(!cart_id.to_string().is_empty());
+    assert_ne!(cart_id.to_string(), "");
 
     let line2 = kasirmu_core::CartLine::new(Sku::new("BAGEL"), 1, price(450));
     cart.add_line(line2).unwrap();
