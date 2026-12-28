@@ -1213,17 +1213,54 @@ fn filter_undelivered_ledger_error_is_not_treated_as_undelivered() {
 
 #[tokio::test]
 async fn poll_once_swallows_scheduler_errors() {
-    // A failed poll (here: the settings table is gone, so the very
-    // first config read errors) must be logged and swallowed — if it
-    // propagated or panicked, the scheduler loop would die on its
-    // first transient DB error and no report would ever send again.
+    // A failed poll must be logged and swallowed — if it propagated
+    // or panicked, the scheduler loop would die on its first
+    // transient DB error and no report would ever send again. The
+    // next poll must then still do its work: swallowing is only
+    // correct if recovery follows.
+    //
+    // This test used to assert nothing (two bare poll_once calls), so
+    // a no-op poll_once passed it (mutation-proven). The observable
+    // work here is the all-delivered close-out: ledger already covers
+    // the recipient, so a healthy poll records the sent-timestamp
+    // without touching SMTP. A trigger blocks that record on the
+    // first poll (the swallowed error); dropping it lets the second
+    // poll close the period.
     let db = test_db();
-    exec_sql(&db, "DROP TABLE settings;").await;
+    let schedule = due_schedule(vec!["owner@example.com"]);
+    seed_scheduler(&db, &smtp_config(1), &schedule).await;
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        let period = email_sender::delivery_period(&schedule);
+        email_sender::record_recipient_delivered(&store, &period, "owner@example.com")
+            .expect("seed delivered ledger row");
+    }
+    exec_sql(
+        &db,
+        "CREATE TRIGGER block_last_sent BEFORE INSERT ON settings \
+         WHEN NEW.key = 'last_report_sent_at' \
+         BEGIN SELECT RAISE(ABORT, 'timestamp blocked'); END;",
+    )
+    .await;
+
     poll_once(&db).await;
+    assert!(
+        last_sent_at(&db).await.is_none(),
+        "the failed poll must not close the period"
+    );
+
+    exec_sql(&db, "DROP TRIGGER block_last_sent;").await;
+    poll_once(&db).await;
+    assert!(
+        last_sent_at(&db).await.is_some(),
+        "the poll after a swallowed error must still close the period"
+    );
 
     // The healthy no-config poll is likewise a quiet no-op.
     let db = test_db();
     poll_once(&db).await;
+    assert!(last_sent_at(&db).await.is_none());
 }
 
 /// The production loop itself: first poll after 60s (not before),
