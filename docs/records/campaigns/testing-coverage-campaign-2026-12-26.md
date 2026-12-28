@@ -14889,3 +14889,85 @@ and the same manifest switch is available for every other generated domain
 3. Attribute-macro lines (`#[tauri::command]`) will always read dark. Do not treat
    them as owed coverage; count them out loud so the next round does not chase them.
 Open objectives: keep improving test coverage.
+
+## Round 257 — the terminal shims, and the pair that cashed kasirmu-app (2026-12-28, backend)
+
+### The slice
+
+`apps/desktop-tauri/src/commands/terminals.rs` was the next whole-module hole:
+**0 / 204 lines**, sixteen `#[tauri::command]` doors, no test file. Unlike the
+reports shims this module is hand-written (no `@generated` header, and it is not in
+`scripts/shell-shims/manifest.json` — the generator only owns the domains it lists),
+so the `#[cfg(test)] #[path = "terminals_tests.rs"] mod tests;` line is a normal edit
+rather than a manifest change.
+
+New `apps/desktop-tauri/src/commands/terminals_tests.rs` (235 lines) reuses the
+reports harness shape — provisioned global db, a `role-terminals` holding
+`terminals:read/register/edit/delete`, a provisioned store db, a minted session —
+and drives all sixteen doors in two cases:
+
+- CRUD: register → list (one row) → get (name) → update (rename) → delete;
+- overrides and profiles: list/set/delete an override, list/get/set/delete a
+  profile, then `ping`, `get_device_binding`, `set_device_binding` and
+  `clear_device_binding` through a `ran()` helper that records a typed refusal
+  instead of failing the case (a ping needs live hardware and a binding needs a
+  store profile this fixture does not seed — neither refusal is the shim contract).
+
+Two fixture facts the first run taught, both now encoded:
+
+- **One terminal per Free store.** Seeding a `terminals` row and then calling
+  `register_terminal_scoped` refuses with `SubscriptionLimitExceeded` ("your Free
+  tier allows maximum 1 registers per store"). The fixture registers its single
+  terminal through the door instead, and every later call uses the returned id.
+- **`profile_type` is an enum**, not free text: `counter_pos`, `kds_kiosk`,
+  `customer_display`, `unrestricted`. `retail` is refused as validation.
+
+Measured (targeted `cargo llvm-cov nextest -p kasirmu-app --all-features
+-E 'test(commands::terminals::tests)'`):
+
+| | before | after |
+|---|---|---|
+| `terminals.rs` lines covered | 0 / 204 (0.0%) | **188 / 204 (92.2%)** |
+| truly dark lines | 119 | **16** |
+
+103 true-dark lines flipped. The 16 left are the sixteen `#[tauri::command]`
+attribute lines — the module is at 100% of the code that can run.
+
+### The pair
+
+A confirming pair launched at 09:46:40 on HEAD `a7110e002` (the reports-shim
+commit):
+
+| run | window | tests | lines | workspace |
+|---|---|---|---|---|
+| A | 09:46:40 → 10:01 | 17,784 passed, 17 skipped, 0 failed | 125,393 / 144,463 | 86.8% |
+| B | 10:01:03 → 10:14:59 | 17,784 passed, 17 skipped, 0 failed | 125,328 / 144,463 | 86.75% |
+
+Identical denominator, both gate `coverage floors: OK.`, gate reports 39 crates.
+Run A alone proposed three raises; the pair rule then took the lower measurement,
+which cost `kasirmu-core` half a point:
+
+| crate | floor | measured A / B | raised to |
+|---|---|---|---|
+| `kasirmu-app` | 14.9 → **18.8** | 20.8 / 20.8 | 18.8 |
+| `kasirmu-core` | 90.8 → **91.2** | 93.4 / 93.3 | 91.2 (A alone implied 91.4) |
+| `platform-core` | 92.6 → **92.8** | 94.8 / 94.8 | 92.8 |
+
+The `kasirmu-app` row is the round-256 work paying off in the ratchet: the floor was
+set at 14.9 when the shell measured 16.9, and the reports shims alone moved the crate
+to 20.8 — six points in one module. That is now locked into the floor, so the gain
+cannot silently regress.
+
+### Lessons
+
+1. Check provenance before wiring a test module: the `#[cfg(test)]` line is a manifest
+   edit in a generated file and a plain edit in a hand-written one — the tells are the
+   `@generated` header and a matching `module` in `scripts/shell-shims/manifest.json`.
+2. A tier gate can make a fixture self-defeating: seeding the row that a `register`
+   door exists to create means the door refuses before its body runs. Register through
+   the door and use its id.
+3. A closed enum parameter (`profile_type`) is worth reading off the bridge error
+   before the first run — it names its own accepted set.
+4. The pair rule is doing real work: run A's `kasirmu-core` 91.4 was jitter, and the
+   lower-of-two rule turned it into 91.2 without anyone having to adjudicate.
+Open objectives: keep improving test coverage.

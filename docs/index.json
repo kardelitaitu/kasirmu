@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 14892,
+   "lines": 14974,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16730,7 +16730,8 @@
     "Round 253 — a whole auth surface nobody had called (2026-12-28, backend)",
     "Round 254 — two empty measurements and the artifact behind them (2026-12-28, Rust + UI)",
     "Round 255 — the delta ledger two failure paths, and a dark-line metric that was a third wrong (2026-12-28, backend)",
-    "Round 256 — the generated shims nobody ever called (2026-12-28, backend)"
+    "Round 256 — the generated shims nobody ever called (2026-12-28, backend)",
+    "Round 257 — the terminal shims, and the pair that cashed kasirmu-app (2026-12-28, backend)"
    ],
    "keywords": "already amplop bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

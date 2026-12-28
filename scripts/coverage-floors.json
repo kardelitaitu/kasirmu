@@ -384,7 +384,7 @@
   "_ratchet_crates_2026_12_27_pair": "20 of 38 crate floors raised on that pair, rule = measured - 2.0 (never a target), all RAISES, none lowered. The four crates whose measured-2 sat BELOW their existing floor (foundation, kasirmu-crypto, kasirmu-notification, platform-startup) were left alone: lowering is a recorded act, not a side effect of a measurement.",
 "floors": {
     "foundation": 97.4,
-    "kasirmu-core": 90.8,
+    "kasirmu-core": 91.2,
     "modules-inventory": 96.4,
     "platform-sync": 91.3,
     "kasirmu-payment": 93.5,
@@ -403,7 +403,7 @@
     "kasirmu-cli": 93.3,
     "kasirmu-local-api": 93.2,
     "platform-kernel": 93.8,
-    "platform-core": 92.6,
+    "platform-core": 92.8,
     "modules-crm": 92.7,
     "modules-loyalty": 93.0,
     "modules-reporting": 98.0,
@@ -420,7 +420,7 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 14.9,
+    "kasirmu-app": 18.8,
     "kasirmu-mobile": 41.5
   },
   "_measured_bridge_2026_12_25": {
