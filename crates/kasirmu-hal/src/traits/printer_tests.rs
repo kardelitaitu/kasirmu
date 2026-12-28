@@ -27,24 +27,27 @@ impl ReceiptPrinter for TestPrinter {
 }
 
 #[tokio::test]
-async fn default_print_raw_converts_bytes_to_string_and_delegates() {
+async fn default_print_raw_refuses_instead_of_lossy_delegating() {
+    // A driver that does not override print_raw cannot send ESC/POS
+    // bytes: lossy-decoding them into print_receipt strips the ESC/GS
+    // command bytes (init, cut, drawer kick) and still reports success,
+    // so the caller believes a cut receipt / opened drawer happened.
+    // The default must fail closed, like every other stubbed HAL path.
     let p = TestPrinter::new();
-    let data: &[u8] = b"Hello, World!";
-    p.print_raw(data).await.unwrap();
-    let body = p.last_body.lock().unwrap().take().unwrap();
-    assert_eq!(body, "Hello, World!");
-}
-
-#[tokio::test]
-async fn default_print_raw_handles_utf8_lossy() {
-    let p = TestPrinter::new();
-    // Invalid UTF-8 bytes should be replaced lossily.
-    let data: &[u8] = &[0x48, 0x65, 0x6C, 0x6C, 0x6F, 0xFF, 0xFE];
-    p.print_raw(data).await.unwrap();
-    let body = p.last_body.lock().unwrap().take().unwrap();
+    for data in [
+        &b"Hello, World!"[..],
+        b"\x1b@receipt\x1dV\x00",
+        b"\x1bp\x00\x19\x32",
+    ] {
+        let err = p.print_raw(data).await.unwrap_err();
+        assert!(
+            matches!(err, HalError::Unsupported(_)),
+            "default print_raw must refuse as Unsupported, got {err:?}"
+        );
+    }
     assert!(
-        body.starts_with("Hello"),
-        "body should contain Hello: {body}"
+        p.last_body.lock().unwrap().is_none(),
+        "refused raw bytes must never reach print_receipt as mangled text"
     );
 }
 

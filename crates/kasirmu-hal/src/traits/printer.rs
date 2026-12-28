@@ -59,13 +59,17 @@ pub trait ReceiptPrinter: Send + Sync {
     async fn print_receipt(&self, body: &str) -> Result<(), HalError>;
 
     /// Print raw bytes directly to the device (e.g. pre-formatted
-    /// ESC/POS commands from the receipt builder). The default
-    /// implementation converts bytes lossily to a string and delegates
-    /// to `print_receipt` — real drivers override this to send the
-    /// exact byte sequence.
-    async fn print_raw(&self, data: &[u8]) -> Result<(), HalError> {
-        let body = String::from_utf8_lossy(data);
-        self.print_receipt(&body).await
+    /// ESC/POS commands from the receipt builder). Real drivers
+    /// override this to send the exact byte sequence. The default
+    /// refuses with [`HalError::Unsupported`]: lossy-decoding the
+    /// bytes into `print_receipt` would strip the ESC/GS command
+    /// bytes (init, cut, drawer kick) yet still report success, so
+    /// the caller would believe a cut receipt or an opened drawer
+    /// happened when neither did.
+    async fn print_raw(&self, _data: &[u8]) -> Result<(), HalError> {
+        Err(HalError::Unsupported(
+            "print_raw: driver does not implement raw printing".into(),
+        ))
     }
 
     /// Feed `n` blank lines after the receipt, then cut. Most drivers
