@@ -1681,3 +1681,132 @@ fn semantic_wire_to_or_from_a_ghost_node_is_refused() {
         assert_eq!(err.node_id.as_deref(), Some(ghost));
     }
 }
+
+#[test]
+fn present_node_wire_and_endpoint_identities_must_classify() {
+    // A present identity is an exact-match key, never a spelling to
+    // repair: padding, blanks, controls and non-strings refuse as
+    // `invalid-identity` before duplicate/endpoint/semantic gates can
+    // treat the value as a distinct (or ghost) row.
+    for bad_id in [" ws-1", "ws-1 ", "ws 1", "", "   ", "ws\u{7}1"] {
+        let nodes = vec![
+            branch_with_profile(),
+            semantic_node(bad_id, "workspace", None),
+        ];
+        let wires = vec![semantic_location_wire("loc-1", bad_id)];
+        let err = validate_semantic_json(&nodes, &wires)
+            .expect_err("a present node id must classify verbatim");
+        assert_eq!(validation_code(&err), "invalid-identity", "{bad_id:?}");
+        assert_eq!(err.node_id.as_deref(), Some(bad_id), "{bad_id:?}");
+        assert_eq!(err.wire_id, None, "{bad_id:?}");
+    }
+
+    let mut numeric = semantic_node("ws-1", "workspace", None);
+    numeric["id"] = json!(7);
+    let nodes = vec![branch_with_profile(), numeric];
+    let err = validate_semantic_json(&nodes, &[])
+        .expect_err("a present non-string node id is malformed, not missing");
+    assert_eq!(validation_code(&err), "invalid-identity");
+    assert_eq!(err.node_id, None);
+
+    for bad_wire_id in [" loc-1", "", "loc\u{7}1"] {
+        let nodes = vec![
+            branch_with_profile(),
+            semantic_node("ws-1", "workspace", None),
+        ];
+        let wires = vec![semantic_location_wire(bad_wire_id, "ws-1")];
+        let err = validate_semantic_json(&nodes, &wires)
+            .expect_err("a present wire id must classify verbatim");
+        assert_eq!(validation_code(&err), "invalid-identity", "{bad_wire_id:?}");
+        assert_eq!(err.wire_id.as_deref(), Some(bad_wire_id), "{bad_wire_id:?}");
+        assert_eq!(err.node_id, None, "{bad_wire_id:?}");
+    }
+
+    for (from, to, bad_endpoint) in [
+        (" branch", "ws-1", " branch"),
+        ("branch", "ws-1 ", "ws-1 "),
+        ("branch", "", ""),
+        ("branch", "ws\u{7}1", "ws\u{7}1"),
+    ] {
+        let nodes = vec![
+            branch_with_profile(),
+            semantic_node("ws-1", "workspace", None),
+        ];
+        let mut wire = semantic_location_wire("loc-1", to);
+        wire["from_node_id"] = json!(from);
+        let err = validate_semantic_json(&nodes, &[wire])
+            .expect_err("a present wire endpoint must classify verbatim");
+        assert_eq!(
+            validation_code(&err),
+            "invalid-identity",
+            "{bad_endpoint:?}"
+        );
+        assert_eq!(
+            err.node_id.as_deref(),
+            Some(bad_endpoint),
+            "{bad_endpoint:?}"
+        );
+        assert_eq!(err.wire_id.as_deref(), Some("loc-1"), "{bad_endpoint:?}");
+    }
+
+    // Missing legacy ids keep their current readable behaviour: no
+    // semantic fields, no identity material to classify.
+    let nodes = vec![
+        json!({ "type": "branch-location", "name": "Branch" }),
+        json!({ "type": "workspace", "name": "Till" }),
+    ];
+    let wires = vec![json!({ "direction": "one-way" })];
+    validate_semantic_json(&nodes, &wires).expect("missing legacy ids stay readable");
+}
+
+#[test]
+fn branch_profile_identities_must_classify_not_merely_be_non_empty() {
+    // Both spellings of the branch identity are exact-match keys.
+    // Whichever field carries it — and a second field carrying a
+    // different spelling beside a valid one — must classify; a padded
+    // profile must not own wires beside the real branch row.
+    for bad_profile in [" default", "default ", "   ", "def\u{7}ault"] {
+        let nodes = vec![
+            semantic_node("branch", "branch-location", Some(bad_profile)),
+            semantic_node("ws-1", "workspace", None),
+        ];
+        let wires = vec![semantic_location_wire("loc-1", "ws-1")];
+        let err = validate_semantic_json(&nodes, &wires)
+            .expect_err("a padded branch store_profile_id must refuse");
+        assert_eq!(validation_code(&err), "invalid-identity", "{bad_profile:?}");
+        assert_eq!(err.node_id.as_deref(), Some("branch"), "{bad_profile:?}");
+
+        let mut branch = typed_node("branch", "branch-location", None);
+        branch["metadata"] = json!({ "storeProfileId": bad_profile });
+        let nodes = vec![branch, semantic_node("ws-1", "workspace", None)];
+        let err = validate_semantic_json(&nodes, &wires)
+            .expect_err("a padded metadata storeProfileId must refuse");
+        assert_eq!(validation_code(&err), "invalid-identity", "{bad_profile:?}");
+        assert_eq!(err.node_id.as_deref(), Some("branch"), "{bad_profile:?}");
+    }
+
+    // A valid field does not launder a malformed twin: the graph
+    // carries two spellings of the branch identity and neither may
+    // silently win.
+    for (top_level, metadata) in [("default", " default"), (" default", "default")] {
+        let mut branch = semantic_node("branch", "branch-location", Some(top_level));
+        branch["metadata"] = json!({ "storeProfileId": metadata });
+        let nodes = vec![branch, semantic_node("ws-1", "workspace", None)];
+        let wires = vec![semantic_location_wire("loc-1", "ws-1")];
+        let err = validate_semantic_json(&nodes, &wires)
+            .expect_err("a malformed twin branch profile must refuse");
+        assert_eq!(validation_code(&err), "invalid-identity");
+        assert_eq!(err.node_id.as_deref(), Some("branch"));
+    }
+
+    // Present but non-string is malformed identity material, not an
+    // absent profile the other spelling can replace.
+    let mut branch = branch_with_profile();
+    branch["metadata"] = json!({ "storeProfileId": 7 });
+    let nodes = vec![branch, semantic_node("ws-1", "workspace", None)];
+    let wires = vec![semantic_location_wire("loc-1", "ws-1")];
+    let err = validate_semantic_json(&nodes, &wires)
+        .expect_err("a non-string branch profile must refuse");
+    assert_eq!(validation_code(&err), "invalid-identity");
+    assert_eq!(err.node_id.as_deref(), Some("branch"));
+}

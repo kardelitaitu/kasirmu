@@ -1351,3 +1351,192 @@ fn s26e_crud_commit_fault_rolls_back_and_store_stays_usable() {
     )
     .unwrap();
 }
+
+#[test]
+fn crud_creation_identities_and_name_must_classify_without_write() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    // Every minted identity in a creation is exact-match material:
+    // padded/control spellings refuse as Invalid (not the
+    // PermissionDenied an exact foreign store or tier-disallowed type
+    // earns), and no row is written for any of them.
+    let mut cases: Vec<CreateInstanceRequest> = Vec::new();
+    for bad in [" ws-bad", "ws-bad ", "", "   ", "ws\u{7}bad"] {
+        cases.push(topo15_creation(bad, "store-pos", "default"));
+    }
+    for bad in [" store-pos", "store-pos ", "store\u{7}pos"] {
+        cases.push(topo15_creation("ws-bad-type", bad, "default"));
+    }
+    for bad in [" default", "default ", "def\u{7}ault"] {
+        cases.push(topo15_creation("ws-bad-store", "store-pos", bad));
+    }
+    for bad in [" general", "general ", "", "   ", "gen\u{7}eral"] {
+        let mut creation = topo15_creation("ws-bad-purpose", "store-pos", "default");
+        creation.purpose_key = Some(bad.into());
+        cases.push(creation);
+    }
+    for bad_name in ["   ", "Front\u{7}Till", "\u{1b}Till"] {
+        let mut creation = topo15_creation("ws-bad-name", "store-pos", "default");
+        creation.name = bad_name.into();
+        cases.push(creation);
+    }
+    for creation in &cases {
+        let err = apply_workspace_crud(
+            &ctx,
+            "default",
+            SubscriptionTier::Premium,
+            std::slice::from_ref(creation),
+            &[],
+            &[],
+        )
+        .expect_err("malformed creation identity or name must refuse");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "{creation:?} must refuse as Invalid, got {err:?}"
+        );
+    }
+    for id in [
+        "ws-bad",
+        " ws-bad",
+        "ws-bad-type",
+        "ws-bad-store",
+        "ws-bad-purpose",
+        "ws-bad-name",
+    ] {
+        assert_eq!(topo15_row_field(&ctx, id, "name"), None, "{id:?}");
+    }
+
+    // Display-name padding is operator noise and trims; the trimmed
+    // name is what persists, beside the default purpose.
+    let mut creation = topo15_creation("ws-trimmed-name", "store-pos", "default");
+    creation.name = "  Front Till  ".into();
+    apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-trimmed-name", "name").as_deref(),
+        Some("Front Till")
+    );
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-trimmed-name", "purpose_key").as_deref(),
+        Some("general")
+    );
+}
+
+#[test]
+fn crud_update_and_archive_identities_must_classify_before_mutation() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let original_name = topo15_row_field(&ctx, "default-kds", "name");
+    let original_purpose = topo15_row_field(&ctx, "default-kds", "purpose_key");
+    assert!(original_name.is_some());
+
+    // A padded update id names no row exactly; it is malformed input
+    // (Invalid), not an unknown workspace (PermissionDenied).
+    for bad_id in [" default-kds", "default-kds ", "", "default\u{7}kds"] {
+        let updates = vec![UpdateInstanceRequest {
+            id: bad_id.into(),
+            name: "Should Not Stick".into(),
+            purpose_key: None,
+        }];
+        let err = apply_workspace_crud(
+            &ctx,
+            "default",
+            SubscriptionTier::Premium,
+            &[],
+            &updates,
+            &[],
+        )
+        .expect_err("a malformed update id must refuse");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "{bad_id:?} must refuse as Invalid, got {err:?}"
+        );
+    }
+
+    // A malformed purpose refuses before the rename in the same
+    // update can land.
+    for bad_purpose in [" kitchen", "kitchen ", "", "   ", "kit\u{7}chen"] {
+        let updates = vec![UpdateInstanceRequest {
+            id: "default-kds".into(),
+            name: "Should Not Stick".into(),
+            purpose_key: Some(bad_purpose.into()),
+        }];
+        let err = apply_workspace_crud(
+            &ctx,
+            "default",
+            SubscriptionTier::Premium,
+            &[],
+            &updates,
+            &[],
+        )
+        .expect_err("a malformed update purpose must refuse");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "{bad_purpose:?} must refuse as Invalid, got {err:?}"
+        );
+        assert_eq!(
+            topo15_row_field(&ctx, "default-kds", "name"),
+            original_name,
+            "a refused purpose must not rename"
+        );
+        assert_eq!(
+            topo15_row_field(&ctx, "default-kds", "purpose_key"),
+            original_purpose
+        );
+    }
+
+    for bad_id in [" default-kds", "default-kds ", "", "default\u{7}kds"] {
+        let err = apply_workspace_crud(
+            &ctx,
+            "default",
+            SubscriptionTier::Premium,
+            &[],
+            &[],
+            &[bad_id.to_string()],
+        )
+        .expect_err("a malformed archive id must refuse");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "{bad_id:?} must refuse as Invalid, got {err:?}"
+        );
+        assert_eq!(
+            topo15_row_field(&ctx, "default-kds", "status").as_deref(),
+            Some("active"),
+            "a malformed archive id must not archive the near-miss row"
+        );
+    }
+
+    // Whole-batch no-write: a valid creation beside a malformed
+    // update or archive must not survive the refusal.
+    for (updates, archives) in [
+        (
+            vec![UpdateInstanceRequest {
+                id: " default-kds".into(),
+                name: "Should Not Stick".into(),
+                purpose_key: None,
+            }],
+            Vec::new(),
+        ),
+        (Vec::new(), vec![" default-kds".to_string()]),
+    ] {
+        let creation = topo15_creation("ws-batch-victim", "store-pos", "default");
+        let err = apply_workspace_crud(
+            &ctx,
+            "default",
+            SubscriptionTier::Premium,
+            &[creation],
+            &updates,
+            &archives,
+        )
+        .expect_err("a malformed batch member must refuse the batch");
+        assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+        assert_eq!(topo15_row_field(&ctx, "ws-batch-victim", "name"), None);
+    }
+}
