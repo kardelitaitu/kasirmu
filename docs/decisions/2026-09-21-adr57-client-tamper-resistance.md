@@ -230,10 +230,14 @@ grace window of the tier they legitimately hold: 14 days (Plus/Pro), 30 (Premium
 > record's ceiling claim applies to a *lapsed paid* subscription, not to a Free user.
 > A Free user's exposure is a quota question, not a grace question: see §2.4.
 
-Grace is evaluated against the **monotonic ledger timestamp**
-(`compute_max_ledger_timestamp`, `subscription.rs:534`) — `MAX` over `sales.created_at` and
-`audit_log.created_at` — not wall-clock, so rolling the OS clock back does not extend it; it trips
-`validate_clock_rollback` (`:572`) instead.
+Grace, effective tier, and POS read-only state are evaluated at
+`max(wall clock, monotonic ledger timestamp)` (`effective_now` in
+`crates/kasirmu-core/src/subscription.rs`; the ledger is
+`compute_max_ledger_timestamp`, `MAX` over `sales.created_at` and
+`audit_log.created_at`). The ledger is a **floor, not a freeze**: rolling the OS
+clock back cannot go below it (and trips `validate_clock_rollback`), while an
+idle till cannot stay in grace past the deadline on a stale ledger. An
+unreadable or unparseable ledger fails closed — no grace, Free tier, read-only.
 
 **Therefore the defensible security claim of this record is:**
 

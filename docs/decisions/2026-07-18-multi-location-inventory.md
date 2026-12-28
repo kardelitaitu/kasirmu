@@ -16,6 +16,14 @@ status: Implemented (2026-07-19; re-derived 2026-12-25)
 **Decision Record:** Reviewed and audited against current codebase (see §13)
 
 > **Implementation note (2026-12-25).** Schema/model re-derived true and
+> **Planned deductions compose (2026-12-28).** Within one settlement, planned
+> deductions net per (product, location) on both doors
+> (`complete_sale_scoped` and the shortfall-retry door): duplicate retail lines
+> aggregate into one shortfall for the cashier dialog rather than a bare
+> whole-sale refusal, two dishes sharing an ingredient deduct what is
+> available and warn (the kitchen never blocks), and on the retry door a
+> resolved line and an unresolved or dish line draw from the same net pool.
+>
 > load-bearing (tables in `20260813_init.sql`, adjust/threshold/transfer
 > paths verified). Names that never landed under their §3/§10/§11 spelling:
 > bare `adjust_stock_at_location`, `adjust_stock_at_location_with_reason_and_tx_id`,

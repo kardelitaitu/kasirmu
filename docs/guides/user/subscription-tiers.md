@@ -264,7 +264,7 @@ tenant subscription **after signature verification** and applied by
 `capped` flag instead of erroring — the blurred-preview-with-CTA behaviour this note asked for.
 The desktop shell delegates to `kasirmu_bridge::history::list_sales_scoped_bounded`
 (`crates/kasirmu-bridge/src/history.rs:78-105`), which loads the subscription, verifies the
-signature, resolves the tier **ledger-aware** (MSL-36: no clock-rollback path to the paid window)
+signature, resolves the tier **ledger-aware** (effective time is `max(wall clock, ledger)`; MSL-36: no clock-rollback path to the paid window)
 and calls the capped store method at `:105`; the tablet shell keeps its own body but calls the
 same `list_sales_with_history_cap_bounded` (`apps/mobile-tauri/src/commands/history.rs:139`).
 
