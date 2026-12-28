@@ -9028,3 +9028,118 @@ fn receipt_consumed_payment_still_lands_when_sale_arrives() {
     );
     assert_eq!(payments_row_count(&store), 1, "exactly one tender row");
 }
+
+/// Refund twin of `receipt_consumed_payment_still_lands_when_sale_arrives`,
+/// with the shape difference the register noted: a `refund_sale` consumed
+/// while its sale was absent DOES credit stock and write the effect
+/// receipt (`refund:<id>`), but the `refunds` row, its lines, the loyalty
+/// and customer-spend reversals and the audit row cannot land (the FK
+/// forbids the row). If the sale then lands here, an identical redelivery
+/// under a fresh item id must land that owed half exactly once WITHOUT
+/// crediting stock a second time. Before this pin the receipt suppressed
+/// the redelivery forever: stock was right, but the money row never
+/// existed on this terminal, so reports kept the sale whole and the
+/// over-refund cap never counted the refund.
+#[test]
+fn receipt_consumed_refund_still_lands_when_sale_arrives() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let payload = refund_payload_with_total("refund-owed-1", "sale-owed-refund", 400);
+
+    // Delivered before its sale: stock credited, no refunds row.
+    let early = OfflineQueueItem::new("refund_sale", payload.clone());
+    assert!(queue.apply_remote_atomic(&store, &early).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 51, "stock credited once");
+    assert_eq!(refunds_row_count(&store, "refund-owed-1"), 0);
+
+    // The sale lands (deducting its unit) with its loyalty award and
+    // accrued customer spend; the same refund is redelivered under a
+    // fresh item id and must land the owed half exactly once.
+    seed_refundable_sale(&store, "sale-owed-refund", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "UPDATE customers SET total_spent_minor = 1000 WHERE id = 'cust-1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    assert_eq!(loyalty_points(&store), 100);
+    let redelivery = OfflineQueueItem::new("refund_sale", payload.clone());
+    assert_ne!(redelivery.id, early.id);
+    assert!(
+        queue.apply_remote_atomic(&store, &redelivery).unwrap(),
+        "the owed refund must apply despite the absent-consume receipt"
+    );
+    assert_eq!(
+        refunds_row_count(&store, "refund-owed-1"),
+        1,
+        "the refunds row lands once"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "stock was already credited absent-sale; no second credit"
+    );
+    assert_eq!(loyalty_points(&store), 60, "100 earned minus 40 reversed");
+    assert_eq!(
+        customer_total_spent(&store),
+        600,
+        "1000 accrued minus the 400 refunded"
+    );
+
+    // A third delivery is a true replay: suppressed, nothing moves.
+    let replay = OfflineQueueItem::new("refund_sale", payload);
+    assert!(
+        !queue.apply_remote_atomic(&store, &replay).unwrap(),
+        "once landed, the refund is a benign replay"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-owed-1"), 1);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50, "exactly one credit");
+    assert_eq!(loyalty_points(&store), 60, "no second points reversal");
+}
+
+/// Legacy parity for the owed refund: the non-atomic mirror has no
+/// receipt skip, so a redelivery after the sale arrives already reached
+/// the sale-present arm — which credited stock AGAIN, because that arm
+/// re-ran the absent-sale credit unconditionally. The recorded absent
+/// effect must suppress only the stock credit, not the owed row.
+#[test]
+fn legacy_receipt_consumed_refund_lands_without_second_stock_credit() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let payload = refund_payload_with_total("refund-owed-legacy", "sale-owed-legacy", 400);
+
+    let early = OfflineQueueItem::new("refund_sale", payload.clone());
+    queue.apply_remote(&store, &early).unwrap();
+    assert_eq!(inventory_qty(&store, "COFFEE"), 51, "stock credited once");
+    assert_eq!(refunds_row_count(&store, "refund-owed-legacy"), 0);
+
+    seed_refundable_sale(&store, "sale-owed-legacy", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    let redelivery = OfflineQueueItem::new("refund_sale", payload.clone());
+    queue.apply_remote(&store, &redelivery).unwrap();
+    assert_eq!(
+        refunds_row_count(&store, "refund-owed-legacy"),
+        1,
+        "the refunds row lands once"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "no second stock credit on the owed landing"
+    );
+    assert_eq!(loyalty_points(&store), 60, "100 earned minus 40 reversed");
+
+    let replay = OfflineQueueItem::new("refund_sale", payload);
+    queue.apply_remote(&store, &replay).unwrap();
+    assert_eq!(refunds_row_count(&store, "refund-owed-legacy"), 1);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50, "exactly one credit");
+    assert_eq!(loyalty_points(&store), 60, "no second points reversal");
+}
