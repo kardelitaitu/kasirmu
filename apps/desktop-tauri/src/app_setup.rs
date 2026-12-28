@@ -231,6 +231,28 @@ fn spawn_topology_recovery(app: &tauri::App) {
     });
 }
 
+/// Decide the base directory the hardware-profile file fallback may
+/// read from: the database's own directory, and only when that is
+/// absolute. `None` means register no profile.
+///
+/// `load_profile` falls back to
+/// `<base_dir>/terminal_profiles/<terminal_id>.json` when the database
+/// has no row, and a profile names the printer receipts are sent to.
+/// A relative base — a bare `kasir.db` whose parent is `""`, a
+/// `./kasir.db`, or the old `"."` fallback for a parentless path —
+/// would read that file relative to whatever directory the process
+/// was launched from, so a planted profile there could redirect
+/// receipts. The database path is built from the app data dir, so a
+/// non-absolute parent means resolution already went wrong; failing
+/// closed (no profile, card terminals still register from the
+/// database) beats guessing a directory.
+fn hardware_profile_base_dir(db_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    match db_path.parent() {
+        Some(parent) if parent.is_absolute() => Some(parent.to_path_buf()),
+        _ => None,
+    }
+}
+
 fn spawn_hardware_bootstrap(app: &tauri::App) {
     // ── Hardware registry bootstrap ───────────────────────────
     // AppState builds an empty DriverRegistry; until this ran,
@@ -248,11 +270,7 @@ fn spawn_hardware_bootstrap(app: &tauri::App) {
     platform_startup::spawn_once("hardware bootstrap", async move {
         let state = hardware_app_handle.state::<AppState>();
         let registry = state.registry.clone();
-        let base_dir = state
-            .db_path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .to_path_buf();
+        let base_dir = hardware_profile_base_dir(&state.db_path);
         // Same resolution the settings screen uses, so the profile
         // this reads is the one the operator edits.
         let terminal_id = state
@@ -265,7 +283,20 @@ fn spawn_hardware_bootstrap(app: &tauri::App) {
             let conn = state.db.lock().await;
             let store = kasirmu_core::db::Store::new(&conn);
             (
-                platform_startup::hardware::load_profile(&conn, &terminal_id, &base_dir),
+                match &base_dir {
+                    Some(base_dir) => {
+                        platform_startup::hardware::load_profile(&conn, &terminal_id, base_dir)
+                    }
+                    None => {
+                        tracing::warn!(
+                            db_path = %state.db_path.display(),
+                            "database path has no absolute directory; registering no \
+                             hardware profile rather than reading one relative to \
+                             the launch directory"
+                        );
+                        None
+                    }
+                },
                 store.list_active_edc_terminals().unwrap_or_else(|e| {
                     tracing::warn!(
                         error = %e,
@@ -325,3 +356,7 @@ pub(crate) fn bring_main_window_to_front(app: &tauri::AppHandle) {
     let _ = window.unminimize();
     let _ = window.set_focus();
 }
+
+#[cfg(test)]
+#[path = "app_setup_tests.rs"]
+mod app_setup_tests;
