@@ -200,17 +200,35 @@ fn pc2_typed_credit_max_limit_garbage_refuses_naming_the_key() {
 }
 
 #[test]
-fn pc2_typed_credit_max_limit_negative_reads_back_unclamped() {
-    // Asymmetry pin: garbage refuses (above), but a negative limit is
-    // parseable and passes through both setter and getter with no
-    // floor check. Whatever a negative ceiling means is decided by
-    // callers, not here.
+fn pc2_typed_credit_max_limit_negative_planted_reads_back_but_setter_refuses() {
+    // A planted negative still reads back unclamped (the checkout
+    // `> 0` gate decides what it means), but this setter must not
+    // plant one: a negative ceiling is no ceiling at checkout, so
+    // admitting it silently disables the credit cap while looking
+    // like a saved limit. The bridge door and `validated_value`
+    // already refuse negatives; this door agrees.
     let conn = fresh();
     seed(&conn, keys::CREDIT_MAX_LIMIT, "-1");
     assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), -1);
-    Settings::set_credit_max_limit(&conn, -250).unwrap();
-    assert_eq!(raw(&conn, keys::CREDIT_MAX_LIMIT).as_deref(), Some("-250"));
-    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), -250);
+    Settings::set_credit_max_limit(&conn, 5000).unwrap();
+    let err = Settings::set_credit_max_limit(&conn, -250)
+        .expect_err("negative credit limit must refuse, not store");
+    assert!(
+        matches!(
+            err,
+            PlatformError::Validation { field, .. } if field == keys::CREDIT_MAX_LIMIT
+        ),
+        "refusal is Validation naming the key, got {err:?}"
+    );
+    assert_eq!(
+        raw(&conn, keys::CREDIT_MAX_LIMIT).as_deref(),
+        Some("5000"),
+        "refused write keeps the prior stored value"
+    );
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), 5000);
+    Settings::set_credit_max_limit(&conn, 0).unwrap();
+    assert_eq!(raw(&conn, keys::CREDIT_MAX_LIMIT).as_deref(), Some("0"));
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), 0);
 }
 
 #[test]

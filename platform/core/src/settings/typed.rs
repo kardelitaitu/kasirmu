@@ -437,9 +437,13 @@ impl Settings {
         })
     }
 
-    /// Set maximum credit limit in minor units.
+    /// Set maximum credit limit in minor units (0 = no limit). A
+    /// negative limit is refused and nothing is written (see
+    /// [`Self::set_non_negative`]): checkout enforces the ceiling
+    /// only when it is positive, so a stored negative is not a
+    /// tighter limit but no limit at all.
     pub fn set_credit_max_limit(conn: &Connection, limit: i64) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CREDIT_MAX_LIMIT, &limit.to_string())
+        Self::set_non_negative(conn, keys::CREDIT_MAX_LIMIT, limit)
     }
 
     // ── Cloud Sync ───────────────────────────────────────────────
