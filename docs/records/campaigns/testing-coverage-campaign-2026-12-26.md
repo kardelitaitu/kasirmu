@@ -15693,3 +15693,46 @@ Tests 23/23 in the file (4 new); report `/Volumes/External/kasirmu-tmp/pv271.jso
 failed. The arm is reachable only through a whitespace-only value.
 
 Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 272 — the ten stock-count doors, and the one that disagrees with the bridge on purpose (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/inventory_counts.rs` measured **18/172 lines (10.5%)** in pair 256.
+Its suite pinned exactly two local seams (`validate_quantity`, `difference`) and three argument
+shapes — the ten doors had never run, so a broken delegation, a dropped permission check or a
+stale DTO would have passed every test in the file.
+
+ADR #49 makes nine of the ten doors one-line delegations to `kasirmu_bridge::inventory_counts`.
+The tenth, `update_stock_count_status_scoped`, stays native because the two shells disagree by one
+transition: this shell refuses a no-op `draft -> draft`, the bridge twin allows it. That divergence
+is deliberate and now has a test asserting the refusal, with the bridge line range named in the
+module doc.
+
+Four cases drive all ten doors through a mock app on a seeded `default` store:
+
+| Case | What it pins |
+|---|---|
+| lifecycle | create (draft, notes kept) -> get -> ghost `None` -> list 2 -> add line (expected 10, counted `None`, difference 0) -> count 7 (difference **-3**, notes kept) -> get lines -> remove -> empty |
+| status door | `draft -> draft` refused as `invalid stock count status transition`; `archived` refused as `invalid status: archived`; `draft -> in_progress` accepted and `updated_at` advances; `in_progress -> in_progress` accepted; ghost id named `stock count not found`; `in_progress -> cancelled` accepted |
+| completion | two lines (4 of 10, 2 of 2) -> complete returns adjustments -> status `completed` -> a late add refused as `no longer editable` -> the adjustment ledger is non-empty |
+| grants | a `reports:view` viewer is `PermissionDenied` on create/list/get/lines/add/adjustments; an unknown token is `InvalidSession` |
+
+### Evidence
+
+| | Before | After |
+|---|---|---|
+| `commands/inventory_counts.rs` lines | 18/172 (10.5%) | **157/172 (91.3%)** |
+
+Suite 7/7 (4 new); report `/Volumes/External/kasirmu-tmp/ic11.json`.
+
+### Lessons
+
+- The `#[cfg(test)]` variants of this crate's helpers are **not** the `Result` form: `tempdir()`
+  and `migrations::fresh_db()` return the value directly, so `.unwrap()` fails to compile. Reading
+  the sibling suite (`stock_transfers_tests.rs`) rather than the desktop twin is what settles it.
+- The `roles` table has **no** `is_system` column (nor `description` requirement): id, name,
+  permissions, created_at, updated_at. An INSERT carrying a column from a newer mental model dies
+  on the very first case, before any assertion runs.
+- A heterogeneous array of `Result<T, AppError>` values cannot be collected and iterated — each
+  door needs its own binding, which also makes the failing door name show up in the panic.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
