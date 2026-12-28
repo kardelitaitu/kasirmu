@@ -165,6 +165,41 @@ impl Settings {
         }
     }
 
+    /// The typed-value gate both policy funnels share, returning the
+    /// canonical value to store or `None` for a warn-and-skip refusal.
+    /// One definition on purpose: the stamped funnel once checked the
+    /// key, bounds and capacity but not the typed VALUE, so the gate
+    /// `set_with_policy` gained did not cover its twin. `TrustedLocal`
+    /// is unchanged; hazard keys never reach here (callers ask
+    /// `admits` first, keeping that refusal's semantics and ordering).
+    /// The gate's terminal-identity check is asked with a
+    /// pseudo-terminal: neither funnel mints a delta-ledger origin,
+    /// and an empty stamp terminal is the legitimate unpaired-till
+    /// LWW identity (the sync door refuses an empty payload terminal
+    /// upstream, before it ever reaches the stamped funnel).
+    fn policy_gated_value(
+        policy: &impl IngestPolicyKind,
+        key: &str,
+        value: &str,
+    ) -> Option<String> {
+        if policy.is_trusted_local() {
+            return Some(value.to_string());
+        }
+        match Self::validated_value(key, value, "ingest-policy") {
+            Ok(canonical) => Some(canonical),
+            Err(_) => {
+                // The gate error embeds the value; warn key + policy
+                // only, like every other refusal in these funnels.
+                tracing::warn!(
+                    key,
+                    policy = policy.label(),
+                    "settings value refused by the typed-value gate (skipped, batch continues)"
+                );
+                None
+            }
+        }
+    }
+
     /// Insert or update a setting under an explicit [`IngestPolicy`]
     /// and origin stamp (G3.3): the write lands only if
     /// `(created_at, terminal_id)` sorts after the stamp stored for
@@ -181,6 +216,10 @@ impl Settings {
     /// `created_at` must be normalised to the UTC millisecond shape
     /// (`%Y-%m-%dT%H:%M:%fZ`) every producer here emits, so the
     /// lexicographic row-value comparison is the chronological one.
+    /// For a filtering policy the typed VALUE is gated exactly as in
+    /// [`Settings::set_with_policy`] (shared `policy_gated_value`):
+    /// a typed refusal is `Ok(false)`, writes nothing, and does not
+    /// advance the stored stamp.
     pub fn set_with_policy_and_stamp(
         conn: &Connection,
         key: &str,
@@ -197,6 +236,10 @@ impl Settings {
             );
             return Ok(false);
         }
+        let Some(canonical) = Self::policy_gated_value(&policy, key, value) else {
+            return Ok(false);
+        };
+        let value = canonical.as_str();
         if !policy.is_trusted_local() {
             if let Some(message) = settings_bounds_refusal(key, value) {
                 tracing::warn!(
@@ -323,27 +366,10 @@ impl Settings {
             );
             return Ok(false);
         }
-        let canonical;
-        let value = if policy.is_trusted_local() {
-            value
-        } else {
-            match Self::validated_value(key, value, "ingest-policy") {
-                Ok(v) => {
-                    canonical = v;
-                    &canonical
-                }
-                Err(_) => {
-                    // The gate error embeds the value; warn key + policy
-                    // only, like every other refusal in this funnel.
-                    tracing::warn!(
-                        key,
-                        policy = policy.label(),
-                        "settings value refused by the typed-value gate (skipped, batch continues)"
-                    );
-                    return Ok(false);
-                }
-            }
+        let Some(canonical) = Self::policy_gated_value(&policy, key, value) else {
+            return Ok(false);
         };
+        let value = canonical.as_str();
         if !policy.is_trusted_local() {
             if let Some(message) = settings_bounds_refusal(key, value) {
                 tracing::warn!(
