@@ -1,5 +1,6 @@
 //! Building and vetting local ticket rows from LAN KDS ingress: the
-//! `kds.order_placed` event and the discovery queue snapshot.
+//! `kds.order_placed` event, the discovery queue snapshot, and the
+//! `kds.order_recalled` receive arm.
 //!
 //! `setup_lan.rs` is compiled only for the real app (`#[cfg(not(test))]`), so
 //! this construction lived where no test could reach it — same extraction as
@@ -12,7 +13,7 @@
 //! the unchecked sum also panicked the LAN daemon task in debug builds.
 
 use kasirmu_core::{KdsLineItem, KdsOrder};
-use kasirmu_lan::KdsOrderPlaced;
+use kasirmu_lan::{KdsOrderPlaced, KdsOrderRecalled};
 
 /// The pending ticket row for a placed event, or `None` when its line
 /// quantities cannot describe a real ticket.
@@ -43,6 +44,44 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
         table_number: placed.table_number.clone(),
         priority: placed.priority,
     })
+}
+
+/// Apply one replicated `kds.order_recalled` event to the local store.
+///
+/// Kept here, out of `setup_lan` (`cfg(not(test))`), so the receive arm
+/// is testable against a real store without a Tauri app.
+pub(crate) fn apply_recalled(db: &rusqlite::Connection, recalled: &KdsOrderRecalled) {
+    // The wire contract scopes this event by `line_item_id`:
+    // `Some(..)` recalls ONE line, `None` the whole ticket. This arm
+    // used to ignore the field and always run the whole-ticket
+    // writer, so a peer recalling a single dish un-served the entire
+    // ticket here. There is no core line-recall writer to route to
+    // yet (the line writer is forward-only), so a line-scoped recall
+    // is refused loudly rather than silently escalated to
+    // whole-ticket scope; `Some(blank)` names no line and is refused
+    // the same way.
+    if let Some(line_item_id) = &recalled.line_item_id {
+        tracing::warn!(
+            order = %recalled.kds_order_id,
+            line = %line_item_id,
+            "refusing a line-scoped KDS recall: no line-recall writer, not escalating it to a whole-ticket recall"
+        );
+        return;
+    }
+    let store = kasirmu_core::db::Store::new(db);
+    // KDS-03: a served ticket must take the recall writer, not the
+    // forward-only one.
+    if let Err(e) = store.apply_remote_kds_recall_at(
+        &recalled.kds_order_id,
+        &recalled.recall_to,
+        Some(recalled.occurred_at.as_str()),
+    ) {
+        tracing::warn!(
+            error = %e,
+            order = %recalled.kds_order_id,
+            "failed to apply a replicated KDS recall"
+        );
+    }
 }
 
 #[cfg(test)]

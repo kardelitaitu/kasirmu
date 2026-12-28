@@ -1,7 +1,7 @@
-use super::{discovered_quantities_plausible, order_from_placed};
+use super::{apply_recalled, discovered_quantities_plausible, order_from_placed};
 use kasirmu_core::KdsLineItem;
 use kasirmu_core::KdsOrder;
-use kasirmu_lan::KdsOrderPlaced;
+use kasirmu_lan::{KdsOrderPlaced, KdsOrderRecalled};
 
 fn line(id: &str, qty: i64) -> KdsLineItem {
     KdsLineItem {
@@ -117,4 +117,91 @@ fn discovered_tickets_with_impossible_quantities_are_refused() {
         &discovered(i64::MAX),
         &[line("l-1", i64::MAX), line("l-2", 1)]
     ));
+}
+
+fn seed_served_ticket(db: &rusqlite::Connection) {
+    let order = KdsOrder {
+        id: "kds-line-recall".into(),
+        sale_id: "sale-line-recall".into(),
+        store_id: None,
+        target_instance_id: None,
+        status: "served".into(),
+        items_summary: "Steak".into(),
+        item_count: 1,
+        display_number: Some(7),
+        ticket_prefix: String::new(),
+        received_at: "2026-12-28T09:00:00Z".into(),
+        started_at: Some("2026-12-28T09:05:00Z".into()),
+        ready_at: Some("2026-12-28T09:20:00Z".into()),
+        served_at: Some("2026-12-28T09:25:00Z".into()),
+        prep_time_seconds: 900,
+        kitchen_zone: Some("kitchen".into()),
+        notes: String::new(),
+        table_number: None,
+        priority: false,
+    };
+    let mut served_line = line("kds-line-recall-line", 1);
+    served_line.kds_order_id = "kds-line-recall".into();
+    served_line.item_status = "served".into();
+    served_line.started_at = Some("2026-12-28T09:05:00Z".into());
+    served_line.ready_at = Some("2026-12-28T09:20:00Z".into());
+    served_line.served_at = Some("2026-12-28T09:25:00Z".into());
+    kasirmu_core::db::Store::new(db)
+        .ingest_kds_order(&order, &[served_line], &[])
+        .unwrap();
+}
+
+fn recalled(line_item_id: Option<&str>) -> KdsOrderRecalled {
+    KdsOrderRecalled {
+        kds_order_id: "kds-line-recall".into(),
+        sale_id: "sale-line-recall".into(),
+        line_item_id: line_item_id.map(str::to_string),
+        stations: Vec::new(),
+        recall_to: "preparing".into(),
+        reason: None,
+        occurred_at: "2026-12-28T10:00:00Z".into(),
+    }
+}
+
+fn ticket_status(db: &rusqlite::Connection) -> String {
+    kasirmu_core::db::Store::new(db)
+        .get_kds_order("kds-line-recall")
+        .unwrap()
+        .expect("seeded ticket")
+        .status
+}
+
+#[test]
+fn line_scoped_recall_does_not_recall_the_whole_ticket() {
+    // The wire contract: `line_item_id: Some(..)` recalls ONE line,
+    // `None` recalls the whole ticket. The receive arm ignored the
+    // field and always ran the whole-ticket recall writer, so a peer
+    // recalling a single dish un-served the entire ticket on this
+    // board — every line back to preparing, served_at cleared.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_recalled(&db, &recalled(Some("kds-line-recall-line")));
+    assert_eq!(
+        ticket_status(&db),
+        "served",
+        "a line-scoped recall must not recall the whole ticket"
+    );
+}
+
+#[test]
+fn blank_line_scoped_recall_does_not_recall_the_whole_ticket() {
+    // `Some("  ")` names no line; it is wire drift, not a whole-ticket
+    // recall (that spelling is `None`).
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_recalled(&db, &recalled(Some("  ")));
+    assert_eq!(ticket_status(&db), "served");
+}
+
+#[test]
+fn whole_ticket_recall_still_applies() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_recalled(&db, &recalled(None));
+    assert_eq!(ticket_status(&db), "preparing");
 }
