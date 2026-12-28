@@ -1009,6 +1009,34 @@ async fn picker_and_get_instance_apply_tier_entitlement_like_scoped_listings() {
 }
 
 #[tokio::test]
+async fn list_all_workspaces_scoped_catalogue_is_not_entitlement_filtered() {
+    // Justified catalogue, not an instance leak (contrast
+    // picker_and_get_instance_apply_tier_entitlement_like_scoped_listings):
+    // a Free session's staff screens still need the kds/warehouse type
+    // names for the assignment name map and editor -- including scopes
+    // assigned before a downgrade or ahead of an upgrade, which
+    // set_assignment accepts without an entitlement check. The same
+    // catalogue ships as the UI fallback list, and no instance row,
+    // store, or assignment is disclosed here. Entitlement bites on the
+    // instance doors and at session entry, not on naming the types.
+    let tb = picker_state(|_| {});
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    let types = list_all_workspaces_scoped(&tb.ctx(), "owner-token")
+        .await
+        .unwrap();
+    for key in ["store-pos", "kds", "warehouse"] {
+        assert!(
+            types.iter().any(|t| t.key == key),
+            "Free-tier catalogue must still name {key}, got {types:?}"
+        );
+    }
+    assert!(matches!(
+        list_all_workspaces_scoped(&tb.ctx(), "bad-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
 async fn list_workspaces_scoped_rejects_tampered_subscription_signature() {
     // Parity with create_session (round 6) and every other subscription-
     // trusting command: the tenant_subscription row's RSA signature must

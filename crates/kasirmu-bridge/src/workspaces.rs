@@ -1012,6 +1012,11 @@ pub async fn list_workspaces_for_store_scoped(
 // ── Legacy Commands (backward compatible) ────────────────────────────
 
 /// List all workspace types resolved from a session token. ADR #7.
+/// Deliberately NOT entitlement-filtered: this is the type catalogue
+/// (key/name/description/icon, no instances), gated on STAFF_READ for the
+/// staff screens' name map and assignment editor, which must name and
+/// edit scopes for downgraded or not-yet-entitled types. Entitlement is
+/// enforced where instances are listed, fetched, created, or entered.
 pub async fn list_all_workspaces_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
