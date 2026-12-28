@@ -2750,3 +2750,40 @@ fn blank_card_identity_never_resolves_stored_blank_keyed_card() {
         "lookup must stay exact-match"
     );
 }
+
+#[test]
+fn stored_negative_balance_never_projects_or_swallows_a_top_up() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor,
+                                 currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-neg', 'GC-NEG', -5000, -5000, 'USD', 'active', '',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    // A stored negative is corrupt stored value: it projects as zero
+    // spendable, never as a negative balance a caller could act on.
+    assert_eq!(
+        s.get_gift_card("GC-NEG")
+            .unwrap()
+            .unwrap()
+            .current_balance_minor,
+        0
+    );
+    assert_eq!(s.get_gift_card_balance("GC-NEG").unwrap().unwrap().0, 0);
+    // Spending from it stays refused and leaves the stored row alone.
+    seed_open_sale(&conn, "sale-neg-card", 10_000, "USD");
+    assert!(matches!(
+        redeem_in_tx(&conn, "GC-NEG", 100, "sale-neg-card"),
+        Err(CoreError::Validation { field, .. }) if field == "current_balance_minor"
+    ));
+    assert_eq!(balance_of(&conn, "GC-NEG"), -5000);
+    // A top-up is real money in: it must credit in full from the zero
+    // floor, not be swallowed offsetting the corrupt negative.
+    let topped = s.top_up_gift_card("GC-NEG", 3000, Some("USD")).unwrap();
+    assert_eq!(topped.card.current_balance_minor, 3000);
+    assert_eq!(balance_of(&conn, "GC-NEG"), 3000);
+    assert_eq!(topped.transactions[0].balance_after_minor, 3000);
+}

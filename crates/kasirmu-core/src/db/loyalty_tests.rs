@@ -2055,3 +2055,98 @@ fn blank_customer_id_never_resolves_stored_blank_keyed_account() {
         "lookup must stay exact-match"
     );
 }
+
+#[test]
+fn stored_negative_points_never_project_or_swallow_an_earn() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-neg", "Negative");
+    seed_customer(&conn, "cust-min", "Minimum");
+    for (account, customer, points, lifetime) in [
+        ("acct-neg", "cust-neg", -500, -500),
+        ("acct-min", "cust-min", i64::MIN, i64::MIN),
+    ] {
+        conn.execute(
+            "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id)
+             VALUES (?1, ?2, ?3, ?4, NULL)",
+            params![account, customer, points, lifetime],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "UPDATE customers SET loyalty_points = -500 WHERE id = 'cust-neg'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    // A stored negative is corrupt stored value (every writer floors at
+    // zero): it must project as zero spendable, never as a negative
+    // balance, and tier math must not overflow on an extreme lifetime.
+    let details = s.get_loyalty_account("cust-neg").unwrap().unwrap();
+    assert_eq!(details.account.points, 0);
+    assert_eq!(details.account.lifetime_points, 0);
+    assert!(details.points_to_next_tier >= 0);
+    let extreme = s.get_loyalty_account("cust-min").unwrap().unwrap();
+    assert_eq!(extreme.account.points, 0);
+    assert_eq!(extreme.account.lifetime_points, 0);
+    assert!(extreme.points_to_next_tier >= 0);
+    assert!(
+        s.list_loyalty_accounts()
+            .unwrap()
+            .iter()
+            .all(|a| a.account.points >= 0 && a.account.lifetime_points >= 0),
+        "list projection carried a negative balance"
+    );
+    // Spending from a negative balance stays refused.
+    seed_sale_for_customer(&conn, "sale-neg", Some("cust-neg"), 1000);
+    assert!(matches!(
+        s.redeem_points("cust-neg", 1, "sale-neg"),
+        Err(CoreError::Validation { field, .. }) if field == "points"
+    ));
+    // Earning must credit in full, not be swallowed offsetting the
+    // corrupt negative, and the CRM projection follows the floored sum.
+    let txn = s.earn_points("cust-neg", "sale-neg", 1000).unwrap();
+    assert_eq!(txn.points, 100);
+    let after = s.get_loyalty_account("cust-neg").unwrap().unwrap();
+    assert_eq!(after.account.points, 100);
+    assert_eq!(after.account.lifetime_points, 100);
+    let projected: i64 = conn
+        .query_row(
+            "SELECT loyalty_points FROM customers WHERE id = 'cust-neg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(projected, 100);
+}
+
+#[test]
+fn blank_customer_id_never_creates_or_earns_into_a_loyalty_account() {
+    let conn = fresh();
+    seed_customer(&conn, "", "Blank");
+    seed_customer(&conn, "   ", "Spaces");
+    seed_sale_for_customer(&conn, "sale-blank-earn", Some(""), 1000);
+    let s = store(&conn);
+    for blank in ["", "   "] {
+        assert!(
+            matches!(
+                s.get_or_create_loyalty_account(blank),
+                Err(CoreError::NotFound { entity, .. }) if entity == "customer"
+            ),
+            "blank get_or_create must refuse as no customer"
+        );
+    }
+    assert!(matches!(
+        s.earn_points("", "sale-blank-earn", 1000),
+        Err(CoreError::NotFound { entity, .. }) if entity == "customer"
+    ));
+    let accounts: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_accounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(accounts, 0, "blank identity created a loyalty account");
+    let txns: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_transactions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(txns, 0, "blank identity earned points");
+}

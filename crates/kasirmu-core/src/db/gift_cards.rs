@@ -57,8 +57,8 @@ fn gift_card_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GiftCard> {
     Ok(GiftCard {
         id: row.get("id")?,
         card_number: row.get("card_number")?,
-        initial_balance_minor: row.get("initial_balance_minor")?,
-        current_balance_minor: row.get("current_balance_minor")?,
+        initial_balance_minor: row.get::<_, i64>("initial_balance_minor")?.max(0),
+        current_balance_minor: row.get::<_, i64>("current_balance_minor")?.max(0),
         currency: row.get("currency")?,
         status: row.get("status")?,
         issued_to: row.get("issued_to")?,
@@ -702,9 +702,9 @@ impl Store<'_> {
         // `<= i64::MAX - amount` guard rejects overflow.
         let changed = tx.execute(
             "UPDATE gift_cards SET
-                current_balance_minor = current_balance_minor + ?1,
+                current_balance_minor = MAX(current_balance_minor, 0) + ?1,
                 updated_at = ?2
-             WHERE id = ?3 AND current_balance_minor <= ?4",
+             WHERE id = ?3 AND MAX(current_balance_minor, 0) <= ?4",
             params![amount_minor, now, card.id, i64::MAX - amount_minor],
         )?;
         if changed != 1 {

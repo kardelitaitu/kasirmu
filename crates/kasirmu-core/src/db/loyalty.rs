@@ -137,7 +137,7 @@ impl Store<'_> {
             .optional()?
             .unwrap_or(false);
 
-        if !customer_exists {
+        if customer_id.trim().is_empty() || !customer_exists {
             return Err(CoreError::NotFound {
                 entity: "customer",
                 id: customer_id.to_owned(),
@@ -201,7 +201,7 @@ impl Store<'_> {
             return Ok(None);
         }
         let mut stmt = self.conn.prepare(
-            "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
+            "SELECT id, customer_id, MAX(points, 0) AS points, MAX(lifetime_points, 0) AS lifetime_points, tier_id, updated_at, created_at
              FROM loyalty_accounts WHERE customer_id = ?1",
         )?;
         Ok(stmt
@@ -243,7 +243,7 @@ impl Store<'_> {
 
         let points_to_next_tier = next_tier
             .as_ref()
-            .map_or(0, |t| t.min_points - account.lifetime_points);
+            .map_or(0, |t| t.min_points.saturating_sub(account.lifetime_points));
 
         let mut stmt = self.conn.prepare(
             "SELECT id, account_id, sale_id, points, txn_type, description, created_at
@@ -277,7 +277,7 @@ impl Store<'_> {
     /// List all loyalty accounts with details for management.
     pub fn list_loyalty_accounts(&self) -> Result<Vec<LoyaltyAccountWithDetails>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
+            "SELECT id, customer_id, MAX(points, 0) AS points, MAX(lifetime_points, 0) AS lifetime_points, tier_id, updated_at, created_at
              FROM loyalty_accounts ORDER BY lifetime_points DESC",
         )?;
         let accounts: Vec<LoyaltyAccount> = stmt
@@ -315,7 +315,7 @@ impl Store<'_> {
 
             let points_to_next_tier = next_tier
                 .as_ref()
-                .map_or(0, |t| t.min_points - account.lifetime_points);
+                .map_or(0, |t| t.min_points.saturating_sub(account.lifetime_points));
 
             let mut txn_stmt = self.conn.prepare(
                 "SELECT id, account_id, sale_id, points, txn_type, description, created_at
@@ -699,7 +699,7 @@ pub(crate) fn earn_points_with_conn(
         )
         .optional()?
         .unwrap_or(false);
-    if !customer_exists {
+    if customer_id.trim().is_empty() || !customer_exists {
         return Err(CoreError::NotFound {
             entity: "customer",
             id: customer_id.to_owned(),
@@ -716,7 +716,7 @@ pub(crate) fn earn_points_with_conn(
         params![uuid::Uuid::now_v7().to_string(), customer_id, now, now],
     )?;
     let account: LoyaltyAccount = conn.query_row(
-        "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
+        "SELECT id, customer_id, MAX(points, 0) AS points, MAX(lifetime_points, 0) AS lifetime_points, tier_id, updated_at, created_at
          FROM loyalty_accounts WHERE customer_id = ?1",
         params![customer_id],
         |row| {
@@ -791,8 +791,8 @@ pub(crate) fn earn_points_with_conn(
     }
 
     conn.execute(
-        "UPDATE loyalty_accounts SET points = points + ?1, lifetime_points = lifetime_points + ?1,
-         tier_id = (SELECT id FROM loyalty_tiers WHERE min_points <= lifetime_points + ?1
+        "UPDATE loyalty_accounts SET points = MAX(points, 0) + ?1, lifetime_points = MAX(lifetime_points, 0) + ?1,
+         tier_id = (SELECT id FROM loyalty_tiers WHERE min_points <= MAX(lifetime_points, 0) + ?1
                     ORDER BY min_points DESC LIMIT 1),
          updated_at = ?2 WHERE id = ?3",
         params![points, now, account.id],
