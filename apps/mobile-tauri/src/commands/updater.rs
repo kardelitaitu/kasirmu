@@ -80,6 +80,32 @@ pub const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::f
 /// refused by name, declared length first, then while streaming.
 pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 
+/// Hard ceiling on one APK download, in bytes (512 MiB).
+///
+/// The per-chunk cap normally comes from the manifest size, but that size
+/// reaches `start_apk_download` as a renderer-supplied `expected_size_bytes`
+/// where 0 means "unknown" (the card passes `fileSizeBytes ?? 0`), and
+/// `download_exceeded_expected` treats 0 as no cap at all. The storage
+/// pre-flight is skipped for 0 as well, so a hostile or compromised
+/// manifest server could stream bytes forever and fill the tablet cache
+/// before the checksum ever runs. A real APK is ~27 MB per ABI, ~105 MB
+/// universal, so 512 MiB is generous headroom for growth, not a tight fit;
+/// past it the download is refused whatever size was advertised.
+pub const MAX_APK_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The byte cap one APK download is held to, given its advertised size.
+///
+/// An advertised size of 0 means unknown, never unlimited, so it falls
+/// back to [`MAX_APK_DOWNLOAD_BYTES`]; an absurd advertised size is
+/// clamped to the same ceiling rather than raising the cap past it.
+fn download_cap_bytes(expected_size_bytes: u64) -> u64 {
+    if expected_size_bytes == 0 {
+        MAX_APK_DOWNLOAD_BYTES
+    } else {
+        expected_size_bytes.min(MAX_APK_DOWNLOAD_BYTES)
+    }
+}
+
 // ── Manifest and DTO types ──────────────────────────────────────────
 
 /// Platform asset metadata inside latest-android.json.
@@ -819,7 +845,7 @@ pub async fn start_apk_download(
     {
         initial_offset = metadata.len();
     }
-    if download_exceeded_expected(initial_offset, 0, expected_size_bytes) {
+    if download_exceeded_expected(initial_offset, 0, download_cap_bytes(expected_size_bytes)) {
         // A partial already longer than the APK it claims to be a prefix of
         // can never verify; resuming it only asks for an unsatisfiable range.
         let _ = tokio::fs::remove_file(&part_path).await;
@@ -945,13 +971,15 @@ pub async fn start_apk_download(
             "Download stalled or failed after {received_bytes} of {total_bytes} bytes: {e}"
         ))
     })? {
-        if download_exceeded_expected(received_bytes, chunk.len() as u64, expected_size_bytes) {
-            // Longer than the manifest size cannot be the named APK. Drop
-            // the partial too: it is not a resumable prefix of anything.
+        let cap_bytes = download_cap_bytes(expected_size_bytes);
+        if download_exceeded_expected(received_bytes, chunk.len() as u64, cap_bytes) {
+            // Longer than the manifest size (or the hard ceiling when no
+            // size was advertised) cannot be the named APK. Drop the
+            // partial too: it is not a resumable prefix of anything.
             drop(file);
             let _ = tokio::fs::remove_file(&part_path).await;
             return Err(AppError::Invalid(format!(
-                "Download exceeded the expected {expected_size_bytes} bytes; refusing it"
+                "Download exceeded the expected {cap_bytes} bytes; refusing it"
             )));
         }
         file.write_all(&chunk)

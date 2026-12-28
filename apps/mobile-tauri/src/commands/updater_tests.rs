@@ -1986,6 +1986,52 @@ fn the_download_stream_is_capped_at_the_expected_size() {
 }
 
 #[test]
+fn an_unknown_expected_size_still_caps_the_download_stream() {
+    // The renderer passes fileSizeBytes ?? 0, so an expected size of 0 means
+    // "unknown", not "unlimited" -- but download_exceeded_expected treats 0
+    // as no cap at all, and the storage pre-flight is skipped for 0 too. A
+    // hostile or compromised manifest server could therefore stream bytes
+    // forever and fill the tablet cache before the checksum ever runs. The
+    // stream must fall back to a hard ceiling, and an absurd advertised
+    // size must not raise the cap past that ceiling either.
+    assert_eq!(download_cap_bytes(0), MAX_APK_DOWNLOAD_BYTES);
+    assert_eq!(download_cap_bytes(1024), 1024);
+    assert_eq!(download_cap_bytes(u64::MAX), MAX_APK_DOWNLOAD_BYTES);
+    assert!(download_exceeded_expected(
+        MAX_APK_DOWNLOAD_BYTES,
+        1,
+        download_cap_bytes(0)
+    ));
+    assert!(!download_exceeded_expected(
+        MAX_APK_DOWNLOAD_BYTES - 1,
+        1,
+        download_cap_bytes(0)
+    ));
+    // The helper only matters if the command actually caps with it: both
+    // the oversized-partial check and the per-chunk check must go through
+    // download_cap_bytes, never the raw renderer-supplied size.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert_eq!(
+        live.iter()
+            .filter(|line| line.contains("download_cap_bytes(expected_size_bytes)"))
+            .count(),
+        2,
+        "partial and per-chunk caps must both use the hard-ceiling cap"
+    );
+    assert!(
+        !live
+            .iter()
+            .any(|line| line.contains("download_exceeded_expected(")
+                && line.contains(", expected_size_bytes)")),
+        "no cap check may use the raw expected size, where 0 means unlimited"
+    );
+}
+
+#[test]
 fn a_partially_malformed_version_never_shifts_its_components() {
     // parse_version used to DROP a component it could not parse and compare
     // the rest shifted one place left: "0.x.2" read as [0, 2], which is
